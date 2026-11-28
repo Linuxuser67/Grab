@@ -3367,6 +3367,92 @@ mod manifest_finalization_stop_tests {
     }
 }
 
+/// Only a separate audio track makes this a merge; a muxed video variant or a
+/// subtitle-only input is just finalization.
+fn finalization_phase(
+    mode: ManifestFinalizationMode,
+    has_separate_audio: bool,
+    has_subtitle: bool,
+) -> &'static str {
+    if matches!(
+        mode,
+        ManifestFinalizationMode::PublishPreMuxedDestinationPart
+    ) || !(has_separate_audio || has_subtitle)
+    {
+        "Finalizing downloaded stream…"
+    } else {
+        "Merging audio and video…"
+    }
+}
+
+fn has_separate_audio_input(tracks: &Tracks) -> bool {
+    matches!(
+        tracks,
+        Tracks::Hls {
+            audio: Some(_),
+            ..
+        } | Tracks::Dash {
+            audio: Some(_),
+            ..
+        }
+    )
+}
+
+fn has_subtitle_input(tracks: &Tracks, staged_caption: bool) -> bool {
+    staged_caption
+        || matches!(
+            tracks,
+            Tracks::Hls {
+                subtitle: Some(_),
+                ..
+            } | Tracks::Dash {
+                subtitle: Some(_),
+                ..
+            }
+        )
+}
+
+#[cfg(test)]
+mod finalization_phase_tests {
+    use super::*;
+
+    #[test]
+    fn pre_muxed_output_is_always_finalizing() {
+        assert_eq!(
+            finalization_phase(
+                ManifestFinalizationMode::PublishPreMuxedDestinationPart,
+                true,
+                true
+            ),
+            "Finalizing downloaded stream…"
+        );
+    }
+
+    #[test]
+    fn single_stream_mux_is_finalizing() {
+        assert_eq!(
+            finalization_phase(ManifestFinalizationMode::MuxStagedTracks, false, false),
+            "Finalizing downloaded stream…"
+        );
+    }
+
+    #[test]
+    fn separate_audio_mux_is_merging() {
+        assert_eq!(
+            finalization_phase(ManifestFinalizationMode::MuxStagedTracks, true, false),
+            "Merging audio and video…"
+        );
+    }
+
+    #[test]
+    fn subtitle_only_mux_is_finalizing() {
+        assert_eq!(
+            finalization_phase(ManifestFinalizationMode::MuxStagedTracks, false, true),
+            "Finalizing downloaded stream…"
+        );
+    }
+}
+
 async fn finalize_manifest_download(
     context: ManifestFinalization<'_>,
 ) -> Result<ManifestOutcome, ManifestRunError> {
@@ -3394,15 +3480,13 @@ async fn finalize_manifest_download(
         Some(crate::video::StopIntent::Discard) => return Ok(ManifestOutcome::Aborted),
         Some(crate::video::StopIntent::Finish) | None => {}
     }
+    let separate_audio = has_audio && has_separate_audio_input(&tracks);
+    let subtitle_input = has_subtitle_input(
+        &tracks,
+        pre_staged_caption.is_some() || !job.captions.is_empty(),
+    );
     tx.send(EngineMsg::Phase(
-        if matches!(
-            mode,
-            ManifestFinalizationMode::PublishPreMuxedDestinationPart
-        ) {
-            "Finalizing downloaded stream…".to_string()
-        } else {
-            "Merging audio and video…".to_string()
-        },
+        finalization_phase(mode, separate_audio, subtitle_input).to_string(),
     ))
     .ok();
 

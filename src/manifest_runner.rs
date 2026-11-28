@@ -531,10 +531,7 @@ mod pre_muxed_hls_ts_tests {
     const PLAIN_TS: &[u8] = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n";
 
     fn plain_plan() -> HlsPlan {
-        crate::manifest::plan_hls_media_playlist(
-            "https://cdn.example.test/media.m3u8",
-            PLAIN_TS,
-        )
+        crate::manifest::plan_hls_media_playlist("https://cdn.example.test/media.m3u8", PLAIN_TS)
         .expect("plain HLS MPEG-TS playlist should plan")
     }
 
@@ -561,26 +558,33 @@ mod pre_muxed_hls_ts_tests {
         assert!(!single_rendition.can_publish_pre_muxed_hls_ts(ManifestContainer::Mp4));
         assert!(!single_rendition.can_publish_pre_muxed_hls_ts(ManifestContainer::Mkv));
 
-        assert!(!tracks(plan.clone(), Some(plan.clone()), None)
-            .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
-        assert!(!tracks(plan.clone(), None, Some(plan))
-            .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
+        assert!(
+            !tracks(plan.clone(), Some(plan.clone()), None)
+                .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
+        assert!(
+            !tracks(plan.clone(), None, Some(plan))
+                .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
 
         let discontinuous = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/media.m3u8",
             b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\none.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\ntwo.ts\n#EXT-X-ENDLIST\n",
         )
         .expect("discontinuous HLS playlist should plan");
-        assert!(!tracks(discontinuous, None, None)
-            .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
+        assert!(
+            !tracks(discontinuous, None, None)
+                .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
 
         let unfinished = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/media.m3u8",
             b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\none.ts\n",
         )
         .expect("unfinished HLS playlist should plan");
-        assert!(!tracks(unfinished, None, None)
-            .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
+        assert!(
+            !tracks(unfinished, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
 
         let packed_audio = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/media.m3u8",
@@ -589,8 +593,9 @@ mod pre_muxed_hls_ts_tests {
         .expect("packed-audio HLS playlist should plan");
         assert!(packed_audio.is_plain_mpegts_presentation());
         assert_eq!(packed_audio.output_container(), None);
-        assert!(!tracks(packed_audio, None, None)
-            .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
+        assert!(
+            !tracks(packed_audio, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
     }
 }
 
@@ -2512,11 +2517,8 @@ pub(crate) async fn run_manifest_download(
     let publish_pre_muxed_hls_ts = static_destination_parts
         && pre_staged_caption.is_none()
         && tracks.can_publish_pre_muxed_hls_ts(output_container);
-    let (
-        finalization_mode,
-        finalization_destination_parts,
-        finalization_output_part,
-    ) = if publish_pre_muxed_hls_ts {
+    let (finalization_mode, finalization_destination_parts, finalization_output_part) =
+        if publish_pre_muxed_hls_ts {
         let part = crate::manifest_destination::part_path_async(
             staging.clone(),
             job.dest.clone(),

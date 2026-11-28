@@ -584,7 +584,7 @@ mod pre_muxed_hls_ts_tests {
 
         let packed_audio = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/media.m3u8",
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:1,\\naudio.aac\\n#EXT-X-ENDLIST\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\naudio.aac\n#EXT-X-ENDLIST\n",
         )
         .expect("packed-audio HLS playlist should plan");
         assert!(packed_audio.is_plain_mpegts_presentation());

@@ -546,6 +546,18 @@ mod pre_muxed_hls_ts_tests {
         }
     }
 
+    #[tokio::test]
+    async fn ffprobe_launch_failure_disables_ts_passthrough() {
+        assert!(
+            !hls_ts_passthrough_is_valid(
+                Path::new("/missing-toolchain/ffmpeg"),
+                Path::new("/unused/stream.ts"),
+                7,
+            )
+            .await
+        );
+    }
+
     #[test]
     fn only_single_rendition_completed_plain_ts_can_be_published_unchanged() {
         let plan = plain_plan();
@@ -2514,6 +2526,15 @@ pub(crate) async fn run_manifest_download(
         && tracks.can_publish_pre_muxed_hls_ts(output_container);
     let (finalization_mode, finalization_destination_parts, finalization_output_part) =
         if publish_pre_muxed_hls_ts {
+            match pending_manifest_stop_intent(&mut abort) {
+                Some(crate::video::StopIntent::Pause) => {
+                    return Ok(ManifestOutcome::Paused);
+                }
+                Some(crate::video::StopIntent::Discard) => {
+                    return Ok(ManifestOutcome::Aborted);
+                }
+                Some(crate::video::StopIntent::Finish) | None => {}
+            }
             let part = crate::manifest_destination::part_path_async(
                 staging.clone(),
                 job.dest.clone(),
@@ -2522,11 +2543,21 @@ pub(crate) async fn run_manifest_download(
             )
             .await
             .map_err(ManifestRunError::Failed)?;
-            (
-                ManifestFinalizationMode::PublishConcatenatedHlsTs,
-                false,
-                part,
-            )
+            if hls_ts_passthrough_is_valid(&ffmpeg, &part, job.item_id).await {
+                (
+                    ManifestFinalizationMode::PublishConcatenatedHlsTs,
+                    false,
+                    part,
+                )
+            } else {
+                // The assembled part remains intact and is the input to the
+                // established FFmpeg finalizer when passthrough validation fails.
+                (
+                    ManifestFinalizationMode::MuxStagedTracks,
+                    live_destination_parts || static_destination_parts,
+                    output_part,
+                )
+            }
         } else {
             (
                 ManifestFinalizationMode::MuxStagedTracks,
@@ -3869,9 +3900,6 @@ async fn finalize_manifest_download(
         .await
         .map_err(|error| manifest_storage_error("Could not flush the finalized stream", error))?;
     drop(output_file);
-    if matches!(mode, ManifestFinalizationMode::PublishConcatenatedHlsTs) {
-        validate_pre_muxed_hls_transport_stream(&ffmpeg, &output_part).await?;
-    }
     let output_metadata = tokio::fs::symlink_metadata(&output_part)
         .await
         .map_err(|error| manifest_storage_error("Could not inspect the finalized stream", error))?;
@@ -5068,12 +5096,46 @@ async fn validate_pre_muxed_hls_transport_stream(
         )));
     }
     let streams = String::from_utf8_lossy(&output.stdout);
-    if !streams.lines().any(|line| line == "codec_type=video") {
+    if !streams
+        .lines()
+        .any(|line| matches!(line, "codec_type=video" | "codec_type=audio"))
+    {
         return Err(ManifestRunError::Failed(
-            "The assembled HLS MPEG-TS stream contains no video stream".to_string(),
+            "The assembled HLS MPEG-TS stream contains no audio or video stream".to_string(),
         ));
     }
+    const MPEG_TS_PACKET_SIZE: u64 = 188;
+    let file_size = tokio::fs::metadata(input)
+        .await
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not inspect the assembled HLS MPEG-TS stream {}: {error}",
+                input.display()
+            ))
+        })?
+        .len();
+    if file_size % MPEG_TS_PACKET_SIZE != 0 {
+        return Err(ManifestRunError::Failed(format!(
+            "The assembled HLS MPEG-TS stream ends with an incomplete {MPEG_TS_PACKET_SIZE}-byte transport packet (file size: {file_size} bytes)"
+        )));
+    }
     Ok(())
+}
+
+/// Probe a candidate before choosing direct publication. Any validation failure
+/// keeps the owned part available for the ordinary FFmpeg remux path.
+async fn hls_ts_passthrough_is_valid(ffmpeg: &Path, input: &Path, item_id: u64) -> bool {
+    match validate_pre_muxed_hls_transport_stream(ffmpeg, input).await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                item_id,
+                error = %error,
+                "assembled HLS MPEG-TS failed passthrough validation; falling back to FFmpeg remux"
+            );
+            false
+        }
+    }
 }
 
 const DASH_LIVE_STATE_NAME: &str = "live-dash-state.json";

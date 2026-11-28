@@ -4891,3 +4891,166 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
     );
     assert_has_audio_and_video(Path::new("ffprobe"), &destination);
 }
+
+#[tokio::test]
+async fn audio_only_hls_ts_passes_pre_muxed_passthrough_validation() {
+    if !tools_available() {
+        return;
+    }
+
+    let root = TempRoot::new("audio-only-hls-ts-passthrough");
+    let segment_path = root.path().join("audio.ts");
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:sample_rate=48000",
+            "-t",
+            "2",
+            "-c:a",
+            "mp2",
+            "-f",
+            "mpegts",
+        ])
+        .arg(&segment_path)
+        .output()
+        .expect("generate an audio-only MPEG-TS fixture");
+    assert_command_succeeded(&generated, "audio-only MPEG-TS fixture generation");
+
+    let playlist = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\naudio.ts\n#EXT-X-ENDLIST\n";
+    let plan = crate::manifest::plan_hls_media_playlist(
+        "https://cdn.fixture.invalid/audio.m3u8",
+        playlist,
+    )
+    .expect("plan a completed audio-only MPEG-TS HLS rendition");
+    let tracks = Tracks::Hls {
+        video: Box::new(plan),
+        audio: None,
+        subtitle: None,
+        subtitle_language: None,
+        subtitle_metadata: None,
+        subtitle_format: SubtitleFormat::Text,
+    };
+
+    assert!(tracks.can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
+    assert!(
+        hls_ts_passthrough_is_valid(Path::new("ffmpeg"), &segment_path, 212).await,
+        "audio-only MPEG-TS should pass passthrough validation"
+    );
+
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(&segment_path)
+        .output()
+        .expect("probe the generated audio-only TS fixture");
+    assert_command_succeeded(&probe, "ffprobe rejected the audio-only TS fixture");
+    let stream_types = String::from_utf8_lossy(&probe.stdout);
+    assert!(
+        stream_types.lines().any(|line| line == "codec_type=audio"),
+        "fixture should contain audio: {stream_types}"
+    );
+    assert!(
+        !stream_types.lines().any(|line| line == "codec_type=video"),
+        "fixture should not contain video: {stream_types}"
+    );
+}
+
+#[tokio::test]
+async fn truncated_final_hls_ts_segment_is_rejected_for_passthrough() {
+    if !tools_available() {
+        return;
+    }
+
+    let root = TempRoot::new("truncated-final-hls-ts-segment");
+    let segment_path = root.path().join("segment.ts");
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=12",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:sample_rate=48000",
+            "-t",
+            "2",
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "5",
+            "-c:a",
+            "mp2",
+            "-f",
+            "mpegts",
+        ])
+        .arg(&segment_path)
+        .output()
+        .expect("generate a complete HLS MPEG-TS segment");
+    assert_command_succeeded(&generated, "MPEG-TS fixture generation");
+
+    let complete_segment = std::fs::read(&segment_path).expect("read complete TS segment");
+    std::fs::write(
+        &segment_path,
+        &complete_segment[..complete_segment.len() - 1],
+    )
+    .expect("truncate the final TS packet by one byte");
+
+    let playlist = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n";
+    let plan = crate::manifest::plan_hls_media_playlist(
+        "https://cdn.fixture.invalid/media.m3u8",
+        playlist,
+    )
+    .expect("plan a completed single-segment HLS TS rendition");
+    let tracks = Tracks::Hls {
+        video: Box::new(plan),
+        audio: None,
+        subtitle: None,
+        subtitle_language: None,
+        subtitle_metadata: None,
+        subtitle_format: SubtitleFormat::Text,
+    };
+    assert!(tracks.can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
+
+    // Stream discovery alone accepts this partial final packet; packet alignment
+    // must reject the candidate and leave it to the ordinary FFmpeg finalizer.
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(&segment_path)
+        .output()
+        .expect("probe the truncated final HLS segment");
+    assert_command_succeeded(&probe, "ffprobe rejected stream discovery on the fixture");
+    assert!(
+        String::from_utf8_lossy(&probe.stdout)
+            .lines()
+            .any(|line| line == "codec_type=video"),
+        "ffprobe should still discover the video stream in the truncated fixture"
+    );
+    assert!(
+        !hls_ts_passthrough_is_valid(Path::new("ffmpeg"), &segment_path, 213).await,
+        "an incomplete final transport packet must fall back from direct publication"
+    );
+}

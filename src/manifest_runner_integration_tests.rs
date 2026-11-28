@@ -5055,7 +5055,6 @@ async fn truncated_final_hls_ts_segment_is_rejected_for_passthrough() {
     );
 }
 
-
 #[tokio::test]
 async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download() {
     if !tools_available() {
@@ -5097,6 +5096,11 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     assert_command_succeeded(&generated, "HLS MPEG-TS fallback fixture generation");
 
     let complete_segment = std::fs::read(&segment_path).expect("read complete HLS TS segment");
+    assert_eq!(
+        complete_segment.len() % 188,
+        0,
+        "the complete fixture must contain only full transport packets"
+    );
     let truncated_segment = complete_segment[..complete_segment.len() - 1].to_vec();
     assert_ne!(
         truncated_segment.len() as u64 % 188,

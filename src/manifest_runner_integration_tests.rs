@@ -4772,7 +4772,10 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
         .expect("persist the destination-part ownership plan");
 
     let destination_parts = tracks.uses_destination_parts();
-    assert!(destination_parts, "plain HLS MPEG-TS should use an owned destination part");
+    assert!(
+        destination_parts,
+        "plain HLS MPEG-TS should use an owned destination part"
+    );
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -4798,15 +4801,13 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
     );
     wait_for_fixture_server(server).await;
 
-    let part = crate::manifest_destination::part_path(
-        &staging,
-        &destination,
-        item_id,
-        TrackKind::Video,
-    )
-    .expect("resolve the owned destination video part");
+    let part =
+        crate::manifest_destination::part_path(&staging, &destination, item_id, TrackKind::Video)
+            .expect("resolve the owned destination video part");
     assert_eq!(
-        tokio::fs::read(&part).await.expect("read completed TS part"),
+        tokio::fs::read(&part)
+            .await
+            .expect("read completed TS part"),
         expected_segment,
         "the owned part should contain the original already-muxed transport stream"
     );
@@ -4870,7 +4871,10 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
         "directly publish muxed HLS MPEG-TS without a remux copy: {outcome:?}"
     );
 
-    assert!(destination.is_file(), "the completed TS should be published");
+    assert!(
+        destination.is_file(),
+        "the completed TS should be published"
+    );
     assert!(
         tokio::fs::symlink_metadata(&part).await.is_err(),
         "the owned destination part should be renamed into the final destination"

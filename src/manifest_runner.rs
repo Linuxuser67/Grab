@@ -847,7 +847,10 @@ fn install_manifest_preparation_for_test(item_id: u64, preparation: ManifestPrep
     let mut slot = TEST_MANIFEST_PREPARATION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    assert!(slot.is_none(), "a prepared manifest test is already installed");
+    assert!(
+        slot.is_none(),
+        "a prepared manifest test is already installed"
+    );
     *slot = Some((item_id, preparation));
 }
 

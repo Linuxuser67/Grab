@@ -5208,7 +5208,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     let (_stop_tx, abort) = tokio::sync::oneshot::channel();
     let result = run_manifest_download(
         job,
-        Arc::new(crate::attempt_gate::AttemptGate::new()),
+        crate::attempt_gate::AttemptGate::new(),
         abort,
         tx,
     )

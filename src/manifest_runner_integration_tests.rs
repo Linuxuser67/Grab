@@ -4688,3 +4688,206 @@ async fn hls_fmp4_single_file_rejects_truncated_range_body() {
         "unexpected error: {error}"
     );
 }
+
+#[tokio::test]
+async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
+    if !tools_available() {
+        return;
+    }
+
+    let root = TempRoot::new("muxed-hls-ts-direct-publication");
+    let segment_path = root.path().join("segment.ts");
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=12",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:sample_rate=48000",
+            "-t",
+            "2",
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "5",
+            "-c:a",
+            "mp2",
+            "-f",
+            "mpegts",
+        ])
+        .arg(&segment_path)
+        .output()
+        .expect("generate a muxed HLS MPEG-TS segment");
+    assert_command_succeeded(&generated, "muxed HLS MPEG-TS fixture generation");
+    let expected_segment = std::fs::read(&segment_path).expect("read muxed TS fixture");
+
+    let media_manifest_url = "https://cdn.fixture.invalid/media.m3u8";
+    let playlist = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n";
+    let mut plan = crate::manifest::plan_hls_media_playlist(media_manifest_url, playlist)
+        .expect("plan a completed, muxed MPEG-TS HLS rendition");
+    assert!(plan.is_plain_mpegts_presentation());
+    assert!(plan.end_list);
+
+    let resource_urls = plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.clone())
+        .collect::<Vec<_>>();
+    let files = fixture_files(root.path(), &resource_urls);
+    let (server_url, server) = spawn_fixture_server(files, resource_urls.len()).await;
+    for resource in &mut plan.resources {
+        resource.url = loopback_resource_url(&server_url, &resource.url);
+    }
+
+    let tracks = Tracks::Hls {
+        video: Box::new(plan),
+        audio: None,
+        subtitle: None,
+        subtitle_language: None,
+        subtitle_metadata: None,
+        subtitle_format: SubtitleFormat::Text,
+    };
+    let staging = root.path().join("staging");
+    std::fs::create_dir_all(&staging).expect("create manifest staging directory");
+    let video_dir = staging.join("video");
+    let audio_dir = staging.join("audio");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create HLS video staging directory");
+    tokio::fs::create_dir_all(&audio_dir)
+        .await
+        .expect("create HLS audio staging directory");
+    let destination_dir = root.path().join("destination");
+    std::fs::create_dir_all(&destination_dir).expect("create destination directory");
+    let destination = destination_dir.join("recording.ts");
+    let item_id = 211;
+    crate::manifest_destination::ensure_plan(&staging, &destination, item_id, false, false)
+        .expect("persist the destination-part ownership plan");
+
+    let destination_parts = tracks.uses_destination_parts();
+    assert!(
+        destination_parts,
+        "plain HLS MPEG-TS should use an owned destination part"
+    );
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    assert!(
+        transfer_static_manifest_tracks(ManifestStaticTransfer {
+            client: &client,
+            tracks: &tracks,
+            destination_parts,
+            staging: &staging,
+            destination: &destination,
+            item_id,
+            video_dir: &video_dir,
+            audio_dir: &audio_dir,
+            concurrency: 2,
+            tx: &tx,
+            downloaded: &downloaded,
+            abort: &mut abort,
+        })
+        .await
+        .expect("transfer muxed HLS MPEG-TS resources"),
+        "HLS MPEG-TS transfer unexpectedly aborted"
+    );
+    wait_for_fixture_server(server).await;
+
+    let part =
+        crate::manifest_destination::part_path(&staging, &destination, item_id, TrackKind::Video)
+            .expect("resolve the owned destination video part");
+    assert_eq!(
+        tokio::fs::read(&part)
+            .await
+            .expect("read completed TS part"),
+        expected_segment,
+        "the owned part should contain the original already-muxed transport stream"
+    );
+
+    let output_container =
+        manifest_output_container(&destination).expect("infer TS output container");
+    let staged_caption: Option<crate::caption_intake::StagedCaption> = None;
+    let publish_pre_muxed = destination_parts
+        && staged_caption.is_none()
+        && tracks.can_publish_pre_muxed_hls_ts(output_container);
+    assert!(
+        publish_pre_muxed,
+        "single-rendition completed MPEG-TS with no subtitle input should bypass remux"
+    );
+
+    // A sentinel well above available disk space proves the finalizer skips the
+    // second-copy space preflight when it publishes the already-complete part.
+    downloaded.store(u64::MAX, Ordering::Relaxed);
+    let job = ManifestJob {
+        item_id,
+        source: crate::media_types::ManifestSource {
+            url: "https://origin.fixture.invalid/master.m3u8".to_string(),
+            kind: ManifestKind::Hls,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        },
+        referer: None,
+        dest: destination.clone(),
+        proxy: None,
+        cookies_browser: "none".to_string(),
+        connections: 2,
+        embed_subs: false,
+        captions: Vec::new(),
+    };
+    let outcome = finalize_manifest_download(ManifestFinalization {
+        job: &job,
+        destination_parts: false,
+        mode: ManifestFinalizationMode::PublishConcatenatedHlsTs,
+        gate: crate::attempt_gate::AttemptGate::new(),
+        abort,
+        tx: &tx,
+        staging: &staging,
+        dest_dir: &destination_dir,
+        video_dir: &video_dir,
+        audio_dir: &audio_dir,
+        output_part: part.clone(),
+        pre_staged_caption: None,
+        precreated_subtitle_sidecar: None,
+        tracks,
+        has_audio: false,
+        // The direct-publication path must not need to launch FFmpeg.
+        ffmpeg: PathBuf::from("ffmpeg"),
+        downloaded: &downloaded,
+    })
+    .await;
+    assert!(
+        outcome.is_ok(),
+        "directly publish muxed HLS MPEG-TS without a remux copy: {outcome:?}"
+    );
+
+    assert!(
+        destination.is_file(),
+        "the completed TS should be published"
+    );
+    assert!(
+        tokio::fs::symlink_metadata(&part).await.is_err(),
+        "the owned destination part should be renamed into the final destination"
+    );
+    assert!(
+        !staging.join("output.part.ts").exists(),
+        "direct publication must not create a second full-size output part"
+    );
+    assert_eq!(
+        tokio::fs::read(&destination)
+            .await
+            .expect("read published TS output"),
+        expected_segment
+    );
+    assert_has_audio_and_video(Path::new("ffprobe"), &destination);
+}

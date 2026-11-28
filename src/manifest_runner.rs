@@ -504,6 +504,94 @@ impl Tracks {
             Self::DashLiveOffline { .. } => false,
         }
     }
+
+    /// Plain, completed HLS MPEG-TS with all selected A/V in one rendition is
+    /// already a finished output when the user requested MPEG-TS.
+    fn can_publish_pre_muxed_hls_ts(&self, output_container: ManifestContainer) -> bool {
+        output_container == ManifestContainer::Ts
+            && matches!(
+                self,
+                Self::Hls {
+                    video,
+                    audio: None,
+                    subtitle: None,
+                    ..
+                } if !video.is_live
+                    && video.end_list
+                    && video.output_container() == Some(ManifestContainer::Ts)
+                    && video.is_plain_mpegts_presentation()
+            )
+    }
+}
+
+#[cfg(test)]
+mod pre_muxed_hls_ts_tests {
+    use super::*;
+
+    const PLAIN_TS: &[u8] = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n";
+
+    fn plain_plan() -> HlsPlan {
+        crate::manifest::plan_hls_media_playlist("https://cdn.example.test/media.m3u8", PLAIN_TS)
+            .expect("plain HLS MPEG-TS playlist should plan")
+    }
+
+    fn tracks(video: HlsPlan, audio: Option<HlsPlan>, subtitle: Option<HlsPlan>) -> Tracks {
+        Tracks::Hls {
+            video: Box::new(video),
+            audio: audio.map(Box::new),
+            subtitle: subtitle.map(Box::new),
+            subtitle_language: None,
+            subtitle_metadata: None,
+            subtitle_format: SubtitleFormat::Text,
+        }
+    }
+
+    #[test]
+    fn only_single_rendition_completed_plain_ts_can_be_published_unchanged() {
+        let plan = plain_plan();
+        let single_rendition = tracks(plan.clone(), None, None);
+        assert!(single_rendition.can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
+        assert!(!single_rendition.can_publish_pre_muxed_hls_ts(ManifestContainer::Mp4));
+        assert!(!single_rendition.can_publish_pre_muxed_hls_ts(ManifestContainer::Mkv));
+
+        assert!(
+            !tracks(plan.clone(), Some(plan.clone()), None)
+                .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
+        assert!(
+            !tracks(plan.clone(), None, Some(plan))
+                .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
+
+        let discontinuous = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/media.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\none.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\ntwo.ts\n#EXT-X-ENDLIST\n",
+        )
+        .expect("discontinuous HLS playlist should plan");
+        assert!(
+            !tracks(discontinuous, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
+
+        let unfinished = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/media.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\none.ts\n",
+        )
+        .expect("unfinished HLS playlist should plan");
+        assert!(
+            !tracks(unfinished, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
+
+        let packed_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/media.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\naudio.aac\n#EXT-X-ENDLIST\n",
+        )
+        .expect("packed-audio HLS playlist should plan");
+        assert!(packed_audio.is_plain_mpegts_presentation());
+        assert_eq!(packed_audio.output_container(), None);
+        assert!(
+            !tracks(packed_audio, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        );
+    }
 }
 
 #[derive(Debug)]
@@ -2420,10 +2508,36 @@ pub(crate) async fn run_manifest_download(
         }
         None => None,
     };
+    let output_container = manifest_output_container(&job.dest)?;
+    let publish_pre_muxed_hls_ts = static_destination_parts
+        && pre_staged_caption.is_none()
+        && tracks.can_publish_pre_muxed_hls_ts(output_container);
+    let (finalization_mode, finalization_destination_parts, finalization_output_part) =
+        if publish_pre_muxed_hls_ts {
+            let part = crate::manifest_destination::part_path_async(
+                staging.clone(),
+                job.dest.clone(),
+                job.item_id,
+                TrackKind::Video,
+            )
+            .await
+            .map_err(ManifestRunError::Failed)?;
+            (
+                ManifestFinalizationMode::PublishConcatenatedHlsTs,
+                false,
+                part,
+            )
+        } else {
+            (
+                ManifestFinalizationMode::MuxStagedTracks,
+                live_destination_parts || static_destination_parts,
+                output_part,
+            )
+        };
     finalize_manifest_download(ManifestFinalization {
         job: &job,
-        destination_parts: live_destination_parts || static_destination_parts,
-        mode: ManifestFinalizationMode::MuxStagedTracks,
+        destination_parts: finalization_destination_parts,
+        mode: finalization_mode,
         gate,
         abort,
         tx: &tx,
@@ -2431,7 +2545,7 @@ pub(crate) async fn run_manifest_download(
         dest_dir: &dest_dir,
         video_dir: &video_dir,
         audio_dir: &audio_dir,
-        output_part,
+        output_part: finalization_output_part,
         pre_staged_caption,
         precreated_subtitle_sidecar: None,
         tracks,
@@ -3272,6 +3386,16 @@ async fn run_incremental_hls_vod(
 enum ManifestFinalizationMode {
     MuxStagedTracks,
     PublishPreMuxedDestinationPart,
+    PublishConcatenatedHlsTs,
+}
+
+impl ManifestFinalizationMode {
+    fn publishes_existing_destination_part(self) -> bool {
+        matches!(
+            self,
+            Self::PublishPreMuxedDestinationPart | Self::PublishConcatenatedHlsTs
+        )
+    }
 }
 
 struct ManifestFinalization<'a> {
@@ -3370,11 +3494,7 @@ mod manifest_finalization_stop_tests {
 /// Only a separate audio track makes this a merge; a muxed video variant or a
 /// subtitle-only input is just finalization.
 fn finalization_phase(mode: ManifestFinalizationMode, has_separate_audio: bool) -> &'static str {
-    if matches!(
-        mode,
-        ManifestFinalizationMode::PublishPreMuxedDestinationPart
-    ) || !has_separate_audio
-    {
+    if !matches!(mode, ManifestFinalizationMode::MuxStagedTracks) || !has_separate_audio {
         "Finalizing downloaded stream…"
     } else {
         "Merging audio and video…"
@@ -3401,6 +3521,14 @@ mod finalization_phase_tests {
                 ManifestFinalizationMode::PublishPreMuxedDestinationPart,
                 true
             ),
+            "Finalizing downloaded stream…"
+        );
+    }
+
+    #[test]
+    fn concatenated_hls_ts_publication_is_finalizing() {
+        assert_eq!(
+            finalization_phase(ManifestFinalizationMode::PublishConcatenatedHlsTs, true),
             "Finalizing downloaded stream…"
         );
     }
@@ -3573,11 +3701,7 @@ async fn finalize_manifest_download(
             _ => None,
         }
     };
-    if matches!(
-        mode,
-        ManifestFinalizationMode::PublishPreMuxedDestinationPart
-    ) && !destination_parts
-    {
+    if mode.publishes_existing_destination_part() && !destination_parts {
         // Incremental muxing writes the final media stream directly into the
         // owned video part; there are no separate audio/video track parts.
         crate::manifest_destination::verify_owned_part_async(
@@ -3745,6 +3869,9 @@ async fn finalize_manifest_download(
         .await
         .map_err(|error| manifest_storage_error("Could not flush the finalized stream", error))?;
     drop(output_file);
+    if matches!(mode, ManifestFinalizationMode::PublishConcatenatedHlsTs) {
+        validate_pre_muxed_hls_transport_stream(&ffmpeg, &output_part).await?;
+    }
     let output_metadata = tokio::fs::symlink_metadata(&output_part)
         .await
         .map_err(|error| manifest_storage_error("Could not inspect the finalized stream", error))?;
@@ -3778,10 +3905,8 @@ async fn finalize_manifest_download(
         }
     }
     let mut destination_parts_cleaned = true;
-    if matches!(
-        mode,
-        ManifestFinalizationMode::PublishPreMuxedDestinationPart
-    ) && !destination_parts
+    if mode.publishes_existing_destination_part()
+        && !destination_parts
         && let Err(error) = crate::manifest_destination::remove_owned_part_async(
             staging.to_path_buf(),
             job.dest.clone(),
@@ -4909,6 +5034,46 @@ fn manifest_output_container(path: &Path) -> Result<ManifestContainer, ManifestR
             "Native HLS/DASH output must use an MP4, MKV, or TS filename".to_string(),
         )
     })
+}
+
+/// Validate the streams in an assembled HLS MPEG-TS part without writing a
+/// second media file. The input is already the requested output container.
+async fn validate_pre_muxed_hls_transport_stream(
+    ffmpeg: &Path,
+    input: &Path,
+) -> Result<(), ManifestRunError> {
+    let ffprobe = ffmpeg.with_file_name("ffprobe");
+    let output = tokio::process::Command::new(&ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(input)
+        .output()
+        .await
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not validate the assembled HLS MPEG-TS stream with {}: {error}",
+                ffprobe.display()
+            ))
+        })?;
+    if !output.status.success() {
+        return Err(ManifestRunError::Failed(format!(
+            "ffprobe rejected the assembled HLS MPEG-TS stream: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let streams = String::from_utf8_lossy(&output.stdout);
+    if !streams.lines().any(|line| line == "codec_type=video") {
+        return Err(ManifestRunError::Failed(
+            "The assembled HLS MPEG-TS stream contains no video stream".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 const DASH_LIVE_STATE_NAME: &str = "live-dash-state.json";

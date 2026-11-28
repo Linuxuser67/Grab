@@ -943,8 +943,6 @@ pub fn build_window(
 
     let banner = adw::Banner::new(&gettext("Some downloads failed"));
     banner.set_widget_name("download-failure-banner");
-    // Keep the persistent failure notice visually separated from the content below.
-    banner.set_margin_bottom(12);
     banner.set_button_label(Some(&gettext("Retry Failed")));
     {
         let m = Rc::clone(&manager);
@@ -961,6 +959,12 @@ pub fn build_window(
         });
     }
     banner.set_revealed(false);
+    // AdwToolbarView only reserves vertical spacing for recognised bar types.
+    // AdwBanner is not one, so host it in a .toolbar box and let the toolbar
+    // view space it above and below instead of hand-set margins.
+    let banner_bar = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    banner_bar.add_css_class("toolbar");
+    banner_bar.append(&banner);
 
     // Sleep inhibition through the desktop portal (`org.freedesktop.portal.Inhibit`,
     // flag 4 = suspend): the cross-desktop path, sandbox-safe with no extra
@@ -1021,7 +1025,7 @@ pub fn build_window(
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.add_top_bar(&search_clamp);
-    toolbar.add_top_bar(&banner);
+    toolbar.add_top_bar(&banner_bar);
     toolbar.add_bottom_bar(&switcher_bar);
     // The add card's gallery/playlist picker pages can be much taller than
     // a toolbar. Keeping it as a top bar can produce an invalid `for_size`

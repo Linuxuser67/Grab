@@ -58,37 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="6.6.4~beta.4" type="development" date="2026-11-28">
+    <release version="6.6.4" date="2026-11-28">
       <description>
         <ul>
-          <li>Downloads: publish already-muxed MPEG-TS HLS streams directly when the output is TS and there is no separate audio, subtitle or caption track, avoiding a full-size remux copy and its temporary storage cost.</li>
-          <li>Downloads: accept audio-only TS renditions and fall back to FFmpeg when validation fails or the final TS packet is truncated.</li>
-          <li>Finalization: report “Finalizing downloaded stream…” for single muxed downloads instead of “Merging audio and video…”; keep the merge label for separate audio.</li>
-          <li>Subtitles: normalize legacy language aliases and empty labels.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="6.6.4~beta.3" type="development" date="2026-11-28">
-      <description>
-        <ul>
-          <li>Subtitles: carry selected HLS/DASH language, labels and default/forced dispositions into the finished file instead of using representation IDs; normalize Unicode labels and language aliases, and harden mapped output metadata. Non-default source tracks remain non-default where the container honors the disposition (MP4 may default a sole subtitle stream).</li>
-        </ul>
-      </description>
-    </release>
-    <release version="6.6.4~beta.2" type="development" date="2026-11-28">
-      <description>
-        <ul>
-          <li>Downloads: keep browser-caption HLS captures incremental on the owned destination part, keep caption sidecars in private staging, and verify embedded captions without a subtitle encoder.</li>
-          <li>Handoff: guard redirects for staged manifest handoffs, stage captions before media transfer, clear captions when a download fails, and report stale extension pairing after confirmation fallback.</li>
-          <li>Downloads: skip browser caption fetches for live manifest captures.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="6.6.4~beta.1" type="development" date="2026-11-27">
-      <description>
-        <ul>
-          <li>Downloads: browser-supplied captions detected by the extension can be carried through native HLS/DASH downloads, fetched with guarded policy and muxed as embedded or sidecar tracks.</li>
-          <li>FFmpeg: cover stream maps with video, audio and subtitle inputs; keep media handoffs alive when caption metadata is unusable.</li>
+          <li>Downloads: carry browser-detected captions through native HLS/DASH downloads with guarded fetch policy, muxed as embedded tracks or private sidecars.</li>
+          <li>Handoff: guard redirects, stage captions before media transfer, clear them on failure, and report stale extension pairing.</li>
+          <li>Subtitles: carry selected HLS/DASH language, labels and default/forced dispositions into the finished file; normalize Unicode labels and legacy language aliases.</li>
+          <li>Downloads: publish already-muxed MPEG-TS streams directly without a second full-size remux copy, and fall back to FFmpeg for audio-only or truncated TS sources.</li>
+          <li>Interface: report the correct finalization phase and space the failure banner on both sides.</li>
         </ul>
       </description>
     </release>

@@ -516,7 +516,10 @@ impl Tracks {
                     audio: None,
                     subtitle: None,
                     ..
-                } if !video.is_live && video.end_list && video.is_plain_mpegts_presentation()
+                } if !video.is_live
+                    && video.end_list
+                    && video.output_container() == Some(ManifestContainer::Ts)
+                    && video.is_plain_mpegts_presentation()
             )
     }
 }
@@ -577,6 +580,16 @@ mod pre_muxed_hls_ts_tests {
         )
         .expect("unfinished HLS playlist should plan");
         assert!(!tracks(unfinished, None, None)
+            .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
+
+        let packed_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/media.m3u8",
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:1,\\naudio.aac\\n#EXT-X-ENDLIST\\n",
+        )
+        .expect("packed-audio HLS playlist should plan");
+        assert!(packed_audio.is_plain_mpegts_presentation());
+        assert_eq!(packed_audio.output_container(), None);
+        assert!(!tracks(packed_audio, None, None)
             .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
     }
 }

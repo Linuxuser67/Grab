@@ -5054,3 +5054,205 @@ async fn truncated_final_hls_ts_segment_is_rejected_for_passthrough() {
         "an incomplete final transport packet must fall back from direct publication"
     );
 }
+
+#[tokio::test]
+async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download() {
+    if !tools_available() {
+        return;
+    }
+    let ffmpeg = match resolve_manifest_ffmpeg(&crate::video_tools::ffmpeg_search_dirs()) {
+        Ok(ffmpeg) => ffmpeg,
+        Err(error) => {
+            assert!(
+                std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none(),
+                "GRAB_REQUIRE_FFMPEG_MANIFEST=1 requires a complete FFmpeg toolchain: {error}"
+            );
+            eprintln!("SKIP HLS runner fallback integration test: {error}");
+            return;
+        }
+    };
+    let ffprobe = ffmpeg.with_file_name("ffprobe");
+
+    let root = TempRoot::new("truncated-hls-ts-runner-fallback");
+    let fixture_dir = root.path().join("fixture");
+    std::fs::create_dir_all(&fixture_dir).expect("create HLS fallback fixture directory");
+    let segment_path = fixture_dir.join("segment.ts");
+    let generated = Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=12",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:sample_rate=48000",
+            "-t",
+            "2",
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "5",
+            "-c:a",
+            "mp2",
+            "-f",
+            "mpegts",
+        ])
+        .arg(&segment_path)
+        .output()
+        .expect("generate a muxed HLS MPEG-TS segment");
+    assert_command_succeeded(&generated, "HLS MPEG-TS fallback fixture generation");
+
+    let complete_segment = std::fs::read(&segment_path).expect("read complete HLS TS segment");
+    assert_eq!(
+        complete_segment.len() % 188,
+        0,
+        "the complete fixture must contain only full transport packets"
+    );
+    let truncated_segment = complete_segment[..complete_segment.len() - 1].to_vec();
+    assert_ne!(
+        truncated_segment.len() as u64 % 188,
+        0,
+        "the fixture must end with an incomplete 188-byte transport packet"
+    );
+    std::fs::write(&segment_path, &truncated_segment).expect("truncate the final TS packet");
+
+    let media_manifest_url = "https://cdn.fixture.invalid/media.m3u8";
+    let playlist = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n";
+    let mut plan = crate::manifest::plan_hls_media_playlist(media_manifest_url, playlist)
+        .expect("plan a completed single-rendition HLS TS playlist");
+    let resource_urls = plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.clone())
+        .collect::<Vec<_>>();
+    let files = fixture_files(&fixture_dir, &resource_urls);
+    let (fixture_base, server) = spawn_fixture_server(files, resource_urls.len()).await;
+    for resource in &mut plan.resources {
+        resource.url = loopback_resource_url(&fixture_base, &resource.url);
+    }
+
+    let tracks = Tracks::Hls {
+        video: Box::new(plan),
+        audio: None,
+        subtitle: None,
+        subtitle_language: None,
+        subtitle_metadata: None,
+        subtitle_format: SubtitleFormat::Text,
+    };
+    let staging = root.path().join("staging");
+    let video_dir = staging.join("video");
+    let audio_dir = staging.join("audio");
+    let destination_dir = root.path().join("destination");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create HLS fallback video staging directory");
+    tokio::fs::create_dir_all(&audio_dir)
+        .await
+        .expect("create HLS fallback audio staging directory");
+    tokio::fs::create_dir_all(&destination_dir)
+        .await
+        .expect("create HLS fallback destination directory");
+
+    let item_id = 214;
+    let destination = destination_dir.join("recording.ts");
+    let job = ManifestJob {
+        item_id,
+        source: crate::media_types::ManifestSource {
+            url: "https://origin.fixture.invalid/master.m3u8".to_string(),
+            kind: ManifestKind::Hls,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        },
+        referer: None,
+        dest: destination.clone(),
+        proxy: None,
+        cookies_browser: "none".to_string(),
+        connections: 1,
+        embed_subs: false,
+        captions: Vec::new(),
+    };
+    crate::manifest_destination::ensure_plan(&staging, &destination, item_id, false, false)
+        .expect("persist HLS destination-part ownership plan");
+
+    // Only intake is fixture-injected. The public runner still transfers the
+    // resource, rejects direct publication, invokes FFmpeg, and publishes the result.
+    install_manifest_preparation_for_test(
+        item_id,
+        ManifestPreparation {
+            staging: staging.clone(),
+            dest_dir: destination_dir,
+            output_part: staging.join("output.part.ts"),
+            video_dir,
+            audio_dir,
+            client: fixture_client(),
+            tracks,
+            guarded_child_hosts: crate::download_net::PublicResolutionSet::default(),
+            has_audio: false,
+            live_hls: false,
+            live_dash: false,
+            finish_requested: false,
+            concurrency: 1,
+            downloaded: Arc::new(AtomicU64::new(0)),
+        },
+    );
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_stop_tx, abort) = tokio::sync::oneshot::channel();
+    let result =
+        run_manifest_download(job, crate::attempt_gate::AttemptGate::new(), abort, tx).await;
+    wait_for_fixture_server(server).await;
+
+    let finished_size = match result {
+        Ok(ManifestOutcome::Finished(size)) => size,
+        other => panic!("truncated HLS TS should finish through the FFmpeg fallback: {other:?}"),
+    };
+    let output = tokio::fs::read(&destination)
+        .await
+        .expect("read FFmpeg-remuxed HLS TS destination");
+    assert_eq!(
+        finished_size,
+        output.len() as u64,
+        "runner-reported size must match the published output"
+    );
+    assert_eq!(
+        output.len() as u64 % 188,
+        0,
+        "FFmpeg remux should produce complete transport packets"
+    );
+    assert_ne!(
+        output, truncated_segment,
+        "fallback must remux instead of publishing the malformed source part unchanged"
+    );
+    assert_has_audio_and_video(&ffprobe, &destination);
+
+    let decoded = Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&destination)
+        .args(["-f", "null", "-"])
+        .output()
+        .expect("decode the remuxed MPEG-TS output");
+    assert_command_succeeded(
+        &decoded,
+        "FFmpeg could not decode the remuxed MPEG-TS output",
+    );
+
+    let owned_part =
+        crate::manifest_destination::part_path(&staging, &destination, item_id, TrackKind::Video)
+            .expect("resolve the owned HLS TS input part");
+    assert!(
+        tokio::fs::symlink_metadata(owned_part).await.is_err(),
+        "successful publication should clean up the malformed owned input part"
+    );
+    assert!(
+        !staging.join("output.part.ts").exists(),
+        "successful publication should consume the FFmpeg output part"
+    );
+}

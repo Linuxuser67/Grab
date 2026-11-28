@@ -836,12 +836,45 @@ struct ManifestPreparation {
     downloaded: Arc<AtomicU64>,
 }
 
+#[cfg(test)]
+static TEST_MANIFEST_PREPARATION: std::sync::Mutex<Option<(u64, ManifestPreparation)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn install_manifest_preparation_for_test(item_id: u64, preparation: ManifestPreparation) {
+    let mut slot = TEST_MANIFEST_PREPARATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(slot.is_none(), "a prepared manifest test is already installed");
+    *slot = Some((item_id, preparation));
+}
+
+#[cfg(test)]
+fn take_manifest_preparation_for_test(item_id: u64) -> Option<ManifestPreparation> {
+    let mut slot = TEST_MANIFEST_PREPARATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot
+        .as_ref()
+        .is_some_and(|(prepared_item_id, _)| *prepared_item_id == item_id)
+    {
+        slot.take().map(|(_, preparation)| preparation)
+    } else {
+        None
+    }
+}
+
 /// Recover staged state, resolve the selected tracks, and prepare the transfer client.
 async fn prepare_manifest_attempt(
     job: &ManifestJob,
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<ManifestPreparationOutcome, ManifestRunError> {
+    #[cfg(test)]
+    if let Some(preparation) = take_manifest_preparation_for_test(job.item_id) {
+        return Ok(ManifestPreparationOutcome::Ready(Box::new(preparation)));
+    }
+
     let dest_dir = job
         .dest
         .parent()

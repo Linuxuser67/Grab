@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.4~beta.4" type="development" date="2026-11-28">
+      <description>
+        <ul>
+          <li>Downloads: publish already-muxed MPEG-TS HLS streams directly when the output is TS and there is no separate audio, subtitle or caption track, avoiding a full-size remux copy and its temporary storage cost.</li>
+          <li>Downloads: accept audio-only TS renditions and fall back to FFmpeg when validation fails or the final TS packet is truncated.</li>
+          <li>Finalization: report “Finalizing downloaded stream…” for single muxed downloads instead of “Merging audio and video…”; keep the merge label for separate audio.</li>
+          <li>Subtitles: normalize legacy language aliases and empty labels.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.4~beta.3" type="development" date="2026-11-28">
       <description>
         <ul>

@@ -836,6 +836,8 @@ struct ManifestPreparation {
     downloaded: Arc<AtomicU64>,
 }
 
+/// Supply one already-resolved attempt to the public runner in integration tests.
+/// Resource URLs are loopback fixtures, so tests do not weaken production HTTPS/DNS policy.
 #[cfg(test)]
 static TEST_MANIFEST_PREPARATION: std::sync::Mutex<Option<(u64, ManifestPreparation)>> =
     std::sync::Mutex::new(None);

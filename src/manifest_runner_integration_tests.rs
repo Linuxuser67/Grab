@@ -5184,7 +5184,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
 
     // Only intake is fixture-injected. The public runner still transfers the
     // resource, rejects direct publication, invokes FFmpeg, and publishes the result.
-    install_manifest_preparation_for_test(
+    let preparation_guard = install_manifest_preparation_for_test(
         item_id,
         ManifestPreparation {
             staging: staging.clone(),
@@ -5208,6 +5208,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     let (_stop_tx, abort) = tokio::sync::oneshot::channel();
     let result =
         run_manifest_download(job, crate::attempt_gate::AttemptGate::new(), abort, tx).await;
+    drop(preparation_guard);
     wait_for_fixture_server(server).await;
 
     let finished_size = match result {

@@ -548,7 +548,7 @@ async fn hls_separate_inputs_preserve_rendition_timestamp_offsets() {
     std::fs::create_dir_all(&first_track).expect("create video fixture directory");
     std::fs::create_dir_all(&second_track).expect("create audio fixture directory");
 
-    let generated = Command::new(&ffmpeg)
+    let generated = Command::new("ffmpeg")
         .args([
             "-hide_banner",
             "-loglevel",
@@ -5077,7 +5077,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     let fixture_dir = root.path().join("fixture");
     std::fs::create_dir_all(&fixture_dir).expect("create HLS fallback fixture directory");
     let segment_path = fixture_dir.join("segment.ts");
-    let generated = Command::new("ffmpeg")
+    let generated = Command::new(&ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",

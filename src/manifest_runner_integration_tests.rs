@@ -548,7 +548,7 @@ async fn hls_separate_inputs_preserve_rendition_timestamp_offsets() {
     std::fs::create_dir_all(&first_track).expect("create video fixture directory");
     std::fs::create_dir_all(&second_track).expect("create audio fixture directory");
 
-    let generated = Command::new("ffmpeg")
+    let generated = Command::new(&ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",
@@ -5060,14 +5060,18 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     if !tools_available() {
         return;
     }
-    if resolve_manifest_ffmpeg(&crate::video_tools::ffmpeg_search_dirs()).is_err() {
-        assert!(
-            std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none(),
-            "GRAB_REQUIRE_FFMPEG_MANIFEST=1 requires ffmpeg and ffprobe in the same toolchain directory"
-        );
-        eprintln!("SKIP HLS runner fallback integration test: no complete FFmpeg toolchain");
-        return;
-    }
+    let ffmpeg = match resolve_manifest_ffmpeg(&crate::video_tools::ffmpeg_search_dirs()) {
+        Ok(ffmpeg) => ffmpeg,
+        Err(error) => {
+            assert!(
+                std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none(),
+                "GRAB_REQUIRE_FFMPEG_MANIFEST=1 requires a complete FFmpeg toolchain: {error}"
+            );
+            eprintln!("SKIP HLS runner fallback integration test: {error}");
+            return;
+        }
+    };
+    let ffprobe = ffmpeg.with_file_name("ffprobe");
 
     let root = TempRoot::new("truncated-hls-ts-runner-fallback");
     let fixture_dir = root.path().join("fixture");
@@ -5232,9 +5236,9 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
         output, truncated_segment,
         "fallback must remux instead of publishing the malformed source part unchanged"
     );
-    assert_has_audio_and_video(Path::new("ffprobe"), &destination);
+    assert_has_audio_and_video(&ffprobe, &destination);
 
-    let decoded = Command::new("ffmpeg")
+    let decoded = Command::new(&ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-i"])
         .arg(&destination)
         .args(["-f", "null", "-"])

@@ -5060,6 +5060,14 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     if !tools_available() {
         return;
     }
+    if resolve_manifest_ffmpeg(&crate::video_tools::ffmpeg_search_dirs()).is_err() {
+        assert!(
+            std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none(),
+            "GRAB_REQUIRE_FFMPEG_MANIFEST=1 requires ffmpeg and ffprobe in the same toolchain directory"
+        );
+        eprintln!("SKIP HLS runner fallback integration test: no complete FFmpeg toolchain");
+        return;
+    }
 
     let root = TempRoot::new("truncated-hls-ts-runner-fallback");
     let fixture_dir = root.path().join("fixture");
@@ -5170,6 +5178,8 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     crate::manifest_destination::ensure_plan(&staging, &destination, item_id, false, false)
         .expect("persist HLS destination-part ownership plan");
 
+    // Only intake is fixture-injected. The public runner still transfers the
+    // resource, rejects direct publication, invokes FFmpeg, and publishes the result.
     install_manifest_preparation_for_test(
         item_id,
         ManifestPreparation {

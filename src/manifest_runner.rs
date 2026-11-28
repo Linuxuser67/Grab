@@ -2516,7 +2516,6 @@ pub(crate) async fn run_manifest_download(
         finalization_mode,
         finalization_destination_parts,
         finalization_output_part,
-        validate_pre_muxed_hls_ts,
     ) = if publish_pre_muxed_hls_ts {
         let part = crate::manifest_destination::part_path_async(
             staging.clone(),
@@ -2527,24 +2526,21 @@ pub(crate) async fn run_manifest_download(
         .await
         .map_err(ManifestRunError::Failed)?;
         (
-            ManifestFinalizationMode::PublishPreMuxedDestinationPart,
+            ManifestFinalizationMode::PublishConcatenatedHlsTs,
             false,
             part,
-            true,
         )
     } else {
         (
             ManifestFinalizationMode::MuxStagedTracks,
             live_destination_parts || static_destination_parts,
             output_part,
-            false,
         )
     };
     finalize_manifest_download(ManifestFinalization {
         job: &job,
         destination_parts: finalization_destination_parts,
         mode: finalization_mode,
-        validate_pre_muxed_hls_ts,
         gate,
         abort,
         tx: &tx,
@@ -3358,7 +3354,6 @@ async fn run_incremental_hls_vod(
         // destination parts were created by the incremental worker.
         destination_parts: false,
         mode: ManifestFinalizationMode::PublishPreMuxedDestinationPart,
-        validate_pre_muxed_hls_ts: false,
         gate,
         abort: finalizer_abort,
         tx,
@@ -3394,13 +3389,22 @@ async fn run_incremental_hls_vod(
 enum ManifestFinalizationMode {
     MuxStagedTracks,
     PublishPreMuxedDestinationPart,
+    PublishConcatenatedHlsTs,
+}
+
+impl ManifestFinalizationMode {
+    fn publishes_existing_destination_part(self) -> bool {
+        matches!(
+            self,
+            Self::PublishPreMuxedDestinationPart | Self::PublishConcatenatedHlsTs
+        )
+    }
 }
 
 struct ManifestFinalization<'a> {
     job: &'a ManifestJob,
     destination_parts: bool,
     mode: ManifestFinalizationMode,
-    validate_pre_muxed_hls_ts: bool,
     gate: Arc<crate::attempt_gate::AttemptGate>,
     abort: tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
@@ -3493,11 +3497,7 @@ mod manifest_finalization_stop_tests {
 /// Only a separate audio track makes this a merge; a muxed video variant or a
 /// subtitle-only input is just finalization.
 fn finalization_phase(mode: ManifestFinalizationMode, has_separate_audio: bool) -> &'static str {
-    if matches!(
-        mode,
-        ManifestFinalizationMode::PublishPreMuxedDestinationPart
-    ) || !has_separate_audio
-    {
+    if !matches!(mode, ManifestFinalizationMode::MuxStagedTracks) || !has_separate_audio {
         "Finalizing downloaded stream…"
     } else {
         "Merging audio and video…"
@@ -3524,6 +3524,14 @@ mod finalization_phase_tests {
                 ManifestFinalizationMode::PublishPreMuxedDestinationPart,
                 true
             ),
+            "Finalizing downloaded stream…"
+        );
+    }
+
+    #[test]
+    fn concatenated_hls_ts_publication_is_finalizing() {
+        assert_eq!(
+            finalization_phase(ManifestFinalizationMode::PublishConcatenatedHlsTs, true),
             "Finalizing downloaded stream…"
         );
     }
@@ -3581,7 +3589,6 @@ async fn finalize_manifest_download(
         job,
         destination_parts,
         mode,
-        validate_pre_muxed_hls_ts,
         gate,
         mut abort,
         tx,
@@ -3697,11 +3704,7 @@ async fn finalize_manifest_download(
             _ => None,
         }
     };
-    if matches!(
-        mode,
-        ManifestFinalizationMode::PublishPreMuxedDestinationPart
-    ) && !destination_parts
-    {
+    if mode.publishes_existing_destination_part() && !destination_parts {
         // Incremental muxing writes the final media stream directly into the
         // owned video part; there are no separate audio/video track parts.
         crate::manifest_destination::verify_owned_part_async(
@@ -3869,7 +3872,7 @@ async fn finalize_manifest_download(
         .await
         .map_err(|error| manifest_storage_error("Could not flush the finalized stream", error))?;
     drop(output_file);
-    if validate_pre_muxed_hls_ts {
+    if matches!(mode, ManifestFinalizationMode::PublishConcatenatedHlsTs) {
         validate_pre_muxed_hls_transport_stream(&ffmpeg, &output_part).await?;
     }
     let output_metadata = tokio::fs::symlink_metadata(&output_part)
@@ -3905,10 +3908,8 @@ async fn finalize_manifest_download(
         }
     }
     let mut destination_parts_cleaned = true;
-    if matches!(
-        mode,
-        ManifestFinalizationMode::PublishPreMuxedDestinationPart
-    ) && !destination_parts
+    if mode.publishes_existing_destination_part()
+        && !destination_parts
         && let Err(error) = crate::manifest_destination::remove_owned_part_async(
             staging.to_path_buf(),
             job.dest.clone(),

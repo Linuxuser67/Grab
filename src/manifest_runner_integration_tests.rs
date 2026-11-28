@@ -5244,7 +5244,10 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
         .args(["-f", "null", "-"])
         .output()
         .expect("decode the remuxed MPEG-TS output");
-    assert_command_succeeded(&decoded, "FFmpeg could not decode the remuxed MPEG-TS output");
+    assert_command_succeeded(
+        &decoded,
+        "FFmpeg could not decode the remuxed MPEG-TS output",
+    );
 
     let owned_part =
         crate::manifest_destination::part_path(&staging, &destination, item_id, TrackKind::Video)

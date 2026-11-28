@@ -504,6 +504,21 @@ impl Tracks {
             Self::DashLiveOffline { .. } => false,
         }
     }
+
+    /// Plain, completed HLS MPEG-TS with all selected A/V in one rendition is
+    /// already a finished output when the user requested MPEG-TS.
+    fn can_publish_pre_muxed_hls_ts(&self, output_container: ManifestContainer) -> bool {
+        output_container == ManifestContainer::Ts
+            && matches!(
+                self,
+                Self::Hls {
+                    video,
+                    audio: None,
+                    subtitle: None,
+                    ..
+                } if !video.is_live && video.end_list && video.is_plain_mpegts_presentation()
+            )
+    }
 }
 
 #[derive(Debug)]
@@ -2420,10 +2435,43 @@ pub(crate) async fn run_manifest_download(
         }
         None => None,
     };
+    let output_container = manifest_output_container(&job.dest)?;
+    let publish_pre_muxed_hls_ts = static_destination_parts
+        && pre_staged_caption.is_none()
+        && tracks.can_publish_pre_muxed_hls_ts(output_container);
+    let (
+        finalization_mode,
+        finalization_destination_parts,
+        finalization_output_part,
+        validate_pre_muxed_hls_ts,
+    ) = if publish_pre_muxed_hls_ts {
+        let part = crate::manifest_destination::part_path_async(
+            staging.clone(),
+            job.dest.clone(),
+            job.item_id,
+            TrackKind::Video,
+        )
+        .await
+        .map_err(ManifestRunError::Failed)?;
+        (
+            ManifestFinalizationMode::PublishPreMuxedDestinationPart,
+            false,
+            part,
+            true,
+        )
+    } else {
+        (
+            ManifestFinalizationMode::MuxStagedTracks,
+            live_destination_parts || static_destination_parts,
+            output_part,
+            false,
+        )
+    };
     finalize_manifest_download(ManifestFinalization {
         job: &job,
-        destination_parts: live_destination_parts || static_destination_parts,
-        mode: ManifestFinalizationMode::MuxStagedTracks,
+        destination_parts: finalization_destination_parts,
+        mode: finalization_mode,
+        validate_pre_muxed_hls_ts,
         gate,
         abort,
         tx: &tx,
@@ -2431,7 +2479,7 @@ pub(crate) async fn run_manifest_download(
         dest_dir: &dest_dir,
         video_dir: &video_dir,
         audio_dir: &audio_dir,
-        output_part,
+        output_part: finalization_output_part,
         pre_staged_caption,
         precreated_subtitle_sidecar: None,
         tracks,
@@ -3237,6 +3285,7 @@ async fn run_incremental_hls_vod(
         // destination parts were created by the incremental worker.
         destination_parts: false,
         mode: ManifestFinalizationMode::PublishPreMuxedDestinationPart,
+        validate_pre_muxed_hls_ts: false,
         gate,
         abort: finalizer_abort,
         tx,
@@ -3278,6 +3327,7 @@ struct ManifestFinalization<'a> {
     job: &'a ManifestJob,
     destination_parts: bool,
     mode: ManifestFinalizationMode,
+    validate_pre_muxed_hls_ts: bool,
     gate: Arc<crate::attempt_gate::AttemptGate>,
     abort: tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,

@@ -5206,13 +5206,8 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let (_stop_tx, abort) = tokio::sync::oneshot::channel();
-    let result = run_manifest_download(
-        job,
-        crate::attempt_gate::AttemptGate::new(),
-        abort,
-        tx,
-    )
-    .await;
+    let result =
+        run_manifest_download(job, crate::attempt_gate::AttemptGate::new(), abort, tx).await;
     wait_for_fixture_server(server).await;
 
     let finished_size = match result {

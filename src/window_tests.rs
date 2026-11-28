@@ -498,9 +498,23 @@ fn status_views_use_gnome_adaptive_view_switcher() {
             .downcast::<libadwaita::Banner>()
             .expect("the failure notice uses AdwBanner");
         assert_eq!(
-            failure_banner.margin_bottom(),
-            12,
-            "the failure banner keeps 12 px of HIG spacing before the queue content"
+            [failure_banner.margin_top(), failure_banner.margin_bottom()],
+            [0, 0],
+            "the failure banner relies on toolbar spacing instead of manual margins"
+        );
+        let failure_bar = failure_banner
+            .parent()
+            .and_downcast::<gtk4::Box>()
+            .expect("the failure banner is hosted in a GtkBox toolbar bar");
+        assert!(
+            failure_bar.has_css_class("toolbar"),
+            "the banner wrapper uses the .toolbar style class supported by AdwToolbarView"
+        );
+        assert!(
+            failure_bar
+                .first_child()
+                .is_some_and(|child| child == failure_banner.clone().upcast::<gtk4::Widget>()),
+            "the toolbar bar contains the failure banner"
         );
 
         let header = find_widget_by_name(window.upcast_ref(), "main-header")

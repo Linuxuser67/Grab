@@ -61,8 +61,7 @@
     <release version="6.6.4~beta.3" type="development" date="2026-11-28">
       <description>
         <ul>
-          <li>Subtitles: carry language, forced and label metadata from the selected HLS/DASH subtitle track into the finished file instead of using representation IDs.</li>
-          <li>Subtitles: normalize Unicode labels and language aliases, and harden mapped subtitle output metadata.</li>
+          <li>Subtitles: carry selected HLS/DASH language, labels and default/forced dispositions into the finished file instead of using representation IDs; normalize Unicode labels and language aliases, and harden mapped output metadata. Non-default source tracks remain non-default where the container honors the disposition (MP4 may default a sole subtitle stream).</li>
         </ul>
       </description>
     </release>
@@ -72,7 +71,6 @@
           <li>Downloads: keep browser-caption HLS captures incremental on the owned destination part, keep caption sidecars in private staging, and verify embedded captions without a subtitle encoder.</li>
           <li>Handoff: guard redirects for staged manifest handoffs, stage captions before media transfer, clear captions when a download fails, and report stale extension pairing after confirmation fallback.</li>
           <li>Downloads: skip browser caption fetches for live manifest captures.</li>
-          <li>Subtitles: preserve selected HLS/DASH language, labels and default/forced dispositions; source non-default tracks remain non-default where the container honors the disposition (MP4 may default a sole subtitle stream).</li>
         </ul>
       </description>
     </release>

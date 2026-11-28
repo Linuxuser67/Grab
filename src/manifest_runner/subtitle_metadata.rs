@@ -5,9 +5,9 @@ use std::sync::OnceLock;
 use super::ManifestContainer;
 use crate::manifest_types::ManifestSubtitleMetadata;
 
-/// ISO 639-1 to ISO 639-2/T. MP4 stores a three-letter language code in its
-/// track header, while HLS and DASH commonly signal BCP 47 tags.
-const ISO_639_1_TO_2: &[(&str, &str)] = &[
+/// BCP 47 primary language subtags to ISO 639-2/T, including deprecated
+/// two-letter aliases that may appear in legacy manifests.
+const BCP_47_PRIMARY_TO_ISO_639_2_T: &[(&str, &str)] = &[
     ("aa", "aar"),
     ("ab", "abk"),
     ("ae", "ave"),
@@ -78,12 +78,16 @@ const ISO_639_1_TO_2: &[(&str, &str)] = &[
     ("ig", "ibo"),
     ("ii", "iii"),
     ("ik", "ipk"),
+    ("in", "ind"),
     ("io", "ido"),
     ("is", "isl"),
     ("it", "ita"),
     ("iu", "iku"),
+    ("iw", "heb"),
     ("ja", "jpn"),
+    ("ji", "yid"),
     ("jv", "jav"),
+    ("jw", "jav"),
     ("ka", "kat"),
     ("kg", "kon"),
     ("ki", "kik"),
@@ -253,7 +257,7 @@ fn sanitize_display_name(name: &str) -> Option<String> {
 
     let mut sanitized = String::with_capacity(name.len().min(MAX_SUBTITLE_NAME_BYTES));
     let mut buffer = [0; 4];
-    for character in name.chars() {
+    for character in name.trim().chars() {
         if character.is_control() || format_characters.is_match(character.encode_utf8(&mut buffer))
         {
             continue;
@@ -277,7 +281,7 @@ fn mp4_language_code(language: &str) -> Option<String> {
     }
 
     let primary = primary.to_ascii_lowercase();
-    ISO_639_1_TO_2
+    BCP_47_PRIMARY_TO_ISO_639_2_T
         .iter()
         .find(|(alpha_2, _)| *alpha_2 == primary)
         .map(|(_, alpha_3)| (*alpha_3).to_string())
@@ -328,8 +332,9 @@ pub(super) fn append_ffmpeg_metadata(
 #[cfg(test)]
 mod tests {
     use super::{
-        ISO_639_2_T_TO_B, bibliographic_language_code, matroska_language_code, mp4_language_code,
-        sanitize_display_name, terminology_language_code,
+        ISO_639_2_T_TO_B, MAX_SUBTITLE_NAME_BYTES, bibliographic_language_code,
+        matroska_language_code, mp4_language_code, sanitize_display_name,
+        terminology_language_code,
     };
 
     #[test]
@@ -347,12 +352,21 @@ mod tests {
     }
 
     #[test]
+    fn maps_deprecated_bcp47_language_aliases_to_mp4_iso639_codes() {
+        for (alias, expected) in [("iw", "heb"), ("in", "ind"), ("ji", "yid"), ("jw", "jav")] {
+            assert_eq!(mp4_language_code(alias).as_deref(), Some(expected));
+        }
+        assert_eq!(mp4_language_code("IW-IL").as_deref(), Some("heb"));
+    }
+
+    #[test]
     fn maps_bcp47_primary_language_to_matroska_iso639_2_b() {
         assert_eq!(matroska_language_code("de-DE").as_deref(), Some("ger"));
         assert_eq!(matroska_language_code("fr-CA").as_deref(), Some("fre"));
         assert_eq!(matroska_language_code("zh-Hant-TW").as_deref(), Some("chi"));
         assert_eq!(matroska_language_code("und").as_deref(), Some("und"));
         assert_eq!(matroska_language_code("x-private"), None);
+        assert_eq!(matroska_language_code("jw-ID").as_deref(), Some("jav"));
     }
 
     #[test]
@@ -360,6 +374,17 @@ mod tests {
         let input = format!("Ger\u{202e}man\u{200b}\r\n{}", "x".repeat(300));
         let sanitized = sanitize_display_name(&input).expect("visible characters remain");
         assert_eq!(sanitized.len(), 255);
+        assert_eq!(sanitize_display_name("   "), None);
+        assert_eq!(sanitize_display_name(" \u{3000} "), None);
+        assert_eq!(
+            sanitize_display_name("  English  "),
+            Some("English".to_string())
+        );
+        let padded = format!("  {}  ", "x".repeat(300));
+        assert_eq!(
+            sanitize_display_name(&padded),
+            Some("x".repeat(MAX_SUBTITLE_NAME_BYTES))
+        );
         assert!(sanitized.starts_with("German"));
         assert_eq!(
             sanitize_display_name("A\u{202e}B\u{200b}C"),

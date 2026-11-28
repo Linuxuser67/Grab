@@ -839,11 +839,40 @@ struct ManifestPreparation {
 /// Supply one already-resolved attempt to the public runner in integration tests.
 /// Resource URLs are loopback fixtures, so tests do not weaken production HTTPS/DNS policy.
 #[cfg(test)]
-static TEST_MANIFEST_PREPARATION: std::sync::Mutex<Option<(u64, ManifestPreparation)>> =
+static TEST_MANIFEST_PREPARATION: std::sync::Mutex<Option<(u64, Arc<()>, ManifestPreparation)>> =
     std::sync::Mutex::new(None);
 
+/// Clears only this test's prepared attempt, including when the test unwinds.
 #[cfg(test)]
-fn install_manifest_preparation_for_test(item_id: u64, preparation: ManifestPreparation) {
+#[must_use = "keep the guard alive until the prepared attempt is consumed"]
+struct ManifestPreparationTestGuard {
+    marker: Arc<()>,
+}
+
+#[cfg(test)]
+impl Drop for ManifestPreparationTestGuard {
+    fn drop(&mut self) {
+        let mut slot = TEST_MANIFEST_PREPARATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = if slot
+            .as_ref()
+            .is_some_and(|(_, marker, _)| Arc::ptr_eq(marker, &self.marker))
+        {
+            slot.take()
+        } else {
+            None
+        };
+        drop(slot);
+        drop(removed);
+    }
+}
+
+#[cfg(test)]
+fn install_manifest_preparation_for_test(
+    item_id: u64,
+    preparation: ManifestPreparation,
+) -> ManifestPreparationTestGuard {
     let mut slot = TEST_MANIFEST_PREPARATION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -851,7 +880,9 @@ fn install_manifest_preparation_for_test(item_id: u64, preparation: ManifestPrep
         slot.is_none(),
         "a prepared manifest test is already installed"
     );
-    *slot = Some((item_id, preparation));
+    let marker = Arc::new(());
+    *slot = Some((item_id, Arc::clone(&marker), preparation));
+    ManifestPreparationTestGuard { marker }
 }
 
 #[cfg(test)]
@@ -861,9 +892,9 @@ fn take_manifest_preparation_for_test(item_id: u64) -> Option<ManifestPreparatio
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if slot
         .as_ref()
-        .is_some_and(|(prepared_item_id, _)| *prepared_item_id == item_id)
+        .is_some_and(|(prepared_item_id, _, _)| *prepared_item_id == item_id)
     {
-        slot.take().map(|(_, preparation)| preparation)
+        slot.take().map(|(_, _, preparation)| preparation)
     } else {
         None
     }

@@ -532,14 +532,10 @@ mod pre_muxed_hls_ts_tests {
 
     fn plain_plan() -> HlsPlan {
         crate::manifest::plan_hls_media_playlist("https://cdn.example.test/media.m3u8", PLAIN_TS)
-        .expect("plain HLS MPEG-TS playlist should plan")
+            .expect("plain HLS MPEG-TS playlist should plan")
     }
 
-    fn tracks(
-        video: HlsPlan,
-        audio: Option<HlsPlan>,
-        subtitle: Option<HlsPlan>,
-    ) -> Tracks {
+    fn tracks(video: HlsPlan, audio: Option<HlsPlan>, subtitle: Option<HlsPlan>) -> Tracks {
         Tracks::Hls {
             video: Box::new(video),
             audio: audio.map(Box::new),
@@ -573,8 +569,7 @@ mod pre_muxed_hls_ts_tests {
         )
         .expect("discontinuous HLS playlist should plan");
         assert!(
-            !tracks(discontinuous, None, None)
-                .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+            !tracks(discontinuous, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
         );
 
         let unfinished = crate::manifest::plan_hls_media_playlist(
@@ -2519,26 +2514,26 @@ pub(crate) async fn run_manifest_download(
         && tracks.can_publish_pre_muxed_hls_ts(output_container);
     let (finalization_mode, finalization_destination_parts, finalization_output_part) =
         if publish_pre_muxed_hls_ts {
-        let part = crate::manifest_destination::part_path_async(
-            staging.clone(),
-            job.dest.clone(),
-            job.item_id,
-            TrackKind::Video,
-        )
-        .await
-        .map_err(ManifestRunError::Failed)?;
-        (
-            ManifestFinalizationMode::PublishConcatenatedHlsTs,
-            false,
-            part,
-        )
-    } else {
-        (
-            ManifestFinalizationMode::MuxStagedTracks,
-            live_destination_parts || static_destination_parts,
-            output_part,
-        )
-    };
+            let part = crate::manifest_destination::part_path_async(
+                staging.clone(),
+                job.dest.clone(),
+                job.item_id,
+                TrackKind::Video,
+            )
+            .await
+            .map_err(ManifestRunError::Failed)?;
+            (
+                ManifestFinalizationMode::PublishConcatenatedHlsTs,
+                false,
+                part,
+            )
+        } else {
+            (
+                ManifestFinalizationMode::MuxStagedTracks,
+                live_destination_parts || static_destination_parts,
+                output_part,
+            )
+        };
     finalize_manifest_download(ManifestFinalization {
         job: &job,
         destination_parts: finalization_destination_parts,

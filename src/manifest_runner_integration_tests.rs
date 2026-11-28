@@ -4847,8 +4847,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
     let outcome = finalize_manifest_download(ManifestFinalization {
         job: &job,
         destination_parts: false,
-        mode: ManifestFinalizationMode::PublishPreMuxedDestinationPart,
-        validate_pre_muxed_hls_ts: true,
+        mode: ManifestFinalizationMode::PublishConcatenatedHlsTs,
         gate: crate::attempt_gate::AttemptGate::new(),
         abort,
         tx: &tx,

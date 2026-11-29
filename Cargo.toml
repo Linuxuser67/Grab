@@ -10,6 +10,8 @@ description = "A GNOME download manager (GTK 4 / libadwaita, reqwest backend)"
 license = "GPL-3.0-only"
 
 [dependencies]
+# Error type returned by librqbit's metadata accessors.
+anyhow = "1"
 # Encode the per-run guarded-proxy credential for HTTP Proxy-Authorization.
 base64 = "0.23.1"
 # Version features must match the system libs (GTK 4.22+ / Adw 1.9+, GNOME 51 runtime).

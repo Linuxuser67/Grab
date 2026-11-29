@@ -1395,6 +1395,7 @@ dependencies = [
 name = "grab"
 version = "6.6.5-beta.1"
 dependencies = [
+ "anyhow",
  "axum",
  "base64",
  "broadcast-hls",

@@ -1106,9 +1106,7 @@ fn source_context_headers(
 ) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
     if let Some(source_headers) = crate::referrer::source_headers(referer_context) {
-        if let Ok(mut value) =
-            reqwest::header::HeaderValue::from_str(&source_headers.referer)
-        {
+        if let Ok(mut value) = reqwest::header::HeaderValue::from_str(&source_headers.referer) {
             value.set_sensitive(true);
             headers.insert(reqwest::header::REFERER, value);
         }

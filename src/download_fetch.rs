@@ -1748,7 +1748,8 @@ mod request_referer_tests {
 /// Stamp one outbound request with its User-Agent and validated source
 /// context (origin-only Referer and Origin). Keep this pair on media redirects:
 /// a CDN hop still needs the original page context, which contains no page path
-/// or credentials. Cookie-bearing downloads use a client with the jar provider.
+/// or credentials. Cookie-bearing downloads use `http_client_with_jar`, which
+/// reapplies in-scope cookies on each redirect hop.
 pub(crate) fn stamp_request(
     mut req: reqwest::RequestBuilder,
     user_agent: &str,

@@ -286,7 +286,9 @@ pub async fn probe_gallery_with_proxy(
     if let Some(ua) = user_agent {
         cmd.arg("--user-agent").arg(ua);
     }
-    cmd.args(crate::gallery_argv::source_context_cli_args(referer_context));
+    cmd.args(crate::gallery_argv::source_context_cli_args(
+        referer_context,
+    ));
     // Instagram throttling for extraction requests (probe doesn't download).
     for arg in crate::gallery_argv::instagram_throttle_args(url, false) {
         cmd.arg(arg);

@@ -5202,14 +5202,20 @@ fn make_gallery_picker_opener(
                     return;
                 }
             };
-            let tool = match crate::gallery_argv::resolve_tool() {
-                Ok(t) => t,
-                Err(e) => {
-                    tracing::warn!("gallery picker: no gallery-dl: {e}");
+            let tool = match gio::spawn_blocking(crate::gallery_argv::resolve_tool).await {
+                Ok(Ok(tool)) => tool,
+                Ok(Err(error)) => {
+                    tracing::warn!("gallery picker: no gallery-dl: {error}");
                     restore_btn();
                     show_error(&gettext(
                         "Could not list files: gallery-dl is not installed",
                     ));
+                    return;
+                }
+                Err(error) => {
+                    tracing::error!(error = ?error, "gallery picker tool resolution worker failed");
+                    restore_btn();
+                    show_error(&gettext("Could not list files: tool lookup failed"));
                     return;
                 }
             };

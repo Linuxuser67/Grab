@@ -183,6 +183,7 @@ pub(crate) async fn publish_handoff_captions(
             tracing::warn!(item_id, language, error = %error, "could not publish browser caption sidecar");
         }
     }
+    crate::video_staging::clean_manifest_staging_files(&destination_dir, item_id);
 }
 
 fn supports_external_caption_sidecar(destination: &Path) -> bool {

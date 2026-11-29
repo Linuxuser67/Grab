@@ -175,7 +175,7 @@ pub(crate) fn unified_output_template(staging: &Path, dest: &Path, item_id: u64)
 }
 
 /// Append the browser source context before yt-dlp's final `-- URL` separator.
-fn push_ytdlp_source_headers(args: &mut Vec<String>, job: &VideoJob) {
+pub(crate) fn push_ytdlp_source_headers(args: &mut Vec<String>, job: &VideoJob) {
     let context = job
         .referer
         .as_deref()

@@ -2,9 +2,10 @@
 //! One lazy global session serves every torrent row as the same `EngineMsg`; row identity is the queue id.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     num::NonZeroU32,
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -1412,6 +1413,51 @@ fn progress_msg(downloaded: u64, total: Option<u64>, uploaded: u64, upload_bps: 
     }
 }
 
+/// File ranges mapped to the torrent pieces required by the user's current selection.
+///
+/// No file filter selects every file. Padding files are excluded exactly as
+/// they are in librqbit's piece-selection logic.
+fn selected_piece_ranges(handle: &ManagedTorrentHandle) -> anyhow::Result<Vec<Range<usize>>> {
+    let selected_files = handle
+        .only_files()
+        .map(|files| files.into_iter().collect::<HashSet<_>>());
+    handle.with_metadata(|metadata| {
+        metadata
+            .info
+            .iter_file_details_ext()
+            .enumerate()
+            .filter(|(index, file)| {
+                !file.details.attrs().padding
+                    && selected_files
+                        .as_ref()
+                        .is_none_or(|selected| selected.contains(index))
+            })
+            .map(|(_, file)| file.pieces_usize())
+            .collect()
+    })
+}
+
+/// Project the global have-bitfield onto selected file ranges.
+///
+/// File ranges may overlap when adjacent selected files share a torrent piece.
+/// Keep that piece once so every visible cell represents one selected piece.
+/// Invalid ranges disable the map instead of displaying a misleading projection.
+fn project_piece_haves(have: &[bool], selected_ranges: &[Range<usize>]) -> Option<Vec<bool>> {
+    let mut projected = Vec::new();
+    let mut previous_end = 0;
+    for range in selected_ranges {
+        if range.start > range.end || range.end > have.len() {
+            return None;
+        }
+        let start = range.start.max(previous_end);
+        if start < range.end {
+            projected.extend_from_slice(&have[start..range.end]);
+        }
+        previous_end = previous_end.max(range.end);
+    }
+    Some(projected)
+}
+
 /// Poll one managed torrent into the pump. Returns true when the download finished.
 async fn poll_loop(
     session: Arc<Session>,
@@ -1425,12 +1471,30 @@ async fn poll_loop(
     let mut suggested = false;
     let mut finished = false;
     let mut finished_at: Option<std::time::Instant> = None;
+    // Magnets can enter this loop before metadata is resolved. Keep trying until
+    // librqbit exposes the file list; a missing selection means every non-padding file.
+    let mut piece_selection: Option<Vec<Range<usize>>> = None;
+    let mut selection_wait_logged = false;
+    let mut piece_map_usable = true;
     // Per-piece haves borrow the session only, polled on the same 500ms tick (a failed poll just skips a frame).
     let api = Api::new(session.clone(), None);
     let mut last_phase: Option<String> = None;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let stats = handle.stats();
+        if piece_selection.is_none() {
+            match selected_piece_ranges(&handle) {
+                Ok(selection) => piece_selection = Some(selection),
+                Err(error) if !selection_wait_logged => {
+                    tracing::debug!(error = %error, "waiting for torrent metadata before building the selected piece map");
+                    if tx.send(EngineMsg::TorrentPieces(Vec::new())).is_err() {
+                        break;
+                    }
+                    selection_wait_logged = true;
+                }
+                Err(_) => {}
+            }
+        }
         if !suggested {
             suggested = true;
             if let Some(name) = handle.name() {
@@ -1491,10 +1555,24 @@ async fn poll_loop(
         {
             break;
         }
-        if let Ok((have, _)) = api.api_dump_haves(TorrentIdOrHash::Hash(handle.info_hash())) {
+        if piece_map_usable
+            && let Some(selected_ranges) = piece_selection.as_deref()
+            && let Ok((have, _)) = api.api_dump_haves(TorrentIdOrHash::Hash(handle.info_hash()))
+        {
             let have: Vec<bool> = have.iter().by_vals().collect();
-            if tx.send(EngineMsg::TorrentPieces(have)).is_err() {
-                break;
+            match project_piece_haves(&have, selected_ranges) {
+                Some(projected) => {
+                    if tx.send(EngineMsg::TorrentPieces(projected)).is_err() {
+                        break;
+                    }
+                }
+                None => {
+                    piece_map_usable = false;
+                    tracing::warn!("torrent piece map did not match the selected file ranges");
+                    if tx.send(EngineMsg::TorrentPieces(Vec::new())).is_err() {
+                        break;
+                    }
+                }
             }
         }
         if matches!(stats.state, TorrentStatsState::Error) {

@@ -131,10 +131,12 @@ fn raw_dump_argv(url: &str, options: &RawDumpOptions<'_>) -> Vec<String> {
     }
     args.push("--dump-single-json".to_string());
     args.extend(proxy_cli_args(options.fetch_proxy));
-    let source_context = options.referer.map(|source| crate::referrer::RefererContext {
-        source,
-        target: url,
-    });
+    let source_context = options
+        .referer
+        .map(|source| crate::referrer::RefererContext {
+            source,
+            target: url,
+        });
     if let Some(referer) = crate::referrer::origin_for_target(source_context) {
         args.push("--referer".to_string());
         args.push(referer);
@@ -1474,7 +1476,11 @@ mod raw_dump_tests {
             .position(|argument| argument == "--add-headers")
             .unwrap();
         assert!(origin_header < separator);
-        assert!(!args.iter().any(|argument| argument.contains("token=secret")));
+        assert!(
+            !args
+                .iter()
+                .any(|argument| argument.contains("token=secret"))
+        );
     }
 
     #[test]

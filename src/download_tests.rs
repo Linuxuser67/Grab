@@ -154,8 +154,11 @@ fn start_finished_name_pump(
         .insert(id, suggested_name.to_string());
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
-    tx.send(crate::engine_msg::EngineMsg::Finished { size: 10, caption_sidecars: Vec::new() })
-        .expect("send finished event");
+    tx.send(crate::engine_msg::EngineMsg::Finished {
+        size: 10,
+        caption_sidecars: Vec::new(),
+    })
+    .expect("send finished event");
 }
 
 /// Wait for the asynchronous spawn preparation to hand a queued row to its engine.
@@ -7295,8 +7298,11 @@ fn finishing_download_keeps_previous_row_for_same_url() {
     manager.epoch.borrow_mut().insert(current.id(), 1);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(current.clone(), current.id(), 1, rx);
-    tx.send(crate::engine_msg::EngineMsg::Finished { size: 10, caption_sidecars: Vec::new() })
-        .expect("send finished event");
+    tx.send(crate::engine_msg::EngineMsg::Finished {
+        size: 10,
+        caption_sidecars: Vec::new(),
+    })
+    .expect("send finished event");
 
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);

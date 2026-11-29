@@ -307,7 +307,7 @@ pub fn user_lib_dir() -> PathBuf {
 /// Create the install library dir (0700). The `/tmp` fallback root (only when
 /// `XDG_DATA_HOME` and `HOME` are both unset) is validated after creation —
 /// owned by us, not a symlink, not group/world-writable — so a pre-planted
-/// directory is refused. Directory creation runs on Tokio's blocking pool.
+/// directory is refused. Directory creation runs on GIO's blocking pool.
 pub(crate) async fn ensure_lib_dir(dir: &Path) -> Result<(), VideoError> {
     let dir = dir.to_path_buf();
     gio::spawn_blocking(move || ensure_lib_dir_blocking(&dir))

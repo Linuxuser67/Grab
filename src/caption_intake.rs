@@ -359,11 +359,7 @@ fn caption_sidecar_stem(destination: &Path) -> Option<&str> {
     }
 }
 
-async fn clean_caption_temp_workspace(
-    destination_dir: &Path,
-    workspace: PathBuf,
-    item_id: u64,
-) {
+async fn clean_caption_temp_workspace(destination_dir: &Path, workspace: PathBuf, item_id: u64) {
     let destination_dir = destination_dir.to_path_buf();
     if let Err(error) = tokio::task::spawn_blocking(move || {
         crate::video_staging::clean_caption_temp_dir(&destination_dir, &workspace, item_id);
@@ -409,7 +405,9 @@ async fn publish_caption_sidecar(
         Ok(file) => file,
         Err(error) => {
             clean_caption_temp_workspace(destination_dir, workspace, item_id).await;
-            return Err(format!("Could not create caption sidecar temporary: {error}"));
+            return Err(format!(
+                "Could not create caption sidecar temporary: {error}"
+            ));
         }
     };
 
@@ -422,16 +420,15 @@ async fn publish_caption_sidecar(
 
     if let Err(error) = write_result {
         clean_caption_temp_workspace(destination_dir, workspace, item_id).await;
-        return Err(format!("Could not write caption sidecar temporary: {error}"));
+        return Err(format!(
+            "Could not write caption sidecar temporary: {error}"
+        ));
     }
 
     let temporary_for_rename = temporary.clone();
     let target_for_rename = target.clone();
     let rename_result = match tokio::task::spawn_blocking(move || {
-        crate::file_names::rename_noreplace_same_device(
-            &temporary_for_rename,
-            &target_for_rename,
-        )
+        crate::file_names::rename_noreplace_same_device(&temporary_for_rename, &target_for_rename)
     })
     .await
     {
@@ -470,7 +467,9 @@ async fn publish_caption_sidecar(
         }
         Err(error) => {
             clean_caption_temp_workspace(destination_dir, workspace, item_id).await;
-            Err(format!("Could not publish caption sidecar {file_name}: {error}"))
+            Err(format!(
+                "Could not publish caption sidecar {file_name}: {error}"
+            ))
         }
     }
 }

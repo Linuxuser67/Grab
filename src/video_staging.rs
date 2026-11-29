@@ -639,12 +639,7 @@ fn parse_caption_temp_dir_name(name: &str) -> Option<(u64, u32, u64)> {
     fields.next().is_none().then_some((item_id, pid, sequence))
 }
 
-fn caption_temp_owner_contents(
-    item_id: u64,
-    pid: u32,
-    sequence: u64,
-    dest_dir: &Path,
-) -> String {
+fn caption_temp_owner_contents(item_id: u64, pid: u32, sequence: u64, dest_dir: &Path) -> String {
     format!(
         "grab-caption-v1\n{item_id}\n{pid}\n{sequence}\n{}\n{}\n",
         dest_key(dest_dir),
@@ -655,10 +650,7 @@ fn caption_temp_owner_contents(
 /// Create a private temporary directory beside the media, on the same
 /// filesystem as its eventual caption sidecar. The marker binds it to one
 /// queue item, process, sequence, and canonical destination.
-pub(crate) fn create_caption_temp_dir(
-    dest_dir: &Path,
-    item_id: u64,
-) -> Result<PathBuf, String> {
+pub(crate) fn create_caption_temp_dir(dest_dir: &Path, item_id: u64) -> Result<PathBuf, String> {
     let dest_dir = std::fs::canonicalize(dest_dir)
         .map_err(|error| format!("Could not resolve caption destination: {error}"))?;
     if !std::fs::symlink_metadata(&dest_dir).is_ok_and(|metadata| metadata.is_dir()) {
@@ -667,13 +659,16 @@ pub(crate) fn create_caption_temp_dir(
 
     let pid = std::process::id();
     for _ in 0..100 {
-        let sequence = NEXT_CAPTION_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let sequence =
+            NEXT_CAPTION_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = dest_dir.join(caption_temp_dir_name(item_id, pid, sequence));
         match create_private_dir(&dir) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                return Err(format!("Could not create private caption staging directory: {error}"));
+                return Err(format!(
+                    "Could not create private caption staging directory: {error}"
+                ));
             }
         }
 
@@ -687,13 +682,17 @@ pub(crate) fn create_caption_temp_dir(
         }
         let write_result = options.open(&marker).and_then(|mut file| {
             use std::io::Write as _;
-            file.write_all(caption_temp_owner_contents(item_id, pid, sequence, &dest_dir).as_bytes())?;
+            file.write_all(
+                caption_temp_owner_contents(item_id, pid, sequence, &dest_dir).as_bytes(),
+            )?;
             file.sync_all()
         });
         if let Err(error) = write_result {
             let _ = std::fs::remove_file(&marker);
             let _ = std::fs::remove_dir(&dir);
-            return Err(format!("Could not write caption staging ownership marker: {error}"));
+            return Err(format!(
+                "Could not write caption staging ownership marker: {error}"
+            ));
         }
 
         if !caption_temp_workspace_is_owned(&dest_dir, &dir, item_id, pid, sequence)
@@ -2081,10 +2080,8 @@ mod tests {
         let dest = unique_dir("caption-temp-sweep");
         std::fs::create_dir_all(&dest).expect("destination directory");
         let current = create_caption_temp_dir(&dest, 8_000_032).expect("workspace to mark dead");
-        let (_, _, dead_sequence) = parse_caption_temp_dir_name(
-            current.file_name().unwrap().to_str().unwrap(),
-        )
-        .unwrap();
+        let (_, _, dead_sequence) =
+            parse_caption_temp_dir_name(current.file_name().unwrap().to_str().unwrap()).unwrap();
         let dead_pid = 2_000_000_000;
         let dead = dest.join(caption_temp_dir_name(8_000_032, dead_pid, dead_sequence));
         std::fs::rename(&current, &dead).expect("mark the workspace as owned by a dead pid");

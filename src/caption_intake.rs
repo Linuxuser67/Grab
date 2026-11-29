@@ -217,55 +217,21 @@ async fn publish_caption_sidecar(
     bytes: &[u8],
     item_id: u64,
 ) -> Result<PathBuf, String> {
-    for suffix in 0..100 {
-        let stem = if suffix == 0 {
-            media_stem.to_string()
-        } else {
-            format!("{media_stem} ({suffix})")
-        };
-        let file_name = format!("{stem}.{language}.{format}");
-        if !crate::file_names::is_single_component(&file_name) {
-            return Err("caption sidecar filename is not a single path component".to_string());
-        }
-        let target = destination_dir.join(&file_name);
-        match tokio::fs::symlink_metadata(&target).await {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                return Err(format!(
-                    "caption sidecar target {file_name} is not a regular file"
-                ));
-            }
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "could not inspect caption sidecar {file_name}: {error}"
-                ));
-            }
-        }
-
-        let temporary_name = format!(".grab-caption-{item_id}-{suffix}.part");
-        match crate::staged_file::write_staged_file_atomic(
-            destination_dir,
-            &temporary_name,
-            &file_name,
-            bytes,
-            crate::staged_file::StagedPublish::NoReplace,
-        )
-        .await
-        {
-            Ok(()) => return Ok(target),
-            Err(error) => match tokio::fs::symlink_metadata(&target).await {
-                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                    return Err(format!(
-                        "caption sidecar target {file_name} is not a regular file"
-                    ));
-                }
-                Ok(_) => continue,
-                Err(_) => return Err(error),
-            },
-        }
+    let file_name = format!("{media_stem}.{language}.{format}");
+    if !crate::file_names::is_single_component(&file_name) {
+        return Err("caption sidecar filename is not a single path component".to_string());
     }
-    Err("could not find an unused caption sidecar filename".to_string())
+    let target = destination_dir.join(&file_name);
+    let temporary_name = format!(".grab-caption-{item_id}.part");
+    crate::staged_file::write_staged_file_atomic(
+        destination_dir,
+        &temporary_name,
+        &file_name,
+        bytes,
+        crate::staged_file::StagedPublish::NoReplace,
+    )
+    .await?;
+    Ok(target)
 }
 
 /// Re-check the URL at intake: a handoff must not be replayed through another
@@ -1177,13 +1143,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_video_caption_sidecars_use_language_names_without_overwriting() {
+    async fn direct_video_caption_sidecars_keep_the_media_stem_and_never_overwrite() {
         let directory = tempfile::tempdir().expect("destination directory");
         let media = directory.path().join("episode (1).mp4");
+        let media_stem = media.file_stem().and_then(std::ffi::OsStr::to_str).unwrap();
 
         let first = publish_caption_sidecar(
             directory.path(),
-            "episode (1)",
+            media_stem,
             "en",
             "vtt",
             b"WEBVTT\nfirst\n",
@@ -1198,25 +1165,18 @@ mod tests {
 
         let second = publish_caption_sidecar(
             directory.path(),
-            media.file_stem().and_then(std::ffi::OsStr::to_str).unwrap(),
+            media_stem,
             "en",
             "vtt",
             b"WEBVTT\nsecond\n",
             91,
         )
         .await
-        .expect("second caption sidecar should choose a free name");
+        .expect_err("an existing sidecar must not be replaced");
+        assert!(second.contains("Could not publish staged file"), "{second}");
         assert_eq!(
-            second.file_name().and_then(std::ffi::OsStr::to_str),
-            Some("episode (1) (1).en.vtt")
-        );
-        assert_eq!(
-            tokio::fs::read(first).await.expect("first sidecar bytes"),
+            tokio::fs::read(first).await.expect("existing sidecar bytes"),
             b"WEBVTT\nfirst\n"
-        );
-        assert_eq!(
-            tokio::fs::read(second).await.expect("second sidecar bytes"),
-            b"WEBVTT\nsecond\n"
         );
     }
 

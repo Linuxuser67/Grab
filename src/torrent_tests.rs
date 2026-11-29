@@ -878,3 +878,54 @@ fn https_proxy_uses_https_scheme() {
         https.cli_url
     );
 }
+
+#[test]
+fn piece_map_keeps_all_pieces_covered_by_selected_files() {
+    let have = [true, false, true, false];
+    let all_selected_pieces = 0..4;
+
+    assert_eq!(
+        project_piece_haves(&have, std::slice::from_ref(&all_selected_pieces)),
+        Some(have.to_vec())
+    );
+}
+
+#[test]
+fn piece_map_projects_sparse_selected_file_ranges() {
+    let have = [true, false, true, false, true, true, false];
+    let selected_ranges = [1..3, 5..7];
+
+    assert_eq!(
+        project_piece_haves(&have, &selected_ranges),
+        Some(vec![false, true, true, false])
+    );
+}
+
+#[test]
+fn piece_map_counts_a_piece_shared_by_selected_files_once() {
+    let have = [true, false, true, false, true];
+    let selected_ranges = [0..3, 2..5];
+
+    assert_eq!(
+        project_piece_haves(&have, &selected_ranges),
+        Some(have.to_vec())
+    );
+}
+
+#[test]
+fn piece_map_preserves_empty_selection_and_rejects_invalid_ranges() {
+    let have = [true, false, true];
+
+    assert_eq!(project_piece_haves(&have, &[]), Some(Vec::new()));
+
+    let out_of_bounds = 0..4;
+    let reversed = Range { start: 2, end: 1 };
+    assert_eq!(
+        project_piece_haves(&have, std::slice::from_ref(&out_of_bounds)),
+        None
+    );
+    assert_eq!(
+        project_piece_haves(&have, std::slice::from_ref(&reversed)),
+        None
+    );
+}

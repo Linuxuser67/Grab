@@ -3648,6 +3648,7 @@ fn fetch_video_page_parses_dump_json() {
         .block_on(fetch_video_page(
             &bin,
             "https://example.com/v",
+            None,
             "none",
             std::time::Duration::from_secs(30),
             None,
@@ -6853,6 +6854,7 @@ fn fetch_video_page_surfaces_stderr_tail() {
     let res = crate::runtime::tokio_rt().block_on(fetch_video_page(
         &bin,
         "https://example.com/v",
+        None,
         "none",
         std::time::Duration::from_secs(30),
         None,
@@ -6881,6 +6883,7 @@ fn fetch_video_page_rejects_garbage_stdout() {
     let res = crate::runtime::tokio_rt().block_on(fetch_video_page(
         &bin,
         "https://example.com/v",
+        None,
         "none",
         std::time::Duration::from_secs(30),
         None,
@@ -6943,6 +6946,7 @@ fn fetch_video_page_resolves_without_flat_playlist() {
         .block_on(fetch_video_page(
             &bin,
             "https://example.com/v",
+            None,
             "none",
             std::time::Duration::from_secs(30),
             None,
@@ -7110,6 +7114,7 @@ fn fetch_video_page_returns_playlist_for_expansion() {
     let res = crate::runtime::tokio_rt().block_on(fetch_video_page(
         &bin,
         "https://example.com/stories",
+        None,
         "none",
         std::time::Duration::from_secs(30),
         None,

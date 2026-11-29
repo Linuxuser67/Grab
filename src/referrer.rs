@@ -111,7 +111,9 @@ pub(crate) fn cache_identity(raw: Option<&str>) -> SourceIdentity {
 
 #[cfg(test)]
 mod tests {
-    use super::{RefererContext, SourceIdentity, cache_identity, origin_only, parse_source, source_headers};
+    use super::{
+        RefererContext, SourceIdentity, cache_identity, origin_only, parse_source, source_headers,
+    };
 
     #[test]
     fn parse_source_accepts_only_bounded_credential_free_http_urls() {
@@ -205,11 +207,20 @@ mod tests {
     fn source_headers_require_valid_http_context_and_prevent_downgrades() {
         assert_eq!(source_headers(None), None);
         for (source, target) in [
-            ("https://source.example.test/watch", "http://cdn.example.test/file"),
+            (
+                "https://source.example.test/watch",
+                "http://cdn.example.test/file",
+            ),
             ("https://source.example.test/watch", "file:///tmp/video"),
-            ("https://source.example.test/watch", "ftp://cdn.example.test/file"),
+            (
+                "https://source.example.test/watch",
+                "ftp://cdn.example.test/file",
+            ),
             ("file:///etc/passwd", "https://cdn.example.test/file"),
-            ("https://user:pass@example.test/watch", "https://cdn.example.test/file"),
+            (
+                "https://user:pass@example.test/watch",
+                "https://cdn.example.test/file",
+            ),
         ] {
             assert_eq!(
                 source_headers(Some(RefererContext { source, target })),

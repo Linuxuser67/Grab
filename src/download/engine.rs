@@ -370,6 +370,8 @@ impl DownloadManager {
             client,
             url: url.clone(),
             dest,
+            item_id: item.id(),
+            handoff_captions: item.handoff_captions(),
             opts,
             if_range: {
                 let lock = std::sync::Arc::new(std::sync::OnceLock::new());

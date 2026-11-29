@@ -105,6 +105,150 @@ pub(crate) async fn stage_handoff_captions(
     staged
 }
 
+/// Fetch the first usable browser caption and publish it beside a completed
+/// direct video file. Sidecars are never allowed to replace user files.
+pub(crate) async fn publish_handoff_captions(
+    handoff_url: &str,
+    captions: &[Caption],
+    destination: &Path,
+    item_id: u64,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+    source_referer: Option<&str>,
+) {
+    if captions.is_empty() || !supports_external_caption_sidecar(destination) {
+        return;
+    }
+    let Some(destination_dir) = destination.parent() else {
+        return;
+    };
+    let destination_dir = match tokio::fs::canonicalize(destination_dir).await {
+        Ok(directory) => directory,
+        Err(error) => {
+            tracing::warn!(item_id, error = %error, "browser caption sidecar skipped: destination directory unavailable");
+            return;
+        }
+    };
+    let Some(media_stem) = destination.file_stem().and_then(std::ffi::OsStr::to_str) else {
+        tracing::warn!(item_id, "browser caption sidecar skipped: media filename has no UTF-8 stem");
+        return;
+    };
+    if !crate::file_names::is_single_component(media_stem) {
+        tracing::warn!(item_id, "browser caption sidecar skipped: unsafe media filename");
+        return;
+    }
+
+    // Reuse the app-owned private item staging area, not the download directory.
+    let staging_dir =
+        match crate::video_staging::ensure_manifest_staging_dir(&destination_dir, item_id) {
+            Ok(directory) => directory,
+            Err(error) => {
+                tracing::warn!(item_id, error = %error, "browser caption staging unavailable");
+                return;
+            }
+        };
+    let staged =
+        stage_handoff_captions(handoff_url, captions, &staging_dir, proxy, source_referer).await;
+    for caption in staged {
+        let format = caption
+            .path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .map(str::to_ascii_lowercase);
+        let Some(format) = format.filter(|format| matches!(format.as_str(), "vtt" | "srt")) else {
+            continue;
+        };
+        let language: String = caption
+            .language
+            .bytes()
+            .filter(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+            .map(char::from)
+            .take(35)
+            .collect();
+        let language = if language.is_empty() {
+            "und"
+        } else {
+            language.as_str()
+        };
+        let bytes = match tokio::fs::read(&caption.path).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::warn!(item_id, language, error = %error, "could not read staged browser caption");
+                continue;
+            }
+        };
+        if let Err(error) =
+            publish_caption_sidecar(&destination_dir, media_stem, language, &format, &bytes, item_id)
+                .await
+        {
+            tracing::warn!(item_id, language, error = %error, "could not publish browser caption sidecar");
+        }
+    }
+}
+
+fn supports_external_caption_sidecar(destination: &Path) -> bool {
+    matches!(
+        destination
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("mp4" | "m4v" | "mov" | "webm" | "mkv" | "ts")
+    )
+}
+
+async fn publish_caption_sidecar(
+    destination_dir: &Path,
+    media_stem: &str,
+    language: &str,
+    format: &str,
+    bytes: &[u8],
+    item_id: u64,
+) -> Result<PathBuf, String> {
+    for suffix in 0..100 {
+        let stem = if suffix == 0 {
+            media_stem.to_string()
+        } else {
+            format!("{media_stem} ({suffix})")
+        };
+        let file_name = format!("{stem}.{language}.{format}");
+        if !crate::file_names::is_single_component(&file_name) {
+            return Err("caption sidecar filename is not a single path component".to_string());
+        }
+        let target = destination_dir.join(&file_name);
+        match tokio::fs::symlink_metadata(&target).await {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(format!("caption sidecar target {file_name} is not a regular file"));
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("could not inspect caption sidecar {file_name}: {error}"));
+            }
+        }
+
+        let temporary_name = format!(".grab-caption-{item_id}-{suffix}.part");
+        match crate::staged_file::write_staged_file_atomic(
+            destination_dir,
+            &temporary_name,
+            &file_name,
+            bytes,
+            crate::staged_file::StagedPublish::NoReplace,
+        )
+        .await
+        {
+            Ok(()) => return Ok(target),
+            Err(error) => match tokio::fs::symlink_metadata(&target).await {
+                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                    return Err(format!("caption sidecar target {file_name} is not a regular file"));
+                }
+                Ok(_) => continue,
+                Err(_) => return Err(error),
+            },
+        }
+    }
+    Err("could not find an unused caption sidecar filename".to_string())
+}
+
 /// Re-check the URL at intake: a handoff must not be replayed through another
 /// path with a relaxed client. Returns the host for the DNS lease.
 fn caption_url_policy(caption: &Caption) -> Result<String, String> {
@@ -1010,6 +1154,50 @@ mod tests {
         assert!(
             request.contains("referer: https://example.test/watch"),
             "{request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_video_caption_sidecars_use_language_names_without_overwriting() {
+        let directory = tempfile::tempdir().expect("destination directory");
+        let media = directory.path().join("episode (1).mp4");
+
+        let first = publish_caption_sidecar(
+            directory.path(),
+            "episode (1)",
+            "en",
+            "vtt",
+            b"WEBVTT\nfirst\n",
+            91,
+        )
+        .await
+        .expect("first caption sidecar");
+        assert_eq!(
+            first.file_name().and_then(std::ffi::OsStr::to_str),
+            Some("episode (1).en.vtt")
+        );
+
+        let second = publish_caption_sidecar(
+            directory.path(),
+            media.file_stem().and_then(std::ffi::OsStr::to_str).unwrap(),
+            "en",
+            "vtt",
+            b"WEBVTT\nsecond\n",
+            91,
+        )
+        .await
+        .expect("second caption sidecar should choose a free name");
+        assert_eq!(
+            second.file_name().and_then(std::ffi::OsStr::to_str),
+            Some("episode (1) (1).en.vtt")
+        );
+        assert_eq!(
+            tokio::fs::read(first).await.expect("first sidecar bytes"),
+            b"WEBVTT\nfirst\n"
+        );
+        assert_eq!(
+            tokio::fs::read(second).await.expect("second sidecar bytes"),
+            b"WEBVTT\nsecond\n"
         );
     }
 

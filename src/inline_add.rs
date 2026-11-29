@@ -1914,6 +1914,7 @@ async fn queue_plain(
     close_card: &Rc<dyn Fn()>,
     url: &str,
     referer: Option<String>,
+    captions: Vec<crate::extension_server::Caption>,
     scheduled_at: Option<i64>,
 ) -> Result<(), String> {
     let destination = Some(dest.borrow().clone());
@@ -1921,6 +1922,7 @@ async fn queue_plain(
     let (item, guard) = manager
         .enqueue_async_batched(url, destination.as_deref(), None, referer.as_deref())
         .await?;
+    item.set_handoff_captions(captions);
     apply_scheduled_at(&item, scheduled_at);
     close_card();
     drop(guard);
@@ -3635,6 +3637,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &url,
                                 source_referer.clone(),
+                                handoff_captions_for_url(&step_b, &url),
                                 scheduled_at_b.get(),
                             )
                             .await
@@ -3758,6 +3761,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &direct,
                                 source_referer.clone(),
+                                handoff_captions_for_url(&step_b, &direct),
                                 scheduled_at_b.get(),
                             )
                             .await
@@ -3788,6 +3792,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &url,
                                 source_referer.clone(),
+                                handoff_captions_for_url(&step_b, &url),
                                 scheduled_at_b.get(),
                             )
                             .await
@@ -3856,6 +3861,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &url,
                                 source_referer.clone(),
+                                handoff_captions_for_url(&step_b, &url),
                                 scheduled_at_b.get(),
                             )
                             .await

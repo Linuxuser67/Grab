@@ -148,10 +148,7 @@ pub(crate) fn source_context_cli_args(
     let Some(referer) = crate::referrer::origin_for_target(referer_context) else {
         return Vec::new();
     };
-    let mut args = vec![
-        "-o".to_string(),
-        format!("extractor.*.referer={referer}"),
-    ];
+    let mut args = vec!["-o".to_string(), format!("extractor.*.referer={referer}")];
     if let Some(origin) = crate::referrer::http_origin_for_target(referer_context) {
         args.extend([
             "-o".to_string(),

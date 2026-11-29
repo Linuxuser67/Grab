@@ -3566,8 +3566,19 @@ impl DownloadManager {
                 .map(|it| it.url().to_string())
                 .filter(|u| crate::torrent::is_torrent(u))
                 .collect();
-            crate::torrent::sweep_archives(&referenced);
-            crate::torrent::prune_selections(&referenced);
+            // Archive directory traversal and removal can block on slow mounts.
+            // Keep the GTK snapshot above, but run all filesystem cleanup on
+            // GIO's blocking pool without carrying any GTK objects into it.
+            glib::spawn_future_local(async move {
+                if let Err(error) = gio::spawn_blocking(move || {
+                    crate::torrent::sweep_archives(&referenced);
+                    crate::torrent::prune_selections(&referenced);
+                })
+                .await
+                {
+                    tracing::warn!(error = ?error, "torrent archive cleanup worker failed");
+                }
+            });
             self.persist_queue();
             self.changed();
         }

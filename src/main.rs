@@ -155,11 +155,24 @@ fn main() -> glib::ExitCode {
     if !crate::settings::AppSettings::new()
         .impersonate_browser()
         .is_empty()
-        && let Ok(libs) = video_tools::resolve_libraries()
     {
-        let bin = libs.youtube;
-        runtime::tokio_rt().spawn(async move {
-            video_tools::ytdlp_supports_impersonation(&bin).await;
+        runtime::tokio_rt().spawn(async {
+            // Tool resolution walks PATH and stats candidate directories; do
+            // not perform that work before app.run() on the GTK main thread.
+            match runtime::tokio_rt()
+                .spawn_blocking(video_tools::resolve_libraries)
+                .await
+            {
+                Ok(Ok(libs)) => {
+                    video_tools::ytdlp_supports_impersonation(&libs.youtube).await;
+                }
+                Ok(Err(error)) => {
+                    tracing::debug!(error = %error, "impersonation probe skipped: media tools unavailable");
+                }
+                Err(error) => {
+                    tracing::warn!(error = ?error, "impersonation tool resolution worker failed");
+                }
+            }
         });
     }
 

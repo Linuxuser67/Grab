@@ -328,8 +328,8 @@ pub(crate) fn http_client_for_manual_redirects(
 
 #[cfg(test)]
 mod browser_referer_tests {
-    use crate::referrer::{RefererContext, origin_for_target};
     use super::source_context_headers;
+    use crate::referrer::{RefererContext, origin_for_target};
 
     #[test]
     fn secure_source_referer_is_omitted_for_insecure_target() {
@@ -381,11 +381,13 @@ mod browser_referer_tests {
                 .and_then(|value| value.to_str().ok()),
             Some("https://example.test/")
         );
-        assert!(!headers
-            .get(reqwest::header::ORIGIN)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .contains("token=secret"));
+        assert!(
+            !headers
+                .get(reqwest::header::ORIGIN)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .contains("token=secret")
+        );
     }
 
     #[test]

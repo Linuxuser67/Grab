@@ -33,6 +33,14 @@ pub(crate) enum PlaylistFileEvent {
     },
 }
 
+/// Payload for the rare completion event. Boxed as a whole so optional browser
+/// caption metadata cannot enlarge the hot engine-message enum.
+pub(crate) struct FinishedEvent {
+    pub(crate) size: u64,
+    pub(crate) caption_sidecars: Vec<String>,
+    pub(crate) caption_publication: Option<Box<crate::caption_intake::PendingCaptionPublication>>,
+}
+
 pub(crate) enum EngineMsg {
     Progress {
         downloaded: u64,
@@ -41,13 +49,7 @@ pub(crate) enum EngineMsg {
         uploaded: u64,
         upload_bps: u64,
     },
-    Finished {
-        size: u64,
-        /// Language-and-format suffixes of browser handoff sidecars already published.
-        caption_sidecars: Vec<String>,
-        /// Optional browser caption work deferred until after media completion.
-        caption_publication: Option<Box<crate::caption_intake::PendingCaptionPublication>>,
-    },
+    Finished(Box<FinishedEvent>),
     /// Playlist-shaped video row with no pick: pump queues one row per item and retires the carrier.
     /// Boxed: this variant is rare but would otherwise inflate every message
     /// on this hot channel (progress ticks) to the largest variant's size.

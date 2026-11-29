@@ -1584,11 +1584,13 @@ async fn poll_loop(
         if stats.finished {
             if !seed_finished {
                 let _ = session.pause(&handle).await;
-                let _ = tx.send(EngineMsg::Finished {
-                    size: stats.total_bytes,
-                    caption_sidecars: Vec::new(),
-                    caption_publication: None,
-                });
+                let _ = tx.send(EngineMsg::Finished(Box::new(
+                    crate::engine_msg::FinishedEvent {
+                        size: stats.total_bytes,
+                        caption_sidecars: Vec::new(),
+                        caption_publication: None,
+                    },
+                )));
                 finished = true;
                 break;
             }
@@ -1605,11 +1607,13 @@ async fn poll_loop(
                 let _ = session
                     .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
                     .await;
-                let _ = tx.send(EngineMsg::Finished {
-                    size: stats.total_bytes,
-                    caption_sidecars: Vec::new(),
-                    caption_publication: None,
-                });
+                let _ = tx.send(EngineMsg::Finished(Box::new(
+                    crate::engine_msg::FinishedEvent {
+                        size: stats.total_bytes,
+                        caption_sidecars: Vec::new(),
+                        caption_publication: None,
+                    },
+                )));
                 finished = true;
                 break;
             }

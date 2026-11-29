@@ -140,11 +140,13 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
     };
     crate::extension_server::discard_handoff_cookies_async(&ctx.url);
     ctx.tx
-        .send(EngineMsg::Finished {
-            size,
-            caption_sidecars: Vec::new(),
-            caption_publication,
-        })
+        .send(EngineMsg::Finished(Box::new(
+            crate::engine_msg::FinishedEvent {
+                size,
+                caption_sidecars: Vec::new(),
+                caption_publication,
+            },
+        )))
         .ok();
 }
 

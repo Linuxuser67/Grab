@@ -13,7 +13,7 @@ use crate::download_pieces::SegmentState;
 use crate::download_rate::{fmt_eta, format_amounts, parse_rate, publish_rate_limit};
 use crate::download_row::DownloadItem;
 use crate::download_store::DownloadStatus;
-use crate::engine_msg::{DEST_EXISTS, EngineMsg};
+use crate::engine_msg::{DEST_EXISTS, EngineMsg, FinishedEvent};
 use crate::file_names::{dedupe_filename, fmt_bytes, name_stem, rename_noreplace, sane_filename};
 use crate::runtime::{lock_recover, tokio_rt};
 use crate::video::AttemptGate;
@@ -634,11 +634,12 @@ impl DownloadManager {
                             }
                         }
                     }
-                    EngineMsg::Finished {
-                        size,
-                        caption_sidecars,
-                        caption_publication,
-                    } => {
+                    EngineMsg::Finished(finished) => {
+                        let FinishedEvent {
+                            size,
+                            caption_sidecars,
+                            caption_publication,
+                        } = *finished;
                         if item.status() != DownloadStatus::Cancelled
                             && item.status() != DownloadStatus::Paused
                         {
@@ -1942,11 +1943,11 @@ impl DownloadManager {
             let worker_tx = tx.clone();
             match crate::video::run_video_download(job, &gate, abort_rx, worker_tx).await {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {
-                    tx.send(EngineMsg::Finished {
+                    tx.send(EngineMsg::Finished(Box::new(FinishedEvent {
                         size,
                         caption_sidecars: Vec::new(),
                         caption_publication: None,
-                    })
+                    })))
                     .ok();
                 }
                 // Aborted: the pauser/canceller already set the row status, so send nothing and let the pump tail no-op.
@@ -2059,11 +2060,11 @@ impl DownloadManager {
             .await
             {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {
-                    tx.send(EngineMsg::Finished {
+                    tx.send(EngineMsg::Finished(Box::new(FinishedEvent {
                         size,
                         caption_sidecars: Vec::new(),
                         caption_publication: None,
-                    })
+                    })))
                     .ok();
                 }
                 Ok(crate::video::VideoOutcome::Aborted) => {}
@@ -2150,11 +2151,11 @@ impl DownloadManager {
                 .await
             {
                 Ok(crate::manifest_runner::ManifestOutcome::Finished(size)) => {
-                    tx.send(EngineMsg::Finished {
+                    tx.send(EngineMsg::Finished(Box::new(FinishedEvent {
                         size,
                         caption_sidecars: Vec::new(),
                         caption_publication: None,
-                    })
+                    })))
                     .ok();
                 }
                 Ok(crate::manifest_runner::ManifestOutcome::Paused) => {}

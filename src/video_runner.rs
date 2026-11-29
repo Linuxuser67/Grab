@@ -32,7 +32,7 @@ use crate::video_staging::{
     staging_location_for_dest, sweep_partial_remuxes, sweep_staging_preserving_recordings,
     write_private,
 };
-use crate::video_tools::{VideoError, ensure_tool_versions, resolve_libraries};
+use crate::video_tools::{VideoError, ensure_tool_versions, resolve_libraries_off_thread};
 use crate::video_types::{FetchedVideo, VideoOutcome, yt_dlp_reports_currently_live};
 use gettextrs::gettext;
 use std::path::{Path, PathBuf};
@@ -244,7 +244,7 @@ async fn run_video_playlist_download_inner(
 ) -> Result<VideoOutcome, VideoError> {
     use crate::engine_msg::{EngineMsg, PlaylistFileEvent};
 
-    let libs = resolve_libraries()?;
+    let libs = resolve_libraries_off_thread().await?;
     let (_yt_version, ff_version) = ensure_tool_versions(&libs).await?;
     crate::video_tools::ensure_deno(&job.page_url).await?;
     tracing::debug!(
@@ -717,7 +717,7 @@ async fn run_video_download_inner(
     let loc = staging_location_for_dest(&job.dest, job.item_id);
     // Keep the canonical path: `discover_unified_output` compares a canonicalized `after_move` against it (symlinked roots would otherwise fail closed).
     let staging = ensure_staging_dir_in(&loc.root, &loc.dir)?;
-    let libs = resolve_libraries()?;
+    let libs = resolve_libraries_off_thread().await?;
     let (yt_version, ff_version) =
         match await_video_operation_or_stop(&mut abort, ensure_tool_versions(&libs)).await {
             Ok(result) => result?,

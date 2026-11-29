@@ -205,14 +205,15 @@ pub async fn install_gallerydl() -> Result<PathBuf, GalleryError> {
         )
     })?;
     let dir = user_lib_dir();
-    ensure_lib_dir(&dir).map_err(GalleryError::install)?;
+    ensure_lib_dir(&dir).await.map_err(GalleryError::install)?;
     // Download straight to `gallery-dl.part`: a failed download must never leave a
     // half-written `gallery-dl` behind.
     let dest = dir.join("gallery-dl");
     let part = dir.join("gallery-dl.part");
     let result = fetch_gallerydl_inner(&url, &part, &dest, &digest).await;
     if result.is_err() {
-        std::fs::remove_file(&part).ok();
+        let cleanup_part = part.clone();
+        let _ = gio::spawn_blocking(move || std::fs::remove_file(cleanup_part)).await;
     }
     result.map(|()| dest)
 }

@@ -305,7 +305,8 @@ async fn stage_cookie_file(
     // output file and `--cookies-from-browser` is what fills it, so this spawn
     // must not use the handoff-aware ytdlp_spawn_identity.
     let identity_args =
-        crate::video_tools::ytdlp_identity_args(cookies_browser, None, None, page_url);
+        crate::video_tools::ytdlp_identity_args_off_thread(cookies_browser, None, None, page_url)
+            .await;
     let guarded_proxy = match crate::video_spawn::guard_untrusted_args(&identity_args) {
         Ok(guarded) => guarded,
         Err(e) => {

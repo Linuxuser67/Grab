@@ -595,7 +595,7 @@ async fn client_with_browser_jar(
     if cookies_browser.is_empty() || cookies_browser == "none" {
         return Ok(None);
     }
-    let Ok(youtube_bin) = crate::video_tools::resolve_ytdlp() else {
+    let Ok(youtube_bin) = crate::video_tools::resolve_ytdlp_off_thread().await else {
         return Ok(None);
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);

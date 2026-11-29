@@ -142,14 +142,12 @@ fn store_authenticated_preview(key: &str, video: &Video) {
 async fn video_cache() -> Option<&'static VideoCache> {
     match VIDEO_CACHE
         .get_or_try_init(|| async {
-            let cache_dir = secure_cache_directory().map_err(|error| error.to_string())?;
-            let database = cache_dir.join("videos.redb");
-            validate_cache_file_path(&database).map_err(|error| error.to_string())?;
+            let (cache_dir, database) = prepare_cache_database("videos.redb").await?;
             let config = CacheConfig::builder().cache_dir(cache_dir.clone()).build();
             let cache = VideoCache::new(&config, Some(VIDEO_CACHE_TTL.as_secs()))
                 .await
                 .map_err(|error| error.to_string())?;
-            secure_cache_file(&database).map_err(|error| error.to_string())?;
+            secure_cache_file_off_thread(database).await?;
             Ok::<VideoCache, String>(cache)
         })
         .await
@@ -160,6 +158,30 @@ async fn video_cache() -> Option<&'static VideoCache> {
             None
         }
     }
+}
+
+/// Prepare the persistent cache directory and validate its database path
+/// without running filesystem metadata/permission operations on Tokio workers.
+pub(crate) async fn prepare_cache_database(
+    filename: &'static str,
+) -> Result<(PathBuf, PathBuf), String> {
+    tokio::task::spawn_blocking(move || {
+        let directory = secure_cache_directory()?;
+        let database = directory.join(filename);
+        validate_cache_file_path(&database)?;
+        Ok::<_, std::io::Error>((directory, database))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+/// Restrict a cache database's permissions on Tokio's blocking pool.
+pub(crate) async fn secure_cache_file_off_thread(path: PathBuf) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || secure_cache_file(&path))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 /// Use the stable XDG cache location, not the runtime directory used for

@@ -160,7 +160,8 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
         && !ctx.opts.cookies_browser.is_empty()
         && ctx.opts.cookies_browser != "none"
     {
-        let youtube_bin = crate::video::resolve_libraries()
+        let youtube_bin = crate::video_tools::resolve_libraries_off_thread()
+            .await
             .map(|libs| libs.youtube)
             .ok();
         if let Some(bin) = youtube_bin {

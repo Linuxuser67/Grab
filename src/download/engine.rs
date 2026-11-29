@@ -2183,10 +2183,16 @@ impl DownloadManager {
         // file is ephemeral, so a path stored at enqueue would be stale on retry.
         let page_url = job.page_url.clone();
         let handle = tokio_rt().spawn(async move {
-            let tool = match crate::gallery_argv::resolve_tool() {
-                Ok(t) => t,
-                Err(e) => {
-                    let _ = tx.send(GalleryMsg::Finished(Err(e)));
+            let tool = match tokio::task::spawn_blocking(crate::gallery_argv::resolve_tool).await {
+                Ok(Ok(tool)) => tool,
+                Ok(Err(error)) => {
+                    let _ = tx.send(GalleryMsg::Finished(Err(error)));
+                    return;
+                }
+                Err(error) => {
+                    let _ = tx.send(GalleryMsg::Finished(Err(format!(
+                        "gallery-dl lookup worker failed: {error}"
+                    ))));
                     return;
                 }
             };
@@ -2201,9 +2207,20 @@ impl DownloadManager {
                 || job.cookies_browser == "none"
             {
                 None
-            } else if let Some(ytdlp) =
-                crate::video_tools::find_in_dirs("yt-dlp", &crate::video_tools::tool_search_dirs())
-            {
+            } else if let Some(ytdlp) = {
+                let dirs = crate::video_tools::tool_search_dirs();
+                match tokio::task::spawn_blocking(move || {
+                    crate::video_tools::find_in_dirs("yt-dlp", &dirs)
+                })
+                .await
+                {
+                    Ok(path) => path,
+                    Err(error) => {
+                        tracing::warn!(error = ?error, "gallery yt-dlp lookup worker failed; browser cookies will be skipped");
+                        None
+                    }
+                }
+            } {
                 // One deadline covers first-run Deno provisioning plus the
                 // cookie-export subprocess.
                 let browser = job.cookies_browser.clone();

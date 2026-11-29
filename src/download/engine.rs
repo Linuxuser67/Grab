@@ -857,7 +857,11 @@ impl DownloadManager {
                             if let Some(publication) = caption_publication {
                                 let destination = item.file_path();
                                 let weak_manager = Rc::downgrade(&this);
-                                let (published_tx, published_rx) = tokio::sync::oneshot::channel();
+                                let (published_tx, published_rx) =
+                                    tokio::sync::oneshot::channel::<(
+                                        Vec<String>,
+                                        Option<tokio::sync::OwnedMutexGuard<()>>,
+                                    )>();
                                 glib::spawn_future_local(async move {
                                     if let Ok((suffixes, reservation)) = published_rx.await {
                                         if !suffixes.is_empty()
@@ -886,7 +890,7 @@ impl DownloadManager {
                                         return;
                                     };
 
-                                    let reservation = Arc::clone(&publication.publication_lock)
+                                    let reservation = std::sync::Arc::clone(&publication.publication_lock)
                                         .lock_owned()
                                         .await;
                                     if publication

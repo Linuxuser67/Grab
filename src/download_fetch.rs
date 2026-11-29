@@ -2214,7 +2214,7 @@ mod destination_ownership_tests {
             item_id: 0,
             handoff_captions: Vec::new(),
             caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
-        caption_publication_cancelled: std::sync::Arc::default(),
+            caption_publication_cancelled: std::sync::Arc::default(),
             opts: DownloadOptions::default(),
             cookies: None,
             user_agent: DEFAULT_USER_AGENT.to_string(),

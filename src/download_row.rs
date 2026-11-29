@@ -87,6 +87,8 @@ mod imp {
         /// Session-only external caption candidates supplied for this exact queue row.
         /// Deliberately not a GLib property or part of queue persistence.
         pub(crate) handoff_captions: RefCell<Vec<crate::extension_server::Caption>>,
+        /// Exact language-format suffixes of browser caption sidecars published for this row.
+        pub(crate) caption_sidecars: RefCell<Vec<String>>,
     }
 
     impl DownloadItem {
@@ -129,6 +131,16 @@ impl DownloadItem {
     /// Copy the row's transient caption candidates into a new attempt.
     pub(crate) fn handoff_captions(&self) -> Vec<crate::extension_server::Caption> {
         self.imp().handoff_captions.borrow().clone()
+    }
+
+    /// Exact language-format suffixes of browser caption sidecars owned by this row.
+    pub(crate) fn caption_sidecars(&self) -> Vec<String> {
+        self.imp().caption_sidecars.borrow().clone()
+    }
+
+    /// Record the exact browser caption sidecars published for this row.
+    pub(crate) fn set_caption_sidecars(&self, suffixes: Vec<String>) {
+        self.imp().caption_sidecars.replace(suffixes);
     }
 
     /// Return the normalized source origin, or None when no source is attached.

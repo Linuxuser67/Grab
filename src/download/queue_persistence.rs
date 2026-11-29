@@ -238,6 +238,7 @@ impl DownloadManager {
                     },
                     public_only: Some(it.public_only()),
                     gallery,
+                    caption_sidecars: it.caption_sidecars(),
                     group,
                 });
             }

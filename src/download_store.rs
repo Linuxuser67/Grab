@@ -136,6 +136,10 @@ pub(crate) struct StoredItem {
     /// `None` = not a gallery row or predates the field.
     #[serde(default)]
     pub(crate) gallery: Option<serde_json::Value>,
+    /// Exact language-format suffixes of browser caption sidecars published for this media file.
+    /// Additive metadata; older queue entries default to an empty list.
+    #[serde(default)]
+    pub(crate) caption_sidecars: Vec<String>,
     /// Optional collection identity shared by multi-row child downloads.
     #[serde(default, deserialize_with = "deserialize_optional_group")]
     pub(crate) group: Option<DownloadGroup>,
@@ -162,6 +166,7 @@ mod public_only_metadata_tests {
         }))
         .expect("legacy queue item should deserialize");
         assert_eq!(item.public_only, None);
+        assert!(item.caption_sidecars.is_empty());
         assert_eq!(item.group, None);
     }
 
@@ -178,6 +183,24 @@ mod public_only_metadata_tests {
         assert_eq!(item.public_only, Some(true));
         let serialized = serde_json::to_value(item).expect("queue item should serialize");
         assert_eq!(serialized["public_only"], true);
+    }
+
+    #[test]
+    fn caption_sidecar_metadata_round_trips() {
+        let item: StoredItem = serde_json::from_value(serde_json::json!({
+            "url": "https://example.com/file.mp4",
+            "dest_dir": "/tmp/downloads",
+            "filename": "file.mp4",
+            "status": "done",
+            "caption_sidecars": ["en.vtt", "fr-CA.srt"]
+        }))
+        .expect("caption sidecar ownership should deserialize");
+        assert_eq!(item.caption_sidecars, ["en.vtt", "fr-CA.srt"]);
+        let serialized = serde_json::to_value(item).expect("queue item should serialize");
+        assert_eq!(
+            serialized["caption_sidecars"],
+            serde_json::json!(["en.vtt", "fr-CA.srt"])
+        );
     }
 }
 

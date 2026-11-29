@@ -43,6 +43,8 @@ pub(crate) enum EngineMsg {
     },
     Finished {
         size: u64,
+        /// Language-and-format suffixes of browser handoff sidecars published for this media file.
+        caption_sidecars: Vec<String>,
     },
     /// Playlist-shaped video row with no pick: pump queues one row per item and retires the carrier.
     /// Boxed: this variant is rare but would otherwise inflate every message

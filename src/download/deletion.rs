@@ -90,6 +90,7 @@ enum DeleteOperation {
     File {
         path: std::path::PathBuf,
         sidecars: Vec<std::path::PathBuf>,
+        caption_sidecar_suffixes: Vec<String>,
         filename: String,
     },
 }
@@ -167,9 +168,18 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
         }
         DeleteOperation::File {
             path,
-            sidecars,
+            mut sidecars,
+            caption_sidecar_suffixes,
             filename,
         } => {
+            for sidecar in crate::caption_intake::caption_sidecar_paths_for_media(
+                &path,
+                &caption_sidecar_suffixes,
+            ) {
+                if !sidecars.contains(&sidecar) {
+                    sidecars.push(sidecar);
+                }
+            }
             trash_path(&path, &filename)?;
             // Subtitle sidecars are best-effort: failure to trash a secondary
             // file must not turn a successful primary delete into a failure.
@@ -422,6 +432,7 @@ impl DownloadManager {
         DeleteOperation::File {
             path,
             sidecars,
+            caption_sidecar_suffixes: item.caption_sidecars(),
             filename,
         }
     }

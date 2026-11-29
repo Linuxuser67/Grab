@@ -2159,6 +2159,7 @@ impl DownloadManager {
         );
         item.set_referer(stored.referer.clone().unwrap_or_default());
         item.set_public_only(public_only);
+        item.set_caption_sidecars(stored.caption_sidecars.clone());
         item.set_group(stored.group.clone());
         // Resumed rows requeue; only settled rows keep their status.
         // Scheduled rows keep their status and timestamp; overdue ones queue immediately.
@@ -2384,6 +2385,7 @@ impl DownloadManager {
             referer,
             video_source,
             group,
+            caption_sidecars,
             ..
         } = stored;
         let Ok(url) = normalize_url(&raw_url) else {
@@ -2401,6 +2403,7 @@ impl DownloadManager {
         let item = DownloadItem::new(self.claim_id_in(stored_id, existing), &url, &name, &dir);
         item.set_referer(referer.unwrap_or_default());
         item.set_group(group);
+        item.set_caption_sidecars(caption_sidecars);
         item.set_progress(progress.clamp(0.0, 1.0));
         item.set_status(DownloadStatus::Done);
         // Already trust-checked by the caller (must sit inside `dir`).

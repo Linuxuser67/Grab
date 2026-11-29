@@ -140,15 +140,27 @@ pub(crate) struct GalleryDownloadOptions<'a> {
     pub event_nonce: &'a str,
 }
 
-/// Build gallery-dl's extractor Referer option for a validated source/target pair.
+/// Build gallery-dl's Referer and Origin options for a validated source/target pair.
 #[must_use]
-pub(crate) fn referer_cli_args(
+pub(crate) fn source_context_cli_args(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> Vec<String> {
-    let Some(origin) = crate::referrer::origin_for_target(referer_context) else {
+    let Some(referer) = crate::referrer::origin_for_target(referer_context) else {
         return Vec::new();
     };
-    vec!["-o".to_string(), format!("extractor.*.referer={origin}")]
+    let mut args = vec![
+        "-o".to_string(),
+        format!("extractor.*.referer={referer}"),
+    ];
+    if let Some(origin) = crate::referrer::http_origin_for_target(referer_context) {
+        args.extend([
+            "-o".to_string(),
+            format!("extractor.*.headers.Origin={origin}"),
+            "-o".to_string(),
+            format!("downloader.http.headers.Origin={origin}"),
+        ]);
+    }
+    args
 }
 
 pub fn download_argv(
@@ -324,27 +336,37 @@ mod tests {
     }
 
     #[test]
-    fn referer_argv_normalizes_source_and_omits_invalid_values() {
-        let args = referer_cli_args(Some(crate::referrer::RefererContext {
+    fn source_context_argv_normalizes_referer_and_origin_headers() {
+        let args = source_context_cli_args(Some(crate::referrer::RefererContext {
             source: "https://example.test/watch/private?token=secret#player",
             target: "https://media.example.test/video",
         }));
-        assert_eq!(args, ["-o", "extractor.*.referer=https://example.test/"]);
+        assert_eq!(
+            args,
+            [
+                "-o",
+                "extractor.*.referer=https://example.test/",
+                "-o",
+                "extractor.*.headers.Origin=https://example.test",
+                "-o",
+                "downloader.http.headers.Origin=https://example.test",
+            ]
+        );
         assert!(
             !args
                 .iter()
-                .any(|argument| argument.contains("token=secret"))
+                .any(|argument| argument.contains("token=secret") || argument.contains("/watch"))
         );
         assert!(
-            referer_cli_args(Some(crate::referrer::RefererContext {
+            source_context_cli_args(Some(crate::referrer::RefererContext {
                 source: "file:///etc/passwd",
                 target: "https://media.example.test/video",
             }))
             .is_empty()
         );
-        assert!(referer_cli_args(None).is_empty());
+        assert!(source_context_cli_args(None).is_empty());
         assert!(
-            referer_cli_args(Some(crate::referrer::RefererContext {
+            source_context_cli_args(Some(crate::referrer::RefererContext {
                 source: "https://example.test/watch",
                 target: "http://media.example.test/video",
             }))

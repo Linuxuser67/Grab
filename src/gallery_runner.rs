@@ -196,7 +196,7 @@ pub async fn run_gallery_download_with_proxy(
         },
     );
     let referer_args =
-        crate::gallery_argv::referer_cli_args(job.referer.as_deref().map(|source| {
+        crate::gallery_argv::source_context_cli_args(job.referer.as_deref().map(|source| {
             crate::referrer::RefererContext {
                 source,
                 target: &job.page_url,

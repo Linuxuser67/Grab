@@ -631,7 +631,10 @@ fn parse_caption_temp_dir_name(name: &str) -> Option<(u64, u32, u64)> {
     let rest = name.strip_prefix(CAPTION_TEMP_PREFIX)?;
     let mut fields = rest.split('-');
     let item_id = fields.next()?.parse().ok()?;
-    let pid = fields.next()?.parse().ok()?;
+    let pid = fields.next()?.parse::<u32>().ok()?;
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
     let sequence = fields.next()?.parse().ok()?;
     fields.next().is_none().then_some((item_id, pid, sequence))
 }
@@ -2082,7 +2085,7 @@ mod tests {
             current.file_name().unwrap().to_str().unwrap(),
         )
         .unwrap();
-        let dead_pid = u32::MAX;
+        let dead_pid = 2_000_000_000;
         let dead = dest.join(caption_temp_dir_name(8_000_032, dead_pid, dead_sequence));
         std::fs::rename(&current, &dead).expect("mark the workspace as owned by a dead pid");
         let canonical_dest = std::fs::canonicalize(&dest).unwrap();

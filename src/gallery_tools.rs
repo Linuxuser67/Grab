@@ -205,9 +205,7 @@ pub async fn install_gallerydl() -> Result<PathBuf, GalleryError> {
         )
     })?;
     let dir = user_lib_dir();
-    ensure_lib_dir(&dir)
-        .await
-        .map_err(GalleryError::install)?;
+    ensure_lib_dir(&dir).await.map_err(GalleryError::install)?;
     // Download straight to `gallery-dl.part`: a failed download must never leave a
     // half-written `gallery-dl` behind.
     let dest = dir.join("gallery-dl");

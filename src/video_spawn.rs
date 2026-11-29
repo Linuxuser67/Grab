@@ -1469,7 +1469,11 @@ mod raw_dump_tests {
             Some("Origin:https://player.example.test")
         );
         let separator = args.iter().position(|argument| argument == "--").unwrap();
-        assert!(args.iter().position(|argument| argument == "--add-headers").unwrap() < separator);
+        let origin_header = args
+            .iter()
+            .position(|argument| argument == "--add-headers")
+            .unwrap();
+        assert!(origin_header < separator);
         assert!(!args.iter().any(|argument| argument.contains("token=secret")));
     }
 

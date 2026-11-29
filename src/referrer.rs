@@ -62,6 +62,26 @@ pub(crate) fn origin_for_target(context: Option<RefererContext<'_>>) -> Option<S
     Some(source.to_string())
 }
 
+/// Return the WHATWG-serialized source origin for an HTTP Origin header.
+///
+/// Unlike a Referer value, an Origin value has no trailing slash and never
+/// includes the source page's path, query, or fragment. It is omitted when
+/// the target is not HTTP(S), or when it would disclose a secure source to an
+/// insecure target.
+pub(crate) fn http_origin_for_target(context: Option<RefererContext<'_>>) -> Option<String> {
+    let RefererContext { source, target } = context?;
+    let source = parse_source(source)?;
+    let target = url::Url::parse(target).ok()?;
+    if !matches!(target.scheme(), "http" | "https")
+        || (source.scheme() == "https" && target.scheme() == "http")
+    {
+        return None;
+    }
+
+    let origin = source.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
 /// Identity of the source context used by an outbound request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SourceIdentity {
@@ -89,8 +109,8 @@ pub(crate) fn cache_identity(raw: Option<&str>) -> SourceIdentity {
 #[cfg(test)]
 mod tests {
     use super::{
-        RefererContext, SourceIdentity, cache_identity, origin_for_target, origin_only,
-        parse_source,
+        RefererContext, SourceIdentity, cache_identity, http_origin_for_target,
+        origin_for_target, origin_only, parse_source,
     };
 
     #[test]
@@ -168,6 +188,64 @@ mod tests {
             origin_for_target(Some(RefererContext {
                 source: secure_source,
                 target: "ftp://media.example.test/video",
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn http_origin_uses_whatwg_ascii_serialization() {
+        assert_eq!(
+            http_origin_for_target(Some(RefererContext {
+                source: "https://source.example.test:443/watch/private?token=secret#player",
+                target: "https://cdn.example.test/master.m3u8",
+            })),
+            Some("https://source.example.test".to_string())
+        );
+        assert_eq!(
+            http_origin_for_target(Some(RefererContext {
+                source: "http://source.example.test:8080/watch",
+                target: "http://cdn.example.test/master.m3u8",
+            })),
+            Some("http://source.example.test:8080".to_string())
+        );
+        assert_eq!(
+            http_origin_for_target(Some(RefererContext {
+                source: "https://[2001:db8::1]:443/watch",
+                target: "https://cdn.example.test/master.m3u8",
+            })),
+            Some("https://[2001:db8::1]".to_string())
+        );
+    }
+
+    #[test]
+    fn http_origin_obeys_target_scheme_and_source_validation() {
+        assert_eq!(http_origin_for_target(None), None);
+        assert_eq!(
+            http_origin_for_target(Some(RefererContext {
+                source: "https://source.example.test/watch",
+                target: "http://cdn.example.test/master.m3u8",
+            })),
+            None
+        );
+        assert_eq!(
+            http_origin_for_target(Some(RefererContext {
+                source: "http://source.example.test/watch",
+                target: "https://cdn.example.test/master.m3u8",
+            })),
+            Some("http://source.example.test".to_string())
+        );
+        assert_eq!(
+            http_origin_for_target(Some(RefererContext {
+                source: "https://source.example.test/watch",
+                target: "ftp://cdn.example.test/master.m3u8",
+            })),
+            None
+        );
+        assert_eq!(
+            http_origin_for_target(Some(RefererContext {
+                source: "file:///etc/passwd",
+                target: "https://cdn.example.test/master.m3u8",
             })),
             None
         );

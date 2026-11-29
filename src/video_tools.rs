@@ -312,7 +312,7 @@ pub(crate) async fn ensure_lib_dir(dir: &Path) -> Result<(), VideoError> {
     let dir = dir.to_path_buf();
     gio::spawn_blocking(move || ensure_lib_dir_blocking(&dir))
         .await
-        .map_err(VideoError::runtime)?
+        .map_err(|error| VideoError::runtime(format!("{error:?}")))?
         .map_err(VideoError::install)
 }
 

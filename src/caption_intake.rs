@@ -115,7 +115,9 @@ pub(crate) async fn publish_handoff_captions(
     proxy: Option<&crate::net_types::ResolvedProxy>,
     source_referer: Option<&str>,
 ) {
-    if captions.is_empty() || !supports_external_caption_sidecar(destination) {
+    // The extension sends candidates only after pairing them with a video
+    // element. Signed media URLs often have no meaningful file extension.
+    if captions.is_empty() {
         return;
     }
     let Some(destination_dir) = destination.parent() else {
@@ -211,17 +213,6 @@ pub(crate) async fn publish_handoff_captions(
     {
         tracing::warn!(item_id, error = %error, "browser caption staging cleanup task failed");
     }
-}
-
-fn supports_external_caption_sidecar(destination: &Path) -> bool {
-    matches!(
-        destination
-            .extension()
-            .and_then(std::ffi::OsStr::to_str)
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("mp4" | "m4v" | "mov" | "webm" | "mkv" | "ts")
-    )
 }
 
 async fn publish_caption_sidecar(
@@ -1259,6 +1250,23 @@ mod tests {
         assert_eq!(
             first.file_name().and_then(std::ffi::OsStr::to_str),
             Some("episode (1).en.vtt")
+        );
+
+        // The media URL/filename may be opaque or signature-only; the
+        // extension's exact video-element pairing is the media-type signal.
+        let opaque = publish_caption_sidecar(
+            directory.path(),
+            "signed-media-object",
+            "fr",
+            "srt",
+            b"1\n00:00:00,000 --> 00:00:01,000\nBonjour\n",
+            92,
+        )
+        .await
+        .expect("caption sidecar for an opaque media filename");
+        assert_eq!(
+            opaque.file_name().and_then(std::ffi::OsStr::to_str),
+            Some("signed-media-object.fr.srt")
         );
 
         let second = publish_caption_sidecar(

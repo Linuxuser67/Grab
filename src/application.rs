@@ -1386,7 +1386,14 @@ mod tests {
                 .and_downcast::<crate::download::DownloadItem>()
                 .expect("the handoff created a download row");
             assert_eq!(item.url(), uri.as_str());
-            assert_eq!(item.handoff_captions(), captions);
+            let queued_captions = item.handoff_captions();
+            assert_eq!(queued_captions.len(), captions.len());
+            let queued_caption = queued_captions.first().expect("queued caption");
+            let expected_caption = captions.first().expect("expected caption");
+            assert_eq!(queued_caption.url, expected_caption.url);
+            assert_eq!(queued_caption.headers, expected_caption.headers);
+            assert_eq!(queued_caption.language, expected_caption.language);
+            assert_eq!(queued_caption.format, expected_caption.format);
             assert_eq!(item.status(), crate::download::DownloadStatus::Queued);
             assert!(manager.begin_async_shutdown());
             drop(batch);

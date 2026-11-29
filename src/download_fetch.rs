@@ -2201,6 +2201,8 @@ mod destination_ownership_tests {
                 .expect("create test HTTP client"),
             url,
             dest,
+            item_id: 0,
+            handoff_captions: Vec::new(),
             opts: DownloadOptions::default(),
             cookies: None,
             user_agent: DEFAULT_USER_AGENT.to_string(),

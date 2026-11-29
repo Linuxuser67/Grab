@@ -246,9 +246,7 @@ pub(crate) fn caption_sidecar_paths_for_media(media: &Path, suffixes: &[String])
             continue;
         }
         let path = directory.join(file_name);
-        if std::fs::symlink_metadata(&path)
-            .is_ok_and(|metadata| metadata.file_type().is_file())
-        {
+        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_file()) {
             paths.push(path);
         }
     }
@@ -1425,8 +1423,14 @@ mod tests {
 
         let discovered = caption_sidecar_paths_for_media(
             &media,
-            &["en.vtt".to_string(), "fr-CA.srt".to_string(), "de.vtt".to_string(),
-              "es.vtt".to_string(), "../escape.vtt".to_string(), "en.ass".to_string()],
+            &[
+                "en.vtt".to_string(),
+                "fr-CA.srt".to_string(),
+                "de.vtt".to_string(),
+                "es.vtt".to_string(),
+                "../escape.vtt".to_string(),
+                "en.ass".to_string(),
+            ],
         );
         assert_eq!(discovered, vec![english, french]);
     }

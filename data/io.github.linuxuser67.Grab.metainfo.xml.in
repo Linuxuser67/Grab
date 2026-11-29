@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.5~beta.2" type="development" date="2026-11-29">
+      <description>
+        <ul>
+          <li>Downloads: carry browser-detected captions into direct video handoffs and inline direct-media queueing, then publish a language-labelled VTT or SRT sidecar after the transfer, including signed or extensionless media URLs.</li>
+          <li>Torrents: scope the piece map to selected files, skip padding, deduplicate shared pieces and hide the map until metadata resolves.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.5~beta.1" type="development" date="2026-11-29">
       <description>
         <ul>

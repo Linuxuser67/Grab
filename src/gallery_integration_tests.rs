@@ -493,7 +493,6 @@ async fn gallery_dl_sends_proxy_credentials_from_environment() {
     );
 }
 
-
 #[tokio::test]
 async fn gallery_integration_applies_source_headers_to_extractor_and_http_downloader() {
     let Some(tool) = find_gallery_dl() else {
@@ -569,13 +568,11 @@ async fn gallery_integration_applies_source_headers_to_extractor_and_http_downlo
         .find(|request| request["path"] == "/")
         .expect("generic extractor requested the fixture page");
     assert_eq!(
-        page_request["headers"]["referer"],
-        "http://player.example.test/",
+        page_request["headers"]["referer"], "http://player.example.test/",
         "the concrete extractor must receive its inherited Referer"
     );
     assert_eq!(
-        page_request["headers"]["origin"],
-        "http://player.example.test",
+        page_request["headers"]["origin"], "http://player.example.test",
         "the concrete extractor must receive its inherited Origin"
     );
     assert!(
@@ -589,15 +586,14 @@ async fn gallery_integration_applies_source_headers_to_extractor_and_http_downlo
     );
     assert!(
         requests.iter().all(|request| {
-            !request["headers"]
-                .as_object()
-                .is_some_and(|headers| {
-                    headers.values().any(|value| {
-                        value.as_str().is_some_and(|value| value.contains("token=private"))
-                    })
+            !request["headers"].as_object().is_some_and(|headers| {
+                headers.values().any(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|value| value.contains("token=private"))
                 })
+            })
         }),
         "the source query must not be forwarded in any header: {requests:?}"
     );
 }
-

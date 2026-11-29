@@ -617,6 +617,253 @@ pub(crate) fn ensure_manifest_staging_dir(
     Ok(dir)
 }
 
+const CAPTION_TEMP_PREFIX: &str = ".grab-caption-stage-";
+const CAPTION_TEMP_OWNER: &str = ".grab-caption-owner";
+const CAPTION_TEMP_FILE: &str = "caption.part";
+static NEXT_CAPTION_TEMP_SEQUENCE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+fn caption_temp_dir_name(item_id: u64, pid: u32, sequence: u64) -> String {
+    format!("{CAPTION_TEMP_PREFIX}{item_id}-{pid}-{sequence}")
+}
+
+fn parse_caption_temp_dir_name(name: &str) -> Option<(u64, u32, u64)> {
+    let rest = name.strip_prefix(CAPTION_TEMP_PREFIX)?;
+    let mut fields = rest.split('-');
+    let item_id = fields.next()?.parse().ok()?;
+    let pid = fields.next()?.parse().ok()?;
+    let sequence = fields.next()?.parse().ok()?;
+    fields.next().is_none().then_some((item_id, pid, sequence))
+}
+
+fn caption_temp_owner_contents(
+    item_id: u64,
+    pid: u32,
+    sequence: u64,
+    dest_dir: &Path,
+) -> String {
+    format!(
+        "grab-caption-v1\n{item_id}\n{pid}\n{sequence}\n{}\n{}\n",
+        dest_key(dest_dir),
+        dest_dir.display()
+    )
+}
+
+/// Create a private temporary directory beside the media, on the same
+/// filesystem as its eventual caption sidecar. The marker binds it to one
+/// queue item, process, sequence, and canonical destination.
+pub(crate) fn create_caption_temp_dir(
+    dest_dir: &Path,
+    item_id: u64,
+) -> Result<PathBuf, String> {
+    let dest_dir = std::fs::canonicalize(dest_dir)
+        .map_err(|error| format!("Could not resolve caption destination: {error}"))?;
+    if !std::fs::symlink_metadata(&dest_dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err("caption destination is not a real directory".to_string());
+    }
+
+    let pid = std::process::id();
+    for _ in 0..100 {
+        let sequence = NEXT_CAPTION_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = dest_dir.join(caption_temp_dir_name(item_id, pid, sequence));
+        match create_private_dir(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!("Could not create private caption staging directory: {error}"));
+            }
+        }
+
+        let marker = dir.join(CAPTION_TEMP_OWNER);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let write_result = options.open(&marker).and_then(|mut file| {
+            use std::io::Write as _;
+            file.write_all(caption_temp_owner_contents(item_id, pid, sequence, &dest_dir).as_bytes())?;
+            file.sync_all()
+        });
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_dir(&dir);
+            return Err(format!("Could not write caption staging ownership marker: {error}"));
+        }
+
+        if !caption_temp_workspace_is_owned(&dest_dir, &dir, item_id, pid, sequence)
+            || !caption_temp_workspace_contents_are_safe(&dir)
+        {
+            let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_dir(&dir);
+            return Err("caption staging ownership validation failed".to_string());
+        }
+        return Ok(dir);
+    }
+
+    Err("could not allocate a unique caption staging directory".to_string())
+}
+
+fn caption_temp_workspace_is_owned(
+    dest_dir: &Path,
+    dir: &Path,
+    item_id: u64,
+    pid: u32,
+    sequence: u64,
+) -> bool {
+    let (Ok(dest_dir), Ok(dir_metadata), Ok(marker_metadata), Ok(owner)) = (
+        std::fs::canonicalize(dest_dir),
+        std::fs::symlink_metadata(dir),
+        std::fs::symlink_metadata(dir.join(CAPTION_TEMP_OWNER)),
+        std::fs::read_to_string(dir.join(CAPTION_TEMP_OWNER)),
+    ) else {
+        return false;
+    };
+    if !dir_metadata.is_dir()
+        || dir_metadata.file_type().is_symlink()
+        || !marker_metadata.file_type().is_file()
+        || marker_metadata.file_type().is_symlink()
+    {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if dir_metadata.uid() != crate::download_net::current_uid()
+            || dir_metadata.permissions().mode() & 0o777 != 0o700
+            || marker_metadata.uid() != crate::download_net::current_uid()
+            || marker_metadata.permissions().mode() & 0o777 != 0o600
+        {
+            return false;
+        }
+    }
+
+    let (Some(name), Ok(canonical_dir)) = (
+        dir.file_name().and_then(std::ffi::OsStr::to_str),
+        std::fs::canonicalize(dir),
+    ) else {
+        return false;
+    };
+    if parse_caption_temp_dir_name(name) != Some((item_id, pid, sequence))
+        || canonical_dir.parent() != Some(dest_dir.as_path())
+    {
+        return false;
+    }
+
+    let Some(rest) = owner.strip_prefix("grab-caption-v1\n") else {
+        return false;
+    };
+    let mut fields = rest.splitn(5, '\n');
+    let marker_id = fields.next().and_then(|field| field.parse::<u64>().ok());
+    let marker_pid = fields.next().and_then(|field| field.parse::<u32>().ok());
+    let marker_sequence = fields.next().and_then(|field| field.parse::<u64>().ok());
+    let marker_key = fields.next();
+    let marker_dest = fields.next().and_then(|field| field.strip_suffix('\n'));
+    marker_id == Some(item_id)
+        && marker_pid == Some(pid)
+        && marker_sequence == Some(sequence)
+        && marker_key == Some(dest_key(&dest_dir).as_str())
+        && marker_dest == Some(dest_dir.to_string_lossy().as_ref())
+}
+
+fn caption_temp_workspace_contents_are_safe(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.filter_map(Result::ok).all(|entry| {
+        let name = entry.file_name();
+        if name != CAPTION_TEMP_OWNER && name != CAPTION_TEMP_FILE {
+            return false;
+        }
+        let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+            return false;
+        };
+        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if metadata.uid() != crate::download_net::current_uid() {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+/// Remove a caption workspace only when its marker still binds it to this
+/// item and destination and every child is one of the two expected regular
+/// files. Unknown files and symlinks keep the directory intact.
+pub(crate) fn clean_caption_temp_dir(dest_dir: &Path, dir: &Path, item_id: u64) {
+    let Some((marker_id, pid, sequence)) = dir
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(parse_caption_temp_dir_name)
+    else {
+        return;
+    };
+    if marker_id != item_id
+        || !caption_temp_workspace_is_owned(dest_dir, dir, item_id, pid, sequence)
+        || !caption_temp_workspace_contents_are_safe(dir)
+    {
+        return;
+    }
+    let temporary = dir.join(CAPTION_TEMP_FILE);
+    if temporary.exists() && std::fs::remove_file(&temporary).is_err() {
+        return;
+    }
+    if std::fs::remove_file(dir.join(CAPTION_TEMP_OWNER)).is_ok() {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sweep_stale_caption_temp_dirs(dest_dir: &Path) {
+    let proc_root = Path::new("/proc");
+    sweep_caption_temp_dirs_with(dest_dir, |pid| {
+        proc_root.join(pid.to_string()).is_dir()
+            || crate::video_spawn::process_group_has_live_members(pid as libc::pid_t)
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sweep_stale_caption_temp_dirs(_dest_dir: &Path) {}
+
+fn sweep_caption_temp_dirs_with(dest_dir: &Path, process_is_live: impl Fn(u32) -> bool) {
+    let Ok(dest_dir) = std::fs::canonicalize(dest_dir) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dest_dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let Some((item_id, pid, sequence)) = entry
+            .file_name()
+            .to_str()
+            .and_then(parse_caption_temp_dir_name)
+        else {
+            continue;
+        };
+        if process_is_live(pid)
+            || !caption_temp_workspace_is_owned(&dest_dir, &entry.path(), item_id, pid, sequence)
+            || !caption_temp_workspace_contents_are_safe(&entry.path())
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let temporary = dir.join(CAPTION_TEMP_FILE);
+        if temporary.exists() && std::fs::remove_file(&temporary).is_err() {
+            continue;
+        }
+        if std::fs::remove_file(dir.join(CAPTION_TEMP_OWNER)).is_ok() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
 fn clean_legacy_manifest_staging_files(dest_dir: &Path, item_id: u64) {
     let dir = dest_dir.join(format!(".grab-manifest-{item_id}"));
     if legacy_manifest_staging_is_owned(dest_dir, item_id, &dir) {
@@ -871,6 +1118,10 @@ fn dash_merge_directory_pid(name: &str) -> Option<u32> {
 /// records no ownership is left alone. A user's own files are never touched:
 /// without a manifest, everything is preserved.
 pub fn sweep_dest_staging(dest_dir: &Path, keep: &std::collections::HashSet<u64>) {
+    // Reclaim only private caption workspaces whose process has exited and
+    // whose marker proves ownership of this exact destination.
+    sweep_stale_caption_temp_dirs(dest_dir);
+
     // Manifest-driven cleanup: the ONLY destructive authority for staging
     // files is the manifest's `staging_name` / `staging_prefix`. Scan for
     // manifest files, extract orphan IDs, delete exactly what each manifest owns.
@@ -1800,6 +2051,46 @@ mod tests {
             "grab-staging-{tag}-{}-{n}-{nanos}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn caption_temp_workspace_is_private_and_normal_cleanup_removes_only_owned_files() {
+        let dest = unique_dir("caption-temp-clean");
+        std::fs::create_dir_all(&dest).expect("destination directory");
+        let workspace = create_caption_temp_dir(&dest, 8_000_031).expect("caption temp workspace");
+        std::fs::write(workspace.join(CAPTION_TEMP_FILE), b"partial").expect("partial caption");
+        let user_lookalike = dest.join(".grab-caption-91-0.part");
+        std::fs::write(&user_lookalike, b"user data").expect("legacy lookalike");
+        assert!(workspace.join(CAPTION_TEMP_OWNER).is_file());
+
+        clean_caption_temp_dir(&dest, &workspace, 8_000_031);
+
+        assert!(!workspace.exists(), "owner-marked workspace is removed");
+        assert_eq!(std::fs::read(user_lookalike).unwrap(), b"user data");
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn caption_temp_startup_sweep_reclaims_dead_owner_dirs_and_preserves_live_or_unowned() {
+        let dest = unique_dir("caption-temp-sweep");
+        std::fs::create_dir_all(&dest).expect("destination directory");
+        let dead = create_caption_temp_dir(&dest, 8_000_032).expect("dead workspace");
+        std::fs::write(dead.join(CAPTION_TEMP_FILE), b"partial").expect("partial file");
+        let live = create_caption_temp_dir(&dest, 8_000_033).expect("live workspace");
+        std::fs::write(live.join(CAPTION_TEMP_FILE), b"partial").expect("partial file");
+        let unknown = create_caption_temp_dir(&dest, 8_000_034).expect("unknown workspace");
+        std::fs::write(unknown.join("user-file"), b"preserve").expect("unknown child");
+        let unowned = dest.join(format!("{CAPTION_TEMP_PREFIX}8000035-999999999-1"));
+        std::fs::create_dir(&unowned).expect("unowned lookalike directory");
+        std::fs::write(unowned.join(CAPTION_TEMP_FILE), b"preserve").expect("unowned file");
+
+        sweep_caption_temp_dirs_with(&dest, |pid| pid == std::process::id());
+
+        assert!(!dead.exists(), "dead process workspace is reclaimed");
+        assert!(live.exists(), "live process workspace is preserved");
+        assert!(unknown.exists(), "unexpected child prevents cleanup");
+        assert!(unowned.exists(), "missing owner marker prevents cleanup");
+        let _ = std::fs::remove_dir_all(&dest);
     }
 
     #[cfg(target_os = "linux")]

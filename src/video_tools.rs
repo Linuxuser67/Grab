@@ -1191,9 +1191,30 @@ pub async fn latest_deno_tag() -> Option<String> {
     latest_deno_release().await.map(|release| release.tag)
 }
 
-/// Locate the Deno selected by ensure_deno, or the first candidate before probing.
-pub(crate) fn find_deno() -> Option<PathBuf> {
-    selected_deno_path().or_else(|| find_in_dirs("deno", &tool_search_dirs()))
+/// Return the already-probed Deno path without doing filesystem I/O.
+/// Synchronous yt-dlp argument builders use only this cache; the async
+/// cookie-export path below performs its fallback PATH scan on a blocking worker.
+fn selected_deno_path_cached() -> Option<PathBuf> {
+    selected_deno_path_slot()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+/// Resolve Deno on Tokio's blocking pool for async callers that need the
+/// pre-probe PATH fallback as well as the selected cache entry.
+pub(crate) async fn find_deno_off_thread() -> Option<PathBuf> {
+    match tokio::task::spawn_blocking(|| {
+        selected_deno_path().or_else(|| find_in_dirs("deno", &tool_search_dirs()))
+    })
+    .await
+    {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!(error = ?error, "Deno PATH lookup worker failed");
+            None
+        }
+    }
 }
 
 /// Warm the Deno version-probe cache without provisioning a runtime. This is
@@ -2155,6 +2176,42 @@ pub(crate) fn ytdlp_identity_args(
     user_agent: Option<&str>,
     page_url: &str,
 ) -> Vec<String> {
+    let deno_path = selected_deno_path_cached();
+    ytdlp_identity_args_with_deno(
+        cookies_browser,
+        handoff_cookie_file,
+        user_agent,
+        page_url,
+        deno_path.as_deref(),
+    )
+}
+
+/// Async cookie-export variant. The PATH fallback is deliberately resolved
+/// off-thread; ordinary video spawn builders use only the Deno path already
+/// validated by startup prewarm or ensure_deno.
+pub(crate) async fn ytdlp_identity_args_off_thread(
+    cookies_browser: &str,
+    handoff_cookie_file: Option<&std::path::Path>,
+    user_agent: Option<&str>,
+    page_url: &str,
+) -> Vec<String> {
+    let deno_path = find_deno_off_thread().await;
+    ytdlp_identity_args_with_deno(
+        cookies_browser,
+        handoff_cookie_file,
+        user_agent,
+        page_url,
+        deno_path.as_deref(),
+    )
+}
+
+fn ytdlp_identity_args_with_deno(
+    cookies_browser: &str,
+    handoff_cookie_file: Option<&std::path::Path>,
+    user_agent: Option<&str>,
+    page_url: &str,
+    deno_path: Option<&Path>,
+) -> Vec<String> {
     let mut args = Vec::new();
     let extra_args =
         validated_ytdlp_extractor_args(&crate::settings::AppSettings::new().ytdlp_extractor_args());
@@ -2167,7 +2224,7 @@ pub(crate) fn ytdlp_identity_args(
         args.push("--extractor-args".to_string());
         args.push(extra_args.to_string());
     }
-    args.extend(ytdlp_runtime_args(page_url, find_deno().as_deref()));
+    args.extend(ytdlp_runtime_args(page_url, deno_path));
     let player_client_args = youtube_cookie_player_client_args(
         page_url,
         cookie_spec.is_some() || handoff_cookie_file.is_some(),

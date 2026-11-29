@@ -136,9 +136,7 @@ pub(crate) async fn prepare_handoff_captions(
     if captions.is_empty() {
         return None;
     }
-    let Some(destination_dir) = destination.parent() else {
-        return None;
-    };
+    let destination_dir = destination.parent()?;
     let destination_dir = match tokio::fs::canonicalize(destination_dir).await {
         Ok(directory) => directory,
         Err(error) => {

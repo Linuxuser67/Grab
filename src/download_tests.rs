@@ -10604,7 +10604,7 @@ fn finished_name_adoption_retries_after_stale_listing_collision() {
     // Simulate a stale listing that says every name is free. The atomic rename
     // must reject a.mp4 and retry with a distinct name, never overwrite it.
     let candidates = vec!["a.mp4".to_string(), "a (1).mp4".to_string()];
-    let adopted = DownloadManager::adopt_final_name_candidates(&source, &dir, &candidates)
+    let adopted = DownloadManager::adopt_final_name_candidates(&source, &dir, &candidates, &[])
         .expect("a later collision-free candidate should be adopted");
     assert_ne!(adopted, "a.mp4");
     assert!(dir.join(&adopted).exists());

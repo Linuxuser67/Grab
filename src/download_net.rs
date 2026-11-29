@@ -329,6 +329,7 @@ pub(crate) fn http_client_for_manual_redirects(
 #[cfg(test)]
 mod browser_referer_tests {
     use crate::referrer::{RefererContext, origin_for_target};
+    use super::source_context_headers;
 
     #[test]
     fn secure_source_referer_is_omitted_for_insecure_target() {
@@ -359,6 +360,43 @@ mod browser_referer_tests {
             })),
             None
         );
+    }
+
+    #[test]
+    fn native_client_source_headers_include_standard_origin_and_referer() {
+        let headers = source_context_headers(Some(RefererContext {
+            source: "https://example.test:443/watch/private?token=secret#player",
+            target: "https://media.example.test/master.m3u8",
+        }));
+
+        assert_eq!(
+            headers
+                .get(reqwest::header::ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+            Some("https://example.test")
+        );
+        assert_eq!(
+            headers
+                .get(reqwest::header::REFERER)
+                .and_then(|value| value.to_str().ok()),
+            Some("https://example.test/")
+        );
+        assert!(!headers
+            .get(reqwest::header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .contains("token=secret"));
+    }
+
+    #[test]
+    fn native_client_omits_origin_for_missing_or_unsafe_source_context() {
+        assert!(source_context_headers(None).is_empty());
+        let headers = source_context_headers(Some(RefererContext {
+            source: "https://example.test/watch",
+            target: "http://media.example.test/master.m3u8",
+        }));
+        assert!(!headers.contains_key(reqwest::header::ORIGIN));
+        assert!(!headers.contains_key(reqwest::header::REFERER));
     }
 
     #[test]
@@ -1051,6 +1089,24 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
     })
 }
 
+/// Build source-page headers shared by native HTTP requests.
+fn source_context_headers(
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(value) = crate::referrer::origin_for_target(referer_context)
+        .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
+    {
+        headers.insert(reqwest::header::REFERER, value);
+    }
+    if let Some(value) = crate::referrer::http_origin_for_target(referer_context)
+        .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
+    {
+        headers.insert(reqwest::header::ORIGIN, value);
+    }
+    headers
+}
+
 /// Shared guarded builder: bounded hops, no downgrades, and no automatic source URL leakage.
 pub(crate) fn client_builder(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
@@ -1058,14 +1114,12 @@ pub(crate) fn client_builder(
     // Bounded hops; refuse https->http downgrades; no ambient proxy (explicit settings or nothing).
     let (redirect, resolver) = guarded_network_policy();
     let builder = client_builder_with_policy(redirect, resolver);
-    let Some(value) = crate::referrer::origin_for_target(referer_context)
-        .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
-    else {
-        return builder;
-    };
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(reqwest::header::REFERER, value);
-    builder.default_headers(headers)
+    let headers = source_context_headers(referer_context);
+    if headers.is_empty() {
+        builder
+    } else {
+        builder.default_headers(headers)
+    }
 }
 
 #[cfg(test)]

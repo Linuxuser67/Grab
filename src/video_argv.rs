@@ -600,13 +600,13 @@ pub(crate) fn live_capture_argv_with_mode(
         args.push("--live-from-start".to_string());
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
-    let source_context =
-        job.referer
-            .as_deref()
-            .map(|source| crate::referrer::RefererContext {
-                source,
-                target: &job.page_url,
-            });
+    let source_context = job
+        .referer
+        .as_deref()
+        .map(|source| crate::referrer::RefererContext {
+            source,
+            target: &job.page_url,
+        });
     push_ytdlp_source_headers(&mut args, source_context);
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.

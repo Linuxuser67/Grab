@@ -131,14 +131,17 @@ fn raw_dump_argv(url: &str, options: &RawDumpOptions<'_>) -> Vec<String> {
     }
     args.push("--dump-single-json".to_string());
     args.extend(proxy_cli_args(options.fetch_proxy));
-    if let Some(referer) = crate::referrer::origin_for_target(options.referer.map(|source| {
-        crate::referrer::RefererContext {
-            source,
-            target: url,
-        }
-    })) {
+    let source_context = options.referer.map(|source| crate::referrer::RefererContext {
+        source,
+        target: url,
+    });
+    if let Some(referer) = crate::referrer::origin_for_target(source_context) {
         args.push("--referer".to_string());
         args.push(referer);
+    }
+    if let Some(origin) = crate::referrer::http_origin_for_target(source_context) {
+        args.push("--add-headers".to_string());
+        args.push(format!("Origin:{origin}"));
     }
     // Extension handoff (Cloudflare bypass): staged by the handoff receiver,
     // peeked here. The entry outlives the probe — the subtitle probe and the
@@ -253,6 +256,7 @@ pub(crate) async fn fetch_raw_dump_json(
 pub(crate) async fn fetch_video_page(
     youtube_bin: &Path,
     url: &str,
+    referer: Option<&str>,
     cookies_browser: &str,
     timeout: Duration,
     fetch_proxy: Option<&crate::net_types::ResolvedProxy>,
@@ -268,7 +272,7 @@ pub(crate) async fn fetch_video_page(
             flat_playlist: false,
             preserve_playlist_entries: false,
             identity_args: None,
-            referer: None,
+            referer,
         },
     )
     .await?;
@@ -1439,6 +1443,34 @@ mod raw_dump_tests {
         opts.referer = Some("https://source.example.test/watch");
         let args = raw_dump_argv("http://media.example.test/playlist", &opts);
         assert!(!args.iter().any(|argument| argument == "--referer"));
+        assert!(!args.iter().any(|argument| argument == "--add-headers"));
+    }
+
+    #[test]
+    fn raw_dump_argv_adds_validated_origin_and_referer_before_url() {
+        let identity = vec![
+            "--".to_string(),
+            "https://media.example.test/master.m3u8".to_string(),
+        ];
+        let mut opts = options(true, true, &identity);
+        opts.referer = Some("https://player.example.test/watch/private?token=secret");
+        let args = raw_dump_argv("https://media.example.test/master.m3u8", &opts);
+
+        assert_eq!(
+            args.windows(2)
+                .find(|pair| pair[0] == "--referer")
+                .map(|pair| pair[1].as_str()),
+            Some("https://player.example.test/")
+        );
+        assert_eq!(
+            args.windows(2)
+                .find(|pair| pair[0] == "--add-headers")
+                .map(|pair| pair[1].as_str()),
+            Some("Origin:https://player.example.test")
+        );
+        let separator = args.iter().position(|argument| argument == "--").unwrap();
+        assert!(args.iter().position(|argument| argument == "--add-headers").unwrap() < separator);
+        assert!(!args.iter().any(|argument| argument.contains("token=secret")));
     }
 
     #[test]

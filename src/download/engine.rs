@@ -429,22 +429,34 @@ impl DownloadManager {
         self.pump(item, item_id, generation, rx);
     }
 
-    /// Claim one of the pre-reserved candidates without replacing an existing file.
-    /// The candidate list is computed on the GTK thread; this worker receives only paths and strings.
+    /// Claim one of the pre-reserved media candidates and rename any matching
+    /// browser-caption sidecars with it. The call runs on the blocking worker;
+    /// the GTK thread supplies only its already-computed directory snapshot.
     pub(super) fn adopt_final_name_candidates(
         old_path: &std::path::Path,
         dir: &std::path::Path,
         candidates: &[String],
+        existing: &[String],
     ) -> Option<String> {
         for candidate in candidates {
             let target = dir.join(candidate);
             if old_path == target {
                 return Some(candidate.clone());
             }
-            match rename_noreplace(old_path, &target) {
+            match crate::caption_intake::rename_media_with_caption_sidecars(
+                old_path, &target, existing,
+            ) {
                 Ok(()) => return Some(candidate.clone()),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(_) => return None,
+                Err(error) => {
+                    tracing::warn!(
+                        source = %old_path.display(),
+                        target = %target.display(),
+                        error = %error,
+                        "finished media rename failed"
+                    );
+                    return None;
+                }
             }
         }
         None
@@ -689,6 +701,7 @@ impl DownloadManager {
                                                     &worker_old_path,
                                                     &worker_dir,
                                                     &candidates,
+                                                    &existing,
                                                 );
                                                 #[cfg(test)]
                                                 if let Some(hook) = after_move_hook {

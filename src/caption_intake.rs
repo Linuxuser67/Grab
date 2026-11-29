@@ -215,6 +215,126 @@ pub(crate) async fn publish_handoff_captions(
     }
 }
 
+/// Rename a completed media file and its browser-caption sidecars as one
+/// no-clobber operation. This is called by the finished-name worker, never
+/// from the GTK main context. `existing` is the worker's directory snapshot.
+pub(crate) fn rename_media_with_caption_sidecars(
+    old_media: &Path,
+    new_media: &Path,
+    existing: &[String],
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+
+    if old_media == new_media {
+        return Ok(());
+    }
+    let Some(directory) = old_media.parent() else {
+        return Err(Error::new(ErrorKind::InvalidInput, "media path has no parent"));
+    };
+    if new_media.parent() != Some(directory) {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "media rename must stay in its destination directory",
+        ));
+    }
+
+    let moved_sidecars = (|| {
+        let (Some(old_stem), Some(new_stem)) = (
+            caption_sidecar_stem(old_media),
+            caption_sidecar_stem(new_media),
+        ) else {
+            return Ok(Vec::new());
+        };
+        if old_stem == new_stem {
+            return Ok(Vec::new());
+        }
+
+        let mut moved = Vec::new();
+        let prefix = format!("{old_stem}.");
+        for existing_name in existing {
+            let Some(suffix) = existing_name.strip_prefix(&prefix) else {
+                continue;
+            };
+            let Some((language, format)) = suffix.rsplit_once('.') else {
+                continue;
+            };
+            if language.is_empty()
+                || language.len() > 35
+                || !language
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                || !matches!(format, "vtt" | "srt")
+            {
+                continue;
+            }
+
+            let source = directory.join(existing_name);
+            let metadata = match std::fs::symlink_metadata(&source) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => {
+                    rollback_caption_sidecar_moves(&moved);
+                    return Err(error);
+                }
+            };
+            // Only move regular files that match the exact naming convention
+            // used by our publisher. Do not move a user-created symlink/directory.
+            if !metadata.is_file() || metadata.file_type().is_symlink() {
+                continue;
+            }
+
+            let new_name = format!("{new_stem}.{language}.{format}");
+            if !crate::file_names::is_single_component(&new_name) {
+                rollback_caption_sidecar_moves(&moved);
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "caption sidecar filename is not a single path component",
+                ));
+            }
+            if existing.iter().any(|name| name == &new_name) {
+                rollback_caption_sidecar_moves(&moved);
+                return Err(Error::new(ErrorKind::AlreadyExists, "caption sidecar already exists"));
+            }
+
+            let target = directory.join(&new_name);
+            match crate::file_names::rename_noreplace_same_device(&source, &target) {
+                Ok(()) => moved.push((source, target)),
+                Err(error) => {
+                    rollback_caption_sidecar_moves(&moved);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(moved)
+    })();
+
+    let moved_sidecars = moved_sidecars?;
+    match crate::file_names::rename_noreplace_same_device(old_media, new_media) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            rollback_caption_sidecar_moves(&moved_sidecars);
+            Err(error)
+        }
+    }
+}
+
+/// Restore caption paths if the media rename cannot be committed. Never
+/// overwrite a file created concurrently at an original caption path.
+fn rollback_caption_sidecar_moves(moved: &[(PathBuf, PathBuf)]) {
+    for (source, target) in moved.iter().rev() {
+        if let Err(error) =
+            crate::file_names::rename_noreplace_same_device(target, source)
+        {
+            tracing::warn!(
+                source = %source.display(),
+                target = %target.display(),
+                error = %error,
+                "could not roll back caption sidecar after media rename failure"
+            );
+        }
+    }
+}
+
 /// Use the extensionless stem for known video containers. For an opaque or
 /// unfamiliar suffix, retain the full filename so the subtitle matches it.
 fn caption_sidecar_stem(destination: &Path) -> Option<&str> {
@@ -1325,6 +1445,70 @@ mod tests {
                 .expect("existing sidecar bytes"),
             b"WEBVTT\nfirst\n"
         );
+    }
+
+    #[test]
+    fn final_media_rename_moves_matching_caption_sidecars() {
+        let directory = tempfile::tempdir().expect("destination directory");
+        let old_media = directory.path().join("signed-object");
+        let new_media = directory.path().join("Episode 4.mp4");
+        let english = directory.path().join("signed-object.en.vtt");
+        let french = directory.path().join("signed-object.fr-CA.srt");
+        let unrelated = directory.path().join("signed-object.notes.txt");
+        std::fs::write(&old_media, b"media").expect("media file");
+        std::fs::write(&english, b"WEBVTT\n").expect("English captions");
+        std::fs::write(&french, b"1\n").expect("French captions");
+        std::fs::write(&unrelated, b"keep").expect("unrelated file");
+        let existing = crate::video_staging::try_dir_file_names(directory.path())
+            .expect("destination listing");
+
+        rename_media_with_caption_sidecars(&old_media, &new_media, &existing)
+            .expect("media and captions should be renamed together");
+
+        assert_eq!(std::fs::read(&new_media).expect("renamed media"), b"media");
+        assert!(!old_media.exists());
+        assert_eq!(
+            std::fs::read(directory.path().join("Episode 4.en.vtt")).expect("English sidecar"),
+            b"WEBVTT\n"
+        );
+        assert_eq!(
+            std::fs::read(directory.path().join("Episode 4.fr-CA.srt"))
+                .expect("French sidecar"),
+            b"1\n"
+        );
+        assert_eq!(
+            std::fs::read(unrelated).expect("unrelated file remains"),
+            b"keep"
+        );
+    }
+
+    #[test]
+    fn final_media_rename_avoids_caption_collisions_without_orphaning_sources() {
+        let directory = tempfile::tempdir().expect("destination directory");
+        let old_media = directory.path().join("signed-object");
+        let new_media = directory.path().join("Episode 4.mp4");
+        let old_caption = directory.path().join("signed-object.en.vtt");
+        let occupied_caption = directory.path().join("Episode 4.en.vtt");
+        std::fs::write(&old_media, b"media").expect("media file");
+        std::fs::write(&old_caption, b"WEBVTT\nsource").expect("source captions");
+        std::fs::write(&occupied_caption, b"user-owned").expect("occupied target");
+        let existing = crate::video_staging::try_dir_file_names(directory.path())
+            .expect("destination listing");
+
+        let error = rename_media_with_caption_sidecars(&old_media, &new_media, &existing)
+            .expect_err("an occupied sidecar destination rejects this media name");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&old_media).expect("original media"), b"media");
+        assert_eq!(
+            std::fs::read(&old_caption).expect("original caption"),
+            b"WEBVTT\nsource"
+        );
+        assert_eq!(
+            std::fs::read(&occupied_caption).expect("user-owned caption"),
+            b"user-owned"
+        );
+        assert!(!new_media.exists());
     }
 
     #[test]

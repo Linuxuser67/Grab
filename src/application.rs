@@ -384,13 +384,8 @@ async fn route_open_uri(
         }
         return Routed::OpenedCard;
     }
-    match enqueue_direct_handoff(
-        &manager,
-        &uri,
-        handoff.referer.as_deref(),
-        handoff.captions,
-    )
-    .await {
+    match enqueue_direct_handoff(&manager, &uri, handoff.referer.as_deref(), handoff.captions).await
+    {
         Ok(()) => Routed::Queued,
         Err(e) => {
             toasts.add_toast(crate::ui_util::plain_toast(&e));

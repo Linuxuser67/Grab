@@ -129,11 +129,17 @@ pub(crate) async fn publish_handoff_captions(
         }
     };
     let Some(media_stem) = destination.file_stem().and_then(std::ffi::OsStr::to_str) else {
-        tracing::warn!(item_id, "browser caption sidecar skipped: media filename has no UTF-8 stem");
+        tracing::warn!(
+            item_id,
+            "browser caption sidecar skipped: media filename has no UTF-8 stem"
+        );
         return;
     };
     if !crate::file_names::is_single_component(media_stem) {
-        tracing::warn!(item_id, "browser caption sidecar skipped: unsafe media filename");
+        tracing::warn!(
+            item_id,
+            "browser caption sidecar skipped: unsafe media filename"
+        );
         return;
     }
 
@@ -176,9 +182,15 @@ pub(crate) async fn publish_handoff_captions(
                 continue;
             }
         };
-        if let Err(error) =
-            publish_caption_sidecar(&destination_dir, media_stem, language, &format, &bytes, item_id)
-                .await
+        if let Err(error) = publish_caption_sidecar(
+            &destination_dir,
+            media_stem,
+            language,
+            &format,
+            &bytes,
+            item_id,
+        )
+        .await
         {
             tracing::warn!(item_id, language, error = %error, "could not publish browser caption sidecar");
         }
@@ -218,12 +230,16 @@ async fn publish_caption_sidecar(
         let target = destination_dir.join(&file_name);
         match tokio::fs::symlink_metadata(&target).await {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                return Err(format!("caption sidecar target {file_name} is not a regular file"));
+                return Err(format!(
+                    "caption sidecar target {file_name} is not a regular file"
+                ));
             }
             Ok(_) => continue,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!("could not inspect caption sidecar {file_name}: {error}"));
+                return Err(format!(
+                    "could not inspect caption sidecar {file_name}: {error}"
+                ));
             }
         }
 
@@ -240,7 +256,9 @@ async fn publish_caption_sidecar(
             Ok(()) => return Ok(target),
             Err(error) => match tokio::fs::symlink_metadata(&target).await {
                 Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                    return Err(format!("caption sidecar target {file_name} is not a regular file"));
+                    return Err(format!(
+                        "caption sidecar target {file_name} is not a regular file"
+                    ));
                 }
                 Ok(_) => continue,
                 Err(_) => return Err(error),

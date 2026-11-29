@@ -148,11 +148,15 @@ pub(crate) fn source_context_cli_args(
     let Some(referer) = crate::referrer::origin_for_target(referer_context) else {
         return Vec::new();
     };
-    let mut args = vec!["-o".to_string(), format!("extractor.*.referer={referer}")];
+    // gallery-dl documents extractor-wide defaults with the `extractor.*`
+    // notation, but its CLI config lookup walks the `extractor` node and
+    // then the concrete category/subcategory. The literal "*" node is never
+    // visited, so use the root extractor defaults here.
+    let mut args = vec!["-o".to_string(), format!("extractor.referer={referer}")];
     if let Some(origin) = crate::referrer::http_origin_for_target(referer_context) {
         args.extend([
             "-o".to_string(),
-            format!("extractor.*.headers.Origin={origin}"),
+            format!("extractor.headers.Origin={origin}"),
             "-o".to_string(),
             format!("downloader.http.headers.Origin={origin}"),
             // gallery-dl embeds YoutubeDL separately for ytdl extraction and
@@ -349,9 +353,9 @@ mod tests {
             args,
             [
                 "-o",
-                "extractor.*.referer=https://example.test/",
+                "extractor.referer=https://example.test/",
                 "-o",
-                "extractor.*.headers.Origin=https://example.test",
+                "extractor.headers.Origin=https://example.test",
                 "-o",
                 "downloader.http.headers.Origin=https://example.test",
                 "-o",
@@ -359,6 +363,11 @@ mod tests {
                 "-o",
                 "downloader.ytdl.raw-options.http_headers.Origin=https://example.test",
             ]
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|argument| argument.contains("extractor.*."))
         );
         assert!(
             !args

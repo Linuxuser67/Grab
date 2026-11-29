@@ -12,6 +12,8 @@ Serves:
   /img2.jpg   - 1x1 green JPEG
   /img3.png   - 1x1 blue PNG
 """
+import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -71,6 +73,14 @@ HTML = b"""<html><body>
 
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
+        request_log = os.environ.get("GRAB_GALLERY_HEADERS_LOG")
+        if request_log:
+            record = {
+                "path": self.path,
+                "headers": {name.lower(): value for name, value in self.headers.items()},
+            }
+            with open(request_log, "a", encoding="utf-8") as output:
+                output.write(json.dumps(record) + "\n")
         if self.path == "/":
             data, ctype = HTML, "text/html"
         elif self.path == "/vid1.mp4":

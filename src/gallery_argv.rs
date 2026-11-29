@@ -140,7 +140,7 @@ pub(crate) struct GalleryDownloadOptions<'a> {
     pub event_nonce: &'a str,
 }
 
-/// Build gallery-dl's Referer and Origin options for a validated source/target pair.
+/// Build gallery-dl's source headers for extractors, HTTP downloads and ytdl delegation.
 #[must_use]
 pub(crate) fn source_context_cli_args(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
@@ -155,6 +155,13 @@ pub(crate) fn source_context_cli_args(
             format!("extractor.*.headers.Origin={origin}"),
             "-o".to_string(),
             format!("downloader.http.headers.Origin={origin}"),
+            // gallery-dl embeds YoutubeDL separately for ytdl extraction and
+            // delegated downloads; those clients do not inherit the HTTP
+            // extractor/downloader header maps above.
+            "-o".to_string(),
+            format!("extractor.ytdl.raw-options.http_headers.Origin={origin}"),
+            "-o".to_string(),
+            format!("downloader.ytdl.raw-options.http_headers.Origin={origin}"),
         ]);
     }
     args
@@ -347,6 +354,10 @@ mod tests {
                 "extractor.*.headers.Origin=https://example.test",
                 "-o",
                 "downloader.http.headers.Origin=https://example.test",
+                "-o",
+                "extractor.ytdl.raw-options.http_headers.Origin=https://example.test",
+                "-o",
+                "downloader.ytdl.raw-options.http_headers.Origin=https://example.test",
             ]
         );
         assert!(

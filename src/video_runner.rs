@@ -2393,7 +2393,14 @@ pub(crate) async fn resolve_subtitle_lang(
     argv.extend(playlist_scope_args(playlist_index));
     argv.extend(["--skip-download".to_string(), "--dump-json".to_string()]);
     argv.extend(proxy_cli_args(job.proxy.as_ref()));
-    crate::video_argv::push_ytdlp_source_headers(&mut argv, job);
+    let source_context = job
+        .referer
+        .as_deref()
+        .map(|source| crate::referrer::RefererContext {
+            source,
+            target: &job.page_url,
+        });
+    crate::video_argv::push_ytdlp_source_headers(&mut argv, source_context);
     // The subtitle probe extracts too, so it uses the same handoff jar (or
     // configured browser) plus the shared identity tail ending in `-- <url>`.
     argv.extend(crate::extension_server::ytdlp_spawn_identity(

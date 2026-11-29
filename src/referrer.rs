@@ -43,43 +43,46 @@ pub(crate) fn origin_only(raw: &str) -> Option<String> {
     Some(source.to_string())
 }
 
-/// Return the source origin only when it is safe for the target request.
+/// The validated source-page headers for one HTTP request context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourceHeaders {
+    /// Origin-only Referer, serialized with the HTTP URL's trailing slash.
+    pub(crate) referer: String,
+    /// WHATWG ASCII-serialized Origin, without a trailing slash.
+    pub(crate) origin: String,
+}
+
+/// Whether the source context may be disclosed to the target request.
+fn source_can_be_disclosed(source: &url::Url, target: &url::Url) -> bool {
+    matches!(target.scheme(), "http" | "https")
+        && !(source.scheme() == "https" && target.scheme() == "http")
+}
+
+/// Derive the Referer and Origin headers together under one validation policy.
 ///
-/// A secure source must not be disclosed in an insecure HTTP request. Requiring
-/// an explicit HTTP(S) target also prevents callers without request context
-/// from accidentally attaching a Referer to an unrelated URL.
-pub(crate) fn origin_for_target(context: Option<RefererContext<'_>>) -> Option<String> {
+/// The pair intentionally remains available for same-origin media URLs as
+/// well as cross-origin URLs: child resources and redirects may be served by
+/// a CDN even when the initial page or manifest shares the source origin.
+#[must_use]
+pub(crate) fn source_headers(context: Option<RefererContext<'_>>) -> Option<SourceHeaders> {
     let RefererContext { source, target } = context?;
     let mut source = parse_source(source)?;
     let target = url::Url::parse(target).ok()?;
-    if !matches!(target.scheme(), "http" | "https")
-        || (source.scheme() == "https" && target.scheme() == "http")
-    {
-        return None;
-    }
-    source.set_path("/");
-    source.set_query(None);
-    Some(source.to_string())
-}
-
-/// Return the WHATWG-serialized source origin for an HTTP Origin header.
-///
-/// Unlike a Referer value, an Origin value has no trailing slash and never
-/// includes the source page's path, query, or fragment. It is omitted when
-/// the target is not HTTP(S), or when it would disclose a secure source to an
-/// insecure target.
-pub(crate) fn http_origin_for_target(context: Option<RefererContext<'_>>) -> Option<String> {
-    let RefererContext { source, target } = context?;
-    let source = parse_source(source)?;
-    let target = url::Url::parse(target).ok()?;
-    if !matches!(target.scheme(), "http" | "https")
-        || (source.scheme() == "https" && target.scheme() == "http")
-    {
+    if !source_can_be_disclosed(&source, &target) {
         return None;
     }
 
     let origin = source.origin();
-    origin.is_tuple().then(|| origin.ascii_serialization())
+    if !origin.is_tuple() {
+        return None;
+    }
+    source.set_path("/");
+    source.set_query(None);
+
+    Some(SourceHeaders {
+        referer: source.to_string(),
+        origin: origin.ascii_serialization(),
+    })
 }
 
 /// Identity of the source context used by an outbound request.
@@ -109,8 +112,7 @@ pub(crate) fn cache_identity(raw: Option<&str>) -> SourceIdentity {
 #[cfg(test)]
 mod tests {
     use super::{
-        RefererContext, SourceIdentity, cache_identity, http_origin_for_target, origin_for_target,
-        origin_only, parse_source,
+        RefererContext, SourceIdentity, cache_identity, origin_only, parse_source, source_headers,
     };
 
     #[test]
@@ -141,9 +143,9 @@ mod tests {
     }
 
     #[test]
-    fn origin_for_target_suppresses_secure_source_on_insecure_requests() {
+    fn source_headers_suppress_secure_source_on_insecure_requests() {
         assert_eq!(
-            origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source: "https://source.example.test/watch?token=secret",
                 target: "http://media.example.test/video",
             })),
@@ -152,103 +154,86 @@ mod tests {
     }
 
     #[test]
-    fn origin_for_target_keeps_only_origin_for_allowed_scheme_pairs() {
-        let secure_source = "https://source.example.test/watch?token=secret";
-        let insecure_source = "http://source.example.test/watch?token=secret";
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: secure_source,
-                target: "https://media.example.test/video",
-            })),
-            Some("https://source.example.test/".to_string())
-        );
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: insecure_source,
-                target: "http://media.example.test/video",
-            })),
-            Some("http://source.example.test/".to_string())
-        );
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: insecure_source,
-                target: "https://media.example.test/video",
-            })),
-            Some("http://source.example.test/".to_string())
-        );
-        assert_eq!(origin_for_target(None), None);
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: secure_source,
-                target: "file:///tmp/video",
-            })),
-            None
-        );
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: secure_source,
-                target: "ftp://media.example.test/video",
-            })),
-            None
-        );
+    fn source_headers_preserve_source_context_for_same_and_cross_origin_targets() {
+        let same_origin = source_headers(Some(RefererContext {
+            source: "https://source.example.test/watch/private?token=secret#player",
+            target: "https://source.example.test/media/file",
+        }))
+        .expect("same-origin media still uses source context");
+        assert_eq!(same_origin.referer, "https://source.example.test/");
+        assert_eq!(same_origin.origin, "https://source.example.test");
+
+        let cross_origin = source_headers(Some(RefererContext {
+            source: "https://source.example.test/watch/private?token=secret#player",
+            target: "https://cdn.example.test/media/file",
+        }))
+        .expect("cross-origin media uses source context");
+        assert_eq!(cross_origin, same_origin);
     }
 
     #[test]
-    fn http_origin_uses_whatwg_ascii_serialization() {
+    fn source_headers_serialize_ports_and_ipv6_without_page_data() {
         assert_eq!(
-            http_origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source: "https://source.example.test:443/watch/private?token=secret#player",
                 target: "https://cdn.example.test/master.m3u8",
             })),
-            Some("https://source.example.test".to_string())
+            Some(super::SourceHeaders {
+                referer: "https://source.example.test/".to_string(),
+                origin: "https://source.example.test".to_string(),
+            })
         );
         assert_eq!(
-            http_origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source: "http://source.example.test:8080/watch",
                 target: "http://cdn.example.test/master.m3u8",
             })),
-            Some("http://source.example.test:8080".to_string())
+            Some(super::SourceHeaders {
+                referer: "http://source.example.test:8080/".to_string(),
+                origin: "http://source.example.test:8080".to_string(),
+            })
         );
         assert_eq!(
-            http_origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source: "https://[2001:db8::1]:443/watch",
                 target: "https://cdn.example.test/master.m3u8",
-            })),
+            }))
+            .map(|headers| headers.origin),
             Some("https://[2001:db8::1]".to_string())
         );
     }
 
     #[test]
-    fn http_origin_obeys_target_scheme_and_source_validation() {
-        assert_eq!(http_origin_for_target(None), None);
-        assert_eq!(
-            http_origin_for_target(Some(RefererContext {
-                source: "https://source.example.test/watch",
-                target: "http://cdn.example.test/master.m3u8",
-            })),
-            None
-        );
-        assert_eq!(
-            http_origin_for_target(Some(RefererContext {
-                source: "http://source.example.test/watch",
-                target: "https://cdn.example.test/master.m3u8",
-            })),
-            Some("http://source.example.test".to_string())
-        );
-        assert_eq!(
-            http_origin_for_target(Some(RefererContext {
-                source: "https://source.example.test/watch",
-                target: "ftp://cdn.example.test/master.m3u8",
-            })),
-            None
-        );
-        assert_eq!(
-            http_origin_for_target(Some(RefererContext {
-                source: "file:///etc/passwd",
-                target: "https://cdn.example.test/master.m3u8",
-            })),
-            None
-        );
+    fn source_headers_require_valid_http_context_and_prevent_downgrades() {
+        assert_eq!(source_headers(None), None);
+        for (source, target) in [
+            (
+                "https://source.example.test/watch",
+                "http://cdn.example.test/file",
+            ),
+            ("https://source.example.test/watch", "file:///tmp/video"),
+            (
+                "https://source.example.test/watch",
+                "ftp://cdn.example.test/file",
+            ),
+            ("file:///etc/passwd", "https://cdn.example.test/file"),
+            (
+                "https://user:pass@example.test/watch",
+                "https://cdn.example.test/file",
+            ),
+        ] {
+            assert_eq!(
+                source_headers(Some(RefererContext { source, target })),
+                None,
+                "unsafe source/target pair must not produce a partial header pair"
+            );
+        }
+        let upgraded = source_headers(Some(RefererContext {
+            source: "http://source.example.test/watch?token=private",
+            target: "https://cdn.example.test/file",
+        }))
+        .expect("HTTP source may be used for HTTPS target");
+        assert_eq!(upgraded.origin, "http://source.example.test");
     }
 
     #[test]

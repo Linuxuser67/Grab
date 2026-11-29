@@ -175,21 +175,15 @@ pub(crate) fn unified_output_template(staging: &Path, dest: &Path, item_id: u64)
 }
 
 /// Append the browser source context before yt-dlp's final `-- URL` separator.
-pub(crate) fn push_ytdlp_source_headers(args: &mut Vec<String>, job: &VideoJob) {
-    let context = job
-        .referer
-        .as_deref()
-        .map(|source| crate::referrer::RefererContext {
-            source,
-            target: &job.page_url,
-        });
-    if let Some(referer) = crate::referrer::origin_for_target(context) {
+pub(crate) fn push_ytdlp_source_headers(
+    args: &mut Vec<String>,
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+) {
+    if let Some(source_headers) = crate::referrer::source_headers(referer_context) {
         args.push("--referer".to_string());
-        args.push(referer);
-    }
-    if let Some(origin) = crate::referrer::http_origin_for_target(context) {
+        args.push(source_headers.referer);
         args.push("--add-headers".to_string());
-        args.push(format!("Origin:{origin}"));
+        args.push(format!("Origin:{}", source_headers.origin));
     }
 }
 
@@ -202,7 +196,14 @@ fn push_vod_tail_args(args: &mut Vec<String>, job: &VideoJob, subtitle_language:
         args.extend(subtitle_cli_args(lang));
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
-    push_ytdlp_source_headers(args, job);
+    let source_context = job
+        .referer
+        .as_deref()
+        .map(|source| crate::referrer::RefererContext {
+            source,
+            target: &job.page_url,
+        });
+    push_ytdlp_source_headers(args, source_context);
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.
     args.extend(crate::extension_server::ytdlp_spawn_identity(
@@ -599,7 +600,14 @@ pub(crate) fn live_capture_argv_with_mode(
         args.push("--live-from-start".to_string());
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
-    push_ytdlp_source_headers(&mut args, job);
+    let source_context = job
+        .referer
+        .as_deref()
+        .map(|source| crate::referrer::RefererContext {
+            source,
+            target: &job.page_url,
+        });
+    push_ytdlp_source_headers(&mut args, source_context);
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.
     args.extend(crate::extension_server::ytdlp_spawn_identity(

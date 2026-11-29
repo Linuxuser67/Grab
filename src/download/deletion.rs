@@ -500,7 +500,9 @@ impl DownloadManager {
             .await;
         if worker_result.is_err() {
             reset_cancelled.store(false, std::sync::atomic::Ordering::Release);
-            return Err(format!("Could not move {filename} to Trash: background task panicked"));
+            return Err(format!(
+                "Could not move {filename} to Trash: background task panicked"
+            ));
         }
 
         completion_rx.await.map_err(|_| {

@@ -889,7 +889,10 @@ impl DownloadManager {
                                     let reservation = Arc::clone(&publication.publication_lock)
                                         .lock_owned()
                                         .await;
-                                    if publication.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                                    if publication
+                                        .cancelled
+                                        .load(std::sync::atomic::Ordering::Acquire)
+                                    {
                                         crate::caption_intake::discard_prepared_handoff_captions(
                                             publication.item_id,
                                             prepared,
@@ -900,11 +903,12 @@ impl DownloadManager {
                                         return;
                                     }
 
-                                    let suffixes = crate::caption_intake::publish_prepared_handoff_captions(
-                                        publication.item_id,
-                                        prepared,
-                                    )
-                                    .await;
+                                    let suffixes =
+                                        crate::caption_intake::publish_prepared_handoff_captions(
+                                            publication.item_id,
+                                            prepared,
+                                        )
+                                        .await;
                                     let _ = published_tx.send((suffixes, Some(reservation)));
                                 });
                             }

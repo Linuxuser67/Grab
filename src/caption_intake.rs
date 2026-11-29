@@ -147,11 +147,17 @@ pub(crate) async fn prepare_handoff_captions(
         }
     };
     let Some(media_stem) = caption_sidecar_stem(destination).map(str::to_owned) else {
-        tracing::warn!(item_id, "browser caption sidecar skipped: media filename is not a safe UTF-8 component");
+        tracing::warn!(
+            item_id,
+            "browser caption sidecar skipped: media filename is not a safe UTF-8 component"
+        );
         return None;
     };
     if !crate::file_names::is_single_component(&media_stem) {
-        tracing::warn!(item_id, "browser caption sidecar skipped: unsafe media filename");
+        tracing::warn!(
+            item_id,
+            "browser caption sidecar skipped: unsafe media filename"
+        );
         return None;
     }
 

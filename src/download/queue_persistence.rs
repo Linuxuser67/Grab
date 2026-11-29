@@ -423,3 +423,105 @@ mod referrer_persistence_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod gallery_snapshot_benchmark_tests {
+    use super::DownloadManager;
+    use crate::download_row::DownloadItem;
+    use crate::download_store::{DownloadStatus, StoredQueue};
+    use crate::gallery_argv::{GalleryFileState, GalleryFilter, GalleryJob};
+    use gtk4::gio;
+    use std::time::Instant;
+
+    /// Diagnostic benchmark (no timing threshold): separate GTK-side snapshot
+    /// construction from the background worker's final JSON string encoding.
+    /// CI runs this with --nocapture so the timings are retained in the job log.
+    #[test]
+    fn gallery_queue_snapshot_and_json_encoding_cost() {
+        const FILES_PER_GALLERY: usize = 1_000;
+
+        for gallery_count in [1_usize, 4, 16] {
+            let manager = DownloadManager::new(
+                gio::ListStore::new::<DownloadItem>(),
+                crate::settings::AppSettings::new(),
+            );
+
+            for gallery_index in 0..gallery_count {
+                let id = 60_000 + gallery_index as u64;
+                let url = format!("https://gallery-{gallery_index}.example.test/collection");
+                let item = DownloadItem::new(
+                    id,
+                    &url,
+                    &format!("Collection {gallery_index}"),
+                    "/tmp/grab-gallery-snapshot-benchmark",
+                );
+                item.set_is_gallery(true);
+                manager.store().append(&item);
+
+                let file_rows = (0..FILES_PER_GALLERY)
+                    .map(|file_index| GalleryFileState {
+                        path: format!(
+                            "/tmp/grab-gallery-snapshot-benchmark/{gallery_index}/image-{file_index:05}.jpg"
+                        ),
+                        status: if file_index % 3 == 0 {
+                            DownloadStatus::Done
+                        } else {
+                            DownloadStatus::Queued
+                        },
+                        progress: if file_index % 3 == 0 { 1.0 } else { 0.4 },
+                    })
+                    .collect();
+
+                manager.gallery_jobs.borrow_mut().insert(
+                    id,
+                    GalleryJob {
+                        item_id: id,
+                        page_url: url,
+                        referer: Some("https://source.example.test/".to_string()),
+                        title: format!("Collection {gallery_index}"),
+                        file_count: Some(FILES_PER_GALLERY as u32),
+                        dest_dir: std::path::PathBuf::from(format!(
+                            "/tmp/grab-gallery-snapshot-benchmark/{gallery_index}"
+                        )),
+                        filter: GalleryFilter::All,
+                        cookies_browser: "none".to_string(),
+                        speed_limit: None,
+                        range: None,
+                        file_rows,
+                    },
+                );
+            }
+
+            let snapshot_started = Instant::now();
+            let snapshot = manager
+                .snapshot_queue_inner(true)
+                .expect("benchmark snapshot should be available");
+            let snapshot_elapsed = snapshot_started.elapsed();
+
+            let encode_started = Instant::now();
+            let encoded = DownloadManager::serialize_snapshot(snapshot)
+                .expect("benchmark snapshot should serialize");
+            let encode_elapsed = encode_started.elapsed();
+
+            let restored: StoredQueue =
+                serde_json::from_str(&encoded).expect("benchmark JSON should deserialize");
+            let file_row_count = restored
+                .items
+                .iter()
+                .filter_map(|item| item.gallery.as_ref())
+                .filter_map(|gallery| gallery.get("file_rows"))
+                .filter_map(serde_json::Value::as_array)
+                .map(Vec::len)
+                .sum::<usize>();
+            assert_eq!(restored.items.len(), gallery_count);
+            assert_eq!(file_row_count, gallery_count * FILES_PER_GALLERY);
+
+            eprintln!(
+                "gallery queue snapshot benchmark: galleries={gallery_count} files_per_gallery={FILES_PER_GALLERY} snapshot_us={} json_encode_us={} json_kib={}",
+                snapshot_elapsed.as_micros(),
+                encode_elapsed.as_micros(),
+                encoded.len() / 1024,
+            );
+        }
+    }
+}

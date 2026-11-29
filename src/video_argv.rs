@@ -599,7 +599,7 @@ pub(crate) fn live_capture_argv_with_mode(
         args.push("--live-from-start".to_string());
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
-    push_ytdlp_source_headers(args, job);
+    push_ytdlp_source_headers(&mut args, job);
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.
     args.extend(crate::extension_server::ytdlp_spawn_identity(

@@ -1175,7 +1175,9 @@ mod tests {
         .expect_err("an existing sidecar must not be replaced");
         assert!(second.contains("Could not publish staged file"), "{second}");
         assert_eq!(
-            tokio::fs::read(first).await.expect("existing sidecar bytes"),
+            tokio::fs::read(first)
+                .await
+                .expect("existing sidecar bytes"),
             b"WEBVTT\nfirst\n"
         );
     }

@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.5~beta.1" type="development" date="2026-11-29">
+      <description>
+        <ul>
+          <li>Downloads: send a validated Origin header derived from the browser source page on native requests, yt-dlp and gallery-dl, alongside the existing origin-only Referer; omit it for invalid or HTTPS-to-HTTP contexts.</li>
+          <li>Downloads: carry the source Origin through range probes, retries, HEAD checks, cookie-backed clients and gallery extractors.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.4" date="2026-11-28">
       <description>
         <ul>

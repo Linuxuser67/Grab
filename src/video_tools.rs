@@ -310,7 +310,7 @@ pub fn user_lib_dir() -> PathBuf {
 /// directory is refused. Directory creation runs on Tokio's blocking pool.
 pub(crate) async fn ensure_lib_dir(dir: &Path) -> Result<(), VideoError> {
     let dir = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || ensure_lib_dir_blocking(&dir))
+    gio::spawn_blocking(move || ensure_lib_dir_blocking(&dir))
         .await
         .map_err(VideoError::runtime)?
         .map_err(VideoError::install)

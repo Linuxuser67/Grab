@@ -882,10 +882,10 @@ fn https_proxy_uses_https_scheme() {
 #[test]
 fn piece_map_keeps_all_pieces_covered_by_selected_files() {
     let have = [true, false, true, false];
-    let selected_ranges = [0..4];
+    let all_selected_pieces = 0..4;
 
     assert_eq!(
-        project_piece_haves(&have, &selected_ranges),
+        project_piece_haves(&have, std::slice::from_ref(&all_selected_pieces)),
         Some(have.to_vec())
     );
 }
@@ -917,6 +917,15 @@ fn piece_map_preserves_empty_selection_and_rejects_invalid_ranges() {
     let have = [true, false, true];
 
     assert_eq!(project_piece_haves(&have, &[]), Some(Vec::new()));
-    assert_eq!(project_piece_haves(&have, &[0..4]), None);
-    assert_eq!(project_piece_haves(&have, &[2..1]), None);
+
+    let out_of_bounds = 0..4;
+    let reversed = Range { start: 2, end: 1 };
+    assert_eq!(
+        project_piece_haves(&have, std::slice::from_ref(&out_of_bounds)),
+        None
+    );
+    assert_eq!(
+        project_piece_haves(&have, std::slice::from_ref(&reversed)),
+        None
+    );
 }

@@ -5,7 +5,7 @@
 //! gallery-dl version.
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -70,6 +70,11 @@ async fn enumerate_all(
 /// with "'NoneType' object has no attribute 'replace'"). Tests must keep
 /// the URL portless; the server listens on 80 so requests land there anyway.
 fn start_server() -> Option<(ServerGuard, u16)> {
+    start_server_with_request_log(None)
+}
+
+/// Start the same fixture while recording the actual HTTP headers received.
+fn start_server_with_request_log(request_log: Option<&Path>) -> Option<(ServerGuard, u16)> {
     // gallery-dl's `generic:` URL prefix drops the port (the regex can't
     // match `:port` at all; see the doc comment above). Use port 80 and
     // keep the test URLs portless. If port 80 is unavailable (non-root or
@@ -85,13 +90,16 @@ fn start_server() -> Option<(ServerGuard, u16)> {
     let server_py = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("gallery_server.py");
-    let child = std::process::Command::new("python3")
+    let mut command = std::process::Command::new("python3");
+    command
         .arg(server_py)
         .arg(port.to_string())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("failed to start gallery_server.py");
+        .stderr(Stdio::null());
+    if let Some(path) = request_log {
+        command.env("GRAB_GALLERY_HEADERS_LOG", path);
+    }
+    let child = command.spawn().expect("failed to start gallery_server.py");
     // Give it a moment to bind.
     std::thread::sleep(Duration::from_millis(500));
     Some((ServerGuard(child), port))
@@ -482,5 +490,110 @@ async fn gallery_dl_sends_proxy_credentials_from_environment() {
     assert!(
         authenticated,
         "gallery-dl did not send the HTTP_PROXY credentials as Proxy-Authorization"
+    );
+}
+
+#[tokio::test]
+async fn gallery_integration_applies_source_headers_to_extractor_and_http_downloader() {
+    let Some(tool) = find_gallery_dl() else {
+        eprintln!("SKIP: gallery-dl not on PATH");
+        return;
+    };
+    let directory = tempfile::tempdir().expect("create gallery header fixture directory");
+    let request_log = directory.path().join("requests.jsonl");
+    let Some((_server, _port)) = start_server_with_request_log(Some(&request_log)) else {
+        if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+            panic!("GRAB_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
+        }
+        eprintln!("SKIP: cannot bind to port 80 (need root for integration test)");
+        return;
+    };
+
+    // The generic: prefix forces the generic extractor; the RefererContext
+    // target remains an ordinary HTTP URL, as it is in the production job.
+    let page_url = "http://127.0.0.1/";
+    let gallery_url = "generic:http://127.0.0.1/";
+    let source = "http://player.example.test/watch/private?token=private";
+    let mut argv = crate::gallery_argv::download_argv(
+        &tool,
+        gallery_url,
+        &directory.path().join("downloads"),
+        None,
+        None,
+        crate::gallery_argv::GalleryDownloadOptions {
+            filter: GalleryFilter::All,
+            speed_limit: None,
+            range: None,
+            proxy: None,
+            event_nonce: "origin-test",
+        },
+    );
+    let source_args =
+        crate::gallery_argv::source_context_cli_args(Some(crate::referrer::RefererContext {
+            source,
+            target: page_url,
+        }));
+    let separator = argv
+        .iter()
+        .position(|argument| argument == "--")
+        .expect("download argv has a URL separator");
+    argv.splice(separator..separator, source_args);
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::process::Command::new(&tool)
+            .args(argv.iter().skip(1))
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("gallery-dl header fixture must finish within its deadline")
+    .expect("spawn gallery-dl with Grab's generated argv");
+    assert!(
+        output.status.success(),
+        "gallery-dl failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let log = std::fs::read_to_string(&request_log).expect("read captured HTTP requests");
+    let requests = log
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .expect("each captured request is valid JSON")
+        })
+        .collect::<Vec<_>>();
+    let page_request = requests
+        .iter()
+        .find(|request| request["path"] == "/")
+        .expect("generic extractor requested the fixture page");
+    assert_eq!(
+        page_request["headers"]["referer"], "http://player.example.test/",
+        "the concrete extractor must receive its inherited Referer"
+    );
+    assert_eq!(
+        page_request["headers"]["origin"], "http://player.example.test",
+        "the concrete extractor must receive its inherited Origin"
+    );
+    assert!(
+        requests.iter().any(|request| {
+            request["path"]
+                .as_str()
+                .is_some_and(|path| path.starts_with("/img") || path.starts_with("/vid"))
+                && request["headers"]["origin"] == "http://player.example.test"
+        }),
+        "the HTTP file downloader must receive Origin on a resource request: {requests:?}"
+    );
+    assert!(
+        requests.iter().all(|request| {
+            !request["headers"].as_object().is_some_and(|headers| {
+                headers.values().any(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|value| value.contains("token=private"))
+                })
+            })
+        }),
+        "the source query must not be forwarded in any header: {requests:?}"
     );
 }

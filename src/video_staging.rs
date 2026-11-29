@@ -772,7 +772,10 @@ fn caption_temp_workspace_contents_are_safe(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
-    entries.filter_map(Result::ok).all(|entry| {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
         let name = entry.file_name();
         if name != CAPTION_TEMP_OWNER && name != CAPTION_TEMP_FILE {
             return false;
@@ -790,8 +793,8 @@ fn caption_temp_workspace_contents_are_safe(dir: &Path) -> bool {
                 return false;
             }
         }
-        true
-    })
+    }
+    true
 }
 
 /// Remove a caption workspace only when its marker still binds it to this
@@ -2074,7 +2077,20 @@ mod tests {
     fn caption_temp_startup_sweep_reclaims_dead_owner_dirs_and_preserves_live_or_unowned() {
         let dest = unique_dir("caption-temp-sweep");
         std::fs::create_dir_all(&dest).expect("destination directory");
-        let dead = create_caption_temp_dir(&dest, 8_000_032).expect("dead workspace");
+        let current = create_caption_temp_dir(&dest, 8_000_032).expect("workspace to mark dead");
+        let (_, _, dead_sequence) = parse_caption_temp_dir_name(
+            current.file_name().unwrap().to_str().unwrap(),
+        )
+        .unwrap();
+        let dead_pid = u32::MAX;
+        let dead = dest.join(caption_temp_dir_name(8_000_032, dead_pid, dead_sequence));
+        std::fs::rename(&current, &dead).expect("mark the workspace as owned by a dead pid");
+        let canonical_dest = std::fs::canonicalize(&dest).unwrap();
+        std::fs::write(
+            dead.join(CAPTION_TEMP_OWNER),
+            caption_temp_owner_contents(8_000_032, dead_pid, dead_sequence, &canonical_dest),
+        )
+        .expect("rewrite the owner marker");
         std::fs::write(dead.join(CAPTION_TEMP_FILE), b"partial").expect("partial file");
         let live = create_caption_temp_dir(&dest, 8_000_033).expect("live workspace");
         std::fs::write(live.join(CAPTION_TEMP_FILE), b"partial").expect("partial file");

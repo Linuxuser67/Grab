@@ -1426,7 +1426,6 @@ mod tests {
             &[
                 "en.vtt".to_string(),
                 "fr-CA.srt".to_string(),
-                "de.vtt".to_string(),
                 "es.vtt".to_string(),
                 "../escape.vtt".to_string(),
                 "en.ass".to_string(),

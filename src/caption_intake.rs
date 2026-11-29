@@ -1413,8 +1413,8 @@ mod tests {
         std::fs::write(&media, b"media").expect("media");
         let english = directory.path().join("episode.en.vtt");
         let french = directory.path().join("episode.fr-CA.srt");
-        std::fs::write(&english, b"WEBVTT\\n").expect("English sidecar");
-        std::fs::write(&french, b"1\\n").expect("French sidecar");
+        std::fs::write(&english, b"WEBVTT").expect("English sidecar");
+        std::fs::write(&french, b"1").expect("French sidecar");
         std::fs::write(directory.path().join("episode.notes.txt"), b"notes")
             .expect("unrecorded user file");
         std::fs::write(directory.path().join("episode.de.vtt"), b"unrecorded")

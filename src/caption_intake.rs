@@ -243,8 +243,7 @@ async fn publish_caption_sidecar(
     // A prior crash or user file may already occupy one of these names.
     // create_new is the ownership boundary: never remove or truncate it.
     for attempt in 0..100_u8 {
-        let temporary =
-            destination_dir.join(format!(".grab-caption-{item_id}-{attempt}.part"));
+        let temporary = destination_dir.join(format!(".grab-caption-{item_id}-{attempt}.part"));
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -254,7 +253,9 @@ async fn publish_caption_sidecar(
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                return Err(format!("Could not create caption sidecar temporary: {error}"));
+                return Err(format!(
+                    "Could not create caption sidecar temporary: {error}"
+                ));
             }
         };
 
@@ -267,7 +268,9 @@ async fn publish_caption_sidecar(
 
         if let Err(error) = write_result {
             let _ = tokio::fs::remove_file(&temporary).await;
-            return Err(format!("Could not write caption sidecar temporary: {error}"));
+            return Err(format!(
+                "Could not write caption sidecar temporary: {error}"
+            ));
         }
 
         let temporary_for_rename = temporary.clone();
@@ -308,7 +311,9 @@ async fn publish_caption_sidecar(
             }
             Err(error) => {
                 let _ = tokio::fs::remove_file(&temporary).await;
-                return Err(format!("Could not publish caption sidecar {file_name}: {error}"));
+                return Err(format!(
+                    "Could not publish caption sidecar {file_name}: {error}"
+                ));
             }
         }
     }
@@ -1266,7 +1271,10 @@ mod tests {
         )
         .await
         .expect_err("an existing sidecar must not be replaced");
-        assert!(second.contains("Could not publish caption sidecar"), "{second}");
+        assert!(
+            second.contains("Could not publish caption sidecar"),
+            "{second}"
+        );
         assert_eq!(
             tokio::fs::read(first)
                 .await

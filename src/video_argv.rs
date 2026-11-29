@@ -174,6 +174,22 @@ pub(crate) fn unified_output_template(staging: &Path, dest: &Path, item_id: u64)
     staging.join(format!("{}%(ext)s", unified_staging_prefix(dest, item_id)))
 }
 
+/// Append the browser source context before yt-dlp's final `-- URL` separator.
+fn push_ytdlp_source_headers(args: &mut Vec<String>, job: &VideoJob) {
+    let context = job.referer.as_deref().map(|source| crate::referrer::RefererContext {
+        source,
+        target: &job.page_url,
+    });
+    if let Some(referer) = crate::referrer::origin_for_target(context) {
+        args.push("--referer".to_string());
+        args.push(referer);
+    }
+    if let Some(origin) = crate::referrer::http_origin_for_target(context) {
+        args.push("--add-headers".to_string());
+        args.push(format!("Origin:{origin}"));
+    }
+}
+
 /// Shared argv tail for the VOD builders: attempt-resolved subtitles, proxy, and identity/cookie args.
 /// Wrappers pass `job.subtitles`; runners pass the freshly resolved language separately.
 fn push_vod_tail_args(args: &mut Vec<String>, job: &VideoJob, subtitle_language: Option<&str>) {
@@ -183,17 +199,7 @@ fn push_vod_tail_args(args: &mut Vec<String>, job: &VideoJob, subtitle_language:
         args.extend(subtitle_cli_args(lang));
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
-    if let Some(referer) =
-        crate::referrer::origin_for_target(job.referer.as_deref().map(|source| {
-            crate::referrer::RefererContext {
-                source,
-                target: &job.page_url,
-            }
-        }))
-    {
-        args.push("--referer".to_string());
-        args.push(referer);
-    }
+    push_ytdlp_source_headers(args, job);
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.
     args.extend(crate::extension_server::ytdlp_spawn_identity(
@@ -590,17 +596,7 @@ pub(crate) fn live_capture_argv_with_mode(
         args.push("--live-from-start".to_string());
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
-    if let Some(referer) =
-        crate::referrer::origin_for_target(job.referer.as_deref().map(|source| {
-            crate::referrer::RefererContext {
-                source,
-                target: &job.page_url,
-            }
-        }))
-    {
-        args.push("--referer".to_string());
-        args.push(referer);
-    }
+    push_ytdlp_source_headers(args, job);
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.
     args.extend(crate::extension_server::ytdlp_spawn_identity(
@@ -1212,6 +1208,25 @@ mod attempt_subtitle_language_tests {
             .find(|pair| pair[0] == "--referer")
             .map(|pair| pair[1].as_str());
         assert_eq!(unified_referer, Some("https://example.test/"));
+        assert_eq!(
+            unified.windows(2)
+                .find(|pair| pair[0] == "--add-headers")
+                .map(|pair| pair[1].as_str()),
+            Some("Origin:https://example.test")
+        );
+        let hls = hls_download_argv(
+            &job,
+            "hls-1080p",
+            Path::new("/usr/bin/ffmpeg"),
+            Path::new("/tmp/hls.mp4"),
+            None,
+        );
+        assert_eq!(
+            hls.windows(2)
+                .find(|pair| pair[0] == "--add-headers")
+                .map(|pair| pair[1].as_str()),
+            Some("Origin:https://example.test")
+        );
         assert!(
             !unified
                 .iter()
@@ -1230,6 +1245,12 @@ mod attempt_subtitle_language_tests {
             .find(|pair| pair[0] == "--referer")
             .map(|pair| pair[1].as_str());
         assert_eq!(live_referer, Some("https://example.test/"));
+        assert_eq!(
+            live.windows(2)
+                .find(|pair| pair[0] == "--add-headers")
+                .map(|pair| pair[1].as_str()),
+            Some("Origin:https://example.test")
+        );
         assert!(
             !live
                 .iter()
@@ -1259,6 +1280,8 @@ mod attempt_subtitle_language_tests {
                 .any(|argument| argument == "--referer")
         );
         assert!(!invalid_live.iter().any(|argument| argument == "--referer"));
+        assert!(!invalid_unified.iter().any(|argument| argument == "--add-headers"));
+        assert!(!invalid_live.iter().any(|argument| argument == "--add-headers"));
 
         // A secure browser source must not be sent to an insecure media URL.
         job.page_url = "http://media.example.test/video".to_string();
@@ -1288,6 +1311,14 @@ mod attempt_subtitle_language_tests {
         assert!(
             !insecure_live.iter().any(|argument| argument == "--referer"),
             "live capture must suppress an HTTPS source Referer for an HTTP target"
+        );
+        assert!(
+            !insecure_unified.iter().any(|argument| argument == "--add-headers"),
+            "VOD must suppress an HTTPS source Origin for an HTTP target"
+        );
+        assert!(
+            !insecure_live.iter().any(|argument| argument == "--add-headers"),
+            "live capture must suppress an HTTPS source Origin for an HTTP target"
         );
     }
 }

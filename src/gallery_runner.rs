@@ -195,19 +195,19 @@ pub async fn run_gallery_download_with_proxy(
             event_nonce: &event_nonce,
         },
     );
-    let referer_args =
-        crate::gallery_argv::referer_cli_args(job.referer.as_deref().map(|source| {
+    let source_context_args =
+        crate::gallery_argv::source_context_cli_args(job.referer.as_deref().map(|source| {
             crate::referrer::RefererContext {
                 source,
                 target: &job.page_url,
             }
         }));
-    if !referer_args.is_empty() {
+    if !source_context_args.is_empty() {
         let separator = argv
             .iter()
             .position(|arg| arg == "--")
             .unwrap_or(argv.len());
-        argv.splice(separator..separator, referer_args);
+        argv.splice(separator..separator, source_context_args);
     }
     let guarded_proxy = if untrusted_handoff {
         crate::video_spawn::validate_guarded_proxy_args(&argv).map_err(GalleryError::probe)?;

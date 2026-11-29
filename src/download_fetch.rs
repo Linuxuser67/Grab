@@ -1556,6 +1556,39 @@ mod request_referer_tests {
         );
     }
 
+    #[test]
+    fn stamp_request_adds_origin_to_cookie_provider_requests() {
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let client = crate::download_net::http_client_with_jar(None, jar, None)
+            .expect("build cookie-backed client");
+        let target = "https://media.example.test/video";
+        let request = super::stamp_request(
+            client.get(target),
+            "Grab-Test-UA",
+            Some(RefererContext {
+                source: "https://source.example.test/watch?token=private",
+                target,
+            }),
+        )
+        .build()
+        .expect("build stamped request");
+
+        assert_eq!(
+            request
+                .headers()
+                .get(reqwest::header::ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+            Some("https://source.example.test")
+        );
+        assert_eq!(
+            request
+                .headers()
+                .get(reqwest::header::REFERER)
+                .and_then(|value| value.to_str().ok()),
+            Some("https://source.example.test/")
+        );
+    }
+
     #[tokio::test]
     async fn redirect_does_not_forward_source_page_path_or_query() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1641,6 +1674,15 @@ mod request_referer_tests {
         let initial_request = first_server.await.expect("initial server task");
         let redirected_request = redirected_server.await.expect("redirect server task");
         for request in [&initial_request, &redirected_request] {
+            let origin = request
+                .lines()
+                .find(|line| line.to_ascii_lowercase().starts_with("origin:"))
+                .expect("request has an Origin header");
+            assert_eq!(
+                origin.split_once(':').expect("header separator").1.trim(),
+                format!("http://{first_address}"),
+                "the validated source origin must survive the redirect without its path or query"
+            );
             let referer = request
                 .lines()
                 .find(|line| line.to_ascii_lowercase().starts_with("referer:"))
@@ -1699,10 +1741,10 @@ mod request_referer_tests {
     }
 }
 
-/// Stamp one outbound request like a browser (User-Agent + origin-only
-/// Referer); single choke point for all requests. No Cookie: cookie-bearing
-/// downloads use a client with the jar as provider (see `http_client_with_jar`),
-/// which re-applies in-scope cookies on every hop.
+/// Stamp one outbound request with its User-Agent and validated source
+/// context (origin-only Referer and Origin). Cookie-bearing downloads use a
+/// client with the jar as provider (see `http_client_with_jar`), which
+/// re-applies in-scope cookies on every hop.
 pub(crate) fn stamp_request(
     mut req: reqwest::RequestBuilder,
     user_agent: &str,
@@ -1712,7 +1754,10 @@ pub(crate) fn stamp_request(
         req = req.header("User-Agent", user_agent.trim());
     }
     if let Some(referer) = crate::referrer::origin_for_target(referer_context) {
-        req = req.header("Referer", referer);
+        req = req.header(reqwest::header::REFERER, referer);
+    }
+    if let Some(origin) = crate::referrer::http_origin_for_target(referer_context) {
+        req = req.header(reqwest::header::ORIGIN, origin);
     }
     req
 }

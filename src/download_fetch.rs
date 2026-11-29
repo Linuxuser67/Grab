@@ -84,6 +84,7 @@ pub(crate) struct FetchCtx {
     pub(crate) item_id: u64,
     pub(crate) handoff_captions: Vec<crate::extension_server::Caption>,
     pub(crate) caption_publication_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    pub(crate) caption_publication_cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) opts: DownloadOptions,
     /// Attempt-scoped browser cookie jar, resolved once per attempt.
     pub(crate) cookies: Option<std::sync::Arc<reqwest::cookie::Jar>>,
@@ -111,27 +112,22 @@ impl FetchCtx {
     }
 }
 
-/// Queue optional browser caption work without extending the media transfer's
-/// completion time. The row reservation remains held until the GTK completion
-/// handler has persisted the published sidecar suffixes.
+/// Queue optional browser caption work without extending media completion.
+/// Network fetch and staging happen without holding the row's Trash lock.
 async fn finish_download(ctx: &FetchCtx, size: u64) {
     let caption_publication = if ctx.handoff_captions.is_empty() {
         None
     } else {
         match ctx.opts.proxy_config() {
-            Ok(proxy) => {
-                let reservation = std::sync::Arc::clone(&ctx.caption_publication_lock)
-                    .lock_owned()
-                    .await;
-                Some(Box::new(crate::caption_intake::PendingCaptionPublication {
-                    handoff_url: ctx.url.clone(),
-                    captions: ctx.handoff_captions.clone(),
-                    item_id: ctx.item_id,
-                    proxy,
-                    source_referer: ctx.referer.clone(),
-                    reservation,
-                }))
-            }
+            Ok(proxy) => Some(Box::new(crate::caption_intake::PendingCaptionPublication {
+                handoff_url: ctx.url.clone(),
+                captions: ctx.handoff_captions.clone(),
+                item_id: ctx.item_id,
+                proxy,
+                source_referer: ctx.referer.clone(),
+                publication_lock: std::sync::Arc::clone(&ctx.caption_publication_lock),
+                cancelled: std::sync::Arc::clone(&ctx.caption_publication_cancelled),
+            })),
             Err(error) => {
                 tracing::warn!(
                     item_id = ctx.item_id,
@@ -2218,6 +2214,7 @@ mod destination_ownership_tests {
             item_id: 0,
             handoff_captions: Vec::new(),
             caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             opts: DownloadOptions::default(),
             cookies: None,
             user_agent: DEFAULT_USER_AGENT.to_string(),

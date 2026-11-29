@@ -4946,6 +4946,7 @@ fn piece_rejects_changed_file_version() {
         item_id: 0,
         handoff_captions: Vec::new(),
         caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -5680,6 +5681,7 @@ fn segmented_destination_mutation_stops_download(mutation: DestinationMutation) 
         item_id: 0,
         handoff_captions: Vec::new(),
         caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -6979,6 +6981,7 @@ fn direct_mode_ignores_proxy_env() {
         item_id: 0,
         handoff_captions: Vec::new(),
         caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -7070,6 +7073,7 @@ fn single_connection_skips_probe() {
         item_id: 0,
         handoff_captions: Vec::new(),
         caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9203,6 +9207,7 @@ fn piece_sends_if_range_when_validator_set() {
         item_id: 0,
         handoff_captions: Vec::new(),
         caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9259,6 +9264,7 @@ fn piece_rejects_200_after_if_range_mismatch() {
         item_id: 0,
         handoff_captions: Vec::new(),
         caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9321,6 +9327,7 @@ fn piece_rejects_206_with_mismatched_validator() {
         item_id: 0,
         handoff_captions: Vec::new(),
         caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9370,6 +9377,7 @@ fn probe_validator_sent_before_workers() {
         item_id: 0,
         handoff_captions: Vec::new(),
         caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         opts: DownloadOptions {
             ..Default::default()
         },

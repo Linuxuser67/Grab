@@ -373,6 +373,7 @@ impl DownloadManager {
             item_id: item.id(),
             handoff_captions: item.handoff_captions(),
             caption_publication_lock: item.caption_publication_lock(),
+            caption_publication_cancelled: item.caption_publication_cancelled(),
             opts,
             if_range: {
                 let lock = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -859,7 +860,8 @@ impl DownloadManager {
                                 let (published_tx, published_rx) = tokio::sync::oneshot::channel();
                                 glib::spawn_future_local(async move {
                                     if let Ok((suffixes, reservation)) = published_rx.await {
-                                        if let Some(manager) = weak_manager.upgrade()
+                                        if !suffixes.is_empty()
+                                            && let Some(manager) = weak_manager.upgrade()
                                             && let Some(current) = manager.find(id)
                                         {
                                             current.set_caption_sidecars(suffixes);
@@ -870,7 +872,7 @@ impl DownloadManager {
                                 });
                                 crate::runtime::tokio_rt().spawn(async move {
                                     let publication = *publication;
-                                    let suffixes = crate::caption_intake::publish_handoff_captions(
+                                    let prepared = crate::caption_intake::prepare_handoff_captions(
                                         &publication.handoff_url,
                                         &publication.captions,
                                         &destination,
@@ -879,7 +881,31 @@ impl DownloadManager {
                                         publication.source_referer.as_deref(),
                                     )
                                     .await;
-                                    let _ = published_tx.send((suffixes, publication.reservation));
+                                    let Some(prepared) = prepared else {
+                                        let _ = published_tx.send((Vec::new(), None));
+                                        return;
+                                    };
+
+                                    let reservation = Arc::clone(&publication.publication_lock)
+                                        .lock_owned()
+                                        .await;
+                                    if publication.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                                        crate::caption_intake::discard_prepared_handoff_captions(
+                                            publication.item_id,
+                                            prepared,
+                                        )
+                                        .await;
+                                        let _ = published_tx.send((Vec::new(), None));
+                                        drop(reservation);
+                                        return;
+                                    }
+
+                                    let suffixes = crate::caption_intake::publish_prepared_handoff_captions(
+                                        publication.item_id,
+                                        prepared,
+                                    )
+                                    .await;
+                                    let _ = published_tx.send((suffixes, Some(reservation)));
                                 });
                             }
                             if (keep_server_date && mtime.is_some()) || cleanup_torrent {

@@ -89,8 +89,10 @@ mod imp {
         pub(crate) handoff_captions: RefCell<Vec<crate::extension_server::Caption>>,
         /// Exact language-format suffixes of browser caption sidecars published for this row.
         pub(crate) caption_sidecars: RefCell<Vec<String>>,
-        /// Serializes deferred caption publication against Trash for this row.
+        /// Serializes the brief caption publication phase against Trash.
         pub(crate) caption_publication_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+        /// Cancels a pending optional caption publication when Trash starts first.
+        pub(crate) caption_publication_cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl DownloadItem {
@@ -138,6 +140,13 @@ impl DownloadItem {
     /// Clone the row-scoped lock used to serialize caption publication with Trash.
     pub(crate) fn caption_publication_lock(&self) -> std::sync::Arc<tokio::sync::Mutex<()>> {
         std::sync::Arc::clone(&self.imp().caption_publication_lock)
+    }
+
+    /// Clone the cancellation marker used to suppress captions after Trash starts.
+    pub(crate) fn caption_publication_cancelled(
+        &self,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::clone(&self.imp().caption_publication_cancelled)
     }
 
     /// Exact language-format suffixes of browser caption sidecars owned by this row.

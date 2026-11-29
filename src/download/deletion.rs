@@ -455,14 +455,14 @@ impl DownloadManager {
         if !guard.belongs_to(self, id) {
             return Err(gettext("Trash operation is no longer valid"));
         }
-        let publication_lock = self
-            .find(id)
-            .ok_or_else(|| gettext("Download not found"))?
-            .caption_publication_lock();
+        let row = self.find(id).ok_or_else(|| gettext("Download not found"))?;
+        let publication_lock = row.caption_publication_lock();
+        let publication_cancelled = row.caption_publication_cancelled();
         let publication_guard = publication_lock.lock_owned().await;
         if !guard.belongs_to(self, id) {
             return Err(gettext("Trash operation is no longer valid"));
         }
+        publication_cancelled.store(true, std::sync::atomic::Ordering::Release);
         let item = self.find(id).ok_or_else(|| gettext("Download not found"))?;
         let operation = self.prepare_delete_operation(id, &item);
         let torrent_url = match &operation {
@@ -480,21 +480,28 @@ impl DownloadManager {
         // of the lifetime of the future awaiting this method.
         let worker_lease = guard.worker_lease();
         let locks = Arc::downgrade(&self.operation_locks);
+        let reset_cancelled = Arc::clone(&publication_cancelled);
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
-        crate::runtime::tokio_rt()
+        let worker_result = crate::runtime::tokio_rt()
             .spawn_blocking(move || {
                 let _publication_guard = publication_guard;
                 if let Some(hook) = before_execute_hook {
                     hook();
                 }
                 let result = execute_delete_operation(operation);
+                if result.is_err() {
+                    publication_cancelled.store(false, std::sync::atomic::Ordering::Release);
+                }
                 if result.is_ok() && torrent_url.is_some() {
                     crate::torrent::forget_download(id);
                 }
                 schedule_trash_completion(locks, id, result, completion_tx, worker_lease);
             })
-            .await
-            .map_err(|_| format!("Could not move {filename} to Trash: background task panicked"))?;
+            .await;
+        if worker_result.is_err() {
+            reset_cancelled.store(false, std::sync::atomic::Ordering::Release);
+            return Err(format!("Could not move {filename} to Trash: background task panicked"));
+        }
 
         completion_rx.await.map_err(|_| {
             format!("Could not move {filename} to Trash: completion was interrupted")

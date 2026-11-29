@@ -233,8 +233,8 @@ async fn fetch_caption_with_referer(
     });
     if let Some(source_headers) = crate::referrer::source_headers(source_context) {
         if !headers.contains_key(reqwest::header::REFERER) {
-            let mut value =
-                HeaderValue::from_str(&source_headers.referer).map_err(|error| error.to_string())?;
+            let mut value = HeaderValue::from_str(&source_headers.referer)
+                .map_err(|error| error.to_string())?;
             value.set_sensitive(true);
             headers.insert(reqwest::header::REFERER, value);
         }

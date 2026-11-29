@@ -229,7 +229,10 @@ pub(crate) fn rename_media_with_caption_sidecars(
         return Ok(());
     }
     let Some(directory) = old_media.parent() else {
-        return Err(Error::new(ErrorKind::InvalidInput, "media path has no parent"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "media path has no parent",
+        ));
     };
     if new_media.parent() != Some(directory) {
         return Err(Error::new(
@@ -293,7 +296,10 @@ pub(crate) fn rename_media_with_caption_sidecars(
             }
             if existing.iter().any(|name| name == &new_name) {
                 rollback_caption_sidecar_moves(&moved);
-                return Err(Error::new(ErrorKind::AlreadyExists, "caption sidecar already exists"));
+                return Err(Error::new(
+                    ErrorKind::AlreadyExists,
+                    "caption sidecar already exists",
+                ));
             }
 
             let target = directory.join(&new_name);
@@ -322,9 +328,7 @@ pub(crate) fn rename_media_with_caption_sidecars(
 /// overwrite a file created concurrently at an original caption path.
 fn rollback_caption_sidecar_moves(moved: &[(PathBuf, PathBuf)]) {
     for (source, target) in moved.iter().rev() {
-        if let Err(error) =
-            crate::file_names::rename_noreplace_same_device(target, source)
-        {
+        if let Err(error) = crate::file_names::rename_noreplace_same_device(target, source) {
             tracing::warn!(
                 source = %source.display(),
                 target = %target.display(),
@@ -1472,8 +1476,7 @@ mod tests {
             b"WEBVTT\n"
         );
         assert_eq!(
-            std::fs::read(directory.path().join("Episode 4.fr-CA.srt"))
-                .expect("French sidecar"),
+            std::fs::read(directory.path().join("Episode 4.fr-CA.srt")).expect("French sidecar"),
             b"1\n"
         );
         assert_eq!(

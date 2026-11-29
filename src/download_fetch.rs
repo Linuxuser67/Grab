@@ -384,7 +384,7 @@ async fn single_loop(
                     .await
                     .map(|m| m.len())
                     .unwrap_or(0);
-                finish_download(&ctx, size).await;
+                finish_download(ctx, size).await;
                 return;
             }
             Err(failure) => {
@@ -455,7 +455,7 @@ async fn multi_loop(
                     .await
                     .map(|m| m.len())
                     .unwrap_or(0);
-                finish_download(&ctx, size).await;
+                finish_download(ctx, size).await;
                 return false;
             }
             Err(AttemptFail::Throttled(_)) => {

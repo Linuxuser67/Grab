@@ -254,30 +254,6 @@ pub(crate) async fn discard_prepared_handoff_captions(
     clean_caption_staging(&prepared.destination_dir, item_id).await;
 }
 
-/// Existing all-in-one entry point for callers that do not need deferred publication.
-pub(crate) async fn publish_handoff_captions(
-    handoff_url: &str,
-    captions: &[Caption],
-    destination: &Path,
-    item_id: u64,
-    proxy: Option<&crate::net_types::ResolvedProxy>,
-    source_referer: Option<&str>,
-) -> Vec<String> {
-    let Some(prepared) = prepare_handoff_captions(
-        handoff_url,
-        captions,
-        destination,
-        item_id,
-        proxy,
-        source_referer,
-    )
-    .await
-    else {
-        return Vec::new();
-    };
-    publish_prepared_handoff_captions(item_id, prepared).await
-}
-
 async fn clean_caption_staging(destination_dir: &Path, item_id: u64) {
     let cleanup_destination = destination_dir.to_path_buf();
     if let Err(error) = tokio::task::spawn_blocking(move || {

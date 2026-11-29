@@ -130,10 +130,10 @@ pub(crate) async fn publish_handoff_captions(
             return;
         }
     };
-    let Some(media_stem) = destination.file_stem().and_then(std::ffi::OsStr::to_str) else {
+    let Some(media_stem) = caption_sidecar_stem(destination) else {
         tracing::warn!(
             item_id,
-            "browser caption sidecar skipped: media filename has no UTF-8 stem"
+            "browser caption sidecar skipped: media filename is not a safe UTF-8 component"
         );
         return;
     };
@@ -212,6 +212,26 @@ pub(crate) async fn publish_handoff_captions(
     .await
     {
         tracing::warn!(item_id, error = %error, "browser caption staging cleanup task failed");
+    }
+}
+
+/// Use the extensionless stem for known video containers. For an opaque or
+/// unfamiliar suffix, retain the full filename so the subtitle matches it.
+fn caption_sidecar_stem(destination: &Path) -> Option<&str> {
+    let file_name = destination.file_name()?.to_str()?;
+    let known_video_extension = destination
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "mp4" | "m4v" | "mov" | "webm" | "mkv" | "ts"
+            )
+        });
+    if known_video_extension {
+        destination.file_stem()?.to_str()
+    } else {
+        Some(file_name)
     }
 }
 
@@ -1217,6 +1237,22 @@ mod tests {
         assert!(
             request.contains("referer: https://example.test/watch"),
             "{request}"
+        );
+    }
+
+    #[test]
+    fn caption_sidecar_stems_preserve_unknown_media_suffixes() {
+        assert_eq!(
+            caption_sidecar_stem(Path::new("/downloads/episode.mp4")),
+            Some("episode")
+        );
+        assert_eq!(
+            caption_sidecar_stem(Path::new("/downloads/signed-object.blob")),
+            Some("signed-object.blob")
+        );
+        assert_eq!(
+            caption_sidecar_stem(Path::new("/downloads/signed-object")),
+            Some("signed-object")
         );
     }
 

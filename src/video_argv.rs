@@ -176,10 +176,13 @@ pub(crate) fn unified_output_template(staging: &Path, dest: &Path, item_id: u64)
 
 /// Append the browser source context before yt-dlp's final `-- URL` separator.
 fn push_ytdlp_source_headers(args: &mut Vec<String>, job: &VideoJob) {
-    let context = job.referer.as_deref().map(|source| crate::referrer::RefererContext {
-        source,
-        target: &job.page_url,
-    });
+    let context = job
+        .referer
+        .as_deref()
+        .map(|source| crate::referrer::RefererContext {
+            source,
+            target: &job.page_url,
+        });
     if let Some(referer) = crate::referrer::origin_for_target(context) {
         args.push("--referer".to_string());
         args.push(referer);
@@ -1209,7 +1212,8 @@ mod attempt_subtitle_language_tests {
             .map(|pair| pair[1].as_str());
         assert_eq!(unified_referer, Some("https://example.test/"));
         assert_eq!(
-            unified.windows(2)
+            unified
+                .windows(2)
                 .find(|pair| pair[0] == "--add-headers")
                 .map(|pair| pair[1].as_str()),
             Some("Origin:https://example.test")
@@ -1280,8 +1284,16 @@ mod attempt_subtitle_language_tests {
                 .any(|argument| argument == "--referer")
         );
         assert!(!invalid_live.iter().any(|argument| argument == "--referer"));
-        assert!(!invalid_unified.iter().any(|argument| argument == "--add-headers"));
-        assert!(!invalid_live.iter().any(|argument| argument == "--add-headers"));
+        assert!(
+            !invalid_unified
+                .iter()
+                .any(|argument| argument == "--add-headers")
+        );
+        assert!(
+            !invalid_live
+                .iter()
+                .any(|argument| argument == "--add-headers")
+        );
 
         // A secure browser source must not be sent to an insecure media URL.
         job.page_url = "http://media.example.test/video".to_string();
@@ -1313,11 +1325,15 @@ mod attempt_subtitle_language_tests {
             "live capture must suppress an HTTPS source Referer for an HTTP target"
         );
         assert!(
-            !insecure_unified.iter().any(|argument| argument == "--add-headers"),
+            !insecure_unified
+                .iter()
+                .any(|argument| argument == "--add-headers"),
             "VOD must suppress an HTTPS source Origin for an HTTP target"
         );
         assert!(
-            !insecure_live.iter().any(|argument| argument == "--add-headers"),
+            !insecure_live
+                .iter()
+                .any(|argument| argument == "--add-headers"),
             "live capture must suppress an HTTPS source Origin for an HTTP target"
         );
     }

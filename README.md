@@ -30,6 +30,10 @@ Grab integrates two upstream extractors for broad website support:
 
 These lists are maintained by the upstream projects and can change over time. A site appearing in a list does not guarantee that every URL or feature will work; website changes, authentication requirements, and access restrictions can affect availability.
 
+## Browser-supplied captions
+
+When the browser extension sends a media URL with caption tracks, Grab keeps those caption URLs and request headers in memory for that queue item. They are not written to the persistent download queue. After restarting Grab, a queued or interrupted media download can be restored, but its browser-supplied caption candidates cannot. Send the media from the browser extension again to hand off those captions.
+
 ## Screenshots
 
 | Downloads | Torrents |

@@ -196,13 +196,13 @@ fn push_vod_tail_args(args: &mut Vec<String>, job: &VideoJob, subtitle_language:
         args.extend(subtitle_cli_args(lang));
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
-    let source_context =
-        job.referer
-            .as_deref()
-            .map(|source| crate::referrer::RefererContext {
-                source,
-                target: &job.page_url,
-            });
+    let source_context = job
+        .referer
+        .as_deref()
+        .map(|source| crate::referrer::RefererContext {
+            source,
+            target: &job.page_url,
+        });
     push_ytdlp_source_headers(args, source_context);
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.

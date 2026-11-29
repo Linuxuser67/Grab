@@ -109,8 +109,8 @@ pub(crate) fn cache_identity(raw: Option<&str>) -> SourceIdentity {
 #[cfg(test)]
 mod tests {
     use super::{
-        RefererContext, SourceIdentity, cache_identity, http_origin_for_target,
-        origin_for_target, origin_only, parse_source,
+        RefererContext, SourceIdentity, cache_identity, http_origin_for_target, origin_for_target,
+        origin_only, parse_source,
     };
 
     #[test]

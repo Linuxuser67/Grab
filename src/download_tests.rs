@@ -9407,9 +9407,7 @@ fn probe_validator_sent_before_workers() {
                 // Stop waiting once the download finishes or fails.
                 if matches!(
                     msg,
-                    EngineMsg::Finished(_)
-                        | EngineMsg::Failed(_)
-                        | EngineMsg::ManifestRetryable(_)
+                    EngineMsg::Finished(_) | EngineMsg::Failed(_) | EngineMsg::ManifestRetryable(_)
                 ) {
                     return None;
                 }

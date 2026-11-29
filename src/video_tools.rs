@@ -179,7 +179,8 @@ impl VideoError {
 /// Whether we run inside the Flatpak sandbox. Only there is the Install button
 /// the viable path; tarball/dev builds get guided self-install instead.
 pub(crate) fn in_flatpak() -> bool {
-    std::path::Path::new("/.flatpak-info").exists()
+    static IN_FLATPAK: OnceLock<bool> = OnceLock::new();
+    *IN_FLATPAK.get_or_init(|| std::path::Path::new("/.flatpak-info").exists())
 }
 
 /// Package manager commands for the detected distro; `None` = unknown, so show
@@ -306,10 +307,13 @@ pub fn user_lib_dir() -> PathBuf {
 /// Create the install library dir (0700). The `/tmp` fallback root (only when
 /// `XDG_DATA_HOME` and `HOME` are both unset) is validated after creation —
 /// owned by us, not a symlink, not group/world-writable — so a pre-planted
-/// directory is refused. Synchronous: must work from the GTK main loop, where
-/// `spawn_blocking` would panic with "no reactor running".
-pub(crate) fn ensure_lib_dir(dir: &Path) -> Result<(), VideoError> {
-    ensure_lib_dir_blocking(dir).map_err(VideoError::install)
+/// directory is refused. Directory creation runs on Tokio's blocking pool.
+pub(crate) async fn ensure_lib_dir(dir: &Path) -> Result<(), VideoError> {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || ensure_lib_dir_blocking(&dir))
+        .await
+        .map_err(VideoError::runtime)?
+        .map_err(VideoError::install)
 }
 
 fn ensure_lib_dir_blocking(dir: &Path) -> std::io::Result<()> {
@@ -463,6 +467,13 @@ pub(crate) fn resolve_ytdlp() -> Result<PathBuf, VideoError> {
     find_in_dirs("yt-dlp", &tool_search_dirs()).ok_or_else(VideoError::missing_tools)
 }
 
+/// Resolve yt-dlp on Tokio's blocking pool for async callers.
+pub(crate) async fn resolve_ytdlp_off_thread() -> Result<PathBuf, VideoError> {
+    tokio::task::spawn_blocking(resolve_ytdlp)
+        .await
+        .map_err(VideoError::runtime)?
+}
+
 /// Locate yt-dlp and a complete FFmpeg/ffprobe pair for actual media downloads.
 pub fn resolve_libraries() -> Result<Libraries, VideoError> {
     let youtube = resolve_ytdlp()?;
@@ -471,6 +482,13 @@ pub fn resolve_libraries() -> Result<Libraries, VideoError> {
     let ffmpeg_dir =
         toolchain_dir_in(&ffmpeg_search_dirs()).ok_or_else(VideoError::missing_tools)?;
     Ok(Libraries::new(youtube, ffmpeg_dir.join("ffmpeg")))
+}
+
+/// Resolve the media toolchain on Tokio's blocking pool for async callers.
+pub(crate) async fn resolve_libraries_off_thread() -> Result<Libraries, VideoError> {
+    tokio::task::spawn_blocking(resolve_libraries)
+        .await
+        .map_err(VideoError::runtime)?
 }
 
 /// Filesystem identity used to invalidate executable-probe caches.
@@ -906,7 +924,7 @@ async fn install_ytdlp_locked() -> Result<PathBuf, VideoError> {
         )
     })?;
     let dir = user_lib_dir();
-    ensure_lib_dir(&dir)?;
+    ensure_lib_dir(&dir).await?;
     // Download straight to `yt-dlp.part`: a failed download must never leave a
     // half-written `yt-dlp` behind.
     let dest = dir.join("yt-dlp");
@@ -1182,13 +1200,25 @@ pub(crate) fn find_deno() -> Option<PathBuf> {
 /// safe during startup: it only inspects existing candidates and never accesses
 /// the network or installs a managed binary.
 pub(crate) async fn prewarm_deno_probe() {
-    let candidates = find_deno_candidates();
+    let candidates = match find_deno_candidates().await {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            tracing::warn!(error = %error, "Deno candidate lookup failed during startup prewarm");
+            return;
+        }
+    };
     if let Ok(Some(path)) = first_supported_deno(&candidates).await {
         remember_deno_path(&path);
     }
 }
 
-fn find_deno_candidates() -> Vec<PathBuf> {
+async fn find_deno_candidates() -> Result<Vec<PathBuf>, VideoError> {
+    tokio::task::spawn_blocking(find_deno_candidates_blocking)
+        .await
+        .map_err(VideoError::runtime)
+}
+
+fn find_deno_candidates_blocking() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     for dir in tool_search_dirs() {
         if let Some(path) = find_in_dirs("deno", std::slice::from_ref(&dir))
@@ -1285,7 +1315,7 @@ async fn install_deno_binary(dir: PathBuf) -> Result<PathBuf, VideoError> {
     let digest = release.sha256.ok_or_else(|| {
         VideoError::install("Deno release has no SHA-256 digest; refusing unverified install")
     })?;
-    ensure_lib_dir(&dir)?;
+    ensure_lib_dir(&dir).await?;
     let archive = dir.join("deno.zip.part");
     let part = dir.join("deno.part");
     let dest = dir.join("deno");
@@ -1297,7 +1327,7 @@ async fn install_deno_binary(dir: PathBuf) -> Result<PathBuf, VideoError> {
     )
     .await
     {
-        std::fs::remove_file(&archive).ok();
+        let _ = tokio::fs::remove_file(&archive).await;
         return Err(VideoError::install(error));
     }
 
@@ -1309,9 +1339,9 @@ async fn install_deno_binary(dir: PathBuf) -> Result<PathBuf, VideoError> {
     .await
     .map_err(|error| format!("Deno archive extraction task failed: {error}"))
     .and_then(|result| result);
-    std::fs::remove_file(&archive).ok();
+    let _ = tokio::fs::remove_file(&archive).await;
     if let Err(error) = extracted {
-        std::fs::remove_file(&part).ok();
+        let _ = tokio::fs::remove_file(&part).await;
         return Err(VideoError::install(error));
     }
 
@@ -1532,7 +1562,7 @@ pub(crate) async fn ensure_deno(page_url: &str) -> Result<(), VideoError> {
 
 async fn ensure_deno_inner() -> Result<(), VideoError> {
     // A stale managed copy must not hide a compatible bundled/system Deno.
-    let candidates = find_deno_candidates();
+    let candidates = find_deno_candidates().await?;
     match first_supported_deno(&candidates).await {
         Ok(Some(path)) => {
             remember_deno_path(&path);
@@ -1565,7 +1595,7 @@ async fn ensure_deno_inner() -> Result<(), VideoError> {
     // The installer honors Grab's configured app proxy and accepts only the
     // official architecture-specific asset with its release API SHA-256.
     let _guard = deno_install_lock().lock().await;
-    let candidates = find_deno_candidates();
+    let candidates = find_deno_candidates().await?;
     match first_supported_deno(&candidates).await {
         Ok(Some(path)) => {
             remember_deno_path(&path);

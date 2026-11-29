@@ -81,6 +81,8 @@ pub(crate) struct FetchCtx {
     pub(crate) client: reqwest::Client,
     pub(crate) url: String,
     pub(crate) dest: std::path::PathBuf,
+    pub(crate) item_id: u64,
+    pub(crate) handoff_captions: Vec<crate::extension_server::Caption>,
     pub(crate) opts: DownloadOptions,
     /// Attempt-scoped browser cookie jar, resolved once per attempt.
     pub(crate) cookies: Option<std::sync::Arc<reqwest::cookie::Jar>>,
@@ -106,6 +108,35 @@ impl FetchCtx {
                 target: &self.url,
             })
     }
+}
+
+/// Stage and publish optional browser captions before the queue marks the row
+/// complete. Caption failures are deliberately isolated from the media result.
+async fn finish_download(ctx: &FetchCtx, size: u64) {
+    if !ctx.handoff_captions.is_empty() {
+        match ctx.opts.proxy_config() {
+            Ok(proxy) => {
+                crate::caption_intake::publish_handoff_captions(
+                    &ctx.url,
+                    &ctx.handoff_captions,
+                    &ctx.dest,
+                    ctx.item_id,
+                    proxy.as_ref(),
+                    ctx.referer.as_deref(),
+                )
+                .await;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    item_id = ctx.item_id,
+                    error = %error,
+                    "browser captions skipped because the download proxy is unavailable"
+                );
+            }
+        }
+    }
+    crate::extension_server::discard_handoff_cookies_async(&ctx.url);
+    ctx.tx.send(EngineMsg::Finished { size }).ok();
 }
 
 pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: StartMode) {
@@ -353,8 +384,7 @@ async fn single_loop(
                     .await
                     .map(|m| m.len())
                     .unwrap_or(0);
-                crate::extension_server::discard_handoff_cookies_async(&ctx.url);
-                ctx.tx.send(EngineMsg::Finished { size }).ok();
+                finish_download(ctx, size).await;
                 return;
             }
             Err(failure) => {
@@ -425,8 +455,7 @@ async fn multi_loop(
                     .await
                     .map(|m| m.len())
                     .unwrap_or(0);
-                crate::extension_server::discard_handoff_cookies_async(&ctx.url);
-                ctx.tx.send(EngineMsg::Finished { size }).ok();
+                finish_download(ctx, size).await;
                 return false;
             }
             Err(AttemptFail::Throttled(_)) => {
@@ -2172,6 +2201,8 @@ mod destination_ownership_tests {
                 .expect("create test HTTP client"),
             url,
             dest,
+            item_id: 0,
+            handoff_captions: Vec::new(),
             opts: DownloadOptions::default(),
             cookies: None,
             user_agent: DEFAULT_USER_AGENT.to_string(),

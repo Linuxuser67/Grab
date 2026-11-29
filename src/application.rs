@@ -304,11 +304,13 @@ async fn enqueue_direct_handoff(
     manager: &Rc<DownloadManager>,
     uri: &url::Url,
     referer: Option<&str>,
+    captions: Vec<crate::extension_server::Caption>,
 ) -> Result<(), String> {
     manager
         .enqueue_async_batched(uri.as_str(), None, None, referer)
         .await
         .map(|(item, guard)| {
+            item.set_handoff_captions(captions);
             drop(guard);
             drop(item);
         })
@@ -382,7 +384,8 @@ async fn route_open_uri(
         }
         return Routed::OpenedCard;
     }
-    match enqueue_direct_handoff(&manager, &uri, handoff.referer.as_deref()).await {
+    match enqueue_direct_handoff(&manager, &uri, handoff.referer.as_deref(), handoff.captions).await
+    {
         Ok(()) => Routed::Queued,
         Err(e) => {
             toasts.add_toast(crate::ui_util::plain_toast(&e));
@@ -1362,8 +1365,19 @@ mod tests {
                 !handoff_should_confirm(true, Some(true), &uri, settings.auto_add_downloads()),
                 "a public direct-file handoff skips confirmation when auto-add is enabled"
             );
+            let captions = vec![crate::extension_server::Caption {
+                url: "https://subs.example.com/file.en.vtt".to_string(),
+                headers: Vec::new(),
+                language: "en".to_string(),
+                format: "vtt".to_string(),
+            }];
             gtk4::glib::MainContext::default()
-                .block_on(enqueue_direct_handoff(&manager, &uri, None))
+                .block_on(enqueue_direct_handoff(
+                    &manager,
+                    &uri,
+                    None,
+                    captions.clone(),
+                ))
                 .expect("direct handoff should enqueue");
             assert_eq!(manager.store().n_items(), 1);
             let item = manager
@@ -1372,6 +1386,14 @@ mod tests {
                 .and_downcast::<crate::download::DownloadItem>()
                 .expect("the handoff created a download row");
             assert_eq!(item.url(), uri.as_str());
+            let queued_captions = item.handoff_captions();
+            assert_eq!(queued_captions.len(), captions.len());
+            let queued_caption = queued_captions.first().expect("queued caption");
+            let expected_caption = captions.first().expect("expected caption");
+            assert_eq!(queued_caption.url, expected_caption.url);
+            assert_eq!(queued_caption.headers, expected_caption.headers);
+            assert_eq!(queued_caption.language, expected_caption.language);
+            assert_eq!(queued_caption.format, expected_caption.format);
             assert_eq!(item.status(), crate::download::DownloadStatus::Queued);
             assert!(manager.begin_async_shutdown());
             drop(batch);
@@ -1411,7 +1433,7 @@ mod tests {
             // This is the confirmation dialog's acceptance route: once the
             // user approves, it invokes the same direct enqueue path as auto-add.
             gtk4::glib::MainContext::default()
-                .block_on(enqueue_direct_handoff(&manager, &uri, None))
+                .block_on(enqueue_direct_handoff(&manager, &uri, None, Vec::new()))
                 .expect("a confirmed direct handoff should enqueue");
             assert_eq!(manager.store().n_items(), 1);
             assert!(

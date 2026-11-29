@@ -105,6 +105,233 @@ pub(crate) async fn stage_handoff_captions(
     staged
 }
 
+/// Fetch the first usable browser caption and publish it beside a completed
+/// direct video file. Sidecars are never allowed to replace user files.
+pub(crate) async fn publish_handoff_captions(
+    handoff_url: &str,
+    captions: &[Caption],
+    destination: &Path,
+    item_id: u64,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+    source_referer: Option<&str>,
+) {
+    // The extension sends candidates only after pairing them with a video
+    // element. Signed media URLs often have no meaningful file extension.
+    if captions.is_empty() {
+        return;
+    }
+    let Some(destination_dir) = destination.parent() else {
+        return;
+    };
+    let destination_dir = match tokio::fs::canonicalize(destination_dir).await {
+        Ok(directory) => directory,
+        Err(error) => {
+            tracing::warn!(item_id, error = %error, "browser caption sidecar skipped: destination directory unavailable");
+            return;
+        }
+    };
+    let Some(media_stem) = caption_sidecar_stem(destination) else {
+        tracing::warn!(
+            item_id,
+            "browser caption sidecar skipped: media filename is not a safe UTF-8 component"
+        );
+        return;
+    };
+    if !crate::file_names::is_single_component(media_stem) {
+        tracing::warn!(
+            item_id,
+            "browser caption sidecar skipped: unsafe media filename"
+        );
+        return;
+    }
+
+    // Reuse the app-owned private item staging area, not the download directory.
+    let stage_destination = destination_dir.clone();
+    let staging_dir = match tokio::task::spawn_blocking(move || {
+        crate::video_staging::ensure_manifest_staging_dir(&stage_destination, item_id)
+    })
+    .await
+    {
+        Ok(Ok(directory)) => directory,
+        Ok(Err(error)) => {
+            tracing::warn!(item_id, error = %error, "browser caption staging unavailable");
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(item_id, error = %error, "browser caption staging task failed");
+            return;
+        }
+    };
+    let staged =
+        stage_handoff_captions(handoff_url, captions, &staging_dir, proxy, source_referer).await;
+    for caption in staged {
+        let format = caption
+            .path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .map(str::to_ascii_lowercase);
+        let Some(format) = format.filter(|format| matches!(format.as_str(), "vtt" | "srt")) else {
+            continue;
+        };
+        let language: String = caption
+            .language
+            .bytes()
+            .filter(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+            .map(char::from)
+            .take(35)
+            .collect();
+        let language = if language.is_empty() {
+            "und"
+        } else {
+            language.as_str()
+        };
+        let bytes = match tokio::fs::read(&caption.path).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::warn!(item_id, language, error = %error, "could not read staged browser caption");
+                continue;
+            }
+        };
+        if let Err(error) = publish_caption_sidecar(
+            &destination_dir,
+            media_stem,
+            language,
+            &format,
+            &bytes,
+            item_id,
+        )
+        .await
+        {
+            tracing::warn!(item_id, language, error = %error, "could not publish browser caption sidecar");
+        }
+    }
+    let cleanup_destination = destination_dir.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || {
+        crate::video_staging::clean_manifest_staging_files(&cleanup_destination, item_id);
+    })
+    .await
+    {
+        tracing::warn!(item_id, error = %error, "browser caption staging cleanup task failed");
+    }
+}
+
+/// Use the extensionless stem for known video containers. For an opaque or
+/// unfamiliar suffix, retain the full filename so the subtitle matches it.
+fn caption_sidecar_stem(destination: &Path) -> Option<&str> {
+    let file_name = destination.file_name()?.to_str()?;
+    let known_video_extension = destination
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "mp4" | "m4v" | "mov" | "webm" | "mkv" | "ts"
+            )
+        });
+    if known_video_extension {
+        destination.file_stem()?.to_str()
+    } else {
+        Some(file_name)
+    }
+}
+
+async fn publish_caption_sidecar(
+    destination_dir: &Path,
+    media_stem: &str,
+    language: &str,
+    format: &str,
+    bytes: &[u8],
+    item_id: u64,
+) -> Result<PathBuf, String> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let file_name = format!("{media_stem}.{language}.{format}");
+    if !crate::file_names::is_single_component(&file_name) {
+        return Err("caption sidecar filename is not a single path component".to_string());
+    }
+    let target = destination_dir.join(&file_name);
+
+    // A prior crash or user file may already occupy one of these names.
+    // create_new is the ownership boundary: never remove or truncate it.
+    for attempt in 0..100_u8 {
+        let temporary = destination_dir.join(format!(".grab-caption-{item_id}-{attempt}.part"));
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+
+        let mut file = match options.open(&temporary).await {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "Could not create caption sidecar temporary: {error}"
+                ));
+            }
+        };
+
+        let write_result = async {
+            file.write_all(bytes).await?;
+            file.sync_all().await
+        }
+        .await;
+        drop(file);
+
+        if let Err(error) = write_result {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(format!(
+                "Could not write caption sidecar temporary: {error}"
+            ));
+        }
+
+        let temporary_for_rename = temporary.clone();
+        let target_for_rename = target.clone();
+        let rename_result = tokio::task::spawn_blocking(move || {
+            crate::file_names::rename_noreplace_same_device(
+                &temporary_for_rename,
+                &target_for_rename,
+            )
+        })
+        .await
+        .map_err(|error| format!("Caption sidecar publication task failed: {error}"))?;
+
+        match rename_result {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    let directory = destination_dir.to_path_buf();
+                    match tokio::task::spawn_blocking(move || {
+                        std::fs::File::open(directory).and_then(|file| file.sync_all())
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::warn!(
+                            path = %destination_dir.display(),
+                            error = %error,
+                            "could not sync caption sidecar directory"
+                        ),
+                        Err(error) => tracing::warn!(
+                            path = %destination_dir.display(),
+                            error = %error,
+                            "caption sidecar directory sync task failed"
+                        ),
+                    }
+                }
+                return Ok(target);
+            }
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temporary).await;
+                return Err(format!(
+                    "Could not publish caption sidecar {file_name}: {error}"
+                ));
+            }
+        }
+    }
+
+    Err("could not allocate a unique caption sidecar temporary filename".to_string())
+}
+
 /// Re-check the URL at intake: a handoff must not be replayed through another
 /// path with a relaxed client. Returns the host for the DNS lease.
 fn caption_url_policy(caption: &Caption) -> Result<String, String> {
@@ -1010,6 +1237,93 @@ mod tests {
         assert!(
             request.contains("referer: https://example.test/watch"),
             "{request}"
+        );
+    }
+
+    #[test]
+    fn caption_sidecar_stems_preserve_unknown_media_suffixes() {
+        assert_eq!(
+            caption_sidecar_stem(Path::new("/downloads/episode.mp4")),
+            Some("episode")
+        );
+        assert_eq!(
+            caption_sidecar_stem(Path::new("/downloads/signed-object.blob")),
+            Some("signed-object.blob")
+        );
+        assert_eq!(
+            caption_sidecar_stem(Path::new("/downloads/signed-object")),
+            Some("signed-object")
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_video_caption_sidecars_keep_the_media_stem_and_never_overwrite() {
+        let directory = tempfile::tempdir().expect("destination directory");
+        let media = directory.path().join("episode (1).mp4");
+        let media_stem = media.file_stem().and_then(std::ffi::OsStr::to_str).unwrap();
+
+        let occupied_temporary = directory.path().join(".grab-caption-91-0.part");
+        tokio::fs::write(&occupied_temporary, b"user-owned temp-looking file")
+            .await
+            .expect("pre-existing temp-looking user file");
+
+        let first = publish_caption_sidecar(
+            directory.path(),
+            media_stem,
+            "en",
+            "vtt",
+            b"WEBVTT\nfirst\n",
+            91,
+        )
+        .await
+        .expect("first caption sidecar");
+        assert_eq!(
+            tokio::fs::read(&occupied_temporary)
+                .await
+                .expect("user-owned file remains"),
+            b"user-owned temp-looking file"
+        );
+        assert_eq!(
+            first.file_name().and_then(std::ffi::OsStr::to_str),
+            Some("episode (1).en.vtt")
+        );
+
+        // The media URL/filename may be opaque or signature-only; the
+        // extension's exact video-element pairing is the media-type signal.
+        let opaque = publish_caption_sidecar(
+            directory.path(),
+            "signed-media-object",
+            "fr",
+            "srt",
+            b"1\n00:00:00,000 --> 00:00:01,000\nBonjour\n",
+            92,
+        )
+        .await
+        .expect("caption sidecar for an opaque media filename");
+        assert_eq!(
+            opaque.file_name().and_then(std::ffi::OsStr::to_str),
+            Some("signed-media-object.fr.srt")
+        );
+
+        let second = publish_caption_sidecar(
+            directory.path(),
+            media_stem,
+            "en",
+            "vtt",
+            b"WEBVTT\nsecond\n",
+            91,
+        )
+        .await
+        .expect_err("an existing sidecar must not be replaced");
+        assert!(
+            second.contains("Could not publish caption sidecar"),
+            "{second}"
+        );
+        assert_eq!(
+            tokio::fs::read(first)
+                .await
+                .expect("existing sidecar bytes"),
+            b"WEBVTT\nfirst\n"
         );
     }
 

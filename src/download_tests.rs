@@ -4926,6 +4926,8 @@ fn piece_rejects_changed_file_version() {
         client: http_client().expect("http client").clone(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -5656,6 +5658,8 @@ fn segmented_destination_mutation_stops_download(mutation: DestinationMutation) 
         client: http_client().expect("http client").clone(),
         url,
         dest: file.clone(),
+        item_id: 0,
+        handoff_captions: Vec::new(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -6952,6 +6956,8 @@ fn direct_mode_ignores_proxy_env() {
         client: http_client().expect("http client").clone(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -7040,6 +7046,8 @@ fn single_connection_skips_probe() {
         client: http_client().expect("http client").clone(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9166,6 +9174,8 @@ fn piece_sends_if_range_when_validator_set() {
         client: http_client().expect("http client").clone(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9219,6 +9229,8 @@ fn piece_rejects_200_after_if_range_mismatch() {
         client: http_client().expect("http client").clone(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9278,6 +9290,8 @@ fn piece_rejects_206_with_mismatched_validator() {
         client: http_client().expect("http client").clone(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9324,6 +9338,8 @@ fn probe_validator_sent_before_workers() {
         client: http_client().expect("http client").clone(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
         opts: DownloadOptions {
             ..Default::default()
         },

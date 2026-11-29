@@ -145,30 +145,29 @@ pub(crate) struct GalleryDownloadOptions<'a> {
 pub(crate) fn source_context_cli_args(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> Vec<String> {
-    let Some(referer) = crate::referrer::origin_for_target(referer_context) else {
+    let Some(source_headers) = crate::referrer::source_headers(referer_context) else {
         return Vec::new();
     };
-    // gallery-dl documents extractor-wide defaults with the `extractor.*`
-    // notation, but its CLI config lookup walks the `extractor` node and
-    // then the concrete category/subcategory. The literal "*" node is never
-    // visited, so use the root extractor defaults here.
-    let mut args = vec!["-o".to_string(), format!("extractor.referer={referer}")];
-    if let Some(origin) = crate::referrer::http_origin_for_target(referer_context) {
-        args.extend([
-            "-o".to_string(),
-            format!("extractor.headers.Origin={origin}"),
-            "-o".to_string(),
-            format!("downloader.http.headers.Origin={origin}"),
-            // gallery-dl embeds YoutubeDL separately for ytdl extraction and
-            // delegated downloads; those clients do not inherit the HTTP
-            // extractor/downloader header maps above.
-            "-o".to_string(),
-            format!("extractor.ytdl.raw-options.http_headers.Origin={origin}"),
-            "-o".to_string(),
-            format!("downloader.ytdl.raw-options.http_headers.Origin={origin}"),
-        ]);
-    }
-    args
+    // gallery-dl's extractor and HTTP downloader use separate header maps.
+    // Apply the same validated pair to both and to its separate ytdl clients.
+    vec![
+        "-o".to_string(),
+        format!("extractor.referer={}", source_headers.referer),
+        "-o".to_string(),
+        format!("extractor.headers.Origin={}", source_headers.origin),
+        "-o".to_string(),
+        format!("downloader.http.headers.Origin={}", source_headers.origin),
+        "-o".to_string(),
+        format!(
+            "extractor.ytdl.raw-options.http_headers.Origin={}",
+            source_headers.origin
+        ),
+        "-o".to_string(),
+        format!(
+            "downloader.ytdl.raw-options.http_headers.Origin={}",
+            source_headers.origin
+        ),
+    ]
 }
 
 pub fn download_argv(

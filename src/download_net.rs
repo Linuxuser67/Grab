@@ -329,12 +329,12 @@ pub(crate) fn http_client_for_manual_redirects(
 #[cfg(test)]
 mod browser_referer_tests {
     use super::source_context_headers;
-    use crate::referrer::{RefererContext, origin_for_target};
+    use crate::referrer::{RefererContext, source_headers};
 
     #[test]
     fn secure_source_referer_is_omitted_for_insecure_target() {
         assert_eq!(
-            origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source: "https://www.example.test/watch?token=secret",
                 target: "http://media.example.test/video",
             })),
@@ -345,16 +345,16 @@ mod browser_referer_tests {
     #[test]
     fn source_referer_requires_a_known_http_target() {
         let source = "https://www.example.test/watch";
-        assert_eq!(origin_for_target(None), None);
+        assert_eq!(source_headers(None), None);
         assert_eq!(
-            origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source,
                 target: "file:///tmp/video",
             })),
             None
         );
         assert_eq!(
-            origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source,
                 target: "ftp://media.example.test/video",
             })),
@@ -382,6 +382,16 @@ mod browser_referer_tests {
             Some("https://example.test/")
         );
         assert!(
+            headers
+                .get(reqwest::header::REFERER)
+                .is_some_and(reqwest::header::HeaderValue::is_sensitive)
+        );
+        assert!(
+            headers
+                .get(reqwest::header::ORIGIN)
+                .is_some_and(reqwest::header::HeaderValue::is_sensitive)
+        );
+        assert!(
             !headers
                 .get(reqwest::header::ORIGIN)
                 .and_then(|value| value.to_str().ok())
@@ -407,19 +417,18 @@ mod browser_referer_tests {
             source: "https://example.test/watch?id=private#player",
             target: "https://media.example.test/video",
         };
+        let headers = source_headers(Some(context)).expect("valid source headers");
+        assert_eq!(headers.referer, "https://example.test/");
+        assert_eq!(headers.origin, "https://example.test");
         assert_eq!(
-            origin_for_target(Some(context)),
-            Some("https://example.test/".to_string())
-        );
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source: "file:///etc/passwd",
                 target: context.target,
             })),
             None
         );
         assert_eq!(
-            origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source: "https://user:pass@example.test/watch",
                 target: context.target,
             })),
@@ -1096,15 +1105,17 @@ fn source_context_headers(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
-    if let Some(value) = crate::referrer::origin_for_target(referer_context)
-        .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
-    {
-        headers.insert(reqwest::header::REFERER, value);
-    }
-    if let Some(value) = crate::referrer::http_origin_for_target(referer_context)
-        .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
-    {
-        headers.insert(reqwest::header::ORIGIN, value);
+    if let Some(source_headers) = crate::referrer::source_headers(referer_context) {
+        if let Ok(mut value) =
+            reqwest::header::HeaderValue::from_str(&source_headers.referer)
+        {
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::REFERER, value);
+        }
+        if let Ok(mut value) = reqwest::header::HeaderValue::from_str(&source_headers.origin) {
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::ORIGIN, value);
+        }
     }
     headers
 }

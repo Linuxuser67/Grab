@@ -1538,22 +1538,22 @@ pub(crate) enum StartMode {
 
 #[cfg(test)]
 mod request_referer_tests {
-    use crate::referrer::{RefererContext, origin_for_target};
+    use crate::referrer::{RefererContext, source_headers};
 
     #[test]
-    fn absent_source_does_not_synthesize_target_origin() {
-        assert_eq!(origin_for_target(None), None);
+    fn absent_source_does_not_synthesize_target_headers() {
+        assert_eq!(source_headers(None), None);
     }
 
     #[test]
-    fn same_origin_uses_only_the_source_origin() {
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: "https://example.test/watch?id=42#player",
-                target: "https://example.test/download/file",
-            })),
-            Some("https://example.test/".to_string())
-        );
+    fn same_origin_context_produces_the_complete_source_header_pair() {
+        let headers = source_headers(Some(RefererContext {
+            source: "https://example.test/watch?id=42#player",
+            target: "https://example.test/download/file",
+        }))
+        .expect("same-origin source context is valid");
+        assert_eq!(headers.referer, "https://example.test/");
+        assert_eq!(headers.origin, "https://example.test");
     }
 
     #[test]
@@ -1586,6 +1586,18 @@ mod request_referer_tests {
                 .get(reqwest::header::REFERER)
                 .and_then(|value| value.to_str().ok()),
             Some("https://source.example.test/")
+        );
+        assert!(
+            request
+                .headers()
+                .get(reqwest::header::ORIGIN)
+                .is_some_and(reqwest::header::HeaderValue::is_sensitive)
+        );
+        assert!(
+            request
+                .headers()
+                .get(reqwest::header::REFERER)
+                .is_some_and(reqwest::header::HeaderValue::is_sensitive)
         );
     }
 
@@ -1698,41 +1710,33 @@ mod request_referer_tests {
     }
 
     #[test]
-    fn cross_origin_sends_source_origin_only() {
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: "https://www.example.test/watch?id=private",
-                target: "https://cdn.example.test/file",
-            })),
-            Some("https://www.example.test/".to_string())
-        );
+    fn cross_origin_context_keeps_the_source_header_pair() {
+        let headers = source_headers(Some(RefererContext {
+            source: "https://www.example.test/watch?id=private",
+            target: "https://cdn.example.test/file",
+        }))
+        .expect("cross-origin media request uses its page context");
+        assert_eq!(headers.referer, "https://www.example.test/");
+        assert_eq!(headers.origin, "https://www.example.test");
     }
 
     #[test]
-    fn downgrade_and_invalid_source_suppress_referer() {
+    fn downgrade_and_invalid_source_suppress_both_headers() {
+        for source in [
+            "https://www.example.test/watch",
+            "javascript:alert(1)",
+            "https://user:pass@example.test/watch",
+        ] {
+            assert_eq!(
+                source_headers(Some(RefererContext {
+                    source,
+                    target: "http://cdn.example.test/file",
+                })),
+                None
+            );
+        }
         assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: "https://www.example.test/watch",
-                target: "http://cdn.example.test/file",
-            })),
-            None
-        );
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: "javascript:alert(1)",
-                target: "https://cdn.example.test/file",
-            })),
-            None
-        );
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
-                source: "https://user:pass@example.test/watch",
-                target: "https://cdn.example.test/file",
-            })),
-            None
-        );
-        assert_eq!(
-            origin_for_target(Some(RefererContext {
+            source_headers(Some(RefererContext {
                 source: &"x".repeat(2049),
                 target: "https://cdn.example.test/file",
             })),
@@ -1742,9 +1746,9 @@ mod request_referer_tests {
 }
 
 /// Stamp one outbound request with its User-Agent and validated source
-/// context (origin-only Referer and Origin). Cookie-bearing downloads use a
-/// client with the jar as provider (see `http_client_with_jar`), which
-/// re-applies in-scope cookies on every hop.
+/// context (origin-only Referer and Origin). Keep this pair on media redirects:
+/// a CDN hop still needs the original page context, which contains no page path
+/// or credentials. Cookie-bearing downloads use a client with the jar provider.
 pub(crate) fn stamp_request(
     mut req: reqwest::RequestBuilder,
     user_agent: &str,
@@ -1753,11 +1757,15 @@ pub(crate) fn stamp_request(
     if !user_agent.trim().is_empty() {
         req = req.header("User-Agent", user_agent.trim());
     }
-    if let Some(referer) = crate::referrer::origin_for_target(referer_context) {
-        req = req.header(reqwest::header::REFERER, referer);
-    }
-    if let Some(origin) = crate::referrer::http_origin_for_target(referer_context) {
-        req = req.header(reqwest::header::ORIGIN, origin);
+    if let Some(source_headers) = crate::referrer::source_headers(referer_context) {
+        if let Ok(mut value) = reqwest::header::HeaderValue::from_str(&source_headers.referer) {
+            value.set_sensitive(true);
+            req = req.header(reqwest::header::REFERER, value);
+        }
+        if let Ok(mut value) = reqwest::header::HeaderValue::from_str(&source_headers.origin) {
+            value.set_sensitive(true);
+            req = req.header(reqwest::header::ORIGIN, value);
+        }
     }
     req
 }

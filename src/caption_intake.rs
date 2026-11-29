@@ -227,29 +227,23 @@ async fn fetch_caption_with_referer(
         }
         headers.insert(name, value);
     }
-    if !headers.contains_key(reqwest::header::REFERER)
-        && let Some(source) = source_referer
-        && let Some(referer) =
-            crate::referrer::origin_for_target(Some(crate::referrer::RefererContext {
-                source,
-                target: requested.as_str(),
-            }))
-    {
-        let mut value = HeaderValue::from_str(&referer).map_err(|error| error.to_string())?;
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::REFERER, value);
-    }
-    if !headers.contains_key(reqwest::header::ORIGIN)
-        && let Some(source) = source_referer
-        && let Some(origin) =
-            crate::referrer::http_origin_for_target(Some(crate::referrer::RefererContext {
-                source,
-                target: requested.as_str(),
-            }))
-    {
-        let mut value = HeaderValue::from_str(&origin).map_err(|error| error.to_string())?;
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::ORIGIN, value);
+    let source_context = source_referer.map(|source| crate::referrer::RefererContext {
+        source,
+        target: requested.as_str(),
+    });
+    if let Some(source_headers) = crate::referrer::source_headers(source_context) {
+        if !headers.contains_key(reqwest::header::REFERER) {
+            let mut value =
+                HeaderValue::from_str(&source_headers.referer).map_err(|error| error.to_string())?;
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::REFERER, value);
+        }
+        if !headers.contains_key(reqwest::header::ORIGIN) {
+            let mut value =
+                HeaderValue::from_str(&source_headers.origin).map_err(|error| error.to_string())?;
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::ORIGIN, value);
+        }
     }
 
     tokio::time::timeout_at(deadline, async {
@@ -284,8 +278,10 @@ async fn fetch_caption_with_referer(
     .map_err(|_| "caption fetch exceeded the total 10-second time limit".to_string())?
 }
 
-/// Follow a bounded redirect chain without letting Reqwest replay caption
-/// credentials or browser context headers onto a different origin.
+/// Follow a bounded redirect chain without replaying caption credentials or
+/// browser context headers onto a different origin. Media downloads intentionally
+/// preserve their origin-only source pair across CDN redirects; caption tracks can
+/// carry additional per-track headers, so their redirect policy is stricter.
 async fn send_caption_request_with_redirects(
     client: &reqwest::Client,
     requested: &url::Url,

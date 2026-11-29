@@ -137,14 +137,7 @@ fn raw_dump_argv(url: &str, options: &RawDumpOptions<'_>) -> Vec<String> {
             source,
             target: url,
         });
-    if let Some(referer) = crate::referrer::origin_for_target(source_context) {
-        args.push("--referer".to_string());
-        args.push(referer);
-    }
-    if let Some(origin) = crate::referrer::http_origin_for_target(source_context) {
-        args.push("--add-headers".to_string());
-        args.push(format!("Origin:{origin}"));
-    }
+    crate::video_argv::push_ytdlp_source_headers(&mut args, source_context);
     // Extension handoff (Cloudflare bypass): staged by the handoff receiver,
     // peeked here. The entry outlives the probe — the subtitle probe and the
     // media download spawn yt-dlp separately and need it too; the finished

@@ -157,6 +157,7 @@ fn start_finished_name_pump(
     tx.send(crate::engine_msg::EngineMsg::Finished {
         size: 10,
         caption_sidecars: Vec::new(),
+        caption_publication: None,
     })
     .expect("send finished event");
 }
@@ -4944,6 +4945,7 @@ fn piece_rejects_changed_file_version() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+            caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -5677,6 +5679,7 @@ fn segmented_destination_mutation_stops_download(mutation: DestinationMutation) 
         dest: file.clone(),
         item_id: 0,
         handoff_captions: Vec::new(),
+            caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -6975,6 +6978,7 @@ fn direct_mode_ignores_proxy_env() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+            caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -7065,6 +7069,7 @@ fn single_connection_skips_probe() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+            caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -7301,6 +7306,7 @@ fn finishing_download_keeps_previous_row_for_same_url() {
     tx.send(crate::engine_msg::EngineMsg::Finished {
         size: 10,
         caption_sidecars: Vec::new(),
+        caption_publication: None,
     })
     .expect("send finished event");
 
@@ -9196,6 +9202,7 @@ fn piece_sends_if_range_when_validator_set() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+            caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9251,6 +9258,7 @@ fn piece_rejects_200_after_if_range_mismatch() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+            caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9312,6 +9320,7 @@ fn piece_rejects_206_with_mismatched_validator() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+            caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9360,6 +9369,7 @@ fn probe_validator_sent_before_workers() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+            caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         opts: DownloadOptions {
             ..Default::default()
         },

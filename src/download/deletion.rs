@@ -455,6 +455,14 @@ impl DownloadManager {
         if !guard.belongs_to(self, id) {
             return Err(gettext("Trash operation is no longer valid"));
         }
+        let publication_lock = self
+            .find(id)
+            .ok_or_else(|| gettext("Download not found"))?
+            .caption_publication_lock();
+        let publication_guard = publication_lock.lock_owned().await;
+        if !guard.belongs_to(self, id) {
+            return Err(gettext("Trash operation is no longer valid"));
+        }
         let item = self.find(id).ok_or_else(|| gettext("Download not found"))?;
         let operation = self.prepare_delete_operation(id, &item);
         let torrent_url = match &operation {
@@ -475,6 +483,7 @@ impl DownloadManager {
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         crate::runtime::tokio_rt()
             .spawn_blocking(move || {
+                let _publication_guard = publication_guard;
                 if let Some(hook) = before_execute_hook {
                     hook();
                 }

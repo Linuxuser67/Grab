@@ -372,6 +372,7 @@ impl DownloadManager {
             dest,
             item_id: item.id(),
             handoff_captions: item.handoff_captions(),
+            caption_publication_lock: item.caption_publication_lock(),
             opts,
             if_range: {
                 let lock = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -635,6 +636,7 @@ impl DownloadManager {
                     EngineMsg::Finished {
                         size,
                         caption_sidecars,
+                        caption_publication,
                     } => {
                         if item.status() != DownloadStatus::Cancelled
                             && item.status() != DownloadStatus::Paused
@@ -850,6 +852,35 @@ impl DownloadManager {
                             }
                             if this.find(id).is_some() {
                                 this.notify_finished(&item, Ok(()));
+                            }
+                            if let Some(publication) = caption_publication {
+                                let destination = item.file_path();
+                                let weak_manager = Rc::downgrade(&this);
+                                let (published_tx, published_rx) = tokio::sync::oneshot::channel();
+                                glib::spawn_future_local(async move {
+                                    if let Ok((suffixes, reservation)) = published_rx.await {
+                                        if let Some(manager) = weak_manager.upgrade()
+                                            && let Some(current) = manager.find(id)
+                                        {
+                                            current.set_caption_sidecars(suffixes);
+                                            manager.persist_queue();
+                                        }
+                                        drop(reservation);
+                                    }
+                                });
+                                crate::runtime::tokio_rt().spawn(async move {
+                                    let publication = *publication;
+                                    let suffixes = crate::caption_intake::publish_handoff_captions(
+                                        &publication.handoff_url,
+                                        &publication.captions,
+                                        &destination,
+                                        publication.item_id,
+                                        publication.proxy.as_ref(),
+                                        publication.source_referer.as_deref(),
+                                    )
+                                    .await;
+                                    let _ = published_tx.send((suffixes, publication.reservation));
+                                });
                             }
                             if (keep_server_date && mtime.is_some()) || cleanup_torrent {
                                 let worker_url = url.clone();
@@ -1879,6 +1910,7 @@ impl DownloadManager {
                     tx.send(EngineMsg::Finished {
                         size,
                         caption_sidecars: Vec::new(),
+                        caption_publication: None,
                     })
                     .ok();
                 }
@@ -1995,6 +2027,7 @@ impl DownloadManager {
                     tx.send(EngineMsg::Finished {
                         size,
                         caption_sidecars: Vec::new(),
+                        caption_publication: None,
                     })
                     .ok();
                 }
@@ -2085,6 +2118,7 @@ impl DownloadManager {
                     tx.send(EngineMsg::Finished {
                         size,
                         caption_sidecars: Vec::new(),
+                        caption_publication: None,
                     })
                     .ok();
                 }

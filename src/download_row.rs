@@ -89,6 +89,8 @@ mod imp {
         pub(crate) handoff_captions: RefCell<Vec<crate::extension_server::Caption>>,
         /// Exact language-format suffixes of browser caption sidecars published for this row.
         pub(crate) caption_sidecars: RefCell<Vec<String>>,
+        /// Serializes deferred caption publication against Trash for this row.
+        pub(crate) caption_publication_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     }
 
     impl DownloadItem {
@@ -131,6 +133,11 @@ impl DownloadItem {
     /// Copy the row's transient caption candidates into a new attempt.
     pub(crate) fn handoff_captions(&self) -> Vec<crate::extension_server::Caption> {
         self.imp().handoff_captions.borrow().clone()
+    }
+
+    /// Clone the row-scoped lock used to serialize caption publication with Trash.
+    pub(crate) fn caption_publication_lock(&self) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        std::sync::Arc::clone(&self.imp().caption_publication_lock)
     }
 
     /// Exact language-format suffixes of browser caption sidecars owned by this row.

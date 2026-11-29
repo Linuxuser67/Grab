@@ -43,8 +43,10 @@ pub(crate) enum EngineMsg {
     },
     Finished {
         size: u64,
-        /// Language-and-format suffixes of browser handoff sidecars published for this media file.
+        /// Language-and-format suffixes of browser handoff sidecars already published.
         caption_sidecars: Vec<String>,
+        /// Optional browser caption work deferred until after media completion.
+        caption_publication: Option<Box<crate::caption_intake::PendingCaptionPublication>>,
     },
     /// Playlist-shaped video row with no pick: pump queues one row per item and retires the carrier.
     /// Boxed: this variant is rare but would otherwise inflate every message

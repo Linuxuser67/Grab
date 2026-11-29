@@ -83,6 +83,7 @@ pub(crate) struct FetchCtx {
     pub(crate) dest: std::path::PathBuf,
     pub(crate) item_id: u64,
     pub(crate) handoff_captions: Vec<crate::extension_server::Caption>,
+    pub(crate) caption_publication_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub(crate) opts: DownloadOptions,
     /// Attempt-scoped browser cookie jar, resolved once per attempt.
     pub(crate) cookies: Option<std::sync::Arc<reqwest::cookie::Jar>>,
@@ -110,23 +111,26 @@ impl FetchCtx {
     }
 }
 
-/// Stage and publish optional browser captions before the queue marks the row
-/// complete. Caption failures are deliberately isolated from the media result.
+/// Queue optional browser caption work without extending the media transfer's
+/// completion time. The row reservation remains held until the GTK completion
+/// handler has persisted the published sidecar suffixes.
 async fn finish_download(ctx: &FetchCtx, size: u64) {
-    let caption_sidecars = if ctx.handoff_captions.is_empty() {
-        Vec::new()
+    let caption_publication = if ctx.handoff_captions.is_empty() {
+        None
     } else {
         match ctx.opts.proxy_config() {
             Ok(proxy) => {
-                crate::caption_intake::publish_handoff_captions(
-                    &ctx.url,
-                    &ctx.handoff_captions,
-                    &ctx.dest,
-                    ctx.item_id,
-                    proxy.as_ref(),
-                    ctx.referer.as_deref(),
-                )
-                .await
+                let reservation = std::sync::Arc::clone(&ctx.caption_publication_lock)
+                    .lock_owned()
+                    .await;
+                Some(Box::new(crate::caption_intake::PendingCaptionPublication {
+                    handoff_url: ctx.url.clone(),
+                    captions: ctx.handoff_captions.clone(),
+                    item_id: ctx.item_id,
+                    proxy,
+                    source_referer: ctx.referer.clone(),
+                    reservation,
+                }))
             }
             Err(error) => {
                 tracing::warn!(
@@ -134,7 +138,7 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
                     error = %error,
                     "browser captions skipped because the download proxy is unavailable"
                 );
-                Vec::new()
+                None
             }
         }
     };
@@ -142,7 +146,8 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
     ctx.tx
         .send(EngineMsg::Finished {
             size,
-            caption_sidecars,
+            caption_sidecars: Vec::new(),
+            caption_publication,
         })
         .ok();
 }
@@ -2212,6 +2217,7 @@ mod destination_ownership_tests {
             dest,
             item_id: 0,
             handoff_captions: Vec::new(),
+            caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             opts: DownloadOptions::default(),
             cookies: None,
             user_agent: DEFAULT_USER_AGENT.to_string(),

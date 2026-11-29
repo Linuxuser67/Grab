@@ -1587,6 +1587,7 @@ async fn poll_loop(
                 let _ = tx.send(EngineMsg::Finished {
                     size: stats.total_bytes,
                     caption_sidecars: Vec::new(),
+                    caption_publication: None,
                 });
                 finished = true;
                 break;
@@ -1607,6 +1608,7 @@ async fn poll_loop(
                 let _ = tx.send(EngineMsg::Finished {
                     size: stats.total_bytes,
                     caption_sidecars: Vec::new(),
+                    caption_publication: None,
                 });
                 finished = true;
                 break;

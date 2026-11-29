@@ -22,6 +22,17 @@ const MAX_CAPTION_REDIRECTS: usize = 5;
 const ALLOWED_CAPTION_HEADERS: [&str; 3] = ["referer", "origin", "accept-language"];
 type CaptionRedirectLeases = Vec<std::sync::Arc<crate::download_net::PublicResolutionLease>>;
 
+/// Browser caption fetch deferred until after the media row is marked complete.
+/// The reservation keeps Trash from racing publication and cleanup.
+pub(crate) struct PendingCaptionPublication {
+    pub(crate) handoff_url: String,
+    pub(crate) captions: Vec<Caption>,
+    pub(crate) item_id: u64,
+    pub(crate) proxy: Option<crate::net_types::ResolvedProxy>,
+    pub(crate) source_referer: Option<String>,
+    pub(crate) reservation: tokio::sync::OwnedMutexGuard<()>,
+}
+
 /// One caption file staged for later FFmpeg finalization (slice A3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StagedCaption {

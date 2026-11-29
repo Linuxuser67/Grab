@@ -3569,7 +3569,7 @@ impl DownloadManager {
             // Archive directory traversal and removal can block on slow mounts.
             // Keep the GTK snapshot above, but run all filesystem cleanup on
             // GIO's blocking pool without carrying any GTK objects into it.
-            glib::spawn_future_local(async move {
+            crate::runtime::tokio_rt().spawn(async move {
                 if let Err(error) = gio::spawn_blocking(move || {
                     crate::torrent::sweep_archives(&referenced);
                     crate::torrent::prune_selections(&referenced);

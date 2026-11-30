@@ -3305,7 +3305,7 @@ fn delete_download_magnet_without_valid_metadata_keeps_payload_and_row() {
 
 #[cfg(unix)]
 #[test]
-fn torrent_delete_trashes_folder_without_following_internal_symlinks() {
+fn torrent_delete_refuses_metadata_paths_through_internal_symlinks() {
     // Moving folder/sub -> outside/ must preserve the link itself and leave
     // outside/b.txt untouched; moving the folder must not follow its contents.
     use std::os::unix::fs::symlink;
@@ -3333,19 +3333,20 @@ fn torrent_delete_trashes_folder_without_following_internal_symlinks() {
     item.set_status(DownloadStatus::Done);
     store.append(&item);
 
+    let result = glib::MainContext::default().block_on(manager.delete_download_async(11));
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(11))
-            .is_ok()
+        result.is_err(),
+        "an unsafe parent path must fail Trash rather than silently removing the row"
     );
-    quiesce(&glib::MainContext::default());
-    // The symlinked metadata path is skipped; the output folder and link
-    // remain in place and the external target is never touched.
+    assert!(manager.find(item.id()).is_some(), "failed Trash keeps the row");
+    // The symlink and external target stay untouched; the row remains so the
+    // user can inspect the unsafe path and retry after correcting it.
     assert!(folder.is_dir());
     assert!(folder.join("sub").is_symlink());
     assert_eq!(std::fs::read(outside.join("b.txt")).unwrap(), b"precious");
-    assert_eq!(store.n_items(), 0);
+    assert_eq!(store.n_items(), 1);
     drain_sizing(&manager);
+    crate::torrent::delete_archive_for_url(&pseudo);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

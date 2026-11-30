@@ -809,47 +809,80 @@ pub fn torrent_output_dir(dest: &std::path::Path, url: &str) -> Option<PathBuf> 
 /// Check the parent chain of a torrent-owned path without accepting a symlink
 /// or a directory replacement. GIO trashes by pathname, so validate as close
 /// as possible to the operation and fail closed for unsafe parents.
-fn torrent_trash_parent_is_safe(path: &Path, folder: &Path) -> bool {
+fn torrent_trash_parent_is_safe(
+    path: &Path,
+    folder: &Path,
+) -> Result<bool, &'static str> {
     let Some(parent) = path.parent() else {
-        return false;
+        return Err("torrent output path has no parent");
     };
-    let Ok(root_metadata) = std::fs::symlink_metadata(folder) else {
-        return false;
+    let root_metadata = match std::fs::symlink_metadata(folder) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("could not inspect torrent output folder"),
     };
-    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
-        return false;
+    if root_metadata.file_type().is_symlink() {
+        return Err("torrent output folder is a symlink");
     }
-    let (Ok(root_real), Ok(parent_real)) = (folder.canonicalize(), parent.canonicalize()) else {
-        return false;
+    if !root_metadata.is_dir() {
+        return Err("torrent output folder is not a directory");
+    }
+    let root_real = match folder.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("could not resolve torrent output folder"),
+    };
+    let parent_real = match parent.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("could not resolve torrent output parent"),
     };
     if !parent_real.starts_with(&root_real) {
-        return false;
+        return Err("torrent output parent escapes its folder");
     }
-    let Ok(relative_parent) = parent.strip_prefix(folder) else {
-        return false;
-    };
+    let relative_parent = parent
+        .strip_prefix(folder)
+        .map_err(|_| "torrent output parent is not beneath its folder")?;
     let mut current = folder.to_path_buf();
     for component in relative_parent.components() {
         let std::path::Component::Normal(name) = component else {
-            return false;
+            return Err("torrent output parent contains an unsafe path component");
         };
         current.push(name);
-        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
-            return false;
+        let metadata = match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err("could not inspect torrent output parent"),
         };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return false;
+        if metadata.file_type().is_symlink() {
+            return Err("torrent output parent contains a symlink");
+        }
+        if !metadata.is_dir() {
+            return Err("torrent output parent is not a directory");
         }
     }
-    true
+    Ok(true)
 }
 
-/// Move one metainfo-listed regular file to Trash. Missing files and unsafe
-/// replacements are skipped; a directory or symlink must never be treated as
-/// a torrent payload file.
+/// Move one metainfo-listed regular file to Trash. Missing files and missing
+/// parent directories are harmless; unsafe replacements are rejected.
 fn trash_torrent_file(path: &Path, folder: &Path) -> Result<(), String> {
-    if !torrent_trash_parent_is_safe(path, folder) {
-        return Ok(());
+    match torrent_trash_parent_is_safe(path, folder) {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(reason) => {
+            tracing::warn!(
+                path = %path.display(),
+                folder = %folder.display(),
+                reason,
+                "torrent trash refused an unsafe output path"
+            );
+            return Err(format!(
+                "{}: {}",
+                gettext("Refusing to Trash an unsafe torrent output path"),
+                path.display()
+            ));
+        }
     }
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -862,7 +895,22 @@ fn trash_torrent_file(path: &Path, folder: &Path) -> Result<(), String> {
         }
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Ok(());
+        let reason = if metadata.file_type().is_symlink() {
+            "torrent output target is a symlink"
+        } else {
+            "torrent output target is not a regular file"
+        };
+        tracing::warn!(
+            path = %path.display(),
+            folder = %folder.display(),
+            reason,
+            "torrent trash refused an unsafe output path"
+        );
+        return Err(format!(
+            "{}: {}",
+            gettext("Refusing to Trash an unsafe torrent output path"),
+            path.display()
+        ));
     }
     match gio::File::for_path(path).trash(gio::Cancellable::NONE) {
         Ok(()) => {

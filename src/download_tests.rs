@@ -3338,7 +3338,10 @@ fn torrent_delete_refuses_metadata_paths_through_internal_symlinks() {
         result.is_err(),
         "an unsafe parent path must fail Trash rather than silently removing the row"
     );
-    assert!(manager.find(item.id()).is_some(), "failed Trash keeps the row");
+    assert!(
+        manager.find(item.id()).is_some(),
+        "failed Trash keeps the row"
+    );
     // The symlink and external target stay untouched; the row remains so the
     // user can inspect the unsafe path and retry after correcting it.
     assert!(folder.is_dir());

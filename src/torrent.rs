@@ -809,10 +809,7 @@ pub fn torrent_output_dir(dest: &std::path::Path, url: &str) -> Option<PathBuf> 
 /// Check the parent chain of a torrent-owned path without accepting a symlink
 /// or a directory replacement. GIO trashes by pathname, so validate as close
 /// as possible to the operation and fail closed for unsafe parents.
-fn torrent_trash_parent_is_safe(
-    path: &Path,
-    folder: &Path,
-) -> Result<bool, &'static str> {
+fn torrent_trash_parent_is_safe(path: &Path, folder: &Path) -> Result<bool, &'static str> {
     let Some(parent) = path.parent() else {
         return Err("torrent output path has no parent");
     };

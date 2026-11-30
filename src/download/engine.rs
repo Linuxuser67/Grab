@@ -309,6 +309,9 @@ impl DownloadManager {
             PreparedSpawn::Torrent { dest, output_dir } => {
                 if let Some(output_dir) = output_dir {
                     item.set_output_dir(output_dir);
+                    // Trash and queue restore need the exact folder selected by
+                    // the guarded spawn path, including late collision dedupes.
+                    self.persist_queue();
                 }
                 return self.spawn_torrent(item, url, dest);
             }

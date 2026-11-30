@@ -11,8 +11,6 @@ use std::{
 };
 
 use gettextrs::gettext;
-use gtk4::gio;
-use gtk4::gio::prelude::*;
 use gtk4::glib;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, ListenerOptions,
@@ -116,26 +114,6 @@ pub enum TorrentError {
     /// The running torrent session was created with different SOCKS5 proxy settings.
     #[error("{0}")]
     SessionProxyMismatch(String),
-    /// The archived torrent metadata needed to safely trash its files is unavailable.
-    #[error("{0}")]
-    TrashArchiveMissing(String),
-    /// The archived torrent metadata could not be parsed for deletion.
-    #[error("{0}")]
-    TrashInvalidMetadata(String),
-    /// The torrent file list could not be parsed for deletion.
-    #[error("{0}")]
-    TrashInvalidFileList(String),
-    /// A single-file torrent target traverses a symlink or unsafe path.
-    #[error("{message}: {}", .path.display())]
-    TrashUnsafePath { message: String, path: PathBuf },
-    /// GIO could not move a torrent-owned file to the desktop Trash.
-    #[error("{message}: {}: {source}", .path.display())]
-    TrashFile {
-        message: String,
-        path: PathBuf,
-        #[source]
-        source: glib::Error,
-    },
 }
 
 /// A live torrent row: registered at spawn, removed on terminal/cancel.
@@ -503,11 +481,6 @@ pub(crate) fn read_archive_bytes(url: &str) -> Option<Vec<u8>> {
     read_torrent_bytes(&archive_path_for_url(url)?)
 }
 
-/// Whether a `.torrent` archive exists for the URL (magnets have no user-supplied archive).
-pub(crate) fn has_archive(url: &str) -> bool {
-    archive_path_for_url(url).is_some_and(|path| path.exists())
-}
-
 /// Parse `.torrent` bytes into a display list for the file picker (display strips bidi/controls and caps length; selection is index-based).
 fn sanitize_display_path(path: &str) -> String {
     const MAX_CHARS: usize = 120;
@@ -777,7 +750,7 @@ pub(crate) fn intake_plan(bytes: &[u8]) -> Option<(String, bool)> {
     Some((base, multi))
 }
 
-/// Real on-disk location of a torrent's files for deletion (recomputes the engine's output folder, so Delete trashes what was written).
+/// Metadata-derived output folder used to locate an archived multi-file torrent during Trash.
 pub fn torrent_output_dir(dest: &std::path::Path, url: &str) -> Option<PathBuf> {
     if !is_torrent_url(url) {
         return None;
@@ -877,16 +850,10 @@ fn is_hostile_entry(path: &str) -> bool {
 /// not a pathname pre-check, is the security boundary: swapping an intermediate
 /// component for a symlink after validation cannot redirect the unlink.
 fn remove_file_and_prune_parents(path: &std::path::Path, folder: &std::path::Path) {
-    remove_beneath(path, folder, true);
+    remove_beneath(path, folder);
 }
 
-/// Remove only parents that the trashed file leaves empty. Like the file
-/// removal, this walks descriptors rather than trusting a path lookup.
-fn prune_empty_parents_beneath(path: &std::path::Path, folder: &std::path::Path) {
-    remove_beneath(path, folder, false);
-}
-
-fn remove_beneath(path: &std::path::Path, folder: &std::path::Path, remove_final: bool) {
+fn remove_beneath(path: &std::path::Path, folder: &std::path::Path) {
     let Ok(relative) = path.strip_prefix(folder) else {
         return;
     };
@@ -957,19 +924,17 @@ fn remove_beneath(path: &std::path::Path, folder: &std::path::Path, remove_final
 
     // unlinkat operates on one filename in the final, safely traversed parent.
     // Failure is not silently treated as deletion success.
-    if remove_final {
-        let Some(parent) = stack.last() else {
-            return;
-        };
-        if let Err(error) = rustix::fs::unlinkat(
-            &parent.fd,
-            target_name.as_c_str(),
-            rustix::fs::AtFlags::empty(),
-        ) && error != rustix::io::Errno::NOENT
-        {
-            tracing::debug!(path = %path.display(), error = %error, "torrent file cleanup failed");
-            return;
-        }
+    let Some(parent) = stack.last() else {
+        return;
+    };
+    if let Err(error) = rustix::fs::unlinkat(
+        &parent.fd,
+        target_name.as_c_str(),
+        rustix::fs::AtFlags::empty(),
+    ) && error != rustix::io::Errno::NOENT
+    {
+        tracing::debug!(path = %path.display(), error = %error, "torrent file cleanup failed");
+        return;
     }
 
     // Prune only through already-open parent descriptors, bottom-up. A concurrent
@@ -999,139 +964,6 @@ fn remove_beneath(path: &std::path::Path, folder: &std::path::Path, remove_final
         }
         stack.pop();
     }
-}
-
-/// Whether `path` is unsafe to trash: the root must be a real directory,
-/// the target must remain underneath it, and no intermediate component
-/// may be a symlink. Lookup errors are treated as unsafe (fail closed).
-///
-/// GIO's trash API has no descriptor-relative form, and using
-/// `/proc/self/fd/N/name` would make the `.trashinfo` Restore path point at
-/// procfs. This check is therefore the available preflight; an attacker able
-/// to swap a component needs write access to the download directory, and
-/// hostile torrent names are rejected by `deletion_target` before reaching
-/// here.
-fn path_has_symlink_component(path: &std::path::Path, folder: &std::path::Path) -> bool {
-    let Some(parent) = path.parent() else {
-        return true;
-    };
-
-    // The root must exist and be a real directory, not a symlink.
-    let Ok(root_meta) = std::fs::symlink_metadata(folder) else {
-        return true;
-    };
-
-    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
-        return true;
-    }
-
-    // Resolve the parent to ensure the destination remains inside the
-    // resolved download directory.
-    let (Ok(root_real), Ok(parent_real)) = (folder.canonicalize(), parent.canonicalize()) else {
-        return true;
-    };
-
-    if !parent_real.starts_with(&root_real) {
-        return true;
-    }
-
-    // Walk the lexical path beneath the root without following links.
-    let Ok(relative_parent) = parent.strip_prefix(folder) else {
-        return true;
-    };
-
-    let mut current = folder.to_path_buf();
-
-    for component in relative_parent.components() {
-        current.push(component);
-
-        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
-            return true;
-        };
-
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return true;
-        }
-    }
-
-    false
-}
-
-/// Trash all files listed in the torrent metadata (not the whole folder).
-/// Skips hostile entries and U+FFFD paths. Returns true if the folder is empty afterwards.
-///
-/// # Errors
-/// Returns a typed error when the archive cannot be read or parsed, or when an
-/// owned file cannot be moved to the desktop Trash.
-pub(crate) fn trash_torrent_contents(
-    folder: &std::path::Path,
-    url: &str,
-) -> Result<bool, TorrentError> {
-    let bytes = read_archive_bytes(url)
-        .ok_or_else(|| TorrentError::TrashArchiveMissing(gettext("No torrent archive")))?;
-    let meta = librqbit::torrent_from_bytes(&bytes)
-        .map_err(|_| TorrentError::TrashInvalidMetadata(gettext("Invalid torrent metadata")))?;
-    let multi = is_multi_file(meta.info.data.files.as_deref());
-    if !multi {
-        // Single-file torrent: torrent_file_list returns empty (no selectable
-        // children for the UI), so resolve the filename directly.
-        let name = safe_torrent_name(raw_torrent_name(meta.info.data.name.as_ref()))
-            .unwrap_or_else(|| meta.info_hash.as_string());
-        let target = folder.join(name);
-        if path_has_symlink_component(&target, folder) {
-            return Err(TorrentError::TrashUnsafePath {
-                message: gettext("Refusing to trash through a symbolic link"),
-                path: target,
-            });
-        }
-        match gio::File::for_path(&target).trash(gio::Cancellable::NONE) {
-            Ok(()) => {}
-            Err(e) if e.kind::<gio::IOErrorEnum>() == Some(gio::IOErrorEnum::NotFound) => {}
-            Err(source) => {
-                return Err(TorrentError::TrashFile {
-                    message: gettext("Could not move to Trash"),
-                    path: target,
-                    source,
-                });
-            }
-        }
-        prune_empty_parents_beneath(&target, folder);
-        return Ok(std::fs::read_dir(folder)
-            .map(|mut entries| entries.next().is_none())
-            .unwrap_or(true));
-    }
-    let (_, entries) = torrent_file_list(&bytes)
-        .map_err(|_| TorrentError::TrashInvalidFileList(gettext("Invalid torrent file list")))?;
-    let empty_keep: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    for (i, entry) in entries.iter().enumerate() {
-        if let Some(target) = deletion_target(folder, i, &empty_keep, entry) {
-            // Refuse symlinked intermediate components (same as remove_file_and_prune_parents).
-            if path_has_symlink_component(&target, folder) {
-                continue;
-            }
-            // Trash the file (not permanent delete), then prune empty parents.
-            match gio::File::for_path(&target).trash(gio::Cancellable::NONE) {
-                Ok(()) => {}
-                Err(e) if e.kind::<gio::IOErrorEnum>() == Some(gio::IOErrorEnum::NotFound) => {}
-                Err(source) => {
-                    return Err(TorrentError::TrashFile {
-                        message: gettext("Could not move to Trash"),
-                        path: target,
-                        source,
-                    });
-                }
-            }
-            // GIO exposes no descriptor-relative trash API: the trash
-            // metadata must carry the real path so Restore works. Validate
-            // with path_has_symlink_component immediately above, and prune
-            // through descriptors so an empty-parent race cannot redirect it.
-            prune_empty_parents_beneath(&target, folder);
-        }
-    }
-    // Check if folder is empty.
-    Ok(std::fs::read_dir(folder)
-        .map(|mut entries| entries.next().is_none())
-        .unwrap_or(true))
 }
 
 /// Network plan for one torrent add, resolved from settings at spawn.
@@ -1644,7 +1476,7 @@ async fn poll_loop(
     finished
 }
 
-/// Torrent engine: add (or resume) one magnet, then poll stats into the pump.
+/// Torrent engine: add (or resume) one torrent source, then poll stats into the pump.
 /// Retry-after-pause reuses the live handle; a second row on the same hash fails.
 pub(crate) struct TorrentJob {
     pub id: u64,

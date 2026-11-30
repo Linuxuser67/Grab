@@ -312,6 +312,14 @@ msgstr ""
 msgid "Download path escapes the download folder"
 msgstr ""
 
+#: src/download/deletion.rs:131 src/download/deletion.rs:136 src/download/deletion.rs:142
+msgid "Could not verify torrent output folder"
+msgstr ""
+
+#: src/download/deletion.rs:158 src/download/deletion.rs:164
+msgid "Could not verify torrent output file"
+msgstr ""
+
 #: src/download/engine.rs:118 src/download/engine.rs:139
 #: src/download/engine.rs:147
 #, rust-format
@@ -1781,26 +1789,6 @@ msgstr ""
 
 #: src/torrent.rs:612
 msgid "Could not persist magnet metadata"
-msgstr ""
-
-#: src/torrent.rs:1004
-msgid "No torrent archive"
-msgstr ""
-
-#: src/torrent.rs:1006
-msgid "Invalid torrent metadata"
-msgstr ""
-
-#: src/torrent.rs:1016
-msgid "Refusing to trash through a symbolic link"
-msgstr ""
-
-#: src/torrent.rs:1025 src/torrent.rs:1051
-msgid "Could not move to Trash"
-msgstr ""
-
-#: src/torrent.rs:1037
-msgid "Invalid torrent file list"
 msgstr ""
 
 #: src/torrent.rs:1171

@@ -105,6 +105,67 @@ fn trash_path(path: &std::path::Path, display_name: &str) -> Result<(), String> 
     }
 }
 
+/// Resolve a torrent's dedicated output folder before moving the folder itself to Trash.
+///
+/// Recorded paths are used for magnets and collision-renamed torrents. Older
+/// archived .torrent rows without a recorded path can be resolved from metainfo.
+/// The folder must be a direct child of the configured destination and a real
+/// directory; a planted leaf symlink or file is never followed or trashed.
+fn torrent_folder_for_trash(
+    dest_dir: &std::path::Path,
+    url: &str,
+    recorded: &str,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let path = if recorded.is_empty() {
+        let Some(path) = crate::torrent::torrent_output_dir(dest_dir, url) else {
+            // An older row may have lost its .torrent archive and never recorded
+            // an output folder. Remove the queue row, but do not guess at disk paths.
+            return Ok(None);
+        };
+        path
+    } else {
+        std::path::PathBuf::from(recorded)
+    };
+
+    if path.parent() != Some(dest_dir) || path.file_name().is_none() {
+        return Err(gettext("Could not verify torrent output folder"));
+    }
+
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            Err(gettext("Could not verify torrent output folder"))
+        }
+        Ok(_) => Ok(Some(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
+        Err(error) => Err(format!(
+            "{}: {error}",
+            gettext("Could not verify torrent output folder")
+        )),
+    }
+}
+
+/// Resolve a single-file torrent target without following a replacement symlink or directory.
+fn single_torrent_file_for_trash(
+    dest_dir: &std::path::Path,
+    url: &str,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(path) = crate::torrent::single_file_path(dest_dir, url) else {
+        return Ok(None);
+    };
+
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            Err(gettext("Could not verify torrent output file"))
+        }
+        Ok(_) => Ok(Some(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
+        Err(error) => Err(format!(
+            "{}: {error}",
+            gettext("Could not verify torrent output file")
+        )),
+    }
+}
+
 /// Execute a prepared delete without touching any GTK object. This job may
 /// include directory enumeration, torrent metadata reads, and cross-volume
 /// trash moves, all of which must stay off the GTK main thread.
@@ -123,43 +184,21 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
             output_dir,
             filename,
         } => {
-            let has_archive = crate::torrent::has_archive(&url);
-            // Resolve the real output while archive metadata still exists.
-            let single_path = if has_archive {
-                crate::torrent::single_file_path(&dest_dir, &url)
-            } else {
-                None
-            };
-            let folder = if single_path.is_none() {
-                Some(DownloadManager::torrent_folder_from_parts(
-                    &dest_dir.to_string_lossy(),
-                    &url,
-                    &output_dir,
-                    &filename,
-                ))
-            } else {
-                None
-            };
-
-            if let Some(path) = single_path {
-                // Archived single-file torrents use their metadata name.
+            // An explicitly recorded output directory means the engine wrote
+            // into that folder, including collision-renamed single-file torrents.
+            // Without one, single-file .torrent downloads live directly in dest_dir.
+            if output_dir.is_empty()
+                && let Some(path) = single_torrent_file_for_trash(&dest_dir, &url)?
+            {
                 trash_path(&path, &filename)?;
-            } else if let Some(path) = folder {
-                if path.is_file() {
-                    trash_path(&path, &filename)?;
-                } else if has_archive {
-                    // Preserve unrelated files in the folder; only trash
-                    // paths owned by the torrent metadata.
-                    if crate::torrent::trash_torrent_contents(&path, &url)
-                        .map_err(|error| error.to_string())?
-                    {
-                        trash_path(&path, &filename)?;
-                    }
+            } else {
+                if let Some(folder) = torrent_folder_for_trash(&dest_dir, &url, &output_dir)? {
+                    // A single GIO operation moves the complete torrent folder,
+                    // including all selected files and any files inside it.
+                    trash_path(&folder, &filename)?;
                 } else {
-                    // A magnet without an archive cannot prove folder ownership.
                     tracing::info!(
-                        "magnet delete: leaving folder in place (no archive to enumerate): {}",
-                        path.display()
+                        "torrent delete: output folder cannot be resolved; leaving files in place"
                     );
                 }
             }

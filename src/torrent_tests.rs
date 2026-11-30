@@ -5,15 +5,6 @@ const MAGNET: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbb
 const BARE_HASH: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
 
 #[test]
-fn trash_torrent_contents_reports_missing_archive_as_typed_error() {
-    let folder = std::env::temp_dir();
-    let error = trash_torrent_contents(&folder, "torrent:/tmp/grab-missing-trash-test.torrent")
-        .expect_err("missing archive must fail");
-    assert!(matches!(error, TorrentError::TrashArchiveMissing(_)));
-    assert_eq!(error.to_string(), gettext("No torrent archive"));
-}
-
-#[test]
 fn classifies_magnets() {
     assert!(is_magnet("magnet:?xt=urn:btih:abc"));
     assert!(is_magnet("MAGNET:?xt=urn:btih:abc"));
@@ -574,30 +565,6 @@ fn rustix_torrent_cleanup_refuses_symlinked_root_and_unlinks_final_symlink_only(
     assert!(!final_link.exists());
     assert_eq!(std::fs::read(&protected).unwrap(), b"must survive");
 
-    let _ = std::fs::remove_dir_all(&base);
-}
-
-#[cfg(unix)]
-#[test]
-fn prune_empty_parents_stops_at_a_nonempty_directory() {
-    let base = std::env::temp_dir().join(format!("grab-torrent-prune-{}", std::process::id()));
-    let root = base.join("root");
-    let nested = root.join("a/b");
-    let file = nested.join("trashed.me");
-    let keep = root.join("a/keep.txt");
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&nested).unwrap();
-    std::fs::write(&file, b"trash me").unwrap();
-    std::fs::write(&keep, b"keep me").unwrap();
-
-    // GIO already moved `file` to Trash; pruning must remove `b` but leave the
-    // non-empty `a` (and the configured root) alone.
-    std::fs::remove_file(&file).unwrap();
-    prune_empty_parents_beneath(&file, &root);
-
-    assert!(!nested.exists());
-    assert_eq!(std::fs::read(&keep).unwrap(), b"keep me");
-    assert!(root.is_dir());
     let _ = std::fs::remove_dir_all(&base);
 }
 

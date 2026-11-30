@@ -3517,11 +3517,9 @@ impl DownloadManager {
         item
     }
 
-    /// Engine's real output folder for a torrent row: recorded at enqueue, else recomputed from the archive, else the row's own path.
-    /// The recomputed leaf goes through the same guard as the write path; the
-    /// recorded branch refuses a path that is itself a symlink. Either way, a
-    /// symlink planted after the download finished can't divert the
-    /// delete/trash onto its target.
+    /// Test wrapper for the shared, read-only torrent output resolver.
+    /// It rejects unsafe recorded paths and missing/unverifiable metadata
+    /// without creating directories or guessing a fallback filename.
     #[cfg(test)]
     fn resolve_torrent_folder(item: &DownloadItem) -> Result<Option<std::path::PathBuf>, String> {
         let dest_dir = std::path::PathBuf::from(item.dest_dir().to_string());

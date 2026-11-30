@@ -3053,15 +3053,18 @@ fn magnet_delete_trashes_recorded_subfolder() {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
     manager.running.borrow_mut().insert(99, holder);
+    let magnet_name = format!("gone-{}", std::process::id());
     let item = manager
         .enqueue(
-            "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&dn=gone",
+            &format!(
+                "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&dn={magnet_name}"
+            ),
             None,
             None,
         )
         .unwrap();
     // Enqueue records the engine subfolder: no archive exists to recompute it at delete time.
-    let folder = dir.join("gone");
+    let folder = dir.join(&magnet_name);
     assert_eq!(
         std::path::PathBuf::from(item.output_dir().to_string()),
         folder
@@ -3080,11 +3083,13 @@ fn magnet_delete_trashes_recorded_subfolder() {
     // individual metadata-listed file.
     assert!(!folder.exists());
     let trash = glib::user_data_dir().join("Trash");
-    let trashed_folder = trash.join("files/gone");
+    let trashed_folder = trash.join("files").join(&magnet_name);
     assert!(trashed_folder.join("real-name.bin").exists());
     assert_eq!(manager.store().n_items(), 0);
     let _ = std::fs::remove_dir_all(&trashed_folder);
-    let _ = std::fs::remove_file(trash.join("info/gone.trashinfo"));
+    let _ = std::fs::remove_file(
+        trash.join("info").join(format!("{magnet_name}.trashinfo")),
+    );
     // Teardown BEFORE restoring keys (see rejects_relative_download_dir).
     manager.cancel_all();
     drain_sizing(&manager);
@@ -3158,6 +3163,7 @@ fn delete_download_trashes_torrent_subfolder() {
     // Undo the test's own Trash litter.
     let _ = std::fs::remove_dir_all(trash.join("files/bar"));
     let _ = std::fs::remove_file(trash.join("info/bar.trashinfo"));
+    drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3172,8 +3178,9 @@ fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision()
     settings
         .set_string("download-dir", &dir.to_string_lossy())
         .unwrap();
+    let magnet_name = format!("My Magnet {}", std::process::id());
     // A pre-existing folder with the magnet's suggested name is foreign.
-    let foreign = dir.join("My Magnet");
+    let foreign = dir.join(&magnet_name);
     std::fs::create_dir_all(&foreign).unwrap();
     std::fs::write(foreign.join("unrelated.txt"), b"do not trash").unwrap();
 
@@ -3183,9 +3190,11 @@ fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision()
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
     manager.running.borrow_mut().insert(99, holder);
-    let magnet =
-        "magnet:?xt=urn:btih:1234567890123456789012345678901234567890&dn=My+Magnet";
-    let item = manager.enqueue(magnet, None, None).unwrap();
+    let magnet = format!(
+        "magnet:?xt=urn:btih:1234567890123456789012345678901234567890&dn={}",
+        magnet_name.replace(' ', "+")
+    );
+    let item = manager.enqueue(&magnet, None, None).unwrap();
     let owned_folder = std::path::PathBuf::from(item.output_dir().to_string());
     assert_ne!(owned_folder, foreign, "intake must dedupe around a foreign folder");
     std::fs::create_dir_all(&owned_folder).unwrap();
@@ -3265,6 +3274,7 @@ fn torrent_delete_refuses_symlinked_subdirectory() {
     assert_eq!(store.n_items(), 0);
     let _ = std::fs::remove_dir_all(&trashed_folder);
     let _ = std::fs::remove_file(trash.join("info/bar.trashinfo"));
+    drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3308,6 +3318,7 @@ fn torrent_trash_refuses_a_recorded_folder_swapped_for_a_symlink() {
     assert!(manager.find(item.id()).is_some(), "failed Trash keeps the row");
     assert!(recorded.is_symlink());
     assert_eq!(std::fs::read(outside.join("precious.txt")).unwrap(), b"keep");
+    drain_sizing(&manager);
     crate::torrent::delete_archive_for_url(&pseudo);
     let _ = std::fs::remove_dir_all(&base);
 }

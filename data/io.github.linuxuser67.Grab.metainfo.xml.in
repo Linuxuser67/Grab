@@ -58,49 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="6.6.5~beta.5" type="development" date="2026-11-30">
-      <description>
-        <ul>
-          <li>Torrents: show seeding as its own state with upload statistics, keep the piece map available, and stop seeding sessions from occupying download slots; persist time and ratio limits across restarts.</li>
-          <li>Torrents: Trash only files named by torrent metadata, preserving unrelated files, and share one read-only output-folder resolver.</li>
-          <li>Downloads: honor VOD chapter and metadata post-processing preferences.</li>
-          <li>Dependencies: update zip, sha2, yt-dlp and redb.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="6.6.5~beta.4" type="development" date="2026-11-30">
-      <description>
-        <ul>
-          <li>Torrents: show seeding as a separate download state.</li>
-          <li>Torrents: move completed torrent output folders to Trash.</li>
-          <li>Downloads: honor VOD post-processing preferences.</li>
-          <li>Dependencies: update zip, sha2, yt-dlp and redb.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="6.6.5~beta.3" type="development" date="2026-11-30">
-      <description>
-        <ul>
-          <li>Downloads: keep browser-caption sidecars with their media through renames, queue restoration and Trash; move only the caption files recorded on the item.</li>
-          <li>Downloads: stage browser captions in private per-item workspaces that can be reclaimed after a crash, with cleanup scoped to the owner process namespace.</li>
-          <li>Performance: move filesystem and tool probing off the GTK and Tokio worker threads onto blocking pools.</li>
-          <li>Torrents: make finished-row cleanup snapshot-safe so recently changed archive and metadata files are preserved.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="6.6.5~beta.2" type="development" date="2026-11-29">
-      <description>
-        <ul>
-          <li>Downloads: carry browser-detected captions into direct video handoffs and inline direct-media queueing, then publish a language-labelled VTT or SRT sidecar after the transfer, including signed or extensionless media URLs.</li>
-          <li>Torrents: scope the piece map to selected files, skip padding, deduplicate shared pieces and hide the map until metadata resolves.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="6.6.5~beta.1" type="development" date="2026-11-29">
+    <release version="6.6.5" date="2026-11-30">
       <description>
         <ul>
           <li>Downloads: send a validated Origin header derived from the browser source page on native requests, yt-dlp and gallery-dl, alongside the existing origin-only Referer; omit it for invalid or HTTPS-to-HTTP contexts.</li>
-          <li>Downloads: carry the source Origin through range probes, retries, HEAD checks, cookie-backed clients and gallery extractors.</li>
+          <li>Downloads: carry browser-detected captions into direct video handoffs as labelled VTT/SRT sidecars, keep them with media through renames, restoration and Trash, and stage them in private reclaimable workspaces.</li>
+          <li>Torrents: show seeding as its own state with upload statistics and a live piece map, keep seeding sessions out of download slots, persist time and ratio limits, and Trash only files named by torrent metadata.</li>
+          <li>Downloads: honor VOD chapter and metadata post-processing preferences; move filesystem and tool probing off the GTK and Tokio worker threads.</li>
+          <li>Dependencies: update zip, sha2, yt-dlp and redb.</li>
         </ul>
       </description>
     </release>

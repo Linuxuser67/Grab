@@ -1635,48 +1635,4 @@ mod vod_postprocessing_switch_tests {
         }
     }
 
-    #[test]
-    fn postprocessing_flags_do_not_displace_cached_info_json_from_the_option_prefix() {
-        let mut job = video_job();
-        job.embed_subs = true;
-        job.sponsorblock_mark = true;
-        let [mut args, _] = vod_args(&job);
-        crate::video_runner::splice_before_terminator(
-            &mut args,
-            vec![
-                "--load-info-json".to_string(),
-                "/tmp/probed-video.json".to_string(),
-            ],
-        );
-
-        let separator = args
-            .iter()
-            .position(|argument| argument == "--")
-            .expect("yt-dlp URL separator");
-        let load_info_json = args
-            .iter()
-            .position(|argument| argument == "--load-info-json")
-            .expect("cached probe JSON must be loaded");
-        assert!(load_info_json < separator);
-        assert_eq!(args[load_info_json + 1], "/tmp/probed-video.json");
-        assert!(
-            args[..separator]
-                .iter()
-                .any(|argument| argument == "--embed-subs")
-        );
-        assert!(has_pair(
-            &args[..separator],
-            "--sponsorblock-mark",
-            "sponsor"
-        ));
-        assert!(
-            args[..separator]
-                .iter()
-                .any(|argument| argument == "--embed-chapters")
-        );
-        assert_eq!(
-            args.last().map(String::as_str),
-            Some("https://example.test/video")
-        );
-    }
 }

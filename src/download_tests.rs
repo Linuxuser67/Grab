@@ -3165,6 +3165,97 @@ fn delete_download_trashes_torrent_subfolder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn trash_uses_the_guarded_folder_when_a_symlink_appears_after_torrent_intake() {
+    use std::os::unix::fs::symlink;
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("torrent-folder-race-trash");
+    let settings = test_settings();
+    settings.set_int("max-concurrent", 1).unwrap();
+    settings
+        .set_string(
+            crate::settings::key::TORRENT_BLOCKLIST_URL,
+            "not-a-url",
+        )
+        .unwrap();
+    let base = glib::user_data_dir().join(format!(
+        "grab-torrent-folder-race-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    settings
+        .set_string("download-dir", &base.to_string_lossy())
+        .unwrap();
+
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings.clone());
+    let item = glib::MainContext::default()
+        .block_on(manager.enqueue_torrent_file_async(
+            multi_torrent_bytes(),
+            "race.torrent",
+            None,
+            None,
+        ))
+        .unwrap();
+    assert!(item.output_dir().is_empty(), "intake did not see a collision");
+
+    // A hostile leaf appears after intake but before spawn preparation.
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("precious.txt"), b"keep").unwrap();
+    let expected = base.join("bar");
+    symlink(&outside, &expected).unwrap();
+
+    manager.start_next();
+    assert!(
+        wait_for_status(
+            &manager,
+            item.id(),
+            DownloadStatus::Failed,
+            Duration::from_secs(15),
+        ),
+        "the invalid blocklist should stop the torrent after path preparation"
+    );
+    let output = std::path::PathBuf::from(item.output_dir().to_string());
+    assert_ne!(output, expected, "spawn must not follow the planted symlink");
+    assert_eq!(output.parent(), Some(base.as_path()));
+    assert!(output.is_dir(), "the guarded output folder must be recorded");
+    assert!(expected.is_symlink());
+
+    // Simulate the completed download, then prove Trash targets the exact
+    // deduplicated folder rather than the symlink left at the metadata name.
+    std::fs::write(output.join("a.txt"), b"torrent payload").unwrap();
+    item.set_status(DownloadStatus::Done);
+    assert!(
+        glib::MainContext::default()
+            .block_on(manager.delete_download_async(item.id()))
+            .is_ok()
+    );
+    quiesce(&glib::MainContext::default());
+    assert!(!output.exists());
+    assert!(expected.is_symlink());
+    assert_eq!(std::fs::read(outside.join("precious.txt")).unwrap(), b"keep");
+    let trash = glib::user_data_dir().join("Trash");
+    let trashed_folder = trash
+        .join("files")
+        .join(output.file_name().expect("guarded output folder leaf"));
+    assert!(trashed_folder.join("a.txt").exists());
+    assert!(manager.find(item.id()).is_none());
+    let _ = std::fs::remove_dir_all(&trashed_folder);
+    let trash_name = output
+        .file_name()
+        .expect("guarded output folder leaf")
+        .to_string_lossy();
+    let _ = std::fs::remove_file(trash.join("info").join(format!("{trash_name}.trashinfo")));
+    crate::torrent::delete_archive_for_url(&item.url());
+    manager.cancel_all();
+    drain_sizing(&manager);
+    let _ = std::fs::remove_dir_all(&base);
+    settings.set_int("max-concurrent", 3).unwrap();
+}
+
 #[test]
 fn single_file_torrent_collision_trashes_its_recorded_output_folder() {
     let (_lock, _loop) = test_locks();

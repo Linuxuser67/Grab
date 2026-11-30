@@ -572,9 +572,7 @@ fn refresh_row(
             && !live_capturing
             && matches!(
                 item.status(),
-                DownloadStatus::Downloading
-                    | DownloadStatus::Seeding
-                    | DownloadStatus::Paused
+                DownloadStatus::Downloading | DownloadStatus::Seeding | DownloadStatus::Paused
             ),
     );
     // Single failures get their own button; bulk retry lives in the menu.
@@ -1969,7 +1967,10 @@ mod group_row_tests {
 
         assert_eq!(row_status_label(&item), "Seeding");
         assert!(!should_pulse(item.status(), false, item.progress()));
-        assert_eq!(pulse_tick(item.status(), false, item.progress()), PulseTick::Idle);
+        assert_eq!(
+            pulse_tick(item.status(), false, item.progress()),
+            PulseTick::Idle
+        );
         assert!(group_summary(std::slice::from_ref(&item)).contains("1 seeding"));
         assert!(!group_summary(std::slice::from_ref(&item)).contains("1 downloading"));
     }

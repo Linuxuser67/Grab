@@ -23,6 +23,12 @@ pub enum DownloadStatus {
 }
 
 impl DownloadStatus {
+    /// Whether a running worker should occupy the global active-download limit.
+    /// Seeding is active work, but does not block a queued download from starting.
+    pub(crate) const fn consumes_download_slot(self) -> bool {
+        !matches!(self, Self::Seeding)
+    }
+
     /// Short human-readable label for the status, for list rows and toasts.
     pub fn label(self) -> String {
         // gettext() here (not call sites) so xgettext extracts every msgid.
@@ -35,6 +41,28 @@ impl DownloadStatus {
             DownloadStatus::Done => gettext("Done"),
             DownloadStatus::Failed => gettext("Failed"),
             DownloadStatus::Cancelled => gettext("Cancelled"),
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod concurrency_slot_tests {
+    use super::DownloadStatus;
+
+    #[test]
+    fn seeding_does_not_consume_a_download_slot() {
+        assert!(!DownloadStatus::Seeding.consumes_download_slot());
+        for status in [
+            DownloadStatus::Queued,
+            DownloadStatus::Scheduled,
+            DownloadStatus::Downloading,
+            DownloadStatus::Paused,
+            DownloadStatus::Done,
+            DownloadStatus::Failed,
+            DownloadStatus::Cancelled,
+        ] {
+            assert!(status.consumes_download_slot());
         }
     }
 }

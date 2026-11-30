@@ -443,7 +443,9 @@ impl DownloadManager {
                 return Some(candidate.clone());
             }
             match crate::caption_intake::rename_media_with_caption_sidecars(
-                old_path, &target, sidecar_suffixes,
+                old_path,
+                &target,
+                sidecar_suffixes,
             ) {
                 Ok(()) => return Some(candidate.clone()),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -732,7 +734,8 @@ impl DownloadManager {
                                                     let moved_path = std::path::Path::new(&dir)
                                                         .join(&final_name);
                                                     let rollback_old_path = old_path.clone();
-                                                    let rollback_sidecar_suffixes = sidecar_suffixes.clone();
+                                                    let rollback_sidecar_suffixes =
+                                                        sidecar_suffixes.clone();
                                                     let rollback = gio::spawn_blocking(move || {
                                                         crate::caption_intake::rename_media_with_caption_sidecars(
                                                             &moved_path,

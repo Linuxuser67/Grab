@@ -3036,7 +3036,7 @@ fn delete_download_removes_file_and_row() {
 }
 
 #[test]
-fn magnet_delete_trashes_recorded_subfolder() {
+fn magnet_delete_without_metadata_preserves_recorded_subfolder_files() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("magnet-subfolder");
     let settings = test_settings();
@@ -3079,15 +3079,11 @@ fn magnet_delete_trashes_recorded_subfolder() {
             .block_on(manager.delete_download_async(item.id()))
             .is_ok()
     );
-    // The recorded magnet output directory is the Trash unit, not an
-    // individual metadata-listed file.
-    assert!(!folder.exists());
-    let trash = glib::user_data_dir().join("Trash");
-    let trashed_folder = trash.join("files").join(&magnet_name);
-    assert!(trashed_folder.join("real-name.bin").exists());
+    // Without cached metainfo, Grab cannot prove which files belong to the
+    // magnet. The queue row is removed, but its recorded folder is preserved.
+    assert_eq!(std::fs::read(folder.join("real-name.bin")).unwrap(), b"data");
     assert_eq!(manager.store().n_items(), 0);
-    let _ = std::fs::remove_dir_all(&trashed_folder);
-    let _ = std::fs::remove_file(trash.join("info").join(format!("{magnet_name}.trashinfo")));
+    let _ = std::fs::remove_dir_all(&folder);
     // Teardown BEFORE restoring keys (see rejects_relative_download_dir).
     manager.cancel_all();
     drain_sizing(&manager);
@@ -3150,17 +3146,12 @@ fn delete_download_trashes_torrent_subfolder() {
             .is_ok()
     );
     quiesce(&glib::MainContext::default());
-    // The entire dedicated multi-file output folder is moved as one unit.
-    let trash = glib::user_data_dir().join("Trash");
-    let trashed_folder = trash.join("files/bar");
-    assert!(!folder.exists());
-    assert!(trashed_folder.join("a.txt").exists());
-    assert!(trashed_folder.join("unrelated.txt").exists());
+    // The archived metainfo owns a.txt, but not a user-added unrelated file.
+    assert!(folder.exists());
+    assert!(!folder.join("a.txt").exists());
+    assert_eq!(std::fs::read(folder.join("unrelated.txt")).unwrap(), b"keep");
     assert!(crate::torrent::archive_path_for_url(&pseudo).is_none());
     assert_eq!(store.n_items(), 0);
-    // Undo the test's own Trash litter.
-    let _ = std::fs::remove_dir_all(trash.join("files/bar"));
-    let _ = std::fs::remove_file(trash.join("info/bar.trashinfo"));
     drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3205,7 +3196,7 @@ fn deleting_torrent_row_without_archive_does_not_guess_at_output_path() {
 }
 
 #[test]
-fn single_file_torrent_collision_trashes_its_recorded_output_folder() {
+fn single_file_torrent_collision_trashes_only_the_metadata_file() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("torrent-single-collision-trash");
     let settings = test_settings();
@@ -3254,22 +3245,18 @@ fn single_file_torrent_collision_trashes_its_recorded_output_folder() {
         "the pre-existing destination file is untouched"
     );
     assert!(
-        !output.exists(),
-        "the recorded torrent folder is moved to Trash"
+        output.is_dir(),
+        "an empty recorded folder is not moved as a whole"
     );
+    assert!(!output.join("foo").exists(), "the metainfo-owned file is trashed");
     let trash = glib::user_data_dir().join("Trash");
-    let trashed_folder = trash
-        .join("files")
-        .join(output.file_name().expect("recorded output folder leaf"));
-    assert!(trashed_folder.join("foo").exists());
+    let trashed_file = trash.join("files/foo");
+    assert!(trashed_file.is_file());
+    assert_eq!(std::fs::read(&trashed_file).unwrap(), b"torrent payload");
     assert!(crate::torrent::archive_path_for_url(&item.url()).is_none());
     assert_eq!(store.n_items(), 0);
-    let _ = std::fs::remove_dir_all(&trashed_folder);
-    let trash_name = output
-        .file_name()
-        .expect("recorded output folder leaf")
-        .to_string_lossy();
-    let _ = std::fs::remove_file(trash.join("info").join(format!("{trash_name}.trashinfo")));
+    let _ = std::fs::remove_file(&trashed_file);
+    let _ = std::fs::remove_file(trash.join("info/foo.trashinfo"));
     manager.cancel_all();
     drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
@@ -3277,7 +3264,7 @@ fn single_file_torrent_collision_trashes_its_recorded_output_folder() {
 }
 
 #[test]
-fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision() {
+fn delete_download_magnet_without_metadata_preserves_output_folder_and_name_collision() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("del-magnet-preexist");
     let settings = test_settings();
@@ -3320,21 +3307,12 @@ fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision()
             .is_ok()
     );
     quiesce(&glib::MainContext::default());
-    // Trash moves the recorded folder, not the colliding file or shared destination.
+    // Without cached metainfo, preserve both the foreign collision and the
+    // recorded folder rather than treating every contained file as owned.
     assert_eq!(std::fs::read(&foreign).unwrap(), b"do not trash");
-    assert!(!owned_folder.exists());
-    let trash = glib::user_data_dir().join("Trash");
-    let trashed_folder = trash
-        .join("files")
-        .join(owned_folder.file_name().expect("owned folder leaf"));
-    assert!(trashed_folder.join("payload.bin").exists());
+    assert_eq!(std::fs::read(owned_folder.join("payload.bin")).unwrap(), b"torrent data");
     assert_eq!(store.n_items(), 0);
-    let _ = std::fs::remove_dir_all(&trashed_folder);
-    let trash_name = owned_folder
-        .file_name()
-        .expect("owned folder leaf")
-        .to_string_lossy();
-    let _ = std::fs::remove_file(trash.join("info").join(format!("{trash_name}.trashinfo")));
+    let _ = std::fs::remove_dir_all(&owned_folder);
     manager.cancel_all();
     drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
@@ -3377,15 +3355,12 @@ fn torrent_delete_trashes_folder_without_following_internal_symlinks() {
             .is_ok()
     );
     quiesce(&glib::MainContext::default());
-    // Moving the torrent folder must not follow its internal symlink.
-    assert!(!folder.exists());
+    // The symlinked metadata path is skipped; the output folder and link
+    // remain in place and the external target is never touched.
+    assert!(folder.is_dir());
+    assert!(folder.join("sub").is_symlink());
     assert_eq!(std::fs::read(outside.join("b.txt")).unwrap(), b"precious");
-    let trash = glib::user_data_dir().join("Trash");
-    let trashed_folder = trash.join("files/bar");
-    assert!(trashed_folder.join("sub").is_symlink());
     assert_eq!(store.n_items(), 0);
-    let _ = std::fs::remove_dir_all(&trashed_folder);
-    let _ = std::fs::remove_file(trash.join("info/bar.trashinfo"));
     drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
 }

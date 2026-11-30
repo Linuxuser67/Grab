@@ -11,6 +11,8 @@ use std::{
 };
 
 use gettextrs::gettext;
+use gtk4::gio;
+use gtk4::gio::prelude::*;
 use gtk4::glib;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, ListenerOptions,
@@ -765,6 +767,104 @@ pub fn torrent_output_dir(dest: &std::path::Path, url: &str) -> Option<PathBuf> 
     // Same fallback the engine uses (info-hash hex): deterministic match.
     let fallback = meta.info_hash.as_string();
     Some(output_folder_for(dest, name, true, &fallback))
+}
+
+
+/// Check the parent chain of a torrent-owned path without accepting a symlink
+/// or a directory replacement. GIO trashes by pathname, so validate as close
+/// as possible to the operation and fail closed for unsafe parents.
+fn torrent_trash_parent_is_safe(path: &Path, folder: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(root_metadata) = std::fs::symlink_metadata(folder) else {
+        return false;
+    };
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return false;
+    }
+    let (Ok(root_real), Ok(parent_real)) = (folder.canonicalize(), parent.canonicalize()) else {
+        return false;
+    };
+    if !parent_real.starts_with(&root_real) {
+        return false;
+    }
+    let Ok(relative_parent) = parent.strip_prefix(folder) else {
+        return false;
+    };
+    let mut current = folder.to_path_buf();
+    for component in relative_parent.components() {
+        let std::path::Component::Normal(name) = component else {
+            return false;
+        };
+        current.push(name);
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Move one metainfo-listed regular file to Trash. Missing files and unsafe
+/// replacements are skipped; a directory or symlink must never be treated as
+/// a torrent payload file.
+fn trash_torrent_file(path: &Path, folder: &Path) -> Result<(), String> {
+    if !torrent_trash_parent_is_safe(path, folder) {
+        return Ok(());
+    }
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "{}: {error}",
+                gettext("Could not verify torrent output file")
+            ));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(());
+    }
+    match gio::File::for_path(path).trash(gio::Cancellable::NONE) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind::<gio::IOErrorEnum>() == Some(gio::IOErrorEnum::NotFound) => {
+            Ok(())
+        }
+        Err(error) => Err(format!(
+            "{}: {error}",
+            gettext("Could not move torrent file to Trash")
+        )),
+    }
+}
+
+/// Trash only files explicitly named by the archived torrent metadata.
+/// Any notes, subtitles, renamed copies, or other user files in the output
+/// directory remain in place. An unavailable archive proves no file ownership,
+/// so the directory is left untouched.
+pub(crate) fn trash_torrent_contents(folder: &Path, url: &str) -> Result<(), String> {
+    let Some(bytes) = read_archive_bytes(url) else {
+        tracing::info!(
+            path = %folder.display(),
+            "torrent delete left output folder untouched because metadata is unavailable"
+        );
+        return Ok(());
+    };
+    let (name, entries) = torrent_file_list(&bytes).map_err(|error| error.to_string())?;
+    if entries.is_empty() {
+        // Single-file metainfo has its filename in the top-level name; the
+        // multi-file entry list is intentionally empty for this case.
+        return trash_torrent_file(&folder.join(name), folder);
+    }
+    let keep = HashSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(path) = deletion_target(folder, index, &keep, entry) {
+            trash_torrent_file(&path, folder)?;
+        }
+    }
+    Ok(())
 }
 
 /// Path of a single-file torrent's file (dest dir + metadata filename).

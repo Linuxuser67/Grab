@@ -3249,10 +3249,9 @@ fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision()
         .set_string("download-dir", &dir.to_string_lossy())
         .unwrap();
     let magnet_name = format!("My Magnet {}", std::process::id());
-    // A pre-existing folder with the magnet's suggested name is foreign.
+    // A file squatter forces the same guarded-folder dedupe used by the engine.
     let foreign = dir.join(&magnet_name);
-    std::fs::create_dir_all(&foreign).unwrap();
-    std::fs::write(foreign.join("unrelated.txt"), b"do not trash").unwrap();
+    std::fs::write(&foreign, b"do not trash").unwrap();
 
     let store = gio::ListStore::new::<DownloadItem>();
     let manager = DownloadManager::new(store.clone(), settings.clone());
@@ -3265,12 +3264,14 @@ fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision()
         magnet_name.replace(' ', "+")
     );
     let item = manager.enqueue(&magnet, None, None).unwrap();
-    let owned_folder = std::path::PathBuf::from(item.output_dir().to_string());
+    let owned_folder =
+        crate::torrent::guard_output_folder(&dir, std::path::PathBuf::from(&foreign));
     assert_ne!(
         owned_folder, foreign,
-        "intake must dedupe around a foreign folder"
+        "the engine must dedupe around a non-directory leaf"
     );
-    std::fs::create_dir_all(&owned_folder).unwrap();
+    // The engine records this guarded path before the completed row is saved.
+    item.set_output_dir(owned_folder.to_string_lossy().into_owned());
     std::fs::write(owned_folder.join("payload.bin"), b"torrent data").unwrap();
     item.set_status(DownloadStatus::Done);
 
@@ -3280,9 +3281,8 @@ fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision()
             .is_ok()
     );
     quiesce(&glib::MainContext::default());
-    // Trash moves the complete owned folder, not the shared destination or
-    // the pre-existing directory that caused intake to choose a new name.
-    assert!(foreign.join("unrelated.txt").exists());
+    // Trash moves the recorded folder, not the colliding file or shared destination.
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"do not trash");
     assert!(!owned_folder.exists());
     let trash = glib::user_data_dir().join("Trash");
     let trashed_folder = trash

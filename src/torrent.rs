@@ -1083,7 +1083,6 @@ fn remove_beneath(path: &std::path::Path, folder: &std::path::Path, unlink_targe
     }
 }
 
-
 /// Remove the torrent output root only when it is an ordinary, empty directory.
 /// Non-empty directories (including those holding user files or symlinks) stay.
 fn remove_empty_torrent_output_folder(folder: &Path) {

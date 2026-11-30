@@ -150,9 +150,9 @@ fn single_torrent_file_for_trash(
     };
 
     match std::fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => Err(gettext(
-            "Could not verify torrent output file",
-        )),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            Err(gettext("Could not verify torrent output file"))
+        }
         Ok(_) => Ok(Some(path)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
         Err(error) => Err(format!(

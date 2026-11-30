@@ -665,7 +665,8 @@ fn trash_torrent_contents_rejects_a_metadata_file_replaced_by_a_directory() {
         "A".repeat(20)
     )
     .into_bytes();
-    let pseudo = archive_torrent_file("trash-directory-replacement.torrent", &bytes).unwrap();
+    let archive_name = format!("trash-directory-replacement-{unique}.torrent");
+    let pseudo = archive_torrent_file(&archive_name, &bytes).unwrap();
 
     let result = trash_torrent_contents(&folder, &pseudo);
     assert!(

@@ -496,7 +496,9 @@ impl DownloadManager {
         }
         let item = self.find(id).ok_or_else(|| gettext("Download not found"))?;
         let url = item.url().to_string();
-        if crate::torrent::is_magnet(&url) {
+        // A magnet without downloaded data has no payload to Trash, so do not
+        // start a torrent session just to remove its queue row.
+        if crate::torrent::is_magnet(&url) && item.progress() > 0.0 {
             let check_url = url.clone();
             let metadata_cached = crate::runtime::tokio_rt()
                 .spawn_blocking(move || crate::torrent::read_archive_bytes(&check_url).is_some())
@@ -508,29 +510,32 @@ impl DownloadManager {
                     )
                 })?;
             if !metadata_cached {
-                let (magnet, config) =
-                    self.prepare_magnet_metadata_lookup(&url).map_err(|error| {
-                        format!(
-                            "{}: {error}",
-                            gettext("Could not resolve torrent metadata before Trash")
-                        )
-                    })?;
-                let task = crate::runtime::tokio_rt().spawn(async move {
-                    crate::torrent::ensure_magnet_metadata_cached(&magnet, config).await
-                });
-                task.await
-                    .map_err(|error| {
-                        format!(
-                            "{}: {error}",
-                            gettext("Could not start torrent metadata recovery before Trash")
-                        )
-                    })?
-                    .map_err(|error| {
-                        format!(
-                            "{}: {error}",
-                            gettext("Could not verify torrent contents before Trash")
-                        )
-                    })?;
+                // Metadata lookup is best-effort. If it times out or the machine
+                // is offline, the torrent Trash worker leaves every payload path
+                // untouched because ownership cannot be proven.
+                let lookup_result = match self.prepare_magnet_metadata_lookup(&url) {
+                    Ok((magnet, config)) => {
+                        match crate::runtime::tokio_rt()
+                            .spawn(async move {
+                                crate::torrent::ensure_magnet_metadata_cached(&magnet, config)
+                                    .await
+                            })
+                            .await
+                        {
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(error)) => Err(error.to_string()),
+                            Err(error) => Err(error.to_string()),
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = lookup_result {
+                    tracing::warn!(
+                        download_id = id,
+                        error = %error,
+                        "magnet metadata unavailable; Trash will leave payload files untouched"
+                    );
+                }
             }
         }
         let item = self.find(id).ok_or_else(|| gettext("Download not found"))?;

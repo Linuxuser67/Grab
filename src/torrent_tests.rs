@@ -617,8 +617,14 @@ fn torrent_trash_prunes_only_empty_parent_directories_without_unlinking_target()
 
     std::fs::remove_file(&trashed_path).unwrap();
     prune_empty_parent_directories(&trashed_path, &root);
-    assert!(nested.is_dir(), "nested user data must prevent parent pruning");
-    assert_eq!(std::fs::read(&nested_unrelated).unwrap(), b"keep nested data");
+    assert!(
+        nested.is_dir(),
+        "nested user data must prevent parent pruning"
+    );
+    assert_eq!(
+        std::fs::read(&nested_unrelated).unwrap(),
+        b"keep nested data"
+    );
 
     std::fs::remove_file(&nested_unrelated).unwrap();
     prune_empty_parent_directories(&trashed_path, &root);

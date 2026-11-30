@@ -3163,7 +3163,10 @@ impl DownloadManager {
             if crate::torrent::is_torrent(&item.url()) {
                 crate::torrent::pause_download(id);
             }
-            if matches!(item.status(), DownloadStatus::Downloading | DownloadStatus::Seeding) {
+            if matches!(
+                item.status(),
+                DownloadStatus::Downloading | DownloadStatus::Seeding
+            ) {
                 if item.is_gallery() {
                     self.finish_gallery_file_rows(id, DownloadStatus::Paused);
                 }

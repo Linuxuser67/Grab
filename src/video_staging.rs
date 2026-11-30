@@ -639,12 +639,44 @@ fn parse_caption_temp_dir_name(name: &str) -> Option<(u64, u32, u64)> {
     fields.next().is_none().then_some((item_id, pid, sequence))
 }
 
-fn caption_temp_owner_contents(item_id: u64, pid: u32, sequence: u64, dest_dir: &Path) -> String {
+/// Read the PID namespace identity for this process. A missing /proc entry
+/// disables stale-workspace reclamation rather than guessing across namespaces.
+#[cfg(target_os = "linux")]
+fn current_pid_namespace() -> Option<String> {
+    std::fs::read_link("/proc/self/ns/pid")
+        .ok()
+        .map(|namespace| namespace.to_string_lossy().into_owned())
+        .filter(|namespace| !namespace.is_empty() && !namespace.chars().any(char::is_control))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn current_pid_namespace() -> Option<String> {
+    Some("unsupported".to_string())
+}
+
+fn caption_temp_owner_contents(
+    item_id: u64,
+    pid: u32,
+    sequence: u64,
+    pid_namespace: &str,
+    dest_dir: &Path,
+) -> String {
     format!(
-        "grab-caption-v1\n{item_id}\n{pid}\n{sequence}\n{}\n{}\n",
+        "grab-caption-v2\n{item_id}\n{pid}\n{sequence}\n{pid_namespace}\n{}\n{}\n",
         dest_key(dest_dir),
         dest_dir.display()
     )
+}
+
+fn caption_temp_owner_namespace(owner: &str) -> Option<&str> {
+    let rest = owner.strip_prefix("grab-caption-v2\n")?;
+    let mut fields = rest.splitn(6, '\n');
+    fields.next()?;
+    fields.next()?;
+    fields.next()?;
+    fields
+        .next()
+        .filter(|namespace| !namespace.is_empty() && !namespace.chars().any(char::is_control))
 }
 
 /// Create a private temporary directory beside the media, on the same
@@ -658,6 +690,7 @@ pub(crate) fn create_caption_temp_dir(dest_dir: &Path, item_id: u64) -> Result<P
     }
 
     let pid = std::process::id();
+    let pid_namespace = current_pid_namespace().unwrap_or_else(|| "unknown".to_string());
     for _ in 0..100 {
         let sequence =
             NEXT_CAPTION_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -683,7 +716,8 @@ pub(crate) fn create_caption_temp_dir(dest_dir: &Path, item_id: u64) -> Result<P
         let write_result = options.open(&marker).and_then(|mut file| {
             use std::io::Write as _;
             file.write_all(
-                caption_temp_owner_contents(item_id, pid, sequence, &dest_dir).as_bytes(),
+                caption_temp_owner_contents(item_id, pid, sequence, &pid_namespace, &dest_dir)
+                    .as_bytes(),
             )?;
             file.sync_all()
         });
@@ -754,18 +788,22 @@ fn caption_temp_workspace_is_owned(
         return false;
     }
 
-    let Some(rest) = owner.strip_prefix("grab-caption-v1\n") else {
+    let Some(rest) = owner.strip_prefix("grab-caption-v2\n") else {
         return false;
     };
-    let mut fields = rest.splitn(5, '\n');
+    let mut fields = rest.splitn(6, '\n');
     let marker_id = fields.next().and_then(|field| field.parse::<u64>().ok());
     let marker_pid = fields.next().and_then(|field| field.parse::<u32>().ok());
     let marker_sequence = fields.next().and_then(|field| field.parse::<u64>().ok());
+    let marker_namespace = fields.next();
     let marker_key = fields.next();
     let marker_dest = fields.next().and_then(|field| field.strip_suffix('\n'));
     marker_id == Some(item_id)
         && marker_pid == Some(pid)
         && marker_sequence == Some(sequence)
+        && marker_namespace.is_some_and(|namespace| {
+            !namespace.is_empty() && !namespace.chars().any(char::is_control)
+        })
         && marker_key == Some(dest_key(&dest_dir).as_str())
         && marker_dest == Some(dest_dir.to_string_lossy().as_ref())
 }
@@ -828,7 +866,8 @@ pub(crate) fn clean_caption_temp_dir(dest_dir: &Path, dir: &Path, item_id: u64) 
 #[cfg(target_os = "linux")]
 fn sweep_stale_caption_temp_dirs(dest_dir: &Path) {
     let proc_root = Path::new("/proc");
-    sweep_caption_temp_dirs_with(dest_dir, |pid| {
+    let pid_namespace = current_pid_namespace();
+    sweep_caption_temp_dirs_with(dest_dir, pid_namespace.as_deref(), |pid| {
         proc_root.join(pid.to_string()).is_dir()
             || crate::video_spawn::process_group_has_live_members(pid as libc::pid_t)
     });
@@ -837,7 +876,16 @@ fn sweep_stale_caption_temp_dirs(dest_dir: &Path) {
 #[cfg(not(target_os = "linux"))]
 fn sweep_stale_caption_temp_dirs(_dest_dir: &Path) {}
 
-fn sweep_caption_temp_dirs_with(dest_dir: &Path, process_is_live: impl Fn(u32) -> bool) {
+fn sweep_caption_temp_dirs_with(
+    dest_dir: &Path,
+    current_namespace: Option<&str>,
+    process_is_live: impl Fn(u32) -> bool,
+) {
+    // Without a reliable namespace identity, never infer liveness from a PID
+    // that may belong to another namespace sharing this destination.
+    let Some(current_namespace) = current_namespace else {
+        return;
+    };
     let Ok(dest_dir) = std::fs::canonicalize(dest_dir) else {
         return;
     };
@@ -852,7 +900,11 @@ fn sweep_caption_temp_dirs_with(dest_dir: &Path, process_is_live: impl Fn(u32) -
         else {
             continue;
         };
-        if process_is_live(pid)
+        let Ok(owner) = std::fs::read_to_string(entry.path().join(CAPTION_TEMP_OWNER)) else {
+            continue;
+        };
+        if caption_temp_owner_namespace(&owner) != Some(current_namespace)
+            || process_is_live(pid)
             || !caption_temp_workspace_is_owned(&dest_dir, &entry.path(), item_id, pid, sequence)
             || !caption_temp_workspace_contents_are_safe(&entry.path())
         {
@@ -2086,9 +2138,16 @@ mod tests {
         let dead = dest.join(caption_temp_dir_name(8_000_032, dead_pid, dead_sequence));
         std::fs::rename(&current, &dead).expect("mark the workspace as owned by a dead pid");
         let canonical_dest = std::fs::canonicalize(&dest).unwrap();
+        let pid_namespace = current_pid_namespace().unwrap_or_else(|| "unknown".to_string());
         std::fs::write(
             dead.join(CAPTION_TEMP_OWNER),
-            caption_temp_owner_contents(8_000_032, dead_pid, dead_sequence, &canonical_dest),
+            caption_temp_owner_contents(
+                8_000_032,
+                dead_pid,
+                dead_sequence,
+                &pid_namespace,
+                &canonical_dest,
+            ),
         )
         .expect("rewrite the owner marker");
         std::fs::write(dead.join(CAPTION_TEMP_FILE), b"partial").expect("partial file");
@@ -2100,12 +2159,45 @@ mod tests {
         std::fs::create_dir(&unowned).expect("unowned lookalike directory");
         std::fs::write(unowned.join(CAPTION_TEMP_FILE), b"preserve").expect("unowned file");
 
-        sweep_caption_temp_dirs_with(&dest, |pid| pid == std::process::id());
+        sweep_caption_temp_dirs_with(&dest, Some(&pid_namespace), |pid| pid == std::process::id());
 
         assert!(!dead.exists(), "dead process workspace is reclaimed");
         assert!(live.exists(), "live process workspace is preserved");
         assert!(unknown.exists(), "unexpected child prevents cleanup");
         assert!(unowned.exists(), "missing owner marker prevents cleanup");
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn caption_temp_sweep_preserves_workspaces_from_another_pid_namespace() {
+        let dest = unique_dir("caption-temp-other-namespace");
+        std::fs::create_dir_all(&dest).expect("destination directory");
+        let workspace =
+            create_caption_temp_dir(&dest, 8_000_036).expect("create foreign-namespace workspace");
+        std::fs::write(workspace.join(CAPTION_TEMP_FILE), b"partial")
+            .expect("write partial caption");
+        let (_, pid, sequence) =
+            parse_caption_temp_dir_name(workspace.file_name().unwrap().to_str().unwrap())
+                .expect("workspace identity");
+        let canonical_dest = std::fs::canonicalize(&dest).expect("canonical destination");
+        std::fs::write(
+            workspace.join(CAPTION_TEMP_OWNER),
+            caption_temp_owner_contents(
+                8_000_036,
+                pid,
+                sequence,
+                "pid:[different-namespace]",
+                &canonical_dest,
+            ),
+        )
+        .expect("write foreign namespace marker");
+
+        sweep_caption_temp_dirs_with(&dest, Some("pid:[current-namespace]"), |_| false);
+
+        assert!(
+            workspace.exists(),
+            "a workspace from another PID namespace must not be reclaimed"
+        );
         let _ = std::fs::remove_dir_all(&dest);
     }
 

@@ -1659,13 +1659,21 @@ mod vod_postprocessing_switch_tests {
             .expect("cached probe JSON must be loaded");
         assert!(load_info_json < separator);
         assert_eq!(args[load_info_json + 1], "/tmp/probed-video.json");
-        assert!(args[..separator].iter().any(|argument| argument == "--embed-subs"));
+        assert!(
+            args[..separator]
+                .iter()
+                .any(|argument| argument == "--embed-subs")
+        );
         assert!(has_pair(
             &args[..separator],
             "--sponsorblock-mark",
             "sponsor"
         ));
-        assert!(args[..separator].iter().any(|argument| argument == "--embed-chapters"));
+        assert!(
+            args[..separator]
+                .iter()
+                .any(|argument| argument == "--embed-chapters")
+        );
         assert_eq!(
             args.last().map(String::as_str),
             Some("https://example.test/video")

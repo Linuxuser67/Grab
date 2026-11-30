@@ -3378,13 +3378,15 @@ fn torrent_trash_refuses_a_single_file_target_swapped_for_a_symlink() {
     item.set_status(DownloadStatus::Done);
     store.append(&item);
 
-    let result = glib::MainContext::default()
-        .block_on(manager.delete_download_async(item.id()));
+    let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
     assert!(
         result.is_err(),
         "a symlink is not a single-file torrent output"
     );
-    assert!(manager.find(item.id()).is_some(), "failed Trash keeps the row");
+    assert!(
+        manager.find(item.id()).is_some(),
+        "failed Trash keeps the row"
+    );
     assert!(target.is_symlink());
     assert_eq!(std::fs::read(&outside).unwrap(), b"precious");
     drain_sizing(&manager);

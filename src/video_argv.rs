@@ -1634,5 +1634,4 @@ mod vod_postprocessing_switch_tests {
             assert!(has_flag(&args, "--no-embed-chapters"));
         }
     }
-
 }

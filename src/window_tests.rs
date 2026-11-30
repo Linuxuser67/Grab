@@ -636,8 +636,8 @@ fn status_views_use_gnome_adaptive_view_switcher() {
                 name == "downloaded" || name == "all",
                 "downloaded rows are shown only in the Downloaded and All views"
             );
-            // Paused and scheduled rows live in the Active section, queued rows in
-            // their own; every page must show exactly the rows it filters in.
+            // Seeding, paused and scheduled rows live in Active; queued rows
+            // keep their own section. Every page shows only its selected rows.
             let expected_rows = match name {
                 "active" => (3, 1, 0),
                 "downloaded" => (0, 0, 1),

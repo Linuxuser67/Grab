@@ -3218,6 +3218,10 @@ fn trash_uses_the_guarded_folder_when_a_symlink_appears_after_torrent_intake() {
         ),
         "the invalid blocklist should stop the torrent after path preparation"
     );
+    assert!(
+        wait_for_preparation(&manager, item.id(), Duration::from_secs(10)),
+        "the preparation task must finish after recording the output folder"
+    );
     let output = std::path::PathBuf::from(item.output_dir().to_string());
     assert_ne!(output, expected, "spawn must not follow the planted symlink");
     assert_eq!(output.parent(), Some(base.as_path()));

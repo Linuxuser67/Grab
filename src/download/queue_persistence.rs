@@ -430,3 +430,39 @@ mod referrer_persistence_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod seeding_persistence_tests {
+    use super::DownloadManager;
+    use crate::download_row::DownloadItem;
+    use crate::download_store::{DownloadStatus, StoredQueue};
+    use gtk4::gio;
+
+    #[test]
+    fn seeding_state_uses_the_legacy_download_status_in_persisted_queues() {
+        let manager = DownloadManager::new(
+            gio::ListStore::new::<DownloadItem>(),
+            crate::settings::AppSettings::new(),
+        );
+        let item = DownloadItem::new(
+            91,
+            "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+            "Torrent",
+            "/tmp/grab-seeding-persistence",
+        );
+        item.set_status(DownloadStatus::Seeding);
+        manager.store().append(&item);
+
+        let serialized = manager
+            .serialize_queue()
+            .expect("seeding queue should serialize");
+        let queue: StoredQueue =
+            serde_json::from_str(&serialized).expect("queue stays readable by legacy readers");
+        assert_eq!(queue.items.len(), 1);
+        assert_eq!(queue.items[0].status, DownloadStatus::Downloading);
+        assert!(
+            !serialized.contains(r#""status":"seeding""#),
+            "new runtime-only status must not be persisted as an unknown enum variant"
+        );
+    }
+}

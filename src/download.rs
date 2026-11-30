@@ -3776,7 +3776,7 @@ impl DownloadManager {
             .count()
     }
 
-    /// Whether anything is actually transferring (queued or downloading). Paused items don't count.
+    /// Whether anything is transferring (queued, downloading or seeding). Paused items don't count.
     pub fn has_transferring(&self) -> bool {
         self.any_status(|s| {
             matches!(

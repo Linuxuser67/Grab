@@ -750,7 +750,9 @@ pub(crate) fn intake_plan(bytes: &[u8]) -> Option<(String, bool)> {
     Some((base, multi))
 }
 
-/// Real on-disk location of a torrent's files for deletion (recomputes the engine's output folder, so Delete trashes what was written).
+/// Metadata-derived output folder for an archived multi-file torrent.
+////// Used to resolve the folder at spawn when the queue row has not recorded one,
+/// and as a fallback for older completed rows during Trash.
 pub fn torrent_output_dir(dest: &std::path::Path, url: &str) -> Option<PathBuf> {
     if !is_torrent_url(url) {
         return None;
@@ -1476,7 +1478,7 @@ async fn poll_loop(
     finished
 }
 
-/// Torrent engine: add (or resume) one magnet, then poll stats into the pump.
+/// Torrent engine: add (or resume) one torrent source, then poll stats into the pump.
 /// Retry-after-pause reuses the live handle; a second row on the same hash fails.
 pub(crate) struct TorrentJob {
     pub id: u64,

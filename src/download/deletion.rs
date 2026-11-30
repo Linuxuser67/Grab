@@ -111,7 +111,7 @@ fn trash_path(path: &std::path::Path, display_name: &str) -> Result<(), String> 
 /// archived .torrent rows without a recorded path can be resolved from metainfo.
 /// The folder must be a direct child of the configured destination and a real
 /// directory; a planted leaf symlink or file is never followed or trashed.
-fn torrent_folder_for_trash(
+pub(super) fn resolve_torrent_output_folder(
     dest_dir: &std::path::Path,
     url: &str,
     recorded: &str,
@@ -192,7 +192,7 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
             {
                 trash_path(&path, &filename)?;
             } else {
-                if let Some(folder) = torrent_folder_for_trash(&dest_dir, &url, &output_dir)? {
+                if let Some(folder) = resolve_torrent_output_folder(&dest_dir, &url, &output_dir)? {
                     // A single GIO operation moves the complete torrent folder,
                     // including all selected files and any files inside it.
                     trash_path(&folder, &filename)?;

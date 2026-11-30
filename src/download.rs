@@ -244,6 +244,7 @@ fn collection_child_status_detail(
             gettext("Waiting in collection")
         }
         (_, DownloadStatus::Downloading) => gettext("Downloading"),
+        (_, DownloadStatus::Seeding) => gettext("Seeding"),
         (_, DownloadStatus::Paused) => gettext("Paused"),
         (_, DownloadStatus::Done) => gettext("Finished"),
         (CollectionProjectionKind::Gallery, DownloadStatus::Failed) => {
@@ -3162,7 +3163,7 @@ impl DownloadManager {
             if crate::torrent::is_torrent(&item.url()) {
                 crate::torrent::pause_download(id);
             }
-            if item.status() == DownloadStatus::Downloading {
+            if matches!(item.status(), DownloadStatus::Downloading | DownloadStatus::Seeding) {
                 if item.is_gallery() {
                     self.finish_gallery_file_rows(id, DownloadStatus::Paused);
                 }
@@ -3207,7 +3208,7 @@ impl DownloadManager {
         }
         match item.status() {
             DownloadStatus::Done | DownloadStatus::Queued | DownloadStatus::Scheduled => {}
-            DownloadStatus::Downloading => {
+            DownloadStatus::Downloading | DownloadStatus::Seeding => {
                 return Err(gettext("Pause or wait for the download to finish first"));
             }
             _ => {
@@ -3428,7 +3429,7 @@ impl DownloadManager {
         item.set_progress(snap.progress.clamp(0.0, 1.0));
         item.set_detail(snap.detail);
         item.set_status(match snap.status {
-            DownloadStatus::Downloading => DownloadStatus::Queued,
+            DownloadStatus::Downloading | DownloadStatus::Seeding => DownloadStatus::Queued,
             s => s,
         });
         item.set_output_dir(snap.output_dir);
@@ -3766,7 +3767,10 @@ impl DownloadManager {
             .filter(|it| {
                 matches!(
                     it.status(),
-                    DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused
+                    DownloadStatus::Queued
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::Seeding
+                        | DownloadStatus::Paused
                 )
             })
             .count()
@@ -3774,7 +3778,12 @@ impl DownloadManager {
 
     /// Whether anything is actually transferring (queued or downloading). Paused items don't count.
     pub fn has_transferring(&self) -> bool {
-        self.any_status(|s| matches!(s, DownloadStatus::Queued | DownloadStatus::Downloading))
+        self.any_status(|s| {
+            matches!(
+                s,
+                DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Seeding
+            )
+        })
     }
 
     /// Whether any item failed or was cancelled.

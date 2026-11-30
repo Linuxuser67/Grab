@@ -237,6 +237,10 @@ fn stored_row(url: &str, dest_dir: &str, filename: &str, status: DownloadStatus)
         gallery: None,
         group: None,
         caption_sidecars: Vec::new(),
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
     }
 }
 
@@ -1143,6 +1147,10 @@ fn overcap_queue_keeps_active_first() {
             gallery: None,
             group: None,
             caption_sidecars: Vec::new(),
+
+            seed_elapsed_seconds: 0,
+            seed_uploaded_bytes: 0,
+            seed_uploaded_raw: 0,
         },
         StoredItem {
             referer: None,
@@ -1164,6 +1172,10 @@ fn overcap_queue_keeps_active_first() {
             gallery: None,
             group: None,
             caption_sidecars: Vec::new(),
+
+            seed_elapsed_seconds: 0,
+            seed_uploaded_bytes: 0,
+            seed_uploaded_raw: 0,
         },
     ];
     for i in 0..1000 {
@@ -1187,6 +1199,10 @@ fn overcap_queue_keeps_active_first() {
             gallery: None,
             group: None,
             caption_sidecars: Vec::new(),
+
+            seed_elapsed_seconds: 0,
+            seed_uploaded_bytes: 0,
+            seed_uploaded_raw: 0,
         });
     }
     let queue = StoredQueue {
@@ -1857,6 +1873,10 @@ fn a_fresh_row_never_lands_on_a_dest_side_leftover_staging_dir() {
             gallery: None,
             group: None,
             caption_sidecars: Vec::new(),
+
+            seed_elapsed_seconds: 0,
+            seed_uploaded_bytes: 0,
+            seed_uploaded_raw: 0,
         },
         StoredItem {
             referer: None,
@@ -1878,6 +1898,10 @@ fn a_fresh_row_never_lands_on_a_dest_side_leftover_staging_dir() {
             gallery: None,
             group: None,
             caption_sidecars: Vec::new(),
+
+            seed_elapsed_seconds: 0,
+            seed_uploaded_bytes: 0,
+            seed_uploaded_raw: 0,
         },
     ];
     std::fs::write(
@@ -2275,6 +2299,10 @@ fn invalid_native_manifest_source_is_skipped_on_restore() {
         gallery: None,
         group: None,
         caption_sidecars: Vec::new(),
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
     };
     std::fs::write(
         &queue_file,
@@ -2330,6 +2358,10 @@ fn mismatched_video_source_dropped_on_restore() {
             gallery: None,
             group: None,
             caption_sidecars: Vec::new(),
+
+            seed_elapsed_seconds: 0,
+            seed_uploaded_bytes: 0,
+            seed_uploaded_raw: 0,
         }],
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
@@ -2387,6 +2419,10 @@ fn done_video_keeps_page_source_on_restore() {
             gallery: None,
             group: None,
             caption_sidecars: Vec::new(),
+
+            seed_elapsed_seconds: 0,
+            seed_uploaded_bytes: 0,
+            seed_uploaded_raw: 0,
         }],
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
@@ -2460,6 +2496,10 @@ fn unremove_restores_video_source() {
         public_only: item.public_only(),
         group: item.group(),
         gallery_job: None,
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
     };
     manager.remove(id);
     assert_eq!(manager.video_source(id), None);
@@ -3920,6 +3960,10 @@ fn unremove_restores_started_for_single_connection_partial() {
         public_only: item.public_only(),
         group: item.group(),
         gallery_job: None,
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
     };
     manager.remove(id);
     assert!(
@@ -4164,6 +4208,10 @@ fn queue_roundtrip_and_mapping() {
                 gallery: None,
                 group: None,
                 caption_sidecars: Vec::new(),
+
+                seed_elapsed_seconds: 0,
+                seed_uploaded_bytes: 0,
+                seed_uploaded_raw: 0,
             },
             StoredItem {
                 referer: None,
@@ -4185,6 +4233,10 @@ fn queue_roundtrip_and_mapping() {
                 gallery: None,
                 group: None,
                 caption_sidecars: Vec::new(),
+
+                seed_elapsed_seconds: 0,
+                seed_uploaded_bytes: 0,
+                seed_uploaded_raw: 0,
             },
         ],
     };
@@ -4360,6 +4412,10 @@ fn batch_restore_hundred_done() {
             gallery: None,
             group: None,
             caption_sidecars: Vec::new(),
+
+            seed_elapsed_seconds: 0,
+            seed_uploaded_bytes: 0,
+            seed_uploaded_raw: 0,
         })
         .collect();
     let queue = StoredQueue {
@@ -4680,6 +4736,10 @@ fn restore_preserves_intent() {
         gallery: None,
         group: None,
         caption_sidecars: Vec::new(),
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
     })
     .collect();
     let queue = StoredQueue {
@@ -5431,6 +5491,10 @@ fn killed_segmented_resume_starts_over() {
                 gallery: None,
                 group: None,
                 caption_sidecars: Vec::new(),
+
+                seed_elapsed_seconds: 0,
+                seed_uploaded_bytes: 0,
+                seed_uploaded_raw: 0,
             }],
         })
         .unwrap(),
@@ -8621,6 +8685,10 @@ fn released_reservation_wakes_parked_unremoved_row() {
         public_only: false,
         group: None,
         gallery_job: None,
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
     };
     let revived = manager.unremove(snap);
     let id = revived.id();
@@ -8704,6 +8772,10 @@ fn an_unremove_of_a_settled_row_stays_settled_while_reserved() {
         public_only: false,
         group: None,
         gallery_job: None,
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
     };
     let revived = manager.unremove(snap);
     assert_eq!(
@@ -10099,6 +10171,10 @@ fn gallery_stored_item(status: DownloadStatus, job: Option<serde_json::Value>) -
         gallery: job,
         group: None,
         caption_sidecars: Vec::new(),
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
     }
 }
 
@@ -11674,6 +11750,10 @@ fn unremove_many_reports_partial_failures_with_one_refresh() {
         public_only: false,
         group: None,
         gallery_job: None,
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
     })
     .collect::<Vec<_>>();
 
@@ -11717,6 +11797,10 @@ fn unremove_many_restores_collection_members_with_one_queue_refresh() {
             public_only: false,
             group: Some(group.clone()),
             gallery_job: None,
+
+            seed_elapsed_seconds: 0,
+            seed_uploaded_bytes: 0,
+            seed_uploaded_raw: 0,
         })
         .collect::<Vec<_>>();
 

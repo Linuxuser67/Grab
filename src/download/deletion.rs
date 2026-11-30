@@ -191,9 +191,7 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
                 && let Some(path) = single_torrent_file_for_trash(&dest_dir, &url)?
             {
                 trash_path(&path, &filename)?;
-            } else if let Some(folder) =
-                torrent_folder_for_trash(&dest_dir, &url, &output_dir)?
-            {
+            } else if let Some(folder) = torrent_folder_for_trash(&dest_dir, &url, &output_dir)? {
                 // Metainfo is the ownership boundary: trash only torrent payload
                 // files and leave unrelated files in this folder untouched.
                 crate::torrent::trash_torrent_contents(&folder, &url)?;

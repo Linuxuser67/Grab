@@ -769,7 +769,6 @@ pub fn torrent_output_dir(dest: &std::path::Path, url: &str) -> Option<PathBuf> 
     Some(output_folder_for(dest, name, true, &fallback))
 }
 
-
 /// Check the parent chain of a torrent-owned path without accepting a symlink
 /// or a directory replacement. GIO trashes by pathname, so validate as close
 /// as possible to the operation and fail closed for unsafe parents.

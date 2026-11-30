@@ -3081,7 +3081,10 @@ fn magnet_delete_without_metadata_preserves_recorded_subfolder_files() {
     );
     // Without cached metainfo, Grab cannot prove which files belong to the
     // magnet. The queue row is removed, but its recorded folder is preserved.
-    assert_eq!(std::fs::read(folder.join("real-name.bin")).unwrap(), b"data");
+    assert_eq!(
+        std::fs::read(folder.join("real-name.bin")).unwrap(),
+        b"data"
+    );
     assert_eq!(manager.store().n_items(), 0);
     let _ = std::fs::remove_dir_all(&folder);
     // Teardown BEFORE restoring keys (see rejects_relative_download_dir).
@@ -3149,7 +3152,10 @@ fn delete_download_trashes_torrent_subfolder() {
     // The archived metainfo owns a.txt, but not a user-added unrelated file.
     assert!(folder.exists());
     assert!(!folder.join("a.txt").exists());
-    assert_eq!(std::fs::read(folder.join("unrelated.txt")).unwrap(), b"keep");
+    assert_eq!(
+        std::fs::read(folder.join("unrelated.txt")).unwrap(),
+        b"keep"
+    );
     assert!(crate::torrent::archive_path_for_url(&pseudo).is_none());
     assert_eq!(store.n_items(), 0);
     drain_sizing(&manager);
@@ -3248,7 +3254,10 @@ fn single_file_torrent_collision_trashes_only_the_metadata_file() {
         output.is_dir(),
         "an empty recorded folder is not moved as a whole"
     );
-    assert!(!output.join("foo").exists(), "the metainfo-owned file is trashed");
+    assert!(
+        !output.join("foo").exists(),
+        "the metainfo-owned file is trashed"
+    );
     let trash = glib::user_data_dir().join("Trash");
     let trashed_file = trash.join("files/foo");
     assert!(trashed_file.is_file());
@@ -3310,7 +3319,10 @@ fn delete_download_magnet_without_metadata_preserves_output_folder_and_name_coll
     // Without cached metainfo, preserve both the foreign collision and the
     // recorded folder rather than treating every contained file as owned.
     assert_eq!(std::fs::read(&foreign).unwrap(), b"do not trash");
-    assert_eq!(std::fs::read(owned_folder.join("payload.bin")).unwrap(), b"torrent data");
+    assert_eq!(
+        std::fs::read(owned_folder.join("payload.bin")).unwrap(),
+        b"torrent data"
+    );
     assert_eq!(store.n_items(), 0);
     let _ = std::fs::remove_dir_all(&owned_folder);
     manager.cancel_all();

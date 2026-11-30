@@ -692,7 +692,7 @@ impl DownloadManager {
                                     {
                                         Some((candidates, mut claims)) => {
                                             let old_path = item.file_path();
-                                            let sidecar_suffixes = item.caption_sidecars();
+                                            let sidecar_suffixes = caption_sidecars.clone();
                                             let worker_old_path = old_path.clone();
                                             let worker_dir = std::path::PathBuf::from(dir.as_str());
                                             let worker_sidecar_suffixes = sidecar_suffixes.clone();

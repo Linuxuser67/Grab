@@ -191,16 +191,14 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
                 && let Some(path) = single_torrent_file_for_trash(&dest_dir, &url)?
             {
                 trash_path(&path, &filename)?;
+            } else if let Some(folder) = torrent_folder_for_trash(&dest_dir, &url, &output_dir)? {
+                // Metainfo is the ownership boundary: trash only torrent payload
+                // files and leave unrelated files in this folder untouched.
+                crate::torrent::trash_torrent_contents(&folder, &url)?;
             } else {
-                if let Some(folder) = torrent_folder_for_trash(&dest_dir, &url, &output_dir)? {
-                    // A single GIO operation moves the complete torrent folder,
-                    // including all selected files and any files inside it.
-                    trash_path(&folder, &filename)?;
-                } else {
-                    tracing::info!(
-                        "torrent delete: output folder cannot be resolved; leaving files in place"
-                    );
-                }
+                tracing::info!(
+                    "torrent delete: output folder cannot be resolved; leaving files in place"
+                );
             }
             // Archive deletion can touch disk too, so it belongs to this job.
             crate::torrent::delete_archive_for_url(&url);

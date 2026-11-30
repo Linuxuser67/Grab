@@ -87,12 +87,6 @@ mod imp {
         /// Session-only external caption candidates supplied for this exact queue row.
         /// Deliberately not a GLib property or part of queue persistence.
         pub(crate) handoff_captions: RefCell<Vec<crate::extension_server::Caption>>,
-        /// Cumulative active seeding time, persisted independently from the runtime clock.
-        pub(crate) seed_elapsed_seconds: Cell<u64>,
-        /// Cumulative uploaded bytes used for the seeding ratio limit.
-        pub(crate) seed_uploaded_bytes: Cell<u64>,
-        /// Last raw engine upload counter used to accumulate deltas across sessions.
-        pub(crate) seed_uploaded_raw: Cell<u64>,
         /// Exact language-format suffixes of browser caption sidecars published for this row.
         pub(crate) caption_sidecars: RefCell<Vec<String>>,
     }
@@ -147,29 +141,6 @@ impl DownloadItem {
     /// Record the exact browser caption sidecars published for this row.
     pub(crate) fn set_caption_sidecars(&self, suffixes: Vec<String>) {
         self.imp().caption_sidecars.replace(suffixes);
-    }
-
-    /// Cumulative seeding time, uploaded bytes, and last raw engine counter.
-    pub(crate) fn seed_accounting(&self) -> (u64, u64, u64) {
-        let imp = self.imp();
-        (
-            imp.seed_elapsed_seconds.get(),
-            imp.seed_uploaded_bytes.get(),
-            imp.seed_uploaded_raw.get(),
-        )
-    }
-
-    /// Update the restart-safe seeding limits state.
-    pub(crate) fn set_seed_accounting(
-        &self,
-        elapsed_seconds: u64,
-        uploaded_bytes: u64,
-        raw_uploaded_bytes: u64,
-    ) {
-        let imp = self.imp();
-        imp.seed_elapsed_seconds.set(elapsed_seconds);
-        imp.seed_uploaded_bytes.set(uploaded_bytes);
-        imp.seed_uploaded_raw.set(raw_uploaded_bytes);
     }
 
     /// Return the normalized source origin, or None when no source is attached.

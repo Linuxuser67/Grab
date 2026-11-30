@@ -41,12 +41,6 @@ pub(crate) enum EngineMsg {
         uploaded: u64,
         upload_bps: u64,
     },
-    /// Restart-safe torrent accounting (sent on each poll tick; persistence is throttled by the pump).
-    SeedProgress {
-        elapsed_seconds: u64,
-        uploaded_bytes: u64,
-        raw_uploaded_bytes: u64,
-    },
     /// The torrent completed its selected files and is now uploading to peers.
     Seeding,
     Finished {

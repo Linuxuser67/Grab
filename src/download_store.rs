@@ -143,15 +143,6 @@ pub(crate) struct StoredItem {
     /// Additive metadata; older queue entries default to an empty list.
     #[serde(default)]
     pub(crate) caption_sidecars: Vec<String>,
-    /// Cumulative active seeding time in seconds (additive; legacy queues default to zero).
-    #[serde(default)]
-    pub(crate) seed_elapsed_seconds: u64,
-    /// Cumulative uploaded bytes used by the torrent seed-ratio limit.
-    #[serde(default)]
-    pub(crate) seed_uploaded_bytes: u64,
-    /// Last raw librqbit upload counter, to detect counter resets after restart.
-    #[serde(default)]
-    pub(crate) seed_uploaded_raw: u64,
     /// Optional collection identity shared by multi-row child downloads.
     #[serde(default, deserialize_with = "deserialize_optional_group")]
     pub(crate) group: Option<DownloadGroup>,

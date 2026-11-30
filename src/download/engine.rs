@@ -540,9 +540,6 @@ impl DownloadManager {
         let mut base: Option<(u64, Instant)> = None;
         // Set on Finished/Failed. If the channel closes first the engine died without reporting: fail the row instead of stranding it.
         let mut done = false;
-        let (mut last_seed_persist_elapsed, mut last_seed_persist_uploaded, _) =
-            item.seed_accounting();
-        let mut last_seed_persist_at = Instant::now();
         // Phase owns the detail text while set (torrent init: metadata/peers).
         // Progress ticks preserve it until bytes flow, then resume normal detail.
         let mut phase_owned = false;
@@ -649,32 +646,6 @@ impl DownloadManager {
                                     }
                                 }
                             }
-                        }
-                    }
-                    EngineMsg::SeedProgress {
-                        elapsed_seconds,
-                        uploaded_bytes,
-                        raw_uploaded_bytes,
-                    } => {
-                        item.set_seed_accounting(
-                            elapsed_seconds,
-                            uploaded_bytes,
-                            raw_uploaded_bytes,
-                        );
-                        // Coalesce 500 ms poll ticks. A crash can lose at most
-                        // five seconds or one MiB of upload progress, not the whole session.
-                        let elapsed_due =
-                            elapsed_seconds >= last_seed_persist_elapsed.saturating_add(5);
-                        let upload_due =
-                            uploaded_bytes >= last_seed_persist_uploaded.saturating_add(1_048_576);
-                        if elapsed_due
-                            || upload_due
-                            || last_seed_persist_at.elapsed() >= Duration::from_secs(5)
-                        {
-                            this.persist_queue();
-                            last_seed_persist_elapsed = elapsed_seconds;
-                            last_seed_persist_uploaded = uploaded_bytes;
-                            last_seed_persist_at = Instant::now();
                         }
                     }
                     EngineMsg::Seeding => {
@@ -1791,8 +1762,6 @@ impl DownloadManager {
         let generation = self.epoch.borrow().get(&id).cloned().unwrap_or(0) + 1;
         self.epoch.borrow_mut().insert(id, generation);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (seed_elapsed_seconds, seed_uploaded_bytes, seed_uploaded_raw) =
-            item.seed_accounting();
         let only_files = crate::torrent::get_selection(&item.url().to_string());
         // Intake-recorded collision subfolders (file torrents) are already final; magnets use their recorded dir.
         let dest_is_final = !recorded.is_empty() && is_file;
@@ -1803,9 +1772,6 @@ impl DownloadManager {
             seed_finished,
             seed_ratio: settings.torrent_seed_ratio(),
             seed_time_min: settings.torrent_seed_time(),
-            seed_elapsed_seconds,
-            seed_uploaded_bytes,
-            seed_uploaded_raw,
             dht: net.dht,
             peer_limit,
             download_bps,

@@ -3343,9 +3343,9 @@ fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision()
 
 #[cfg(unix)]
 #[test]
-fn torrent_delete_refuses_symlinked_subdirectory() {
-    // P1 regression: folder/sub -> outside/, outside/b.txt is precious.
-    // Torrent metadata lists sub/b.txt. Delete must not trash outside/b.txt.
+fn torrent_delete_trashes_folder_without_following_internal_symlinks() {
+    // Moving folder/sub -> outside/ must preserve the link itself and leave
+    // outside/b.txt untouched; moving the folder must not follow its contents.
     use std::os::unix::fs::symlink;
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("del-symlink");

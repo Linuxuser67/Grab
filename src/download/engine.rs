@@ -112,7 +112,6 @@ impl DownloadManager {
             async move {
                 let worker_dest = dest.clone();
                 let worker_dir = dest_dir.clone();
-                let worker_url = url.clone();
                 let worker_recorded = item.output_dir().to_string();
                 let worker_segments = segments.clone();
                 let preparation = gio::spawn_blocking(move || {
@@ -137,25 +136,8 @@ impl DownloadManager {
                     if is_torrent {
                         let dir = std::path::PathBuf::from(&worker_dir);
                         let recorded_path = std::path::PathBuf::from(&worker_recorded);
-                        let expected_folder =
-                            crate::torrent::torrent_output_dir(&dir, &worker_url);
                         let (output, output_dir) = if worker_recorded.is_empty() {
-                            // Archived multi-file torrents always write into a
-                            // dedicated folder. Guard and record that exact path
-                            // here so Trash can find it even if a symlink or
-                            // non-directory appeared after intake.
-                            if let Some(candidate) = expected_folder.as_ref() {
-                                let guarded = crate::torrent::guard_output_folder(
-                                    &dir,
-                                    candidate.clone(),
-                                );
-                                let output_dir = Some(guarded.to_string_lossy().into_owned());
-                                (guarded, output_dir)
-                            } else {
-                                // Magnets without a recorded output path and
-                                // single-file .torrent downloads use dest_dir.
-                                (dir.clone(), None)
-                            }
+                            (dir.clone(), None)
                         } else {
                             // Re-guard the recorded folder at spawn time; a symlink may have
                             // been planted after intake. Never follow it outside the destination.
@@ -171,14 +153,6 @@ impl DownloadManager {
                             }
                             (guarded, output_dir)
                         };
-                        let overwrite_existing = if crate::torrent::is_torrent_url(&worker_url) {
-                            match expected_folder.as_ref() {
-                                Some(expected) => &output == expected,
-                                None => worker_recorded.is_empty(),
-                            }
-                        } else {
-                            true
-                        };
                         if worker_recorded.is_empty() {
                             std::fs::create_dir_all(&dir).map_err(|error| {
                                 gettext("Could not create the download folder: {error}")
@@ -188,7 +162,6 @@ impl DownloadManager {
                         return Ok(PreparedSpawn::Torrent {
                             dest: output,
                             output_dir,
-                            overwrite_existing,
                         });
                     }
                     if is_video {
@@ -317,18 +290,11 @@ impl DownloadManager {
         publish_rate_limit(&self.settings);
         let url = item.url().to_string();
         let mode = match prepared {
-            PreparedSpawn::Torrent {
-                dest,
-                output_dir,
-                overwrite_existing,
-            } => {
+            PreparedSpawn::Torrent { dest, output_dir } => {
                 if let Some(output_dir) = output_dir {
                     item.set_output_dir(output_dir);
-                    // Trash and queue restore need the exact folder selected by
-                    // the guarded spawn path, including late collision dedupes.
-                    self.persist_queue();
                 }
-                return self.spawn_torrent(item, url, dest, overwrite_existing);
+                return self.spawn_torrent(item, url, dest);
             }
             PreparedSpawn::Video => match self.video_source(item.id()) {
                 Some(crate::media_types::VideoSource::Page {
@@ -1691,13 +1657,12 @@ impl DownloadManager {
         }
     }
 
-    /// Spawn the torrent engine for a magnet or archived .torrent row. Mirrors `spawn`'s contract so pause/cancel/retry and the stale-pump guard keep working.
+    /// Spawn the torrent engine for a magnet row. Mirrors `spawn`'s contract so pause/cancel/retry and the stale-pump guard keep working.
     pub(super) fn spawn_torrent(
         self: &Rc<Self>,
         item: DownloadItem,
         magnet: String,
         dest: std::path::PathBuf,
-        overwrite_existing: bool,
     ) {
         let recorded = item.output_dir().to_string();
         let settings = &self.settings;
@@ -1768,8 +1733,7 @@ impl DownloadManager {
         self.epoch.borrow_mut().insert(id, generation);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let only_files = crate::torrent::get_selection(&item.url().to_string());
-        // Spawn preparation records final folders for archived multi-file torrents;
-        // single-file torrents with recorded collision folders are already final too.
+        // Intake-recorded collision subfolders (file torrents) are already final; magnets use their recorded dir.
         let dest_is_final = !recorded.is_empty() && is_file;
         let handle = tokio_rt().spawn(crate::torrent::run_torrent(crate::torrent::TorrentJob {
             id,
@@ -1790,7 +1754,6 @@ impl DownloadManager {
             lsd: net.lsd,
             only_files,
             dest_is_final,
-            overwrite_existing,
             tx,
         }));
         self.running.borrow_mut().insert(id, handle);
@@ -1804,12 +1767,11 @@ impl DownloadManager {
 }
 
 /// Validated worker preparation. The enum makes impossible combinations (such as a
-/// plain row without a start mode) unrepresentable.
+/// torrent without an output directory or a plain row without a start mode) unrepresentable.
 enum PreparedSpawn {
     Torrent {
         dest: std::path::PathBuf,
         output_dir: Option<String>,
-        overwrite_existing: bool,
     },
     Video,
     Plain {

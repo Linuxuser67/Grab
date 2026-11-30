@@ -556,8 +556,6 @@ impl DownloadManager {
         let mut base: Option<(u64, Instant)> = None;
         // Set on Finished/Failed. If the channel closes first the engine died without reporting: fail the row instead of stranding it.
         let mut done = false;
-        let (mut last_seed_persist_elapsed, mut last_seed_persist_uploaded, _) =
-            item.seed_accounting();
         let mut last_seed_persist_at = Instant::now();
         // Phase owns the detail text while set (torrent init: metadata/peers).
         // Progress ticks preserve it until bytes flow, then resume normal detail.
@@ -677,19 +675,11 @@ impl DownloadManager {
                             uploaded_bytes,
                             raw_uploaded_bytes,
                         );
-                        // Coalesce 500 ms poll ticks. A crash can lose at most
-                        // five seconds or one MiB of upload progress, not the whole session.
-                        let elapsed_due =
-                            elapsed_seconds >= last_seed_persist_elapsed.saturating_add(5);
-                        let upload_due =
-                            uploaded_bytes >= last_seed_persist_uploaded.saturating_add(1_048_576);
-                        if elapsed_due
-                            || upload_due
-                            || last_seed_persist_at.elapsed() >= Duration::from_secs(5)
-                        {
+                        // Persist at a fixed five-second cadence. The byte threshold
+                        // rebuilt a full queue snapshot on the GTK thread as often as
+                        // every poll tick during fast seeding.
+                        if last_seed_persist_at.elapsed() >= Duration::from_secs(5) {
                             this.persist_queue();
-                            last_seed_persist_elapsed = elapsed_seconds;
-                            last_seed_persist_uploaded = uploaded_bytes;
                             last_seed_persist_at = Instant::now();
                         }
                     }

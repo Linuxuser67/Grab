@@ -231,7 +231,9 @@ fn push_vod_postprocessing_args(args: &mut Vec<String>, job: &VideoJob) {
         args.push("--sponsorblock-remove".to_string());
         args.push("sponsor".to_string());
     }
-    if job.sponsorblock_mark {
+    // The preferences UI disables marking while SponsorBlock removal is active.
+    let mark_sponsor_segments = job.sponsorblock_mark && !job.sponsorblock_remove;
+    if mark_sponsor_segments {
         args.push("--sponsorblock-mark".to_string());
         args.push("sponsor".to_string());
     }
@@ -239,7 +241,7 @@ fn push_vod_postprocessing_args(args: &mut Vec<String>, job: &VideoJob) {
     // --embed-metadata enables chapter embedding by default in yt-dlp.
     // SponsorBlock marking also produces chapters, even when ordinary chapters
     // are disabled in preferences.
-    if job.embed_chapters || job.sponsorblock_mark {
+    if job.embed_chapters || mark_sponsor_segments {
         args.push("--embed-chapters".to_string());
     } else {
         args.push("--no-embed-chapters".to_string());
@@ -1617,6 +1619,19 @@ mod vod_postprocessing_switch_tests {
             assert!(has_pair(&args, "--sponsorblock-mark", "sponsor"));
             assert!(has_flag(&args, "--embed-chapters"));
             assert!(!has_flag(&args, "--no-embed-chapters"));
+        }
+    }
+
+    #[test]
+    fn sponsorblock_removal_disables_marking_when_both_preferences_are_stored_on() {
+        let mut job = video_job();
+        job.sponsorblock_remove = true;
+        job.sponsorblock_mark = true;
+
+        for args in vod_args(&job) {
+            assert!(has_pair(&args, "--sponsorblock-remove", "sponsor"));
+            assert!(!has_flag(&args, "--sponsorblock-mark"));
+            assert!(has_flag(&args, "--no-embed-chapters"));
         }
     }
 

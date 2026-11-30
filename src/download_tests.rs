@@ -3087,9 +3087,7 @@ fn magnet_delete_trashes_recorded_subfolder() {
     assert!(trashed_folder.join("real-name.bin").exists());
     assert_eq!(manager.store().n_items(), 0);
     let _ = std::fs::remove_dir_all(&trashed_folder);
-    let _ = std::fs::remove_file(
-        trash.join("info").join(format!("{magnet_name}.trashinfo")),
-    );
+    let _ = std::fs::remove_file(trash.join("info").join(format!("{magnet_name}.trashinfo")));
     // Teardown BEFORE restoring keys (see rejects_relative_download_dir).
     manager.cancel_all();
     drain_sizing(&manager);
@@ -3212,8 +3210,14 @@ fn single_file_torrent_collision_trashes_its_recorded_output_folder() {
             .is_ok()
     );
     quiesce(&glib::MainContext::default());
-    assert!(foreign.exists(), "the pre-existing destination file is untouched");
-    assert!(!output.exists(), "the recorded torrent folder is moved to Trash");
+    assert!(
+        foreign.exists(),
+        "the pre-existing destination file is untouched"
+    );
+    assert!(
+        !output.exists(),
+        "the recorded torrent folder is moved to Trash"
+    );
     let trash = glib::user_data_dir().join("Trash");
     let trashed_folder = trash
         .join("files")
@@ -3262,7 +3266,10 @@ fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision()
     );
     let item = manager.enqueue(&magnet, None, None).unwrap();
     let owned_folder = std::path::PathBuf::from(item.output_dir().to_string());
-    assert_ne!(owned_folder, foreign, "intake must dedupe around a foreign folder");
+    assert_ne!(
+        owned_folder, foreign,
+        "intake must dedupe around a foreign folder"
+    );
     std::fs::create_dir_all(&owned_folder).unwrap();
     std::fs::write(owned_folder.join("payload.bin"), b"torrent data").unwrap();
     item.set_status(DownloadStatus::Done);
@@ -3351,10 +3358,8 @@ fn torrent_trash_refuses_a_recorded_folder_swapped_for_a_symlink() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("trash-torrent-leaf-symlink");
     let settings = test_settings();
-    let base = glib::user_data_dir().join(format!(
-        "grab-trash-torrent-link-{}",
-        std::process::id()
-    ));
+    let base =
+        glib::user_data_dir().join(format!("grab-trash-torrent-link-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let outside = base.join("outside");
@@ -3368,22 +3373,25 @@ fn torrent_trash_refuses_a_recorded_folder_swapped_for_a_symlink() {
             .unwrap();
     let store = gio::ListStore::new::<DownloadItem>();
     let manager = DownloadManager::new(store.clone(), settings);
-    let item = DownloadItem::new(
-        12,
-        &pseudo,
-        "symlinked-folder",
-        &base.to_string_lossy(),
-    );
+    let item = DownloadItem::new(12, &pseudo, "symlinked-folder", &base.to_string_lossy());
     item.set_output_dir(recorded.to_string_lossy().into_owned());
     item.set_status(DownloadStatus::Done);
     store.append(&item);
 
-    let result = glib::MainContext::default()
-        .block_on(manager.delete_download_async(item.id()));
-    assert!(result.is_err(), "a symlink is not a torrent output directory");
-    assert!(manager.find(item.id()).is_some(), "failed Trash keeps the row");
+    let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
+    assert!(
+        result.is_err(),
+        "a symlink is not a torrent output directory"
+    );
+    assert!(
+        manager.find(item.id()).is_some(),
+        "failed Trash keeps the row"
+    );
     assert!(recorded.is_symlink());
-    assert_eq!(std::fs::read(outside.join("precious.txt")).unwrap(), b"keep");
+    assert_eq!(
+        std::fs::read(outside.join("precious.txt")).unwrap(),
+        b"keep"
+    );
     drain_sizing(&manager);
     crate::torrent::delete_archive_for_url(&pseudo);
     let _ = std::fs::remove_dir_all(&base);

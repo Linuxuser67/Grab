@@ -730,6 +730,55 @@ fn sweep_archives_keeps_referenced_magnet_metadata_only() {
 }
 
 #[test]
+fn archive_sweep_preserves_files_newer_than_the_queue_snapshot() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = std::env::temp_dir().join(format!("grab-magnet-sweep-cutoff-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create metadata directory");
+
+    let stale_archive = dir.join("stale.torrent");
+    let fresh_archive = dir.join("fresh.torrent");
+    let stale_meta = magnet_metadata_path_in(&dir, "b94a8fe5ccb19ba61c4c0873d391e987982fbbd3")
+        .expect("valid stale info hash");
+    let fresh_meta = magnet_metadata_path_in(&dir, "c94a8fe5ccb19ba61c4c0873d391e987982fbbd3")
+        .expect("valid fresh info hash");
+    std::fs::write(&stale_archive, b"old archive").expect("write stale archive");
+    std::fs::write(&stale_meta, b"old metadata").expect("write stale metadata");
+
+    let snapshot_time = SystemTime::now();
+    let past = snapshot_time - Duration::from_secs(60);
+    let future = snapshot_time + Duration::from_secs(60);
+    std::fs::File::open(&stale_archive)
+        .expect("open stale archive")
+        .set_times(std::fs::FileTimes::new().set_modified(past))
+        .expect("age stale archive");
+    std::fs::File::open(&stale_meta)
+        .expect("open stale metadata")
+        .set_times(std::fs::FileTimes::new().set_modified(past))
+        .expect("age stale metadata");
+
+    std::fs::write(&fresh_archive, b"new archive").expect("write new archive");
+    std::fs::write(&fresh_meta, b"new metadata").expect("write new metadata");
+    std::fs::File::open(&fresh_archive)
+        .expect("open fresh archive")
+        .set_times(std::fs::FileTimes::new().set_modified(future))
+        .expect("mark fresh archive newer than snapshot");
+    std::fs::File::open(&fresh_meta)
+        .expect("open fresh metadata")
+        .set_times(std::fs::FileTimes::new().set_modified(future))
+        .expect("mark fresh metadata newer than snapshot");
+
+    sweep_archives_in_before(&dir, &std::collections::HashSet::new(), Some(snapshot_time));
+
+    assert!(!stale_archive.exists());
+    assert!(!stale_meta.exists());
+    assert!(fresh_archive.exists());
+    assert!(fresh_meta.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn read_torrent_bytes_enforces_single_bounded_open() {
     let dir = std::env::temp_dir().join(format!("grab-torrent-read-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

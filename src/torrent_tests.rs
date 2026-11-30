@@ -591,6 +591,102 @@ fn descriptor_torrent_cleanup_deletes_file_and_prunes_only_empty_parents() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+
+#[cfg(unix)]
+#[test]
+fn torrent_trash_prunes_only_empty_parent_directories_without_unlinking_target() {
+    let base = std::env::temp_dir().join(format!(
+        "grab-torrent-trash-prune-{}",
+        std::process::id()
+    ));
+    let root = base.join("root");
+    let nested = root.join("nested/deeper");
+    let trashed_path = nested.join("already-in-trash.bin");
+    let unrelated = root.join("notes.txt");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(&unrelated, b"keep").unwrap();
+
+    // The media file has already been moved to Trash by GIO. Prune-only mode
+    // must not unlink a new file which appears at the old path afterwards.
+    std::fs::write(&trashed_path, b"user replacement").unwrap();
+    prune_empty_parent_directories(&trashed_path, &root);
+
+    assert_eq!(std::fs::read(&trashed_path).unwrap(), b"user replacement");
+    assert!(nested.is_dir(), "non-empty parent must be preserved");
+    assert_eq!(std::fs::read(&unrelated).unwrap(), b"keep");
+
+    std::fs::remove_file(&trashed_path).unwrap();
+    prune_empty_parent_directories(&trashed_path, &root);
+    assert!(!nested.exists());
+    assert!(!root.join("nested").exists());
+    assert!(root.is_dir(), "the torrent output root is pruned separately");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn torrent_trash_prune_only_refuses_symlinked_parent_directories() {
+    use std::os::unix::fs::symlink;
+
+    let base = std::env::temp_dir().join(format!(
+        "grab-torrent-trash-prune-link-{}",
+        std::process::id()
+    ));
+    let root = base.join("root");
+    let outside = base.join("outside");
+    let protected = outside.join("keep.txt");
+    let link = root.join("linked");
+    let target = link.join("keep.txt");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(&protected, b"precious").unwrap();
+    symlink(&outside, &link).unwrap();
+
+    prune_empty_parent_directories(&target, &root);
+
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&protected).unwrap(), b"precious");
+    assert!(root.is_dir());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn torrent_trash_removes_output_root_only_when_empty_and_never_follows_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let base = std::env::temp_dir().join(format!(
+        "grab-torrent-trash-root-{}",
+        std::process::id()
+    ));
+    let empty = base.join("empty");
+    let non_empty = base.join("non-empty");
+    let outside = base.join("outside");
+    let link = base.join("root-link");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::create_dir_all(&non_empty).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(non_empty.join("notes.txt"), b"keep").unwrap();
+    std::fs::write(outside.join("keep.txt"), b"precious").unwrap();
+    symlink(&outside, &link).unwrap();
+
+    remove_empty_torrent_output_folder(&empty);
+    remove_empty_torrent_output_folder(&non_empty);
+    remove_empty_torrent_output_folder(&link);
+
+    assert!(!empty.exists());
+    assert_eq!(std::fs::read(non_empty.join("notes.txt")).unwrap(), b"keep");
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"precious");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn deletion_target_uses_raw_path_not_display() {
     let folder = std::path::Path::new("/tmp/dl/Cosmos");

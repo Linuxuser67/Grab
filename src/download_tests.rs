@@ -3251,8 +3251,8 @@ fn single_file_torrent_collision_trashes_only_the_metadata_file() {
         "the pre-existing destination file is untouched"
     );
     assert!(
-        output.is_dir(),
-        "an empty recorded folder is not moved as a whole"
+        !output.exists(),
+        "the empty recorded output folder is removed after its owned payload is trashed"
     );
     assert!(
         !output.join("foo").exists(),

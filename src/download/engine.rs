@@ -617,7 +617,9 @@ impl DownloadManager {
                                     item.set_progress(frac);
                                     if !phase_owned {
                                         let eta = if bps > 0.0 {
-                                            fmt_eta((t.saturating_sub(downloaded) as f64 / bps) as u64)
+                                            fmt_eta(
+                                                (t.saturating_sub(downloaded) as f64 / bps) as u64,
+                                            )
                                         } else {
                                             "—".to_string()
                                         };

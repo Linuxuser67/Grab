@@ -1691,7 +1691,7 @@ impl DownloadManager {
         }
     }
 
-    /// Spawn the torrent engine for a magnet row. Mirrors `spawn`'s contract so pause/cancel/retry and the stale-pump guard keep working.
+    /// Spawn the torrent engine for a magnet or archived .torrent row. Mirrors `spawn`'s contract so pause/cancel/retry and the stale-pump guard keep working.
     pub(super) fn spawn_torrent(
         self: &Rc<Self>,
         item: DownloadItem,
@@ -1804,7 +1804,7 @@ impl DownloadManager {
 }
 
 /// Validated worker preparation. The enum makes impossible combinations (such as a
-/// torrent without an output directory or a plain row without a start mode) unrepresentable.
+/// plain row without a start mode) unrepresentable.
 enum PreparedSpawn {
     Torrent {
         dest: std::path::PathBuf,

@@ -18,6 +18,8 @@ pub enum DownloadStatus {
     Done,
     Failed,
     Cancelled,
+    // Append new GEnum variants so existing numeric values remain stable.
+    Seeding,
 }
 
 impl DownloadStatus {
@@ -28,6 +30,7 @@ impl DownloadStatus {
             DownloadStatus::Queued => gettext("Queued"),
             DownloadStatus::Scheduled => gettext("Scheduled"),
             DownloadStatus::Downloading => gettext("Downloading"),
+            DownloadStatus::Seeding => gettext("Seeding"),
             DownloadStatus::Paused => gettext("Paused"),
             DownloadStatus::Done => gettext("Done"),
             DownloadStatus::Failed => gettext("Failed"),

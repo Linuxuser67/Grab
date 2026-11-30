@@ -567,9 +567,13 @@ impl DownloadManager {
                         uploaded,
                         upload_bps,
                     } => {
-                        if item.status() != DownloadStatus::Downloading {
+                        if !matches!(
+                            item.status(),
+                            DownloadStatus::Downloading | DownloadStatus::Seeding
+                        ) {
                             continue;
                         }
+                        let seeding = item.status() == DownloadStatus::Seeding;
                         // Phase owns the detail text until bytes flow; then
                         // Progress resumes normal detail.
                         if phase_owned && downloaded > 0 {
@@ -599,38 +603,59 @@ impl DownloadManager {
                             String::new()
                         };
                         // Torrent rows with a file filter show the count (hoisted above: fixed for the row's lifetime).
-                        match total {
-                            Some(t) if t > 0 => {
-                                let frac = (downloaded as f64 / t as f64).clamp(0.0, 1.0);
-                                item.set_progress(frac);
-                                if !phase_owned {
-                                    let eta = if bps > 0.0 {
-                                        fmt_eta((t.saturating_sub(downloaded) as f64 / bps) as u64)
-                                    } else {
-                                        "—".to_string()
-                                    };
-                                    item.set_detail(
-                                        gettext("{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}")
-                                            .replace("{pct}", &((frac * 100.0) as u64).to_string())
-                                            .replace("{amounts}", &format_amounts(downloaded, t))
-                                            .replace("{speed}", &speed)
-                                            .replace("{eta}", &eta)
-                                            .replace("{filter}", &sel_suffix)
-                                            .replace("{up}", &up_suffix),
-                                    );
+                        if seeding {
+                            if let Some(total) = total.filter(|total| *total > 0) {
+                                item.set_progress(
+                                    (downloaded as f64 / total as f64).clamp(0.0, 1.0),
+                                );
+                            }
+                            item.set_detail(gettext("Seeding{up}").replace("{up}", &up_suffix));
+                        } else {
+                            match total {
+                                Some(t) if t > 0 => {
+                                    let frac = (downloaded as f64 / t as f64).clamp(0.0, 1.0);
+                                    item.set_progress(frac);
+                                    if !phase_owned {
+                                        let eta = if bps > 0.0 {
+                                            fmt_eta(
+                                                (t.saturating_sub(downloaded) as f64 / bps) as u64,
+                                            )
+                                        } else {
+                                            "—".to_string()
+                                        };
+                                        item.set_detail(
+                                            gettext("{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}")
+                                                .replace("{pct}", &((frac * 100.0) as u64).to_string())
+                                                .replace("{amounts}", &format_amounts(downloaded, t))
+                                                .replace("{speed}", &speed)
+                                                .replace("{eta}", &eta)
+                                                .replace("{filter}", &sel_suffix)
+                                                .replace("{up}", &up_suffix),
+                                        );
+                                    }
+                                }
+                                _ => {
+                                    if !phase_owned {
+                                        item.set_detail(
+                                            gettext("{done} • {speed}{filter}{up}")
+                                                .replace("{done}", &fmt_bytes(downloaded))
+                                                .replace("{speed}", &speed)
+                                                .replace("{filter}", &sel_suffix)
+                                                .replace("{up}", &up_suffix),
+                                        );
+                                    }
                                 }
                             }
-                            _ => {
-                                if !phase_owned {
-                                    item.set_detail(
-                                        gettext("{done} • {speed}{filter}{up}")
-                                            .replace("{done}", &fmt_bytes(downloaded))
-                                            .replace("{speed}", &speed)
-                                            .replace("{filter}", &sel_suffix)
-                                            .replace("{up}", &up_suffix),
-                                    );
-                                }
-                            }
+                        }
+                    }
+                    EngineMsg::Seeding => {
+                        if item.status() == DownloadStatus::Downloading {
+                            phase_owned = false;
+                            item.set_progress(1.0);
+                            item.set_detail(gettext("Seeding"));
+                            item.set_status(DownloadStatus::Seeding);
+                            this.persist_queue();
+                            this.changed();
                         }
                     }
                     EngineMsg::Finished {
@@ -1632,7 +1657,12 @@ impl DownloadManager {
                     this.pump_handles.borrow_mut().remove(&id);
                     return;
                 }
-                if !done && item.status() == DownloadStatus::Downloading {
+                if !done
+                    && matches!(
+                        item.status(),
+                        DownloadStatus::Downloading | DownloadStatus::Seeding
+                    )
+                {
                     item.set_detail(gettext("Download interrupted"));
                     item.set_status(DownloadStatus::Failed);
                     this.notify_finished(&item, Err(gettext("Download interrupted")));
@@ -2558,6 +2588,7 @@ mod playlist_file_event_tests {
             DownloadStatus::Queued,
             DownloadStatus::Scheduled,
             DownloadStatus::Downloading,
+            DownloadStatus::Seeding,
             DownloadStatus::Paused,
             DownloadStatus::Done,
             DownloadStatus::Failed,

@@ -514,6 +514,8 @@ fn refresh_row(
     is_manifest_download: bool,
 ) {
     let frac = item.progress().clamp(0.0, 1.0);
+    // Seeding is active for controls and queue ownership, but no longer
+    // animates the download spinner: the transfer is already complete.
     let active = item.status() == DownloadStatus::Downloading;
     // No fraction to fill: live captures and unknown totals sit at zero, so
     // HIG wants indeterminate activity — advanced only by build_row's
@@ -539,7 +541,10 @@ fn refresh_row(
     }
     let running = matches!(
         item.status(),
-        DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused
+        DownloadStatus::Queued
+            | DownloadStatus::Downloading
+            | DownloadStatus::Seeding
+            | DownloadStatus::Paused
     );
     // Native manifest live captures can pause at committed segment boundaries.
     // Other live extractors retain their finish-only behavior.
@@ -567,7 +572,7 @@ fn refresh_row(
             && !live_capturing
             && matches!(
                 item.status(),
-                DownloadStatus::Downloading | DownloadStatus::Paused
+                DownloadStatus::Downloading | DownloadStatus::Seeding | DownloadStatus::Paused
             ),
     );
     // Single failures get their own button; bulk retry lives in the menu.
@@ -871,6 +876,7 @@ fn group_summary(items: &[DownloadItem]) -> String {
             "{n} downloading",
             "{n} downloading",
         ),
+        (DownloadStatus::Seeding, "{n} seeding", "{n} seeding"),
         (DownloadStatus::Paused, "{n} paused", "{n} paused"),
         (DownloadStatus::Queued, "{n} queued", "{n} queued"),
         (DownloadStatus::Scheduled, "{n} scheduled", "{n} scheduled"),
@@ -1946,6 +1952,27 @@ mod group_row_tests {
             glib::ControlFlow::Break
         );
         assert!(!active.get());
+    }
+
+    #[test]
+    fn seeding_rows_show_the_seeding_phase_without_an_indeterminate_download_bar() {
+        let item = DownloadItem::new(
+            4,
+            "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+            "Torrent",
+            "/tmp",
+        );
+        item.set_status(DownloadStatus::Seeding);
+        item.set_progress(1.0);
+
+        assert_eq!(row_status_label(&item), "Seeding");
+        assert!(!should_pulse(item.status(), false, item.progress()));
+        assert_eq!(
+            pulse_tick(item.status(), false, item.progress()),
+            PulseTick::Idle
+        );
+        assert!(group_summary(std::slice::from_ref(&item)).contains("1 seeding"));
+        assert!(!group_summary(std::slice::from_ref(&item)).contains("1 downloading"));
     }
 
     #[test]

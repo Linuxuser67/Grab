@@ -41,6 +41,8 @@ pub(crate) enum EngineMsg {
         uploaded: u64,
         upload_bps: u64,
     },
+    /// The torrent completed its selected files and is now uploading to peers.
+    Seeding,
     Finished {
         size: u64,
         /// Language-and-format suffixes of browser handoff sidecars published for this media file.

@@ -80,14 +80,14 @@ impl DownloadManager {
         });
     }
 
-    /// Send a downloading/paused row to the back of the queue, keeping progress and partial file.
+    /// Send a downloading, seeding or paused row to the back of the queue, keeping its file and progress.
     pub fn defer(self: &Rc<Self>, id: u64) {
         let Some(item) = self.find(id) else {
             return;
         };
         if !matches!(
             item.status(),
-            DownloadStatus::Downloading | DownloadStatus::Paused
+            DownloadStatus::Downloading | DownloadStatus::Seeding | DownloadStatus::Paused
         ) {
             return;
         }
@@ -162,7 +162,7 @@ impl DownloadManager {
             }
             if matches!(
                 item.status(),
-                DownloadStatus::Downloading | DownloadStatus::Paused
+                DownloadStatus::Downloading | DownloadStatus::Seeding | DownloadStatus::Paused
             ) {
                 item.set_status(DownloadStatus::Queued);
                 item.set_detail(item.status().label());
@@ -482,7 +482,10 @@ impl DownloadManager {
             |s| {
                 matches!(
                     s,
-                    DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused
+                    DownloadStatus::Queued
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::Seeding
+                        | DownloadStatus::Paused
                 )
             },
             |m, id| {

@@ -157,6 +157,15 @@ msgstr ""
 msgid "Downloading"
 msgstr ""
 
+#: src/download.rs:247 src/download_store.rs:33
+msgid "Seeding"
+msgstr ""
+
+#: src/download/engine.rs:610
+#, rust-format
+msgid "Seeding{up}"
+msgstr ""
+
 #: src/download.rs:247 src/download.rs:3107 src/download_store.rs:31
 msgid "Paused"
 msgstr ""

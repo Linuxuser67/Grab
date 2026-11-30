@@ -1854,17 +1854,30 @@ fn show_rename_dialog(
         let dialog = dialog.downgrade();
         let error_label = error_label.clone();
         let name_row = name_row.clone();
-        rename_btn.connect_clicked(move |_| match m.rename_download(id, &name_row.text()) {
-            Ok(()) => {
-                if let Some(dialog) = dialog.upgrade() {
-                    dialog.close();
+        let rename_button = rename_btn.clone();
+        rename_btn.connect_clicked(move |_| {
+            let manager = m.clone();
+            let dialog = dialog.clone();
+            let error_label = error_label.clone();
+            let name_row = name_row.clone();
+            let rename_button = rename_button.clone();
+            let new_name = name_row.text().to_string();
+            rename_button.set_sensitive(false);
+            glib::MainContext::default().spawn_local(async move {
+                match manager.rename_download(id, &new_name).await {
+                    Ok(()) => {
+                        if let Some(dialog) = dialog.upgrade() {
+                            dialog.close();
+                        }
+                    }
+                    Err(error) => {
+                        error_label.set_text(&error);
+                        error_label.set_visible(true);
+                        name_row.add_css_class("error");
+                    }
                 }
-            }
-            Err(e) => {
-                error_label.set_text(&e);
-                error_label.set_visible(true);
-                name_row.add_css_class("error");
-            }
+                rename_button.set_sensitive(true);
+            });
         });
     }
 

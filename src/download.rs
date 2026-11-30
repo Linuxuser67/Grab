@@ -1,6 +1,6 @@
 use crate::file_names::{
-    dedupe_filename, filename_from_url, fmt_bytes, name_stem, rename_noreplace,
-    restrict_filename_ascii, sane_filename, shorten_filename,
+    dedupe_filename, filename_from_url, fmt_bytes, name_stem, restrict_filename_ascii,
+    sane_filename, shorten_filename,
 };
 use crate::runtime::{lock_recover, tokio_rt};
 use gettextrs::gettext;
@@ -3200,7 +3200,7 @@ impl DownloadManager {
     ///
     /// # Errors
     /// Returns a display-ready message when the row cannot be renamed.
-    pub fn rename_download(self: &Rc<Self>, id: u64, new_name: &str) -> Result<(), String> {
+    pub async fn rename_download(self: &Rc<Self>, id: u64, new_name: &str) -> Result<(), String> {
         let item = self.find(id).ok_or_else(|| gettext("Download not found"))?;
         if crate::torrent::is_torrent(&item.url()) {
             return Err(gettext("Renaming torrent downloads isn't supported"));
@@ -3227,15 +3227,43 @@ impl DownloadManager {
             return Err(gettext("That isn't a valid file name"));
         }
         if item.status() == DownloadStatus::Done {
+            let old_path = item.file_path();
             let new_path = std::path::PathBuf::from(item.dest_dir().to_string()).join(&name);
-            match rename_noreplace(&item.file_path(), &new_path) {
+            let sidecar_suffixes = item.caption_sidecars();
+            let rename_old_path = old_path.clone();
+            let rename_new_path = new_path.clone();
+            let rename_sidecar_suffixes = sidecar_suffixes.clone();
+            let result = gio::spawn_blocking(move || {
+                crate::caption_intake::rename_media_with_caption_sidecars(
+                    &rename_old_path,
+                    &rename_new_path,
+                    &rename_sidecar_suffixes,
+                )
+            })
+            .await
+            .map_err(|join_error| {
+                tracing::warn!(
+                    error = ?join_error,
+                    item_id = id,
+                    "completed media rename worker failed"
+                );
+                let detail = join_error
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| join_error.downcast_ref::<&str>().copied())
+                    .unwrap_or("background task failed");
+                gettext("Could not rename {name}: {error}")
+                    .replace("{name}", item.filename().as_str())
+                    .replace("{error}", detail)
+            })?;
+            match result {
                 Ok(()) => {}
                 // Deleted behind our back: the label update below still applies.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
                     return Err(gettext("Could not rename {name}: {error}")
                         .replace("{name}", item.filename().as_str())
-                        .replace("{error}", &e.to_string()));
+                        .replace("{error}", &error.to_string()));
                 }
             }
         }

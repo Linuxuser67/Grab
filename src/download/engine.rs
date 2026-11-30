@@ -14,7 +14,7 @@ use crate::download_rate::{fmt_eta, format_amounts, parse_rate, publish_rate_lim
 use crate::download_row::DownloadItem;
 use crate::download_store::DownloadStatus;
 use crate::engine_msg::{DEST_EXISTS, EngineMsg};
-use crate::file_names::{dedupe_filename, fmt_bytes, name_stem, rename_noreplace, sane_filename};
+use crate::file_names::{dedupe_filename, fmt_bytes, name_stem, sane_filename};
 use crate::runtime::{lock_recover, tokio_rt};
 use crate::video::AttemptGate;
 use gettextrs::{gettext, ngettext};
@@ -429,14 +429,13 @@ impl DownloadManager {
         self.pump(item, item_id, generation, rx);
     }
 
-    /// Claim one of the pre-reserved media candidates and rename any matching
-    /// browser-caption sidecars with it. The call runs on the blocking worker;
-    /// the GTK thread supplies only its already-computed directory snapshot.
+    /// Claim one of the pre-reserved media candidates and rename only
+    /// the browser-caption sidecars recorded for this queue item with it.
     pub(super) fn adopt_final_name_candidates(
         old_path: &std::path::Path,
         dir: &std::path::Path,
         candidates: &[String],
-        existing: &[String],
+        sidecar_suffixes: &[String],
     ) -> Option<String> {
         for candidate in candidates {
             let target = dir.join(candidate);
@@ -444,7 +443,9 @@ impl DownloadManager {
                 return Some(candidate.clone());
             }
             match crate::caption_intake::rename_media_with_caption_sidecars(
-                old_path, &target, existing,
+                old_path,
+                &target,
+                sidecar_suffixes,
             ) {
                 Ok(()) => return Some(candidate.clone()),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -693,8 +694,10 @@ impl DownloadManager {
                                     {
                                         Some((candidates, mut claims)) => {
                                             let old_path = item.file_path();
+                                            let sidecar_suffixes = caption_sidecars.clone();
                                             let worker_old_path = old_path.clone();
                                             let worker_dir = std::path::PathBuf::from(dir.as_str());
+                                            let worker_sidecar_suffixes = sidecar_suffixes.clone();
                                             #[cfg(test)]
                                             let after_move_hook =
                                                 this.final_name_after_move_hook.borrow_mut().take();
@@ -704,7 +707,7 @@ impl DownloadManager {
                                                     &worker_old_path,
                                                     &worker_dir,
                                                     &candidates,
-                                                    &existing,
+                                                    &worker_sidecar_suffixes,
                                                 );
                                                 #[cfg(test)]
                                                 if let Some(hook) = after_move_hook {
@@ -731,10 +734,13 @@ impl DownloadManager {
                                                     let moved_path = std::path::Path::new(&dir)
                                                         .join(&final_name);
                                                     let rollback_old_path = old_path.clone();
+                                                    let rollback_sidecar_suffixes =
+                                                        sidecar_suffixes.clone();
                                                     let rollback = gio::spawn_blocking(move || {
-                                                        rename_noreplace(
+                                                        crate::caption_intake::rename_media_with_caption_sidecars(
                                                             &moved_path,
                                                             &rollback_old_path,
+                                                            &rollback_sidecar_suffixes,
                                                         )
                                                     })
                                                     .await;
@@ -762,10 +768,13 @@ impl DownloadManager {
                                                     let rollback_moved_path = moved_path.clone();
                                                     let rollback_old_path = old_path.clone();
                                                     drop(this);
+                                                    let rollback_sidecar_suffixes =
+                                                        sidecar_suffixes.clone();
                                                     let rollback = gio::spawn_blocking(move || {
-                                                        rename_noreplace(
+                                                        crate::caption_intake::rename_media_with_caption_sidecars(
                                                             &rollback_moved_path,
                                                             &rollback_old_path,
+                                                            &rollback_sidecar_suffixes,
                                                         )
                                                     })
                                                     .await;

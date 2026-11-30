@@ -3168,6 +3168,72 @@ fn delete_download_trashes_torrent_subfolder() {
 }
 
 #[test]
+fn single_file_torrent_collision_trashes_its_recorded_output_folder() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("torrent-single-collision-trash");
+    let settings = test_settings();
+    settings.set_int("max-concurrent", 1).unwrap();
+    let dir = glib::user_data_dir().join(format!(
+        "grab-torrent-single-collision-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    settings
+        .set_string("download-dir", &dir.to_string_lossy())
+        .unwrap();
+    // A destination collision forces intake to record a dedicated output folder.
+    let foreign = dir.join("foo");
+    std::fs::write(&foreign, b"foreign file").unwrap();
+
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings.clone());
+    let holder = tokio_rt().spawn(async {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    manager.running.borrow_mut().insert(99, holder);
+    let item = glib::MainContext::default()
+        .block_on(manager.enqueue_torrent_file_async(
+            single_torrent_bytes(),
+            "source.torrent",
+            None,
+            None,
+        ))
+        .unwrap();
+    let output = std::path::PathBuf::from(item.output_dir().to_string());
+    assert_eq!(output.parent(), Some(dir.as_path()));
+    assert_ne!(output, foreign);
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("foo"), b"torrent payload").unwrap();
+    item.set_status(DownloadStatus::Done);
+
+    assert!(
+        glib::MainContext::default()
+            .block_on(manager.delete_download_async(item.id()))
+            .is_ok()
+    );
+    quiesce(&glib::MainContext::default());
+    assert!(foreign.exists(), "the pre-existing destination file is untouched");
+    assert!(!output.exists(), "the recorded torrent folder is moved to Trash");
+    let trash = glib::user_data_dir().join("Trash");
+    let trashed_folder = trash
+        .join("files")
+        .join(output.file_name().expect("recorded output folder leaf"));
+    assert!(trashed_folder.join("foo").exists());
+    assert!(crate::torrent::archive_path_for_url(&item.url()).is_none());
+    assert_eq!(store.n_items(), 0);
+    let _ = std::fs::remove_dir_all(&trashed_folder);
+    let trash_name = output
+        .file_name()
+        .expect("recorded output folder leaf")
+        .to_string_lossy();
+    let _ = std::fs::remove_file(trash.join("info").join(format!("{trash_name}.trashinfo")));
+    manager.cancel_all();
+    drain_sizing(&manager);
+    let _ = std::fs::remove_dir_all(&dir);
+    settings.set_int("max-concurrent", 3).unwrap();
+}
+
+#[test]
 fn delete_download_magnet_trashes_owned_folder_without_touching_name_collision() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("del-magnet-preexist");

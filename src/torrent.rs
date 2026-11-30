@@ -751,7 +751,7 @@ pub(crate) fn intake_plan(bytes: &[u8]) -> Option<(String, bool)> {
 }
 
 /// Metadata-derived output folder for an archived multi-file torrent.
-////// Used to resolve the folder at spawn when the queue row has not recorded one,
+/// Used to resolve the folder at spawn when the queue row has not recorded one,
 /// and as a fallback for older completed rows during Trash.
 pub fn torrent_output_dir(dest: &std::path::Path, url: &str) -> Option<PathBuf> {
     if !is_torrent_url(url) {

@@ -522,8 +522,7 @@ impl DownloadManager {
                     Ok((magnet, config)) => {
                         match crate::runtime::tokio_rt()
                             .spawn(async move {
-                                crate::torrent::ensure_magnet_metadata_cached(&magnet, config)
-                                    .await
+                                crate::torrent::ensure_magnet_metadata_cached(&magnet, config).await
                             })
                             .await
                         {

@@ -275,7 +275,15 @@ fn media_icon_failed_reserves_red_for_failure() {
     // Red is the failure signal: only a failed download tints its icon.
     assert!(media_icon_failed(Failed));
     // Every other state — live capture included — stays neutral.
-    for s in [Queued, Scheduled, Downloading, Seeding, Paused, Done, Cancelled] {
+    for s in [
+        Queued,
+        Scheduled,
+        Downloading,
+        Seeding,
+        Paused,
+        Done,
+        Cancelled,
+    ] {
         assert!(!media_icon_failed(s), "{s:?} must not take the error tint");
     }
 }

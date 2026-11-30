@@ -3254,7 +3254,34 @@ fn single_file_torrent_collision_trashes_only_the_metadata_file() {
 }
 
 #[test]
-fn delete_download_magnet_without_valid_metadata_keeps_payload_and_row() {
+fn delete_download_magnet_without_progress_skips_metadata_lookup() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("del-magnet-no-progress");
+    let settings = test_settings();
+    let dir = glib::user_data_dir().join(format!("grab-delmag-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings);
+    let magnet = "magnet:?xt=urn:btih:1234567890123456789012345678901234567890";
+    let item = DownloadItem::new(98, magnet, "queued-magnet", &dir.to_string_lossy());
+    item.set_status(DownloadStatus::Queued);
+    store.append(&item);
+
+    let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
+    assert!(
+        result.is_ok(),
+        "a magnet with no downloaded data is removable without metadata lookup: {result:?}"
+    );
+    assert!(manager.find(item.id()).is_none());
+    assert_eq!(store.n_items(), 0);
+    drain_sizing(&manager);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn delete_download_magnet_with_unavailable_metadata_removes_row_and_preserves_payload() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("del-magnet-invalid-metadata");
     let settings = test_settings();
@@ -3268,6 +3295,8 @@ fn delete_download_magnet_without_valid_metadata_keeps_payload_and_row() {
 
     let store = gio::ListStore::new::<DownloadItem>();
     let manager = DownloadManager::new(store.clone(), settings);
+    // This deliberately invalid info-hash makes metadata recovery fail
+    // immediately, without depending on DHT or a network timeout.
     let magnet = format!(
         "magnet:?xt=urn:btih:invalid&dn={}",
         magnet_name.replace(' ', "+")
@@ -3281,24 +3310,25 @@ fn delete_download_magnet_without_valid_metadata_keeps_payload_and_row() {
     std::fs::write(owned_folder.join("payload.bin"), b"torrent data").unwrap();
     let item = DownloadItem::new(99, &magnet, &magnet_name, &dir.to_string_lossy());
     item.set_output_dir(owned_folder.to_string_lossy().into_owned());
+    item.set_progress(1.0);
     item.set_status(DownloadStatus::Done);
     store.append(&item);
 
     let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
     assert!(
-        result.is_err(),
-        "Trash must not report success when torrent ownership metadata cannot be verified"
+        result.is_ok(),
+        "an unavailable magnet metadata lookup must not block removing the queue row: {result:?}"
     );
     assert!(
-        manager.find(item.id()).is_some(),
-        "failed metadata resolution keeps the row available"
+        manager.find(item.id()).is_none(),
+        "the queue row is removed even when payload ownership cannot be verified"
     );
     assert_eq!(std::fs::read(&foreign).unwrap(), b"do not trash");
     assert_eq!(
         std::fs::read(owned_folder.join("payload.bin")).unwrap(),
         b"torrent data"
     );
-    assert_eq!(store.n_items(), 1);
+    assert_eq!(store.n_items(), 0);
     drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
 }

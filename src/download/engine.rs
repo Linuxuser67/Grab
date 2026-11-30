@@ -42,6 +42,21 @@ impl DownloadManager {
         self.started.borrow_mut().remove(&id);
     }
 
+    /// Return running workers that consume a download-concurrency slot.
+    /// Seeding sessions remain active, but must not starve queued downloads.
+    /// A worker without a queue row still counts until it is removed.
+    pub(super) fn running_slot_ids(&self) -> Vec<u64> {
+        self.running
+            .borrow()
+            .keys()
+            .filter(|id| {
+                self.find(**id)
+                    .is_none_or(|item| item.status().consumes_download_slot())
+            })
+            .copied()
+            .collect()
+    }
+
     pub(super) fn start_next(self: &Rc<Self>) {
         // Startup restore runs asynchronously in production. Don't start a newly
         // queued URL before persisted active rows have been inserted, or we can
@@ -53,7 +68,8 @@ impl DownloadManager {
         self.discards
             .borrow_mut()
             .retain(|_, pending| !pending.finalizer.is_finished());
-        while self.running.borrow().len() + self.preparing.borrow().len() < self.max_concurrent() {
+        while self.running_slot_ids().len() + self.preparing.borrow().len() < self.max_concurrent()
+        {
             let stopping = self
                 .stopping
                 .lock()
@@ -656,6 +672,9 @@ impl DownloadManager {
                             item.set_status(DownloadStatus::Seeding);
                             this.persist_queue();
                             this.changed();
+                            // The row just stopped consuming an active-download
+                            // slot; immediately dispatch the next queued item.
+                            this.start_next();
                         }
                     }
                     EngineMsg::Finished {

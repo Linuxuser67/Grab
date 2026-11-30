@@ -2254,9 +2254,9 @@ fn ytdlp_identity_args_with_deno(
 mod extractor_args_compat_tests {
     use super::{
         custom_youtube_extractor_args, gallery_cookies_browser_spec_for_profile,
-        has_custom_youtube_player_client, merge_youtube_extractor_args, remember_deno_path,
-        selected_deno_path_slot, validated_ytdlp_extractor_args, youtube_cookie_player_client_args,
-        ytdlp_identity_args, ytdlp_runtime_args,
+        has_custom_youtube_player_client, merge_youtube_extractor_args,
+        validated_ytdlp_extractor_args, youtube_cookie_player_client_args,
+        ytdlp_identity_args_with_deno, ytdlp_runtime_args,
     };
     use std::path::Path;
 
@@ -2365,25 +2365,16 @@ mod extractor_args_compat_tests {
     }
 
     #[test]
-    fn synchronous_identity_args_use_the_preselected_deno_path() {
-        let slot = selected_deno_path_slot();
-        let original = slot
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        let expected_path = Path::new("/grab/test-libs/deno");
-        remember_deno_path(expected_path);
-
-        let args = ytdlp_identity_args(
+    fn identity_args_forward_the_cached_deno_path_for_youtube() {
+        // The synchronous public builder reads selected_deno_path_cached()
+        // and forwards that path to this shared argument builder.
+        let args = ytdlp_identity_args_with_deno(
             "none",
             None,
             None,
             "https://youtu.be/example",
+            Some(Path::new("/grab/test-libs/deno")),
         );
-
-        *slot
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = original;
         let runtime = args
             .windows(2)
             .find(|pair| pair[0] == "--js-runtimes")

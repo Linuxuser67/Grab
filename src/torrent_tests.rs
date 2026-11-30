@@ -739,16 +739,10 @@ fn archive_sweep_preserves_files_newer_than_the_queue_snapshot() {
 
     let stale_archive = dir.join("stale.torrent");
     let fresh_archive = dir.join("fresh.torrent");
-    let stale_meta = magnet_metadata_path_in(
-        &dir,
-        "b94a8fe5ccb19ba61c4c0873d391e987982fbbd3",
-    )
-    .expect("valid stale info hash");
-    let fresh_meta = magnet_metadata_path_in(
-        &dir,
-        "c94a8fe5ccb19ba61c4c0873d391e987982fbbd3",
-    )
-    .expect("valid fresh info hash");
+    let stale_meta = magnet_metadata_path_in(&dir, "b94a8fe5ccb19ba61c4c0873d391e987982fbbd3")
+        .expect("valid stale info hash");
+    let fresh_meta = magnet_metadata_path_in(&dir, "c94a8fe5ccb19ba61c4c0873d391e987982fbbd3")
+        .expect("valid fresh info hash");
     std::fs::write(&stale_archive, b"old archive").expect("write stale archive");
     std::fs::write(&stale_meta, b"old metadata").expect("write stale metadata");
 

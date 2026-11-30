@@ -140,6 +140,28 @@ fn torrent_folder_for_trash(
     }
 }
 
+/// Resolve a single-file torrent target without following a replacement symlink or directory.
+fn single_torrent_file_for_trash(
+    dest_dir: &std::path::Path,
+    url: &str,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(path) = crate::torrent::single_file_path(dest_dir, url) else {
+        return Ok(None);
+    };
+
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => Err(gettext(
+            "Could not verify torrent output file",
+        )),
+        Ok(_) => Ok(Some(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
+        Err(error) => Err(format!(
+            "{}: {error}",
+            gettext("Could not verify torrent output file")
+        )),
+    }
+}
+
 /// Execute a prepared delete without touching any GTK object. This job may
 /// include directory enumeration, torrent metadata reads, and cross-volume
 /// trash moves, all of which must stay off the GTK main thread.
@@ -162,7 +184,7 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
             // into that folder, including collision-renamed single-file torrents.
             // Without one, single-file .torrent downloads live directly in dest_dir.
             if output_dir.is_empty()
-                && let Some(path) = crate::torrent::single_file_path(&dest_dir, &url)
+                && let Some(path) = single_torrent_file_for_trash(&dest_dir, &url)?
             {
                 trash_path(&path, &filename)?;
             } else {

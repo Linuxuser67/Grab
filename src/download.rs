@@ -3241,10 +3241,20 @@ impl DownloadManager {
                 )
             })
             .await
-            .map_err(|error| {
+            .map_err(|join_error| {
+                tracing::warn!(
+                    error = ?join_error,
+                    item_id = id,
+                    "completed media rename worker failed"
+                );
+                let detail = join_error
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| join_error.downcast_ref::<&str>().copied())
+                    .unwrap_or("background task failed");
                 gettext("Could not rename {name}: {error}")
                     .replace("{name}", item.filename().as_str())
-                    .replace("{error}", &error.to_string())
+                    .replace("{error}", detail)
             })?;
             match result {
                 Ok(()) => {}

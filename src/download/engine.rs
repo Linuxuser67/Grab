@@ -14,7 +14,7 @@ use crate::download_rate::{fmt_eta, format_amounts, parse_rate, publish_rate_lim
 use crate::download_row::DownloadItem;
 use crate::download_store::DownloadStatus;
 use crate::engine_msg::{DEST_EXISTS, EngineMsg};
-use crate::file_names::{dedupe_filename, fmt_bytes, name_stem, rename_noreplace, sane_filename};
+use crate::file_names::{dedupe_filename, fmt_bytes, name_stem, sane_filename};
 use crate::runtime::{lock_recover, tokio_rt};
 use crate::video::AttemptGate;
 use gettextrs::{gettext, ngettext};

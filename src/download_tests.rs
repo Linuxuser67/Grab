@@ -10504,7 +10504,11 @@ fn delete_download_after_gallery_rename_trashes_renamed_folder() {
         .borrow_mut()
         .insert(7, test_gallery_job(sub.clone()));
 
-    assert!(manager.rename_download(7, "renamed").is_ok());
+    assert!(
+        glib::MainContext::default()
+            .block_on(manager.rename_download(7, "renamed"))
+            .is_ok()
+    );
     assert!(dir.join("renamed").is_dir());
     assert!(
         glib::MainContext::default()

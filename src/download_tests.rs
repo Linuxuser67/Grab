@@ -6592,7 +6592,12 @@ fn seeding_rows_can_be_cancelled_by_cancel_all() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("cancel-seeding");
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
-    let item = DownloadItem::new(9_222_000 + std::process::id() as u64, "https://example.test/file", "file", "/tmp");
+    let item = DownloadItem::new(
+        9_222_000 + std::process::id() as u64,
+        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+        "Torrent",
+        "/tmp",
+    );
     item.set_status(DownloadStatus::Seeding);
     manager.store().append(&item);
 

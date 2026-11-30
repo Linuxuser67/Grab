@@ -605,7 +605,9 @@ impl DownloadManager {
                         // Torrent rows with a file filter show the count (hoisted above: fixed for the row's lifetime).
                         if seeding {
                             if let Some(total) = total.filter(|total| *total > 0) {
-                                item.set_progress((downloaded as f64 / total as f64).clamp(0.0, 1.0));
+                                item.set_progress(
+                                    (downloaded as f64 / total as f64).clamp(0.0, 1.0),
+                                );
                             }
                             item.set_detail(gettext("Seeding{up}").replace("{up}", &up_suffix));
                         } else {

@@ -61,6 +61,29 @@ mod failure_feedback_tests {
     }
 }
 
+/// Whether a row can expose its downloaded-piece map.
+fn piece_map_status_available(status: DownloadStatus) -> bool {
+    matches!(
+        status,
+        DownloadStatus::Downloading | DownloadStatus::Paused | DownloadStatus::Seeding
+    )
+}
+
+#[cfg(test)]
+mod piece_map_status_tests {
+    use super::piece_map_status_available;
+    use crate::download_store::DownloadStatus;
+
+    #[test]
+    fn seeding_rows_keep_piece_map_interaction() {
+        assert!(piece_map_status_available(DownloadStatus::Downloading));
+        assert!(piece_map_status_available(DownloadStatus::Paused));
+        assert!(piece_map_status_available(DownloadStatus::Seeding));
+        assert!(!piece_map_status_available(DownloadStatus::Queued));
+        assert!(!piece_map_status_available(DownloadStatus::Done));
+    }
+}
+
 fn icon_button(icon: &str, tooltip: &str) -> gtk4::Button {
     let b = gtk4::Button::builder()
         .icon_name(icon)
@@ -1458,10 +1481,7 @@ pub(crate) fn build_row(
                 }
                 return;
             }
-            let live = matches!(
-                it.status(),
-                DownloadStatus::Downloading | DownloadStatus::Paused
-            );
+            let live = piece_map_status_available(it.status());
             // No map without data: resolving and chunk-less rows ignore the
             // click, and the toggle stays on the first press so a
             // double-click never flips the map twice.

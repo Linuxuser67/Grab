@@ -87,7 +87,9 @@ impl DownloadManager {
         };
         if !matches!(
             item.status(),
-            DownloadStatus::Downloading | DownloadStatus::Seeding | DownloadStatus::Paused
+            DownloadStatus::Downloading
+                | DownloadStatus::Seeding
+                | DownloadStatus::Paused
         ) {
             return;
         }

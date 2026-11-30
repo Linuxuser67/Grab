@@ -851,11 +851,15 @@ pub(crate) fn trash_torrent_contents(folder: &Path, url: &str) -> Result<(), Str
         );
         return Ok(());
     };
-    let (name, entries) = torrent_file_list(&bytes).map_err(|error| error.to_string())?;
+    let (_, entries) = torrent_file_list(&bytes).map_err(|error| error.to_string())?;
     if entries.is_empty() {
-        // Single-file metainfo has its filename in the top-level name; the
-        // multi-file entry list is intentionally empty for this case.
-        return trash_torrent_file(&folder.join(name), folder);
+        // Match the engine's safe-name and info-hash fallback exactly. The
+        // display-list name deliberately has a different fallback for invalid
+        // torrent names and must never be used to guess the on-disk filename.
+        if let Some(path) = single_file_path(folder, url) {
+            return trash_torrent_file(&path, folder);
+        }
+        return Ok(());
     }
     let keep = HashSet::new();
     for (index, entry) in entries.iter().enumerate() {

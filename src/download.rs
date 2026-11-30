@@ -596,6 +596,10 @@ pub(crate) struct RemovedSnapshot {
     pub referer: String,
     /// Keep a restored child in its original multi-item group.
     pub group: Option<crate::download_store::DownloadGroup>,
+    /// Preserve torrent seeding limits when the removed row is undone.
+    pub seed_elapsed_seconds: u64,
+    pub seed_uploaded_bytes: u64,
+    pub seed_uploaded_raw: u64,
     /// Restore a removed gallery collection as one gallery-dl process.
     pub gallery_job: Option<crate::gallery_argv::GalleryJob>,
 }
@@ -618,6 +622,9 @@ impl RemovedSnapshot {
             public_only: item.public_only(),
             referer: item.referer(),
             group: item.group(),
+            seed_elapsed_seconds: item.seed_accounting().0,
+            seed_uploaded_bytes: item.seed_accounting().1,
+            seed_uploaded_raw: item.seed_accounting().2,
             gallery_job: manager.gallery_job(id),
         }
     }
@@ -2159,6 +2166,11 @@ impl DownloadManager {
             dest_dir,
         );
         item.set_referer(stored.referer.clone().unwrap_or_default());
+        item.set_seed_accounting(
+            stored.seed_elapsed_seconds,
+            stored.seed_uploaded_bytes,
+            stored.seed_uploaded_raw,
+        );
         item.set_public_only(public_only);
         item.set_caption_sidecars(stored.caption_sidecars.clone());
         item.set_group(stored.group.clone());
@@ -3436,6 +3448,11 @@ impl DownloadManager {
             s => s,
         });
         item.set_output_dir(snap.output_dir);
+        item.set_seed_accounting(
+            snap.seed_elapsed_seconds,
+            snap.seed_uploaded_bytes,
+            snap.seed_uploaded_raw,
+        );
         item.set_public_only(snap.public_only);
         item.set_referer(snap.referer);
         let mut gallery_file_rows = None;

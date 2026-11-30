@@ -112,6 +112,7 @@ impl DownloadManager {
             async move {
                 let worker_dest = dest.clone();
                 let worker_dir = dest_dir.clone();
+                let worker_url = url.clone();
                 let worker_recorded = item.output_dir().to_string();
                 let worker_segments = segments.clone();
                 let preparation = gio::spawn_blocking(move || {
@@ -137,7 +138,22 @@ impl DownloadManager {
                         let dir = std::path::PathBuf::from(&worker_dir);
                         let recorded_path = std::path::PathBuf::from(&worker_recorded);
                         let (output, output_dir) = if worker_recorded.is_empty() {
-                            (dir.clone(), None)
+                            // Archived multi-file torrents always write into a
+                            // dedicated folder. Guard and record that exact path
+                            // here so Trash can find it even if a symlink or
+                            // non-directory appeared after intake.
+                            if let Some(candidate) =
+                                crate::torrent::torrent_output_dir(&dir, &worker_url)
+                            {
+                                let guarded =
+                                    crate::torrent::guard_output_folder(&dir, candidate);
+                                let output_dir = Some(guarded.to_string_lossy().into_owned());
+                                (guarded, output_dir)
+                            } else {
+                                // Magnets without a recorded output path and
+                                // single-file .torrent downloads use dest_dir.
+                                (dir.clone(), None)
+                            }
                         } else {
                             // Re-guard the recorded folder at spawn time; a symlink may have
                             // been planted after intake. Never follow it outside the destination.
@@ -1733,7 +1749,8 @@ impl DownloadManager {
         self.epoch.borrow_mut().insert(id, generation);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let only_files = crate::torrent::get_selection(&item.url().to_string());
-        // Intake-recorded collision subfolders (file torrents) are already final; magnets use their recorded dir.
+        // Spawn preparation records the final folder for archived multi-file torrents;
+        // magnets use their intake-recorded folder.
         let dest_is_final = !recorded.is_empty() && is_file;
         let handle = tokio_rt().spawn(crate::torrent::run_torrent(crate::torrent::TorrentJob {
             id,

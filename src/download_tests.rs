@@ -3379,7 +3379,10 @@ fn torrent_trash_refuses_a_single_file_target_replaced_with_a_directory() {
         result.is_err(),
         "a directory cannot replace a single-file torrent output"
     );
-    assert!(manager.find(item.id()).is_some(), "failed Trash keeps the row");
+    assert!(
+        manager.find(item.id()).is_some(),
+        "failed Trash keeps the row"
+    );
     assert!(base.join("foo").is_dir());
     assert_eq!(store.n_items(), 1);
     drain_sizing(&manager);

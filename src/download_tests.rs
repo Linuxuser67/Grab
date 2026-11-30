@@ -3506,21 +3506,18 @@ fn torrent_folder_delete_path_never_follows_a_planted_link() {
     // folder was never recorded.
     let item = DownloadItem::new(10, &pseudo, "mymeta", &dest);
     assert!(item.output_dir().is_empty());
-    let folder = DownloadManager::torrent_folder(&item);
-    assert_ne!(
-        folder, link,
-        "the delete path must not resolve through the planted link"
+    assert!(
+        DownloadManager::resolve_torrent_folder(&item).is_err(),
+        "the shared resolver must reject a planted output-folder symlink"
     );
     assert!(
-        folder.is_dir()
-            && !std::fs::symlink_metadata(&folder)
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-        "the delete path lands in a fresh real dir, not the link: {folder:?}"
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
     );
     assert!(outside.join("precious.txt").exists());
-    assert!(outside.read_dir().unwrap().count() == 1);
+    assert_eq!(outside.read_dir().unwrap().count(), 1);
 
     crate::torrent::delete_archive_for_url(&pseudo);
     let _ = std::fs::remove_dir_all(&base);
@@ -9059,7 +9056,10 @@ fn torrent_folder_refuses_recorded_path_swapped_for_symlink() {
     );
     // A real recorded dir is still honored (no over-refusal).
     item.set_output_dir(recorded.to_str().unwrap());
-    assert_eq!(DownloadManager::torrent_folder(&item), recorded);
+    assert_eq!(
+        DownloadManager::resolve_torrent_folder(&item).unwrap(),
+        Some(recorded.clone())
+    );
 
     // Post-finish swap: the recorded folder becomes a link onto the victim dir.
     std::fs::remove_dir(&recorded).unwrap();
@@ -9069,12 +9069,9 @@ fn torrent_folder_refuses_recorded_path_swapped_for_symlink() {
         "test setup: the link must resolve for is_dir"
     );
 
-    let folder = DownloadManager::torrent_folder(&item);
-    assert_ne!(
-        folder,
-        recorded,
-        "torrent_folder trusted the recorded path after it was swapped for a symlink: \
-         delete/cleanup would then run through the link onto {}",
+    assert!(
+        DownloadManager::resolve_torrent_folder(&item).is_err(),
+        "the shared resolver rejects a recorded path replaced by a symlink: {}",
         victim.display()
     );
 
@@ -9082,10 +9079,9 @@ fn torrent_folder_refuses_recorded_path_swapped_for_symlink() {
     // `symlink_metadata` sees the link itself without following it.
     std::fs::remove_file(&recorded).unwrap();
     std::os::unix::fs::symlink(base.join("no-such-target"), &recorded).unwrap();
-    let folder = DownloadManager::torrent_folder(&item);
-    assert_ne!(
-        folder, recorded,
-        "torrent_folder trusted a dangling symlink for the recorded path"
+    assert!(
+        DownloadManager::resolve_torrent_folder(&item).is_err(),
+        "the shared resolver rejects a dangling recorded-path symlink"
     );
 
     let _ = std::fs::remove_dir_all(&base);

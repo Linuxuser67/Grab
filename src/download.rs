@@ -3517,43 +3517,15 @@ impl DownloadManager {
         item
     }
 
-    /// Engine's real output folder for a torrent row: recorded at enqueue, else recomputed from the archive, else the row's own path.
-    /// The recomputed leaf goes through the same guard as the write path; the
-    /// recorded branch refuses a path that is itself a symlink. Either way, a
-    /// symlink planted after the download finished can't divert the
-    /// delete/trash onto its target.
+    /// Test wrapper for the shared, read-only torrent output resolver.
+    /// It rejects unsafe recorded paths and missing/unverifiable metadata
+    /// without creating directories or guessing a fallback filename.
     #[cfg(test)]
-    fn torrent_folder(item: &DownloadItem) -> std::path::PathBuf {
-        let dest_dir = item.dest_dir().to_string();
+    fn resolve_torrent_folder(item: &DownloadItem) -> Result<Option<std::path::PathBuf>, String> {
+        let dest_dir = std::path::PathBuf::from(item.dest_dir().to_string());
         let url = item.url().to_string();
         let output_dir = item.output_dir().to_string();
-        let filename = item.filename().to_string();
-        Self::torrent_folder_from_parts(&dest_dir, &url, &output_dir, &filename)
-    }
-
-    /// Resolve a torrent output folder from plain path metadata so the same
-    /// guard can run on a blocking worker without moving a GTK object.
-    fn torrent_folder_from_parts(
-        dest_dir: &str,
-        url: &str,
-        recorded: &str,
-        filename: &str,
-    ) -> std::path::PathBuf {
-        if !recorded.is_empty() {
-            let path = std::path::PathBuf::from(recorded);
-            // Refuse a recorded folder that is itself a symlink: swapped in
-            // after the finish, cleanup could otherwise run through it.
-            let is_link = std::fs::symlink_metadata(&path)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false);
-            if !is_link {
-                return path;
-            }
-        }
-        let dest = std::path::PathBuf::from(dest_dir);
-        crate::torrent::torrent_output_dir(&dest, url)
-            .map(|folder| crate::torrent::guard_output_folder(&dest, folder))
-            .unwrap_or_else(|| dest.join(filename))
+        deletion::resolve_torrent_output_folder(&dest_dir, &url, &output_dir)
     }
 
     /// Per-piece completion for the block map: segmented bitmap, torrent haves, or a prefix fill from byte progress. Empty when nothing is known.

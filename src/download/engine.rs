@@ -886,7 +886,6 @@ impl DownloadManager {
                             let finished_path = item.file_path();
                             let torrent_dest_dir = item.dest_dir().to_string();
                             let torrent_output_dir = item.output_dir().to_string();
-                            let torrent_filename = item.filename().to_string();
                             let sizing_guard = cleanup_torrent
                                 .then(|| super::SizingGuard::new(Rc::clone(&this.sizing_inflight)));
                             let weak_manager = Rc::downgrade(&this);
@@ -918,17 +917,32 @@ impl DownloadManager {
                                             let _ = file.set_modified(time);
                                         }
                                         if cleanup_torrent {
-                                            let folder = DownloadManager::torrent_folder_from_parts(
-                                                &torrent_dest_dir,
+                                            let destination = std::path::Path::new(&torrent_dest_dir);
+                                            match super::deletion::resolve_torrent_output_folder(
+                                                destination,
                                                 &worker_url,
                                                 &torrent_output_dir,
-                                                &torrent_filename,
-                                            );
-                                            crate::torrent::cleanup_unselected_and_measure(
-                                                &folder,
-                                                &worker_url,
-                                                cleanup_selection.as_deref(),
-                                            )
+                                            ) {
+                                                Ok(Some(folder)) => {
+                                                    crate::torrent::cleanup_unselected_and_measure(
+                                                        &folder,
+                                                        &worker_url,
+                                                        cleanup_selection.as_deref(),
+                                                    )
+                                                }
+                                                Ok(None) => crate::torrent::single_file_path(
+                                                    destination,
+                                                    &worker_url,
+                                                )
+                                                .and_then(|path| crate::file_names::path_size(&path)),
+                                                Err(error) => {
+                                                    tracing::warn!(
+                                                        error = %error,
+                                                        "torrent cleanup refused an unsafe output path"
+                                                    );
+                                                    None
+                                                }
+                                            }
                                         } else {
                                             None
                                         }

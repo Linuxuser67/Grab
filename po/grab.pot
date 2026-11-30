@@ -312,11 +312,11 @@ msgstr ""
 msgid "Download path escapes the download folder"
 msgstr ""
 
-#: src/download/deletion.rs:124 src/download/deletion.rs:127 src/download/deletion.rs:132 src/download/deletion.rs:138
+#: src/download/deletion.rs:131 src/download/deletion.rs:136 src/download/deletion.rs:142
 msgid "Could not verify torrent output folder"
 msgstr ""
 
-#: src/download/deletion.rs:154 src/download/deletion.rs:160
+#: src/download/deletion.rs:158 src/download/deletion.rs:164
 msgid "Could not verify torrent output file"
 msgstr ""
 

@@ -2584,6 +2584,7 @@ mod playlist_file_event_tests {
             DownloadStatus::Queued,
             DownloadStatus::Scheduled,
             DownloadStatus::Downloading,
+            DownloadStatus::Seeding,
             DownloadStatus::Paused,
             DownloadStatus::Done,
             DownloadStatus::Failed,

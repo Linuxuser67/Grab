@@ -80,7 +80,7 @@ impl DownloadManager {
         });
     }
 
-    /// Send a downloading/paused row to the back of the queue, keeping progress and partial file.
+    /// Send a downloading, seeding or paused row to the back of the queue, keeping its file and progress.
     pub fn defer(self: &Rc<Self>, id: u64) {
         let Some(item) = self.find(id) else {
             return;

@@ -3510,7 +3510,12 @@ fn torrent_folder_delete_path_never_follows_a_planted_link() {
         DownloadManager::resolve_torrent_folder(&item).is_err(),
         "the shared resolver must reject a planted output-folder symlink"
     );
-    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert!(outside.join("precious.txt").exists());
     assert_eq!(outside.read_dir().unwrap().count(), 1);
 

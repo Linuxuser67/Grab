@@ -3523,9 +3523,7 @@ impl DownloadManager {
     /// symlink planted after the download finished can't divert the
     /// delete/trash onto its target.
     #[cfg(test)]
-    fn resolve_torrent_folder(
-        item: &DownloadItem,
-    ) -> Result<Option<std::path::PathBuf>, String> {
+    fn resolve_torrent_folder(item: &DownloadItem) -> Result<Option<std::path::PathBuf>, String> {
         let dest_dir = std::path::PathBuf::from(item.dest_dir().to_string());
         let url = item.url().to_string();
         let output_dir = item.output_dir().to_string();

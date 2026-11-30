@@ -800,39 +800,60 @@ async fn missing_magnet_metadata_is_recovered_from_a_managed_torrent() {
     let name = format!("managed-magnet-{}-{unique}", std::process::id());
     let bytes = format!(
         "d8:announce12:http://t.co/4:infod6:lengthi2e4:name{}:{}12:piece lengthi16384e6:pieces20:{}ee",
-        name.len(),name,"B".repeat(20)
-    ).into_bytes();
+        name.len(),
+        name,
+        "B".repeat(20)
+    )
+    .into_bytes();
     let metainfo = librqbit::torrent_from_bytes(&bytes).expect("valid synthetic metainfo");
     let info_hash = metainfo.info_hash.as_string();
     let magnet = format!("magnet:?xt=urn:btih:{info_hash}");
     let config = SessionConfig {
-        dht: false,peer_limit: None,download_bps: None,upload_bps: None,
-        listen_port: 0,upnp: false,socks_proxy: None,blocklist_url: None,lsd: false,
+        dht: false,
+        peer_limit: None,
+        download_bps: None,
+        upload_bps: None,
+        listen_port: 0,
+        upnp: false,
+        socks_proxy: None,
+        blocklist_url: None,
+        lsd: false,
     };
     let output = std::env::temp_dir().join(format!("grab-managed-magnet-{unique}"));
     std::fs::create_dir_all(&output).expect("create torrent output directory");
 
-    let session = ensure_session(config.clone()).await.expect("initialize torrent session");
-    let response = session.add_torrent(
-        AddTorrent::from_bytes(bytes.clone()),
-        Some(AddTorrentOptions {
-            paused: true,output_folder: Some(output.to_string_lossy().into_owned()),
-            ..Default::default()
-        }),
-    ).await.expect("add local torrent bytes");
+    let session = ensure_session(config.clone())
+        .await
+        .expect("initialize torrent session");
+    let response = session
+        .add_torrent(
+            AddTorrent::from_bytes(bytes.clone()),
+            Some(AddTorrentOptions {
+                paused: true,
+                output_folder: Some(output.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("add local torrent bytes");
     let handle = response.into_handle().expect("torrent handle");
-    handle.wait_until_initialized().await.expect("local torrent initializes without peers");
+    handle
+        .wait_until_initialized()
+        .await
+        .expect("local torrent initializes without peers");
 
     let cache_path = magnet_metadata_path_in(&torrents_dir(), &info_hash).expect("cache path");
     let _ = std::fs::remove_file(&cache_path);
     assert!(read_archive_bytes(&magnet).is_none());
 
-    ensure_magnet_metadata_cached(&magnet, config).await.expect(
-        "recover metainfo from the managed torrent handle"
-    );
+    ensure_magnet_metadata_cached(&magnet, config)
+        .await
+        .expect("recover metainfo from the managed torrent handle");
     assert_eq!(read_archive_bytes(&magnet), Some(bytes));
 
-    session.delete(TorrentIdOrHash::Hash(handle.info_hash()), false).await
+    session
+        .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
+        .await
         .expect("remove test torrent from session");
     let _ = std::fs::remove_file(cache_path);
     let _ = std::fs::remove_dir_all(output);

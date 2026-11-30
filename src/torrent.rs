@@ -1954,7 +1954,8 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     if resumed {
         if let Some(h) = ACTIVE.lock().await.get(&id).and_then(|a| a.handle.clone()) {
             unpause_adopted(&session, id, &h).await;
-            let finished = poll_loop(session.clone(), h, &stub, seed, cache_magnet_metadata, &tx).await;
+            let finished =
+                poll_loop(session.clone(), h, &stub, seed, cache_magnet_metadata, &tx).await;
             // Eviction policy (finished rows, unless seeding): `maybe_evict`.
             maybe_evict(
                 &session,
@@ -2044,7 +2045,8 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         // persistence path).
         unpause_adopted(&session, id, &handle).await;
     }
-    let finished = poll_loop(session.clone(), handle, &stub, seed, cache_magnet_metadata, &tx).await;
+    let finished =
+        poll_loop(session.clone(), handle, &stub, seed, cache_magnet_metadata, &tx).await;
     // Finished rows leave the session unless still seeding (see
     // `maybe_evict`). Files stay on disk.
     maybe_evict(

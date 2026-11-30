@@ -4728,6 +4728,7 @@ fn restored_status_mapping() {
         (DownloadStatus::Done, DownloadStatus::Done),
         (DownloadStatus::Queued, DownloadStatus::Queued),
         (DownloadStatus::Downloading, DownloadStatus::Queued),
+        (DownloadStatus::Seeding, DownloadStatus::Queued),
     ] {
         let item = manager
             .restore_existing(&stored_row(
@@ -6512,6 +6513,82 @@ fn terminal_manifest_failure_preserves_owned_staging_for_retry() {
     );
     let _ = std::fs::remove_dir_all(&dest_dir);
     let _ = std::fs::remove_file(qf);
+}
+
+#[test]
+fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("torrent-seeding-phase");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_221_000 + std::process::id() as u64;
+    let item = DownloadItem::new(
+        id,
+        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+        "Torrent",
+        "/tmp/dl",
+    );
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Seeding).expect("send seeding phase");
+    tx.send(EngineMsg::Progress {
+        downloaded: 100,
+        total: Some(100),
+        uploaded: 25,
+        upload_bps: 10,
+    })
+    .expect("send seeding progress");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while (item.status() != DownloadStatus::Seeding
+        || item.progress() < 1.0
+        || !item.detail().contains("Seeding")
+        || !item.detail().contains("up"))
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert_eq!(item.status(), DownloadStatus::Seeding);
+    assert_eq!(item.progress(), 1.0);
+    assert!(item.detail().contains("Seeding"));
+    assert!(item.detail().contains("up"));
+    assert_eq!(manager.active_count(), 1);
+    assert!(manager.has_transferring());
+
+    tx.send(EngineMsg::Finished {
+        size: 100,
+        caption_sidecars: Vec::new(),
+    })
+    .expect("send finished after seeding limit");
+    drop(tx);
+    assert!(
+        wait_for_status(&manager, id, DownloadStatus::Done, Duration::from_secs(5)),
+        "a torrent that exits seeding must reach Done"
+    );
+    let _ = std::fs::remove_file(_queue_file);
+}
+
+#[test]
+fn seeding_rows_can_be_cancelled_by_cancel_all() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("cancel-seeding");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let item = DownloadItem::new(9_222_000 + std::process::id() as u64, "https://example.test/file", "file", "/tmp");
+    item.set_status(DownloadStatus::Seeding);
+    manager.store().append(&item);
+
+    assert!(manager.has_active());
+    assert!(manager.has_transferring());
+    manager.cancel_all();
+    assert_eq!(item.status(), DownloadStatus::Cancelled);
+    assert!(!manager.has_active());
+    let _ = std::fs::remove_file(_queue_file);
 }
 
 #[test]

@@ -222,6 +222,37 @@ pub(crate) fn playlist_scope_args(playlist_index: Option<usize>) -> Vec<String> 
     }
 }
 
+/// Append the VOD post-processing policy shared by unified and HLS downloads.
+fn push_vod_postprocessing_args(args: &mut Vec<String>, job: &VideoJob) {
+    if job.embed_subs {
+        args.push("--embed-subs".to_string());
+    }
+    if job.sponsorblock_remove {
+        args.push("--sponsorblock-remove".to_string());
+        args.push("sponsor".to_string());
+    }
+    // The preferences UI disables marking while SponsorBlock removal is active.
+    let mark_sponsor_segments = job.sponsorblock_mark && !job.sponsorblock_remove;
+    if mark_sponsor_segments {
+        args.push("--sponsorblock-mark".to_string());
+        args.push("sponsor".to_string());
+    }
+
+    // --embed-metadata enables chapter embedding by default in yt-dlp.
+    // SponsorBlock marking also produces chapters, even when ordinary chapters
+    // are disabled in preferences.
+    if job.embed_chapters || mark_sponsor_segments {
+        args.push("--embed-chapters".to_string());
+    } else {
+        args.push("--no-embed-chapters".to_string());
+    }
+
+    if let Some(format) = job.remux_video.as_deref() {
+        args.push("--remux-video".to_string());
+        args.push(format.to_string());
+    }
+}
+
 /// yt-dlp argv for one unified direct download into a staging temp. Pure.
 pub(crate) fn unified_download_argv(
     job: &VideoJob,
@@ -322,24 +353,7 @@ pub(crate) fn unified_download_argv_with_subtitles(
             args.push(crate::video_tools::MERGER_FASTSTART_ARGS.to_string());
         }
     }
-    if job.embed_subs {
-        args.push("--embed-subs".to_string());
-    }
-    if job.sponsorblock_remove {
-        args.push("--sponsorblock-remove".to_string());
-        args.push("sponsor".to_string());
-    }
-    if job.sponsorblock_mark {
-        args.push("--sponsorblock-mark".to_string());
-        args.push("sponsor".to_string());
-    }
-    if job.embed_chapters {
-        args.push("--embed-chapters".to_string());
-    }
-    if let Some(fmt) = job.remux_video.as_deref() {
-        args.push("--remux-video".to_string());
-        args.push(fmt.to_string());
-    }
+    push_vod_postprocessing_args(&mut args, job);
     push_vod_tail_args(&mut args, job, subtitle_language);
     args
 }
@@ -838,24 +852,7 @@ pub(crate) fn hls_download_argv_with_subtitles(
         args.push("--postprocessor-args".to_string());
         args.push(crate::video_tools::MERGER_FASTSTART_ARGS.to_string());
     }
-    if job.embed_subs {
-        args.push("--embed-subs".to_string());
-    }
-    if job.sponsorblock_remove {
-        args.push("--sponsorblock-remove".to_string());
-        args.push("sponsor".to_string());
-    }
-    if job.sponsorblock_mark {
-        args.push("--sponsorblock-mark".to_string());
-        args.push("sponsor".to_string());
-    }
-    if job.embed_chapters {
-        args.push("--embed-chapters".to_string());
-    }
-    if let Some(fmt) = job.remux_video.as_deref() {
-        args.push("--remux-video".to_string());
-        args.push(fmt.to_string());
-    }
+    push_vod_postprocessing_args(&mut args, job);
     push_vod_tail_args(&mut args, job, subtitle_language);
     args
 }
@@ -1468,6 +1465,12 @@ mod playlist_info_json_argv_tests {
         assert!(load_at < separator);
         assert!(
             args[..separator]
+                .iter()
+                .any(|argument| argument == "--no-embed-chapters"),
+            "the disabled chapter preference must be explicit beside cached info JSON"
+        );
+        assert!(
+            args[..separator]
                 .windows(2)
                 .any(|pair| { pair[0] == "--playlist-items" && pair[1] == "1,3" })
         );
@@ -1504,5 +1507,131 @@ mod playlist_info_json_argv_tests {
         let error = playlist_download_child_args(&args)
             .expect_err("a playlist command without a positional URL must fail");
         assert!(error.to_string().contains("missing the playlist URL"));
+    }
+}
+
+#[cfg(test)]
+mod vod_postprocessing_switch_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn video_job() -> VideoJob {
+        VideoJob {
+            item_id: 7,
+            page_url: "https://example.test/video".to_string(),
+            referer: None,
+            playlist_item_id: None,
+            quality: "1080p".to_string(),
+            dest: PathBuf::from("/tmp/video.mp4"),
+            speed_limit: None,
+            keep_server_date: false,
+            video_format_id: None,
+            is_live: false,
+            live_from_start: false,
+            newest_codecs: false,
+            audio_only: false,
+            cookies_browser: "none".to_string(),
+            subtitles: Some("en".to_string()),
+            embed_subs: false,
+            sponsorblock_remove: false,
+            sponsorblock_mark: false,
+            remux_video: None,
+            embed_chapters: false,
+            proxy: None,
+            info_json: None,
+        }
+    }
+
+    fn vod_args(job: &VideoJob) -> [Vec<String>; 2] {
+        let ffmpeg = Path::new("/usr/bin/ffmpeg");
+        let destination = Path::new("/tmp/video.mp4");
+        [
+            unified_download_argv_with_subtitles(
+                job,
+                UnifiedDownloadOptions {
+                    spec: "bv*+ba/b",
+                    merging: true,
+                    merge_ext: "mp4",
+                    ffmpeg_bin: ffmpeg,
+                    out: destination,
+                    playlist_index: None,
+                    subtitle_language: job.subtitles.as_deref(),
+                },
+            ),
+            hls_download_argv_with_subtitles(
+                job,
+                "hls-720p",
+                ffmpeg,
+                destination,
+                None,
+                job.subtitles.as_deref(),
+            ),
+        ]
+    }
+
+    fn has_flag(args: &[String], flag: &str) -> bool {
+        args.iter().any(|argument| argument == flag)
+    }
+
+    fn has_pair(args: &[String], flag: &str, value: &str) -> bool {
+        args.windows(2)
+            .any(|pair| pair[0] == flag && pair[1] == value)
+    }
+
+    #[test]
+    fn disabled_chapter_preference_overrides_embed_metadata_in_both_vod_builders() {
+        let job = video_job();
+
+        for args in vod_args(&job) {
+            assert!(has_flag(&args, "--embed-metadata"));
+            assert!(!has_flag(&args, "--embed-subs"));
+            assert!(!has_flag(&args, "--sponsorblock-remove"));
+            assert!(!has_flag(&args, "--sponsorblock-mark"));
+            assert!(has_flag(&args, "--no-embed-chapters"));
+            assert!(!has_flag(&args, "--embed-chapters"));
+        }
+    }
+
+    #[test]
+    fn subtitle_embedding_and_sponsorblock_removal_reach_both_vod_builders() {
+        let mut job = video_job();
+        job.embed_subs = true;
+        job.sponsorblock_remove = true;
+        job.embed_chapters = true;
+
+        for args in vod_args(&job) {
+            assert!(has_flag(&args, "--embed-subs"));
+            assert!(has_pair(&args, "--sub-langs", "en"));
+            assert!(has_pair(&args, "--sponsorblock-remove", "sponsor"));
+            assert!(!has_flag(&args, "--sponsorblock-mark"));
+            assert!(has_flag(&args, "--embed-chapters"));
+            assert!(!has_flag(&args, "--no-embed-chapters"));
+        }
+    }
+
+    #[test]
+    fn sponsorblock_mark_keeps_its_chapters_when_ordinary_chapters_are_disabled() {
+        let mut job = video_job();
+        job.sponsorblock_mark = true;
+        job.embed_chapters = false;
+
+        for args in vod_args(&job) {
+            assert!(has_pair(&args, "--sponsorblock-mark", "sponsor"));
+            assert!(has_flag(&args, "--embed-chapters"));
+            assert!(!has_flag(&args, "--no-embed-chapters"));
+        }
+    }
+
+    #[test]
+    fn sponsorblock_removal_disables_marking_when_both_preferences_are_stored_on() {
+        let mut job = video_job();
+        job.sponsorblock_remove = true;
+        job.sponsorblock_mark = true;
+
+        for args in vod_args(&job) {
+            assert!(has_pair(&args, "--sponsorblock-remove", "sponsor"));
+            assert!(!has_flag(&args, "--sponsorblock-mark"));
+            assert!(has_flag(&args, "--no-embed-chapters"));
+        }
     }
 }

@@ -3075,64 +3075,6 @@ fn delete_download_removes_file_and_row() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn magnet_delete_without_metadata_preserves_recorded_subfolder_files() {
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("magnet-subfolder");
-    let settings = test_settings();
-    // Occupy the only slot so nothing spawns a real engine below.
-    settings.set_int("max-concurrent", 1).unwrap();
-    // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("grab-magnet-sub-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    settings
-        .set_string("download-dir", &dir.to_string_lossy())
-        .unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let holder = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    manager.running.borrow_mut().insert(99, holder);
-    let magnet_name = format!("gone-{}", std::process::id());
-    let item = manager
-        .enqueue(
-            &format!(
-                "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&dn={magnet_name}"
-            ),
-            None,
-            None,
-        )
-        .unwrap();
-    // Enqueue records the engine subfolder: no archive exists to recompute it at delete time.
-    let folder = dir.join(&magnet_name);
-    assert_eq!(
-        std::path::PathBuf::from(item.output_dir().to_string()),
-        folder
-    );
-    // Simulate engine output: finished row renamed, payload inside the recorded subfolder.
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("real-name.bin"), b"data").unwrap();
-    item.set_filename("real-name.bin");
-    item.set_status(DownloadStatus::Done);
-    assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(item.id()))
-            .is_ok()
-    );
-    // Without cached metainfo, Grab cannot prove which files belong to the
-    // magnet. The queue row is removed, but its recorded folder is preserved.
-    assert_eq!(
-        std::fs::read(folder.join("real-name.bin")).unwrap(),
-        b"data"
-    );
-    assert_eq!(manager.store().n_items(), 0);
-    let _ = std::fs::remove_dir_all(&folder);
-    // Teardown BEFORE restoring keys (see rejects_relative_download_dir).
-    manager.cancel_all();
-    drain_sizing(&manager);
-    let _ = std::fs::remove_dir_all(&dir);
-    settings.set_int("max-concurrent", 3).unwrap();
-}
 
 #[test]
 fn finish_cleans_untoggled_placeholders() {

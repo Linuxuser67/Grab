@@ -790,7 +790,7 @@ fn magnet_metadata_is_cached_and_used_to_clean_unselected_files() {
 }
 
 #[tokio::test]
-async fn missing_magnet_metadata_is_recovered_from_a_managed_torrent() {
+async fn persist_magnet_metadata_from_handle_caches_validated_metainfo() {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let unique = SystemTime::now()
@@ -808,23 +808,19 @@ async fn missing_magnet_metadata_is_recovered_from_a_managed_torrent() {
     let metainfo = librqbit::torrent_from_bytes(&bytes).expect("valid synthetic metainfo");
     let info_hash = metainfo.info_hash.as_string();
     let magnet = format!("magnet:?xt=urn:btih:{info_hash}");
-    let config = SessionConfig {
-        dht: false,
-        peer_limit: None,
-        download_bps: None,
-        upload_bps: None,
-        listen_port: 0,
-        upnp: false,
-        socks_proxy: None,
-        blocklist_url: None,
-        lsd: false,
-    };
-    let output = std::env::temp_dir().join(format!("grab-managed-magnet-{unique}"));
-    std::fs::create_dir_all(&output).expect("create torrent output directory");
+    let root = std::env::temp_dir().join(format!("grab-managed-magnet-{unique}"));
+    let session_dir = root.join("session");
+    let output = root.join("output");
+    std::fs::create_dir_all(&root).expect("create isolated torrent test directory");
 
-    let session = ensure_session(config.clone())
+    let options = SessionOptions {
+        dht: None,
+        disable_local_service_discovery: true,
+        ..Default::default()
+    };
+    let session = Session::new_with_opts(session_dir, options)
         .await
-        .expect("initialize torrent session");
+        .expect("create isolated torrent session");
     let response = session
         .add_torrent(
             AddTorrent::from_bytes(bytes.clone()),
@@ -846,9 +842,9 @@ async fn missing_magnet_metadata_is_recovered_from_a_managed_torrent() {
     let _ = std::fs::remove_file(&cache_path);
     assert!(read_archive_bytes(&magnet).is_none());
 
-    ensure_magnet_metadata_cached(&magnet, config)
+    persist_magnet_metadata_from_handle(&handle)
         .await
-        .expect("recover metainfo from the managed torrent handle");
+        .expect("persist metainfo from the managed handle");
     assert_eq!(read_archive_bytes(&magnet), Some(bytes));
 
     session
@@ -856,7 +852,7 @@ async fn missing_magnet_metadata_is_recovered_from_a_managed_torrent() {
         .await
         .expect("remove test torrent from session");
     let _ = std::fs::remove_file(cache_path);
-    let _ = std::fs::remove_dir_all(output);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

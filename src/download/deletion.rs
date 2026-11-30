@@ -515,8 +515,16 @@ impl DownloadManager {
                             gettext("Could not resolve torrent metadata before Trash")
                         )
                     })?;
-                crate::torrent::ensure_magnet_metadata_cached(&magnet, config)
-                    .await
+                let task = crate::runtime::tokio_rt().spawn(async move {
+                    crate::torrent::ensure_magnet_metadata_cached(&magnet, config).await
+                });
+                task.await
+                    .map_err(|error| {
+                        format!(
+                            "{}: {error}",
+                            gettext("Could not start torrent metadata recovery before Trash")
+                        )
+                    })?
                     .map_err(|error| {
                         format!(
                             "{}: {error}",

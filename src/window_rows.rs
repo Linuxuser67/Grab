@@ -1955,6 +1955,19 @@ mod group_row_tests {
     }
 
     #[test]
+    fn seeding_rows_show_the_seeding_phase_without_an_indeterminate_download_bar() {
+        let item = DownloadItem::new(4, "magnet:?xt=urn:btih:0123456789012345678901234567890123456789", "Torrent", "/tmp");
+        item.set_status(DownloadStatus::Seeding);
+        item.set_progress(1.0);
+
+        assert_eq!(row_status_label(&item), "Seeding");
+        assert!(!should_pulse(item.status(), false, item.progress()));
+        assert_eq!(pulse_tick(item.status(), false, item.progress()), PulseTick::Idle);
+        assert!(group_summary(std::slice::from_ref(&item)).contains("1 seeding"));
+        assert!(!group_summary(std::slice::from_ref(&item)).contains("1 downloading"));
+    }
+
+    #[test]
     fn unknown_gallery_totals_use_indeterminate_progress_only_while_downloading() {
         let gallery = DownloadItem::new(1, "https://example.com/gallery", "Gallery", "/tmp");
         gallery.set_is_gallery(true);

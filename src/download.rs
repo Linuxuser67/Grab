@@ -3756,12 +3756,12 @@ impl DownloadManager {
         self.queued.get()
     }
 
-    /// Whether any item is queued, downloading or paused.
+    /// Whether any item is queued, downloading, seeding or paused.
     pub fn has_active(&self) -> bool {
         self.active_count() > 0
     }
 
-    /// Rows `cancel_all` would touch (queued, downloading, paused).
+    /// Rows `cancel_all` would touch (queued, downloading, seeding, paused).
     pub fn active_count(&self) -> usize {
         self.owners()
             .filter(|it| {

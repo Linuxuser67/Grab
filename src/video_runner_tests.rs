@@ -1368,3 +1368,80 @@ async fn ytdlp_supervision_applies_the_merge_wall_clock_after_merge_starts() {
         "merge timeout must stop the log reader"
     );
 }
+
+#[test]
+fn postprocessing_flags_do_not_displace_cached_info_json_from_the_option_prefix() {
+    let job = VideoJob {
+        item_id: 7,
+        page_url: "https://example.test/video".to_string(),
+        referer: None,
+        playlist_item_id: None,
+        quality: "1080p".to_string(),
+        dest: std::path::PathBuf::from("/tmp/video.mp4"),
+        speed_limit: None,
+        keep_server_date: false,
+        video_format_id: None,
+        is_live: false,
+        live_from_start: false,
+        newest_codecs: false,
+        audio_only: false,
+        cookies_browser: "none".to_string(),
+        subtitles: Some("en".to_string()),
+        embed_subs: true,
+        sponsorblock_remove: false,
+        sponsorblock_mark: true,
+        remux_video: None,
+        embed_chapters: false,
+        proxy: None,
+        info_json: None,
+    };
+    let mut args = crate::video_argv::unified_download_argv_with_subtitles(
+        &job,
+        crate::video_argv::UnifiedDownloadOptions {
+            spec: "bv*+ba/b",
+            merging: true,
+            merge_ext: "mp4",
+            ffmpeg_bin: std::path::Path::new("/usr/bin/ffmpeg"),
+            out: std::path::Path::new("/tmp/video.mp4"),
+            playlist_index: None,
+            subtitle_language: job.subtitles.as_deref(),
+        },
+    );
+    splice_before_terminator(
+        &mut args,
+        vec![
+            "--load-info-json".to_string(),
+            "/tmp/probed-video.json".to_string(),
+        ],
+    );
+
+    let separator = args
+        .iter()
+        .position(|argument| argument == "--")
+        .expect("yt-dlp URL separator");
+    let load_info_json = args
+        .iter()
+        .position(|argument| argument == "--load-info-json")
+        .expect("cached probe JSON must be loaded");
+    assert!(load_info_json < separator);
+    assert_eq!(args[load_info_json + 1], "/tmp/probed-video.json");
+    assert!(
+        args[..separator]
+            .iter()
+            .any(|argument| argument == "--embed-subs")
+    );
+    assert!(
+        args[..separator]
+            .windows(2)
+            .any(|pair| pair[0] == "--sponsorblock-mark" && pair[1] == "sponsor")
+    );
+    assert!(
+        args[..separator]
+            .iter()
+            .any(|argument| argument == "--embed-chapters")
+    );
+    assert_eq!(
+        args.last().map(String::as_str),
+        Some("https://example.test/video")
+    );
+}

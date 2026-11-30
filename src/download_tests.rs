@@ -3353,6 +3353,47 @@ fn torrent_delete_refuses_symlinked_subdirectory() {
 
 #[cfg(unix)]
 #[test]
+fn torrent_trash_refuses_a_single_file_target_swapped_for_a_symlink() {
+    use std::os::unix::fs::symlink;
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("trash-torrent-single-symlink");
+    let settings = test_settings();
+    let base = glib::user_data_dir().join(format!(
+        "grab-trash-torrent-single-link-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let outside = base.join("outside");
+    std::fs::write(&outside, b"precious").unwrap();
+    let target = base.join("foo");
+    symlink(&outside, &target).unwrap();
+
+    let pseudo =
+        crate::torrent::archive_torrent_file("single-symlink.torrent", &single_torrent_bytes())
+            .unwrap();
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings);
+    let item = DownloadItem::new(13, &pseudo, "single-symlink", &base.to_string_lossy());
+    item.set_status(DownloadStatus::Done);
+    store.append(&item);
+
+    let result = glib::MainContext::default()
+        .block_on(manager.delete_download_async(item.id()));
+    assert!(
+        result.is_err(),
+        "a symlink is not a single-file torrent output"
+    );
+    assert!(manager.find(item.id()).is_some(), "failed Trash keeps the row");
+    assert!(target.is_symlink());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"precious");
+    drain_sizing(&manager);
+    crate::torrent::delete_archive_for_url(&pseudo);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
 fn torrent_trash_refuses_a_recorded_folder_swapped_for_a_symlink() {
     use std::os::unix::fs::symlink;
     let (_lock, _loop) = test_locks();

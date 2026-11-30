@@ -514,10 +514,9 @@ fn refresh_row(
     is_manifest_download: bool,
 ) {
     let frac = item.progress().clamp(0.0, 1.0);
-    let active = matches!(
-        item.status(),
-        DownloadStatus::Downloading | DownloadStatus::Seeding
-    );
+    // Seeding is active for controls and queue ownership, but no longer
+    // animates the download spinner: the transfer is already complete.
+    let active = item.status() == DownloadStatus::Downloading;
     // No fraction to fill: live captures and unknown totals sit at zero, so
     // HIG wants indeterminate activity — advanced only by build_row's
     // wall-clock tick, never here (progress ticks arrive ~20/sec).

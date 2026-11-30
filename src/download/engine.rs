@@ -591,7 +591,7 @@ impl DownloadManager {
                             / Instant::now().duration_since(tb).as_secs_f64().max(0.001);
                         let speed = format!("{}/s", fmt_bytes(bps as u64));
                         // Torrent upload counters (HTTP rows send zeros, so their labels stay unchanged).
-                        let up_suffix = if uploaded > 0 || upload_bps > 0 {
+                        let up_suffix = if seeding || uploaded > 0 || upload_bps > 0 {
                             let ratio = total.filter(|&t| t > 0).map_or_else(String::new, |t| {
                                 format!(" · ratio {:.1}", uploaded as f64 / t as f64)
                             });

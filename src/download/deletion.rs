@@ -502,13 +502,18 @@ impl DownloadManager {
             let check_url = url.clone();
             let metadata_cached = crate::runtime::tokio_rt()
                 .spawn_blocking(move || crate::torrent::read_archive_bytes(&check_url).is_some())
-                .await
-                .map_err(|error| {
-                    format!(
-                        "{}: {error}",
-                        gettext("Could not inspect torrent metadata before Trash")
-                    )
-                })?;
+                .await;
+            let metadata_cached = match metadata_cached {
+                Ok(cached) => cached,
+                Err(error) => {
+                    tracing::warn!(
+                        download_id = id,
+                        error = %error,
+                        "could not inspect magnet metadata before Trash; payload will be preserved if ownership cannot be verified"
+                    );
+                    false
+                }
+            };
             if !metadata_cached {
                 // Metadata lookup is best-effort. If it times out or the machine
                 // is offline, the torrent Trash worker leaves every payload path

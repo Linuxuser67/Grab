@@ -3254,6 +3254,33 @@ fn single_file_torrent_collision_trashes_only_the_metadata_file() {
 }
 
 #[test]
+fn delete_download_magnet_without_progress_skips_metadata_lookup() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("del-magnet-no-progress");
+    let settings = test_settings();
+    let dir = glib::user_data_dir().join(format!("grab-delmag-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings);
+    let magnet = "magnet:?xt=urn:btih:1234567890123456789012345678901234567890";
+    let item = DownloadItem::new(98, magnet, "queued-magnet", &dir.to_string_lossy());
+    item.set_status(DownloadStatus::Queued);
+    store.append(&item);
+
+    let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
+    assert!(
+        result.is_ok(),
+        "a magnet with no downloaded data is removable without metadata lookup: {result:?}"
+    );
+    assert!(manager.find(item.id()).is_none());
+    assert_eq!(store.n_items(), 0);
+    drain_sizing(&manager);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn delete_download_magnet_with_unavailable_metadata_removes_row_and_preserves_payload() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("del-magnet-invalid-metadata");

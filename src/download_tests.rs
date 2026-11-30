@@ -3313,62 +3313,54 @@ fn single_file_torrent_collision_trashes_only_the_metadata_file() {
 }
 
 #[test]
-fn delete_download_magnet_without_metadata_preserves_output_folder_and_name_collision() {
+fn delete_download_magnet_without_valid_metadata_keeps_payload_and_row() {
     let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("del-magnet-preexist");
+    let _qf = test_queue_file("del-magnet-invalid-metadata");
     let settings = test_settings();
-    settings.set_int("max-concurrent", 1).unwrap();
-    let dir = glib::user_data_dir().join(format!("grab-delmag-{}", std::process::id()));
+    let dir = glib::user_data_dir().join(format!("grab-delmag-invalid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    settings
-        .set_string("download-dir", &dir.to_string_lossy())
-        .unwrap();
     let magnet_name = format!("My Magnet {}", std::process::id());
     // A file squatter forces the same guarded-folder dedupe used by the engine.
     let foreign = dir.join(&magnet_name);
     std::fs::write(&foreign, b"do not trash").unwrap();
 
     let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings.clone());
-    let holder = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    manager.running.borrow_mut().insert(99, holder);
+    let manager = DownloadManager::new(store.clone(), settings);
     let magnet = format!(
-        "magnet:?xt=urn:btih:1234567890123456789012345678901234567890&dn={}",
+        "magnet:?xt=urn:btih:invalid&dn={}",
         magnet_name.replace(' ', "+")
     );
-    let item = manager.enqueue(&magnet, None, None).unwrap();
     let owned_folder =
         crate::torrent::guard_output_folder(&dir, std::path::PathBuf::from(&foreign));
     assert_ne!(
         owned_folder, foreign,
         "the engine must dedupe around a non-directory leaf"
     );
-    // The engine records this guarded path before the completed row is saved.
-    item.set_output_dir(owned_folder.to_string_lossy().into_owned());
     std::fs::write(owned_folder.join("payload.bin"), b"torrent data").unwrap();
+    let item = DownloadItem::new(99, &magnet, &magnet_name, &dir.to_string_lossy());
+    item.set_output_dir(owned_folder.to_string_lossy().into_owned());
     item.set_status(DownloadStatus::Done);
+    store.append(&item);
 
+    let result =
+        glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(item.id()))
-            .is_ok()
+        result.is_err(),
+        "Trash must not report success when torrent ownership metadata cannot be verified"
     );
-    quiesce(&glib::MainContext::default());
-    // Without cached metainfo, preserve both the foreign collision and the
-    // recorded folder rather than treating every contained file as owned.
+    assert!(
+        manager.find(item.id()).is_some(),
+        "failed metadata resolution keeps the row available"
+    );
     assert_eq!(std::fs::read(&foreign).unwrap(), b"do not trash");
     assert_eq!(
         std::fs::read(owned_folder.join("payload.bin")).unwrap(),
         b"torrent data"
     );
-    assert_eq!(store.n_items(), 0);
-    let _ = std::fs::remove_dir_all(&owned_folder);
-    manager.cancel_all();
+    assert_eq!(store.n_items(), 1);
     drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
-    settings.set_int("max-concurrent", 3).unwrap();
 }
 
 #[cfg(unix)]

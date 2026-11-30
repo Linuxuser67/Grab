@@ -619,6 +619,43 @@ pub(crate) async fn list_magnet_files(
     Ok((name, entries))
 }
 
+/// Ensure a magnet's ownership metadata exists before Trash is allowed to
+/// remove payload files. Prefer an already-managed handle (including restored
+/// session torrents); otherwise resolve the magnet through the list-only path.
+pub(crate) async fn ensure_magnet_metadata_cached(
+    magnet: &str,
+    config: SessionConfig,
+) -> Result<(), TorrentError> {
+    let parsed = parse_magnet(magnet)?;
+    let info_hash = parsed.as_id20().ok_or_else(|| {
+        TorrentError::UnsupportedMagnetVersion(gettext("Only BitTorrent v1 magnets are supported"))
+    })?;
+    // Inspect an existing session before validating current creation-scoped
+    // settings: deletion only needs its handle, not a new session configuration.
+    let session = match SESSION.get() {
+        Some(state) => Arc::clone(&state.session),
+        None => ensure_session(config.clone()).await?,
+    };
+
+    if let Some(handle) = session.get(TorrentIdOrHash::Hash(info_hash)) {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            handle.wait_until_initialized(),
+        )
+        .await
+        .map_err(|_| {
+            TorrentError::MagnetResolutionTimeout(gettext(
+                "Timed out while resolving torrent metadata",
+            ))
+        })?
+        .map_err(|error| TorrentError::MagnetResolution(error.to_string()))?;
+
+        return persist_magnet_metadata_from_handle(&handle).await;
+    }
+
+    list_magnet_files(magnet, config).await.map(|_| ())
+}
+
 /// Delete an archived `.torrent` file. Magnet metadata is shared by info-hash and
 /// is reclaimed by `sweep_archives` only after no queue row references it.
 pub fn delete_archive_for_url(url: &str) {
@@ -1483,6 +1520,25 @@ fn project_piece_haves(have: &[bool], selected_ranges: &[Range<usize>]) -> Optio
     Some(projected)
 }
 
+/// Save rqbit's validated metainfo bytes so Trash can identify exactly the
+/// files owned by a magnet, including after the torrent leaves the session.
+async fn persist_magnet_metadata_from_handle(
+    handle: &ManagedTorrentHandle,
+) -> Result<(), TorrentError> {
+    let info_hash = handle.info_hash().as_string();
+    let bytes = handle
+        .with_metadata(|metadata| metadata.torrent_bytes.clone())
+        .map_err(|error| TorrentError::MagnetResolution(error.to_string()))?;
+
+    tokio::task::spawn_blocking(move || persist_magnet_metadata(&info_hash, &bytes))
+        .await
+        .map_err(|source| TorrentError::MetadataTask {
+            message: gettext("Could not persist magnet metadata"),
+            source,
+        })??;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct SeedAccounting {
     elapsed_seconds: u64,
@@ -1504,8 +1560,10 @@ async fn poll_loop(
     handle: ManagedTorrentHandle,
     stub: &str,
     seed: SeedConfig,
+    cache_magnet_metadata: bool,
     tx: &UnboundedSender<EngineMsg>,
 ) -> bool {
+    let mut magnet_metadata_cached = !cache_magnet_metadata;
     let mut suggested = false;
     let mut finished = false;
     let mut seeding_announced = false;
@@ -1525,7 +1583,22 @@ async fn poll_loop(
         let stats = handle.stats();
         if piece_selection.is_none() {
             match selected_piece_ranges(&handle) {
-                Ok(selection) => piece_selection = Some(selection),
+                Ok(selection) => {
+                    piece_selection = Some(selection);
+                    if !magnet_metadata_cached {
+                        match persist_magnet_metadata_from_handle(&handle).await {
+                            Ok(()) => magnet_metadata_cached = true,
+                            Err(error) => {
+                                tracing::warn!(
+                                    info_hash = %handle.info_hash().as_string(),
+                                    error = %error,
+                                    "could not cache resolved magnet metadata for Trash"
+                                );
+                                magnet_metadata_cached = true;
+                            }
+                        }
+                    }
+                }
                 Err(error) if !selection_wait_logged => {
                     tracing::debug!(error = %error, "waiting for torrent metadata before building the selected piece map");
                     if tx.send(EngineMsg::TorrentPieces(Vec::new())).is_err() {
@@ -1786,6 +1859,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     let fail = |msg: String| {
         let _ = tx.send(EngineMsg::Failed(msg));
     };
+    let cache_magnet_metadata = matches!(&source, TorrentSource::Magnet(_));
     // Resolve identity before touching the registry: magnets parse the link, files parse their archived bytes.
     enum Adder {
         Magnet(String),
@@ -1880,7 +1954,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     if resumed {
         if let Some(h) = ACTIVE.lock().await.get(&id).and_then(|a| a.handle.clone()) {
             unpause_adopted(&session, id, &h).await;
-            let finished = poll_loop(session.clone(), h, &stub, seed, &tx).await;
+            let finished = poll_loop(session.clone(), h, &stub, seed, cache_magnet_metadata, &tx).await;
             // Eviction policy (finished rows, unless seeding): `maybe_evict`.
             maybe_evict(
                 &session,
@@ -1970,7 +2044,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         // persistence path).
         unpause_adopted(&session, id, &handle).await;
     }
-    let finished = poll_loop(session.clone(), handle, &stub, seed, &tx).await;
+    let finished = poll_loop(session.clone(), handle, &stub, seed, cache_magnet_metadata, &tx).await;
     // Finished rows leave the session unless still seeding (see
     // `maybe_evict`). Files stay on disk.
     maybe_evict(

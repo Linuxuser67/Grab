@@ -1791,26 +1791,6 @@ msgstr ""
 msgid "Could not persist magnet metadata"
 msgstr ""
 
-#: src/torrent.rs:1004
-msgid "No torrent archive"
-msgstr ""
-
-#: src/torrent.rs:1006
-msgid "Invalid torrent metadata"
-msgstr ""
-
-#: src/torrent.rs:1016
-msgid "Refusing to trash through a symbolic link"
-msgstr ""
-
-#: src/torrent.rs:1025 src/torrent.rs:1051
-msgid "Could not move to Trash"
-msgstr ""
-
-#: src/torrent.rs:1037
-msgid "Invalid torrent file list"
-msgstr ""
-
 #: src/torrent.rs:1171
 msgid "Cannot create session directory"
 msgstr ""

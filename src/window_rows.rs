@@ -514,7 +514,10 @@ fn refresh_row(
     is_manifest_download: bool,
 ) {
     let frac = item.progress().clamp(0.0, 1.0);
-    let active = item.status() == DownloadStatus::Downloading;
+    let active = matches!(
+        item.status(),
+        DownloadStatus::Downloading | DownloadStatus::Seeding
+    );
     // No fraction to fill: live captures and unknown totals sit at zero, so
     // HIG wants indeterminate activity — advanced only by build_row's
     // wall-clock tick, never here (progress ticks arrive ~20/sec).
@@ -539,7 +542,10 @@ fn refresh_row(
     }
     let running = matches!(
         item.status(),
-        DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused
+        DownloadStatus::Queued
+            | DownloadStatus::Downloading
+            | DownloadStatus::Seeding
+            | DownloadStatus::Paused
     );
     // Native manifest live captures can pause at committed segment boundaries.
     // Other live extractors retain their finish-only behavior.
@@ -567,7 +573,7 @@ fn refresh_row(
             && !live_capturing
             && matches!(
                 item.status(),
-                DownloadStatus::Downloading | DownloadStatus::Paused
+                DownloadStatus::Downloading | DownloadStatus::Seeding | DownloadStatus::Paused
             ),
     );
     // Single failures get their own button; bulk retry lives in the menu.
@@ -871,6 +877,7 @@ fn group_summary(items: &[DownloadItem]) -> String {
             "{n} downloading",
             "{n} downloading",
         ),
+        (DownloadStatus::Seeding, "{n} seeding", "{n} seeding"),
         (DownloadStatus::Paused, "{n} paused", "{n} paused"),
         (DownloadStatus::Queued, "{n} queued", "{n} queued"),
         (DownloadStatus::Scheduled, "{n} scheduled", "{n} scheduled"),

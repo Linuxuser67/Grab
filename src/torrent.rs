@@ -850,17 +850,10 @@ fn is_hostile_entry(path: &str) -> bool {
 /// not a pathname pre-check, is the security boundary: swapping an intermediate
 /// component for a symlink after validation cannot redirect the unlink.
 fn remove_file_and_prune_parents(path: &std::path::Path, folder: &std::path::Path) {
-    remove_beneath(path, folder, true);
+    remove_beneath(path, folder);
 }
 
-/// Remove only parents that the removed file leaves empty. Like the file
-/// removal, this walks descriptors rather than trusting a path lookup.
-#[cfg(test)]
-fn prune_empty_parents_beneath(path: &std::path::Path, folder: &std::path::Path) {
-    remove_beneath(path, folder, false);
-}
-
-fn remove_beneath(path: &std::path::Path, folder: &std::path::Path, remove_final: bool) {
+fn remove_beneath(path: &std::path::Path, folder: &std::path::Path) {
     let Ok(relative) = path.strip_prefix(folder) else {
         return;
     };
@@ -931,19 +924,17 @@ fn remove_beneath(path: &std::path::Path, folder: &std::path::Path, remove_final
 
     // unlinkat operates on one filename in the final, safely traversed parent.
     // Failure is not silently treated as deletion success.
-    if remove_final {
-        let Some(parent) = stack.last() else {
-            return;
-        };
-        if let Err(error) = rustix::fs::unlinkat(
-            &parent.fd,
-            target_name.as_c_str(),
-            rustix::fs::AtFlags::empty(),
-        ) && error != rustix::io::Errno::NOENT
-        {
-            tracing::debug!(path = %path.display(), error = %error, "torrent file cleanup failed");
-            return;
-        }
+    let Some(parent) = stack.last() else {
+        return;
+    };
+    if let Err(error) = rustix::fs::unlinkat(
+        &parent.fd,
+        target_name.as_c_str(),
+        rustix::fs::AtFlags::empty(),
+    ) && error != rustix::io::Errno::NOENT
+    {
+        tracing::debug!(path = %path.display(), error = %error, "torrent file cleanup failed");
+        return;
     }
 
     // Prune only through already-open parent descriptors, bottom-up. A concurrent

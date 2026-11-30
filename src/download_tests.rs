@@ -6537,17 +6537,20 @@ fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
     tx.send(EngineMsg::Progress {
         downloaded: 100,
         total: Some(100),
-        uploaded: 25,
-        upload_bps: 10,
+        uploaded: 0,
+        upload_bps: 0,
     })
-    .expect("send seeding progress");
+    .expect("send idle seeding progress");
 
+    let zero_size = crate::file_names::fmt_bytes(0);
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while (item.status() != DownloadStatus::Seeding
         || item.progress() < 1.0
         || !item.detail().contains("Seeding")
-        || !item.detail().contains("up"))
+        || !item.detail().contains(&format!("↑ {zero_size}/s"))
+        || !item.detail().contains(&format!("· {zero_size} up"))
+        || !item.detail().contains("ratio 0.0"))
         && std::time::Instant::now() < deadline
     {
         context.iteration(false);
@@ -6557,7 +6560,31 @@ fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
     assert_eq!(item.status(), DownloadStatus::Seeding);
     assert_eq!(item.progress(), 1.0);
     assert!(item.detail().contains("Seeding"));
-    assert!(item.detail().contains("up"));
+    assert!(item.detail().contains(&format!("↑ {zero_size}/s")));
+    assert!(item.detail().contains(&format!("· {zero_size} up")));
+    assert!(item.detail().contains("ratio 0.0"));
+
+    tx.send(EngineMsg::Progress {
+        downloaded: 100,
+        total: Some(100),
+        uploaded: 30,
+        upload_bps: 10,
+    })
+    .expect("send active seeding progress");
+    let uploaded_size = crate::file_names::fmt_bytes(30);
+    let upload_speed = crate::file_names::fmt_bytes(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while (!item.detail().contains(&format!("↑ {upload_speed}/s"))
+        || !item.detail().contains(&format!("· {uploaded_size} up"))
+        || !item.detail().contains("ratio 0.3"))
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(item.detail().contains(&format!("↑ {upload_speed}/s")));
+    assert!(item.detail().contains(&format!("· {uploaded_size} up")));
+    assert!(item.detail().contains("ratio 0.3"));
     assert_eq!(manager.active_count(), 1);
     assert!(manager.has_transferring());
 

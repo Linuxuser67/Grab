@@ -768,7 +768,8 @@ impl DownloadManager {
                                                     let rollback_moved_path = moved_path.clone();
                                                     let rollback_old_path = old_path.clone();
                                                     drop(this);
-                                                    let rollback_sidecar_suffixes = sidecar_suffixes.clone();
+                                                    let rollback_sidecar_suffixes =
+                                                        sidecar_suffixes.clone();
                                                     let rollback = gio::spawn_blocking(move || {
                                                         crate::caption_intake::rename_media_with_caption_sidecars(
                                                             &rollback_moved_path,

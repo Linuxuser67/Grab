@@ -158,9 +158,12 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
             output_dir,
             filename,
         } => {
-            // Single-file .torrent downloads live directly in dest_dir. Magnets
-            // and multi-file .torrent downloads have a dedicated output folder.
-            if let Some(path) = crate::torrent::single_file_path(&dest_dir, &url) {
+            // An explicitly recorded output directory means the engine wrote
+            // into that folder, including collision-renamed single-file torrents.
+            // Without one, single-file .torrent downloads live directly in dest_dir.
+            if output_dir.is_empty()
+                && let Some(path) = crate::torrent::single_file_path(&dest_dir, &url)
+            {
                 trash_path(&path, &filename)?;
             } else {
                 let folder = torrent_folder_for_trash(&dest_dir, &url, &output_dir)?;

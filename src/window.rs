@@ -533,7 +533,7 @@ pub fn build_window(
     fn status_filter_bucket(s: crate::download::DownloadStatus) -> u32 {
         use crate::download::DownloadStatus::*;
         match s {
-            Downloading | Paused | Queued | Scheduled | Failed | Cancelled => 1,
+            Downloading | Seeding | Paused | Queued | Scheduled | Failed | Cancelled => 1,
             Done => 2,
         }
     }

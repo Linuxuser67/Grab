@@ -6571,6 +6571,19 @@ fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
         wait_for_status(&manager, id, DownloadStatus::Done, Duration::from_secs(5)),
         "a torrent that exits seeding must reach Done"
     );
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id)
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !manager.pump_handles.borrow().contains_key(&id),
+        "finished torrent pump must retire"
+    );
+    drain_sizing(&manager);
     let _ = std::fs::remove_file(_queue_file);
 }
 

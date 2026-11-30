@@ -1102,16 +1102,15 @@ fn remove_empty_torrent_output_folder(folder: &Path) {
         return;
     }
 
-    if let Err(error) = std::fs::remove_dir(folder) {
-        if error.kind() != io::ErrorKind::NotFound
-            && error.kind() != io::ErrorKind::DirectoryNotEmpty
-        {
-            tracing::debug!(
-                path = %folder.display(),
-                error = %error,
-                "could not remove empty torrent output folder"
-            );
-        }
+    if let Err(error) = std::fs::remove_dir(folder)
+        && error.kind() != io::ErrorKind::NotFound
+        && error.kind() != io::ErrorKind::DirectoryNotEmpty
+    {
+        tracing::debug!(
+            path = %folder.display(),
+            error = %error,
+            "could not remove empty torrent output folder"
+        );
     }
 }
 

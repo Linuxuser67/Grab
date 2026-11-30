@@ -646,6 +646,40 @@ fn torrent_trash_prunes_only_empty_parent_directories_without_unlinking_target()
 
 #[cfg(unix)]
 #[test]
+fn trash_torrent_contents_rejects_a_metadata_file_replaced_by_a_directory() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after Unix epoch")
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!(
+        "grab-trash-torrent-file-directory-{}-{unique}",
+        std::process::id()
+    ));
+    let folder = base.join("payload");
+    std::fs::create_dir_all(folder.join("a.txt")).unwrap();
+
+    let bytes = format!(
+        "d8:announce12:http://t.co/4:infod5:filesld6:lengthi2e4:pathl5:a.txteed6:lengthi3e4:pathl3:sub5:b.txteee4:name3:bar12:piece lengthi16384e6:pieces20:{}ee",
+        "A".repeat(20)
+    )
+    .into_bytes();
+    let pseudo = archive_torrent_file("trash-directory-replacement.torrent", &bytes).unwrap();
+
+    let result = trash_torrent_contents(&folder, &pseudo);
+    assert!(
+        result.is_err(),
+        "a directory cannot replace a torrent-owned regular file"
+    );
+    assert!(folder.join("a.txt").is_dir());
+    assert!(folder.is_dir());
+
+    delete_archive_for_url(&pseudo);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn torrent_trash_prune_only_refuses_symlinked_parent_directories() {
     use std::os::unix::fs::symlink;
 

@@ -312,6 +312,9 @@ msgstr ""
 msgid "Download path escapes the download folder"
 msgstr ""
 
+msgid "Could not verify torrent output folder"
+msgstr ""
+
 #: src/download/engine.rs:118 src/download/engine.rs:139
 #: src/download/engine.rs:147
 #, rust-format

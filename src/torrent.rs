@@ -11,6 +11,8 @@ use std::{
 };
 
 use gettextrs::gettext;
+use gtk4::gio;
+use gtk4::gio::prelude::*;
 use gtk4::glib;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, ListenerOptions,
@@ -767,6 +769,113 @@ pub fn torrent_output_dir(dest: &std::path::Path, url: &str) -> Option<PathBuf> 
     Some(output_folder_for(dest, name, true, &fallback))
 }
 
+/// Check the parent chain of a torrent-owned path without accepting a symlink
+/// or a directory replacement. GIO trashes by pathname, so validate as close
+/// as possible to the operation and fail closed for unsafe parents.
+fn torrent_trash_parent_is_safe(path: &Path, folder: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(root_metadata) = std::fs::symlink_metadata(folder) else {
+        return false;
+    };
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return false;
+    }
+    let (Ok(root_real), Ok(parent_real)) = (folder.canonicalize(), parent.canonicalize()) else {
+        return false;
+    };
+    if !parent_real.starts_with(&root_real) {
+        return false;
+    }
+    let Ok(relative_parent) = parent.strip_prefix(folder) else {
+        return false;
+    };
+    let mut current = folder.to_path_buf();
+    for component in relative_parent.components() {
+        let std::path::Component::Normal(name) = component else {
+            return false;
+        };
+        current.push(name);
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Move one metainfo-listed regular file to Trash. Missing files and unsafe
+/// replacements are skipped; a directory or symlink must never be treated as
+/// a torrent payload file.
+fn trash_torrent_file(path: &Path, folder: &Path) -> Result<(), String> {
+    if !torrent_trash_parent_is_safe(path, folder) {
+        return Ok(());
+    }
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "{}: {error}",
+                gettext("Could not verify torrent output file")
+            ));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(());
+    }
+    match gio::File::for_path(path).trash(gio::Cancellable::NONE) {
+        Ok(()) => {
+            prune_empty_parent_directories(path, folder);
+            Ok(())
+        }
+        Err(error) if error.kind::<gio::IOErrorEnum>() == Some(gio::IOErrorEnum::NotFound) => {
+            prune_empty_parent_directories(path, folder);
+            Ok(())
+        }
+        Err(error) => Err(format!(
+            "{}: {error}",
+            gettext("Could not move torrent file to Trash")
+        )),
+    }
+}
+
+/// Trash only files explicitly named by the archived torrent metadata.
+/// Any notes, subtitles, renamed copies, or other user files in the output
+/// directory remain in place. An unavailable archive proves no file ownership,
+/// so the directory is left untouched.
+pub(crate) fn trash_torrent_contents(folder: &Path, url: &str) -> Result<(), String> {
+    let Some(bytes) = read_archive_bytes(url) else {
+        tracing::info!(
+            path = %folder.display(),
+            "torrent delete left output folder untouched because metadata is unavailable"
+        );
+        return Ok(());
+    };
+    let (_, entries) = torrent_file_list(&bytes).map_err(|error| error.to_string())?;
+    if entries.is_empty() {
+        // Match the engine's safe-name and info-hash fallback exactly. The
+        // display-list name deliberately has a different fallback for invalid
+        // torrent names and must never be used to guess the on-disk filename.
+        if let Some(path) = single_file_path(folder, url) {
+            trash_torrent_file(&path, folder)?;
+            remove_empty_torrent_output_folder(folder);
+        }
+        return Ok(());
+    }
+    let keep = HashSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(path) = deletion_target(folder, index, &keep, entry) {
+            trash_torrent_file(&path, folder)?;
+        }
+    }
+    remove_empty_torrent_output_folder(folder);
+    Ok(())
+}
+
 /// Path of a single-file torrent's file (dest dir + metadata filename).
 /// Returns None for multi-file torrents or if the archive is missing.
 pub(crate) fn single_file_path(dest: &std::path::Path, url: &str) -> Option<std::path::PathBuf> {
@@ -850,10 +959,16 @@ fn is_hostile_entry(path: &str) -> bool {
 /// not a pathname pre-check, is the security boundary: swapping an intermediate
 /// component for a symlink after validation cannot redirect the unlink.
 fn remove_file_and_prune_parents(path: &std::path::Path, folder: &std::path::Path) {
-    remove_beneath(path, folder);
+    remove_beneath(path, folder, true);
 }
 
-fn remove_beneath(path: &std::path::Path, folder: &std::path::Path) {
+/// Prune only empty parent directories after a file was moved to Trash.
+/// The target file itself is never unlinked by this path.
+fn prune_empty_parent_directories(path: &std::path::Path, folder: &std::path::Path) {
+    remove_beneath(path, folder, false);
+}
+
+fn remove_beneath(path: &std::path::Path, folder: &std::path::Path, unlink_target: bool) {
     let Ok(relative) = path.strip_prefix(folder) else {
         return;
     };
@@ -922,19 +1037,21 @@ fn remove_beneath(path: &std::path::Path, folder: &std::path::Path) {
         });
     }
 
-    // unlinkat operates on one filename in the final, safely traversed parent.
-    // Failure is not silently treated as deletion success.
-    let Some(parent) = stack.last() else {
-        return;
-    };
-    if let Err(error) = rustix::fs::unlinkat(
-        &parent.fd,
-        target_name.as_c_str(),
-        rustix::fs::AtFlags::empty(),
-    ) && error != rustix::io::Errno::NOENT
-    {
-        tracing::debug!(path = %path.display(), error = %error, "torrent file cleanup failed");
-        return;
+    // When requested, unlink one file in the final safely traversed parent.
+    // The Trash path skips this because GIO has already moved the file away.
+    if unlink_target {
+        let Some(parent) = stack.last() else {
+            return;
+        };
+        if let Err(error) = rustix::fs::unlinkat(
+            &parent.fd,
+            target_name.as_c_str(),
+            rustix::fs::AtFlags::empty(),
+        ) && error != rustix::io::Errno::NOENT
+        {
+            tracing::debug!(path = %path.display(), error = %error, "torrent file cleanup failed");
+            return;
+        }
     }
 
     // Prune only through already-open parent descriptors, bottom-up. A concurrent
@@ -963,6 +1080,37 @@ fn remove_beneath(path: &std::path::Path, folder: &std::path::Path) {
             break; // Non-empty, replaced, or otherwise not removable.
         }
         stack.pop();
+    }
+}
+
+/// Remove the torrent output root only when it is an ordinary, empty directory.
+/// Non-empty directories (including those holding user files or symlinks) stay.
+fn remove_empty_torrent_output_folder(folder: &Path) {
+    let metadata = match std::fs::symlink_metadata(folder) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::debug!(
+                path = %folder.display(),
+                error = %error,
+                "could not inspect torrent output folder after Trash"
+            );
+            return;
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return;
+    }
+
+    if let Err(error) = std::fs::remove_dir(folder)
+        && error.kind() != io::ErrorKind::NotFound
+        && error.kind() != io::ErrorKind::DirectoryNotEmpty
+    {
+        tracing::debug!(
+            path = %folder.display(),
+            error = %error,
+            "could not remove empty torrent output folder"
+        );
     }
 }
 

@@ -1502,8 +1502,10 @@ pub(crate) struct TorrentJob {
     pub lsd: bool,
     /// Pre-chosen file indices for multi-file torrents (intake dialog).
     pub only_files: Option<Vec<usize>>,
-    /// Intake recorded a collision-proof subfolder as dest: use it directly instead of recomputing from metadata.
+    /// The supplied destination is already the torrent's final output folder.
     pub dest_is_final: bool,
+    /// Whether the torrent engine may overwrite files already present in that folder.
+    pub overwrite_existing: bool,
     pub tx: UnboundedSender<EngineMsg>,
 }
 
@@ -1554,6 +1556,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         lsd,
         only_files,
         dest_is_final,
+        overwrite_existing,
         tx,
     } = job;
     let fail = |msg: String| {
@@ -1690,10 +1693,9 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     let want_files = only_files.clone();
     let opts = AddTorrentOptions {
         output_folder: Some(folder.to_string_lossy().into_owned()),
-        // The intake collision-dedup path guarantees a fresh folder, so nothing
-        // existing can be clobbered; others keep overwrite:true (resume data
-        // must open).
-        overwrite: !dest_is_final,
+        // Preserve the intake collision policy independently of whether the
+        // final output folder was pre-resolved for Trash and queue restoration.
+        overwrite: overwrite_existing,
         // Current preference at add time: running torrents keep theirs.
         peer_limit,
         // Extra trackers from preferences (same live-at-add rule).

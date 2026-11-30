@@ -1445,3 +1445,48 @@ fn postprocessing_flags_do_not_displace_cached_info_json_from_the_option_prefix(
         Some("https://example.test/video")
     );
 }
+
+#[test]
+fn cached_probe_subtitle_maps_skip_a_second_ytdlp_resolution() {
+    let job = VideoJob {
+        item_id: 7,
+        page_url: "https://example.test/video".to_string(),
+        referer: None,
+        playlist_item_id: None,
+        quality: "1080p".to_string(),
+        dest: std::path::PathBuf::from("/tmp/video.mp4"),
+        speed_limit: None,
+        keep_server_date: false,
+        video_format_id: None,
+        is_live: false,
+        live_from_start: false,
+        newest_codecs: false,
+        audio_only: false,
+        cookies_browser: "none".to_string(),
+        subtitles: Some("en".to_string()),
+        embed_subs: true,
+        sponsorblock_remove: false,
+        sponsorblock_mark: false,
+        remux_video: None,
+        embed_chapters: false,
+        proxy: None,
+        info_json: Some(serde_json::json!({
+            "subtitles": {"en": []},
+            "automatic_captions": {}
+        })),
+    };
+    let (_stop_sender, mut abort) = tokio::sync::oneshot::channel::<StopIntent>();
+
+    let language = crate::runtime::tokio_rt().block_on(resolve_subtitle_lang(
+        std::path::Path::new("/path/that/does/not/exist/yt-dlp"),
+        &job,
+        &mut abort,
+        None,
+    ));
+
+    assert_eq!(
+        language,
+        Ok(Some("en".to_string())),
+        "the cached probe maps must resolve the subtitle language without spawning yt-dlp"
+    );
+}

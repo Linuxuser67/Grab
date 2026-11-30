@@ -3076,65 +3076,6 @@ fn delete_download_removes_file_and_row() {
 }
 
 #[test]
-fn magnet_delete_without_metadata_preserves_recorded_subfolder_files() {
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("magnet-subfolder");
-    let settings = test_settings();
-    // Occupy the only slot so nothing spawns a real engine below.
-    settings.set_int("max-concurrent", 1).unwrap();
-    // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("grab-magnet-sub-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    settings
-        .set_string("download-dir", &dir.to_string_lossy())
-        .unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let holder = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    manager.running.borrow_mut().insert(99, holder);
-    let magnet_name = format!("gone-{}", std::process::id());
-    let item = manager
-        .enqueue(
-            &format!(
-                "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&dn={magnet_name}"
-            ),
-            None,
-            None,
-        )
-        .unwrap();
-    // Enqueue records the engine subfolder: no archive exists to recompute it at delete time.
-    let folder = dir.join(&magnet_name);
-    assert_eq!(
-        std::path::PathBuf::from(item.output_dir().to_string()),
-        folder
-    );
-    // Simulate engine output: finished row renamed, payload inside the recorded subfolder.
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("real-name.bin"), b"data").unwrap();
-    item.set_filename("real-name.bin");
-    item.set_status(DownloadStatus::Done);
-    assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(item.id()))
-            .is_ok()
-    );
-    // Without cached metainfo, Grab cannot prove which files belong to the
-    // magnet. The queue row is removed, but its recorded folder is preserved.
-    assert_eq!(
-        std::fs::read(folder.join("real-name.bin")).unwrap(),
-        b"data"
-    );
-    assert_eq!(manager.store().n_items(), 0);
-    let _ = std::fs::remove_dir_all(&folder);
-    // Teardown BEFORE restoring keys (see rejects_relative_download_dir).
-    manager.cancel_all();
-    drain_sizing(&manager);
-    let _ = std::fs::remove_dir_all(&dir);
-    settings.set_int("max-concurrent", 3).unwrap();
-}
-
-#[test]
 fn finish_cleans_untoggled_placeholders() {
     // Two-file archive ("a.txt", "sub/b.txt"), only the first kept.
     let stem = format!("grab-cleanup-{}", std::process::id());
@@ -3313,62 +3254,53 @@ fn single_file_torrent_collision_trashes_only_the_metadata_file() {
 }
 
 #[test]
-fn delete_download_magnet_without_metadata_preserves_output_folder_and_name_collision() {
+fn delete_download_magnet_without_valid_metadata_keeps_payload_and_row() {
     let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("del-magnet-preexist");
+    let _qf = test_queue_file("del-magnet-invalid-metadata");
     let settings = test_settings();
-    settings.set_int("max-concurrent", 1).unwrap();
-    let dir = glib::user_data_dir().join(format!("grab-delmag-{}", std::process::id()));
+    let dir = glib::user_data_dir().join(format!("grab-delmag-invalid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    settings
-        .set_string("download-dir", &dir.to_string_lossy())
-        .unwrap();
     let magnet_name = format!("My Magnet {}", std::process::id());
     // A file squatter forces the same guarded-folder dedupe used by the engine.
     let foreign = dir.join(&magnet_name);
     std::fs::write(&foreign, b"do not trash").unwrap();
 
     let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings.clone());
-    let holder = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    manager.running.borrow_mut().insert(99, holder);
+    let manager = DownloadManager::new(store.clone(), settings);
     let magnet = format!(
-        "magnet:?xt=urn:btih:1234567890123456789012345678901234567890&dn={}",
+        "magnet:?xt=urn:btih:invalid&dn={}",
         magnet_name.replace(' ', "+")
     );
-    let item = manager.enqueue(&magnet, None, None).unwrap();
     let owned_folder =
         crate::torrent::guard_output_folder(&dir, std::path::PathBuf::from(&foreign));
     assert_ne!(
         owned_folder, foreign,
         "the engine must dedupe around a non-directory leaf"
     );
-    // The engine records this guarded path before the completed row is saved.
-    item.set_output_dir(owned_folder.to_string_lossy().into_owned());
     std::fs::write(owned_folder.join("payload.bin"), b"torrent data").unwrap();
+    let item = DownloadItem::new(99, &magnet, &magnet_name, &dir.to_string_lossy());
+    item.set_output_dir(owned_folder.to_string_lossy().into_owned());
     item.set_status(DownloadStatus::Done);
+    store.append(&item);
 
+    let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(item.id()))
-            .is_ok()
+        result.is_err(),
+        "Trash must not report success when torrent ownership metadata cannot be verified"
     );
-    quiesce(&glib::MainContext::default());
-    // Without cached metainfo, preserve both the foreign collision and the
-    // recorded folder rather than treating every contained file as owned.
+    assert!(
+        manager.find(item.id()).is_some(),
+        "failed metadata resolution keeps the row available"
+    );
     assert_eq!(std::fs::read(&foreign).unwrap(), b"do not trash");
     assert_eq!(
         std::fs::read(owned_folder.join("payload.bin")).unwrap(),
         b"torrent data"
     );
-    assert_eq!(store.n_items(), 0);
-    let _ = std::fs::remove_dir_all(&owned_folder);
-    manager.cancel_all();
+    assert_eq!(store.n_items(), 1);
     drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
-    settings.set_int("max-concurrent", 3).unwrap();
 }
 
 #[cfg(unix)]

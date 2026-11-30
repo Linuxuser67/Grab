@@ -495,6 +495,45 @@ impl DownloadManager {
             return Err(gettext("Trash operation is no longer valid"));
         }
         let item = self.find(id).ok_or_else(|| gettext("Download not found"))?;
+        let url = item.url().to_string();
+        if crate::torrent::is_magnet(&url) {
+            let check_url = url.clone();
+            let metadata_cached = crate::runtime::tokio_rt()
+                .spawn_blocking(move || crate::torrent::read_archive_bytes(&check_url).is_some())
+                .await
+                .map_err(|error| {
+                    format!(
+                        "{}: {error}",
+                        gettext("Could not inspect torrent metadata before Trash")
+                    )
+                })?;
+            if !metadata_cached {
+                let (magnet, config) =
+                    self.prepare_magnet_metadata_lookup(&url).map_err(|error| {
+                        format!(
+                            "{}: {error}",
+                            gettext("Could not resolve torrent metadata before Trash")
+                        )
+                    })?;
+                let task = crate::runtime::tokio_rt().spawn(async move {
+                    crate::torrent::ensure_magnet_metadata_cached(&magnet, config).await
+                });
+                task.await
+                    .map_err(|error| {
+                        format!(
+                            "{}: {error}",
+                            gettext("Could not start torrent metadata recovery before Trash")
+                        )
+                    })?
+                    .map_err(|error| {
+                        format!(
+                            "{}: {error}",
+                            gettext("Could not verify torrent contents before Trash")
+                        )
+                    })?;
+            }
+        }
+        let item = self.find(id).ok_or_else(|| gettext("Download not found"))?;
         let operation = self.prepare_delete_operation(id, &item);
         let torrent_url = match &operation {
             DeleteOperation::Torrent { url, .. } => Some(url.clone()),

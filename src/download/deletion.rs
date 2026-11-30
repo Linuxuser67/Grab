@@ -117,11 +117,15 @@ fn torrent_folder_for_trash(
     recorded: &str,
 ) -> Result<std::path::PathBuf, String> {
     let path = if recorded.is_empty() {
-        crate::torrent::torrent_output_dir(dest_dir, url)
+        let Some(path) = crate::torrent::torrent_output_dir(dest_dir, url) else {
+            // An older row may have lost its .torrent archive and never recorded
+            // an output folder. Remove the queue row, but do not guess at disk paths.
+            return Ok(None);
+        };
+        path
     } else {
-        Some(std::path::PathBuf::from(recorded))
-    }
-    .ok_or_else(|| gettext("Could not verify torrent output folder"))?;
+        std::path::PathBuf::from(recorded)
+    };
 
     if path.parent() != Some(dest_dir) || path.file_name().is_none() {
         return Err(gettext("Could not verify torrent output folder"));
@@ -131,8 +135,8 @@ fn torrent_folder_for_trash(
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             Err(gettext("Could not verify torrent output folder"))
         }
-        Ok(_) => Ok(path),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path),
+        Ok(_) => Ok(Some(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
         Err(error) => Err(format!(
             "{}: {error}",
             gettext("Could not verify torrent output folder")
@@ -188,10 +192,15 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
             {
                 trash_path(&path, &filename)?;
             } else {
-                let folder = torrent_folder_for_trash(&dest_dir, &url, &output_dir)?;
-                // A single GIO operation moves the complete torrent folder,
-                // including all selected files and any files inside it.
-                trash_path(&folder, &filename)?;
+                if let Some(folder) = torrent_folder_for_trash(&dest_dir, &url, &output_dir)? {
+                    // A single GIO operation moves the complete torrent folder,
+                    // including all selected files and any files inside it.
+                    trash_path(&folder, &filename)?;
+                } else {
+                    tracing::info!(
+                        "torrent delete: output folder cannot be resolved; leaving files in place"
+                    );
+                }
             }
             // Archive deletion can touch disk too, so it belongs to this job.
             crate::torrent::delete_archive_for_url(&url);

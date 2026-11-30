@@ -3075,7 +3075,6 @@ fn delete_download_removes_file_and_row() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 #[test]
 fn finish_cleans_untoggled_placeholders() {
     // Two-file archive ("a.txt", "sub/b.txt"), only the first kept.

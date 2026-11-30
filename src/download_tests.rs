@@ -3166,6 +3166,45 @@ fn delete_download_trashes_torrent_subfolder() {
 }
 
 #[test]
+fn deleting_torrent_row_without_archive_does_not_guess_at_output_path() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("torrent-delete-missing-archive");
+    let settings = test_settings();
+    let base = glib::user_data_dir().join(format!(
+        "grab-torrent-missing-archive-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let pseudo =
+        crate::torrent::archive_torrent_file("missing-archive.torrent", &single_torrent_bytes())
+            .unwrap();
+    crate::torrent::delete_archive_for_url(&pseudo);
+    let unverified = base.join("foo");
+    std::fs::write(&unverified, b"leave unknown file alone").unwrap();
+
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings);
+    let item = DownloadItem::new(14, &pseudo, "missing-archive", &base.to_string_lossy());
+    item.set_status(DownloadStatus::Done);
+    store.append(&item);
+
+    assert!(
+        glib::MainContext::default()
+            .block_on(manager.delete_download_async(item.id()))
+            .is_ok()
+    );
+    quiesce(&glib::MainContext::default());
+    assert!(manager.find(item.id()).is_none());
+    assert_eq!(
+        std::fs::read(&unverified).unwrap(),
+        b"leave unknown file alone"
+    );
+    drain_sizing(&manager);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn single_file_torrent_collision_trashes_its_recorded_output_folder() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("torrent-single-collision-trash");

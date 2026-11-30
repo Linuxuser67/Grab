@@ -1791,8 +1791,7 @@ impl DownloadManager {
         let generation = self.epoch.borrow().get(&id).cloned().unwrap_or(0) + 1;
         self.epoch.borrow_mut().insert(id, generation);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (seed_elapsed_seconds, seed_uploaded_bytes, seed_uploaded_raw) =
-            item.seed_accounting();
+        let (seed_elapsed_seconds, seed_uploaded_bytes, seed_uploaded_raw) = item.seed_accounting();
         let only_files = crate::torrent::get_selection(&item.url().to_string());
         // Intake-recorded collision subfolders (file torrents) are already final; magnets use their recorded dir.
         let dest_is_final = !recorded.is_empty() && is_file;

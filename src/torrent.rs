@@ -1266,9 +1266,10 @@ fn seed_limits_hit(
         && total_bytes > 0
         && uploaded_bytes as f64 >= seed_ratio * total_bytes as f64;
     let time_hit = seed_time_min > 0
-        && elapsed_seconds >= u64::try_from(seed_time_min)
-            .unwrap_or_default()
-            .saturating_mul(60);
+        && elapsed_seconds
+            >= u64::try_from(seed_time_min)
+                .unwrap_or_default()
+                .saturating_mul(60);
     ratio_hit || time_hit
 }
 
@@ -1422,11 +1423,8 @@ async fn poll_loop(
             last_phase = None;
         }
         let total = (stats.total_bytes > 0).then_some(stats.total_bytes);
-        seed_uploaded_total = accumulate_seed_upload(
-            seed_uploaded_total,
-            seed_uploaded_raw,
-            stats.uploaded_bytes,
-        );
+        seed_uploaded_total =
+            accumulate_seed_upload(seed_uploaded_total, seed_uploaded_raw, stats.uploaded_bytes);
         seed_uploaded_raw = stats.uploaded_bytes;
         let seed_elapsed_seconds = if stats.finished && seed_finished {
             seed_elapsed_baseline.saturating_add(
@@ -1444,7 +1442,8 @@ async fn poll_loop(
             }
             seeding_announced = true;
         }
-        if stats.finished && seed_finished
+        if stats.finished
+            && seed_finished
             && tx
                 .send(EngineMsg::SeedProgress {
                     elapsed_seconds: seed_elapsed_seconds,
@@ -1822,6 +1821,9 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         seed_finished,
         seed_ratio,
         seed_time_min,
+        seed_elapsed_seconds,
+        seed_uploaded_bytes,
+        seed_uploaded_raw,
         &tx,
     )
     .await;

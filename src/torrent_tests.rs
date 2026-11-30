@@ -460,17 +460,23 @@ fn bps_maps_limits() {
 #[test]
 fn seed_limits_hit_matrix() {
     // Ratio rule only: uploaded past ratio × total finishes.
-    let t0 = std::time::Instant::now();
-    assert!(seed_limits_hit(2.0, 0, t0, 1000, 2000));
-    assert!(!seed_limits_hit(2.0, 0, t0, 1000, 1999));
+    assert!(seed_limits_hit(2.0, 0, 0, 1000, 2000));
+    assert!(!seed_limits_hit(2.0, 0, 0, 1000, 1999));
     // Disabled ratio (0.0) never fires, even fully seeded.
-    assert!(!seed_limits_hit(0.0, 0, t0, 1000, 100000));
+    assert!(!seed_limits_hit(0.0, 0, 0, 1000, 100000));
     // Zero total never fires the ratio rule (no division by zero).
-    assert!(!seed_limits_hit(2.0, 0, t0, 0, 2000));
-    // Time rule only: elapsed past the limit finishes.
-    let old = t0 - std::time::Duration::from_secs(61 * 60);
-    assert!(seed_limits_hit(0.0, 60, old, 1000, 0));
-    assert!(!seed_limits_hit(0.0, 60, t0, 1000, 0));
+    assert!(!seed_limits_hit(2.0, 0, 0, 0, 2000));
+    // Persisted cumulative time continues to enforce the limit after restore.
+    assert!(seed_limits_hit(0.0, 60, 3600, 1000, 0));
+    assert!(!seed_limits_hit(0.0, 60, 3599, 1000, 0));
+}
+
+#[test]
+fn seed_upload_accumulator_handles_increment_and_counter_reset() {
+    assert_eq!(accumulate_seed_upload(100, 50, 75), 125);
+    assert_eq!(accumulate_seed_upload(100, 50, 10), 110);
+    assert_eq!(accumulate_seed_upload(100, 50, 50), 100);
+    assert_eq!(accumulate_seed_upload(u64::MAX - 1, 10, 20), u64::MAX);
 }
 
 #[test]

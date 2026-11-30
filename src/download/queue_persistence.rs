@@ -211,6 +211,8 @@ impl DownloadManager {
                     )
                 });
                 let group = it.group();
+                let (seed_elapsed_seconds, seed_uploaded_bytes, seed_uploaded_raw) =
+                    it.seed_accounting();
                 items.push(StoredItem {
                     id: Some(it.id()),
                     url: it.url().to_string(),
@@ -245,6 +247,9 @@ impl DownloadManager {
                     public_only: Some(it.public_only()),
                     gallery,
                     caption_sidecars: it.caption_sidecars(),
+                    seed_elapsed_seconds,
+                    seed_uploaded_bytes,
+                    seed_uploaded_raw,
                     group,
                 });
             }
@@ -451,6 +456,7 @@ mod seeding_persistence_tests {
             "/tmp/grab-seeding-persistence",
         );
         item.set_status(DownloadStatus::Seeding);
+        item.set_seed_accounting(137, 42_000, 12_000);
         manager.store().append(&item);
 
         let serialized = manager
@@ -460,6 +466,9 @@ mod seeding_persistence_tests {
             serde_json::from_str(&serialized).expect("queue stays readable by legacy readers");
         assert_eq!(queue.items.len(), 1);
         assert_eq!(queue.items[0].status, DownloadStatus::Downloading);
+        assert_eq!(queue.items[0].seed_elapsed_seconds, 137);
+        assert_eq!(queue.items[0].seed_uploaded_bytes, 42_000);
+        assert_eq!(queue.items[0].seed_uploaded_raw, 12_000);
         assert!(
             !serialized.contains(r#""status":"seeding""#),
             "new runtime-only status must not be persisted as an unknown enum variant"

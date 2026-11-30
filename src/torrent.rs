@@ -1240,11 +1240,25 @@ pub(crate) fn forget_download(id: u64) {
     });
 }
 
-/// Seed-limit check for the poll loop (`t0` = first finished tick; seed-time counts from there). Pure.
+/// Accumulate raw engine upload counters across pause/resume and app restarts.
+///
+/// A forward counter movement contributes only its delta. A backwards movement
+/// indicates that a new engine session reset the counter, so its current value
+/// is added to the previously persisted total.
+fn accumulate_seed_upload(total_uploaded: u64, previous_raw: u64, current_raw: u64) -> u64 {
+    let delta = if current_raw >= previous_raw {
+        current_raw - previous_raw
+    } else {
+        current_raw
+    };
+    total_uploaded.saturating_add(delta)
+}
+
+/// Seed-limit check against cumulative state. Pure.
 fn seed_limits_hit(
     seed_ratio: f64,
     seed_time_min: i32,
-    t0: std::time::Instant,
+    elapsed_seconds: u64,
     total_bytes: u64,
     uploaded_bytes: u64,
 ) -> bool {
@@ -1252,7 +1266,9 @@ fn seed_limits_hit(
         && total_bytes > 0
         && uploaded_bytes as f64 >= seed_ratio * total_bytes as f64;
     let time_hit = seed_time_min > 0
-        && t0.elapsed() >= std::time::Duration::from_secs(seed_time_min as u64 * 60);
+        && elapsed_seconds >= u64::try_from(seed_time_min)
+            .unwrap_or_default()
+            .saturating_mul(60);
     ratio_hit || time_hit
 }
 
@@ -1326,12 +1342,17 @@ async fn poll_loop(
     seed_finished: bool,
     seed_ratio: f64,
     seed_time_min: i32,
+    seed_elapsed_baseline: u64,
+    seed_uploaded_baseline: u64,
+    seed_uploaded_raw_baseline: u64,
     tx: &UnboundedSender<EngineMsg>,
 ) -> bool {
     let mut suggested = false;
     let mut finished = false;
     let mut seeding_announced = false;
     let mut finished_at: Option<std::time::Instant> = None;
+    let mut seed_uploaded_total = seed_uploaded_baseline;
+    let mut seed_uploaded_raw = seed_uploaded_raw_baseline;
     // Magnets can enter this loop before metadata is resolved. Keep trying until
     // librqbit exposes the file list; a missing selection means every non-padding file.
     let mut piece_selection: Option<Vec<Range<usize>>> = None;
@@ -1401,17 +1422,44 @@ async fn poll_loop(
             last_phase = None;
         }
         let total = (stats.total_bytes > 0).then_some(stats.total_bytes);
+        seed_uploaded_total = accumulate_seed_upload(
+            seed_uploaded_total,
+            seed_uploaded_raw,
+            stats.uploaded_bytes,
+        );
+        seed_uploaded_raw = stats.uploaded_bytes;
+        let seed_elapsed_seconds = if stats.finished && seed_finished {
+            seed_elapsed_baseline.saturating_add(
+                finished_at
+                    .get_or_insert_with(std::time::Instant::now)
+                    .elapsed()
+                    .as_secs(),
+            )
+        } else {
+            seed_elapsed_baseline
+        };
         if stats.finished && seed_finished && !seeding_announced {
             if tx.send(EngineMsg::Seeding).is_err() {
                 break;
             }
             seeding_announced = true;
         }
+        if stats.finished && seed_finished
+            && tx
+                .send(EngineMsg::SeedProgress {
+                    elapsed_seconds: seed_elapsed_seconds,
+                    uploaded_bytes: seed_uploaded_total,
+                    raw_uploaded_bytes: seed_uploaded_raw,
+                })
+                .is_err()
+        {
+            break;
+        }
         if tx
             .send(progress_msg(
                 stats.progress_bytes,
                 total,
-                stats.uploaded_bytes,
+                seed_uploaded_total,
                 stats
                     .live
                     .as_ref()
@@ -1459,13 +1507,12 @@ async fn poll_loop(
                 break;
             }
             // Seeding requested: stay on the loop until a rule fires (with neither rule set this seeds forever, keeping a working Stop).
-            let t0 = *finished_at.get_or_insert_with(std::time::Instant::now);
             if seed_limits_hit(
                 seed_ratio,
                 seed_time_min,
-                t0,
+                seed_elapsed_seconds,
                 stats.total_bytes,
-                stats.uploaded_bytes,
+                seed_uploaded_total,
             ) {
                 let _ = session.pause(&handle).await;
                 let _ = session
@@ -1492,6 +1539,9 @@ pub(crate) struct TorrentJob {
     pub seed_finished: bool,
     pub seed_ratio: f64,
     pub seed_time_min: i32,
+    pub seed_elapsed_seconds: u64,
+    pub seed_uploaded_bytes: u64,
+    pub seed_uploaded_raw: u64,
     pub dht: bool,
     pub peer_limit: Option<usize>,
     pub download_bps: Option<u64>,
@@ -1549,6 +1599,9 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         seed_finished,
         seed_ratio,
         seed_time_min,
+        seed_elapsed_seconds,
+        seed_uploaded_bytes,
+        seed_uploaded_raw,
         dht,
         peer_limit,
         download_bps,
@@ -1667,6 +1720,9 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                 seed_finished,
                 seed_ratio,
                 seed_time_min,
+                seed_elapsed_seconds,
+                seed_uploaded_bytes,
+                seed_uploaded_raw,
                 &tx,
             )
             .await;

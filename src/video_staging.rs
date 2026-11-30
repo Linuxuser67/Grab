@@ -646,9 +646,7 @@ fn current_pid_namespace() -> Option<String> {
     std::fs::read_link("/proc/self/ns/pid")
         .ok()
         .map(|namespace| namespace.to_string_lossy().into_owned())
-        .filter(|namespace| {
-            !namespace.is_empty() && !namespace.chars().any(char::is_control)
-        })
+        .filter(|namespace| !namespace.is_empty() && !namespace.chars().any(char::is_control))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -678,9 +676,7 @@ fn caption_temp_owner_namespace(owner: &str) -> Option<&str> {
     fields.next()?;
     fields
         .next()
-        .filter(|namespace| {
-            !namespace.is_empty() && !namespace.chars().any(char::is_control)
-        })
+        .filter(|namespace| !namespace.is_empty() && !namespace.chars().any(char::is_control))
 }
 
 /// Create a private temporary directory beside the media, on the same
@@ -720,14 +716,8 @@ pub(crate) fn create_caption_temp_dir(dest_dir: &Path, item_id: u64) -> Result<P
         let write_result = options.open(&marker).and_then(|mut file| {
             use std::io::Write as _;
             file.write_all(
-                caption_temp_owner_contents(
-                    item_id,
-                    pid,
-                    sequence,
-                    &pid_namespace,
-                    &dest_dir,
-                )
-                .as_bytes(),
+                caption_temp_owner_contents(item_id, pid, sequence, &pid_namespace, &dest_dir)
+                    .as_bytes(),
             )?;
             file.sync_all()
         });
@@ -2169,9 +2159,7 @@ mod tests {
         std::fs::create_dir(&unowned).expect("unowned lookalike directory");
         std::fs::write(unowned.join(CAPTION_TEMP_FILE), b"preserve").expect("unowned file");
 
-        sweep_caption_temp_dirs_with(&dest, Some(&pid_namespace), |pid| {
-            pid == std::process::id()
-        });
+        sweep_caption_temp_dirs_with(&dest, Some(&pid_namespace), |pid| pid == std::process::id());
 
         assert!(!dead.exists(), "dead process workspace is reclaimed");
         assert!(live.exists(), "live process workspace is preserved");
@@ -2188,10 +2176,9 @@ mod tests {
             create_caption_temp_dir(&dest, 8_000_036).expect("create foreign-namespace workspace");
         std::fs::write(workspace.join(CAPTION_TEMP_FILE), b"partial")
             .expect("write partial caption");
-        let (_, pid, sequence) = parse_caption_temp_dir_name(
-            workspace.file_name().unwrap().to_str().unwrap(),
-        )
-        .expect("workspace identity");
+        let (_, pid, sequence) =
+            parse_caption_temp_dir_name(workspace.file_name().unwrap().to_str().unwrap())
+                .expect("workspace identity");
         let canonical_dest = std::fs::canonicalize(&dest).expect("canonical destination");
         std::fs::write(
             workspace.join(CAPTION_TEMP_OWNER),

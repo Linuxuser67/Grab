@@ -672,6 +672,9 @@ impl DownloadManager {
                             item.set_status(DownloadStatus::Seeding);
                             this.persist_queue();
                             this.changed();
+                            // The row just stopped consuming an active-download
+                            // slot; immediately dispatch the next queued item.
+                            this.start_next();
                         }
                     }
                     EngineMsg::Finished {

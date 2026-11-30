@@ -1330,6 +1330,7 @@ async fn poll_loop(
 ) -> bool {
     let mut suggested = false;
     let mut finished = false;
+    let mut seeding_announced = false;
     let mut finished_at: Option<std::time::Instant> = None;
     // Magnets can enter this loop before metadata is resolved. Keep trying until
     // librqbit exposes the file list; a missing selection means every non-padding file.
@@ -1400,6 +1401,12 @@ async fn poll_loop(
             last_phase = None;
         }
         let total = (stats.total_bytes > 0).then_some(stats.total_bytes);
+        if stats.finished && seed_finished && !seeding_announced {
+            if tx.send(EngineMsg::Seeding).is_err() {
+                break;
+            }
+            seeding_announced = true;
+        }
         if tx
             .send(progress_msg(
                 stats.progress_bytes,

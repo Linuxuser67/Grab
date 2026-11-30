@@ -1463,6 +1463,12 @@ mod playlist_info_json_argv_tests {
         assert!(load_at < separator);
         assert!(
             args[..separator]
+                .iter()
+                .any(|argument| argument == "--no-embed-chapters"),
+            "the disabled chapter preference must be explicit beside cached info JSON"
+        );
+        assert!(
+            args[..separator]
                 .windows(2)
                 .any(|pair| { pair[0] == "--playlist-items" && pair[1] == "1,3" })
         );
@@ -1616,7 +1622,7 @@ mod vod_postprocessing_switch_tests {
         let mut job = video_job();
         job.embed_subs = true;
         job.sponsorblock_mark = true;
-        let mut args = vod_args(&job).remove(0);
+        let [mut args, _] = vod_args(&job);
         crate::video_runner::splice_before_terminator(
             &mut args,
             vec![

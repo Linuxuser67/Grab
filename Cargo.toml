@@ -39,7 +39,7 @@ dash-mpd-core = "=0.1.0"
 # Read Representation-level DASH Role elements omitted by the typed MPD model.
 quick-xml = "0.42"
 # Read the single verified Deno executable from the official release ZIP.
-zip = { version = "9.6.0", default-features = false, features = ["deflate", "deflate-flate2-zlib-rs"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate", "deflate-flate2-zlib-rs"] }
 # Filter Unicode control/format characters from untrusted subtitle display names.
 regex = "1.13.2"
 percent-encoding = "2"
@@ -56,7 +56,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["service", "tokio"] }
 tower = { version = "0.5", features = ["util"] }
 # SHA-256 for verifying downloaded tool binaries against upstream release digests.
-sha2 = "0.11"
+sha2 = "0.11.2"
 # HMAC-SHA256 for the browser-extension pairing handshake (extension_server).
 hmac = "0.13"
 tokio = { version = "~1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "fs", "io-util", "macros", "net", "process"] }
@@ -72,7 +72,7 @@ librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
 gettext-rs = "0.8"
 # Video-page extraction (YouTube etc). Use the crate's tiered Moka + Redb
 # metadata cache; Grab scopes entries to the full extraction identity.
-yt-dlp = { version = "2.10.0", default-features = false, features = ["rustls", "cache-memory", "cache-redb"] }
+yt-dlp = { version = "2.10.1", default-features = false, features = ["rustls", "cache-memory", "cache-redb"] }
 libc = "0.2"
 # Mozilla Public Suffix List for validating browser cookie domains.
 psl = "=2.1.262"

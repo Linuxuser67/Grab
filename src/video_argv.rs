@@ -1582,6 +1582,9 @@ mod vod_postprocessing_switch_tests {
 
         for args in vod_args(&job) {
             assert!(has_flag(&args, "--embed-metadata"));
+            assert!(!has_flag(&args, "--embed-subs"));
+            assert!(!has_flag(&args, "--sponsorblock-remove"));
+            assert!(!has_flag(&args, "--sponsorblock-mark"));
             assert!(has_flag(&args, "--no-embed-chapters"));
             assert!(!has_flag(&args, "--embed-chapters"));
         }
@@ -1642,9 +1645,11 @@ mod vod_postprocessing_switch_tests {
         assert!(load_info_json < separator);
         assert_eq!(args[load_info_json + 1], "/tmp/probed-video.json");
         assert!(args[..separator].iter().any(|argument| argument == "--embed-subs"));
-        assert!(args[..separator]
-            .windows(2)
-            .any(|pair| pair == ["--sponsorblock-mark", "sponsor"]));
+        assert!(has_pair(
+            &args[..separator],
+            "--sponsorblock-mark",
+            "sponsor"
+        ));
         assert!(args[..separator].iter().any(|argument| argument == "--embed-chapters"));
         assert_eq!(
             args.last().map(String::as_str),

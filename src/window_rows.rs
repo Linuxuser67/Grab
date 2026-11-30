@@ -572,7 +572,9 @@ fn refresh_row(
             && !live_capturing
             && matches!(
                 item.status(),
-                DownloadStatus::Downloading | DownloadStatus::Seeding | DownloadStatus::Paused
+                DownloadStatus::Downloading
+                    | DownloadStatus::Seeding
+                    | DownloadStatus::Paused
             ),
     );
     // Single failures get their own button; bulk retry lives in the menu.
@@ -1956,7 +1958,12 @@ mod group_row_tests {
 
     #[test]
     fn seeding_rows_show_the_seeding_phase_without_an_indeterminate_download_bar() {
-        let item = DownloadItem::new(4, "magnet:?xt=urn:btih:0123456789012345678901234567890123456789", "Torrent", "/tmp");
+        let item = DownloadItem::new(
+            4,
+            "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+            "Torrent",
+            "/tmp",
+        );
         item.set_status(DownloadStatus::Seeding);
         item.set_progress(1.0);
 

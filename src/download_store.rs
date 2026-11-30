@@ -14,11 +14,12 @@ pub enum DownloadStatus {
     Queued,
     Scheduled,
     Downloading,
-    Seeding,
     Paused,
     Done,
     Failed,
     Cancelled,
+    // Append new GEnum variants so existing numeric values remain stable.
+    Seeding,
 }
 
 impl DownloadStatus {

@@ -113,7 +113,9 @@ impl FetchCtx {
 /// Stage and publish optional browser captions before the queue marks the row
 /// complete. Caption failures are deliberately isolated from the media result.
 async fn finish_download(ctx: &FetchCtx, size: u64) {
-    if !ctx.handoff_captions.is_empty() {
+    let caption_sidecars = if ctx.handoff_captions.is_empty() {
+        Vec::new()
+    } else {
         match ctx.opts.proxy_config() {
             Ok(proxy) => {
                 crate::caption_intake::publish_handoff_captions(
@@ -124,7 +126,7 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
                     proxy.as_ref(),
                     ctx.referer.as_deref(),
                 )
-                .await;
+                .await
             }
             Err(error) => {
                 tracing::warn!(
@@ -132,11 +134,17 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
                     error = %error,
                     "browser captions skipped because the download proxy is unavailable"
                 );
+                Vec::new()
             }
         }
-    }
+    };
     crate::extension_server::discard_handoff_cookies_async(&ctx.url);
-    ctx.tx.send(EngineMsg::Finished { size }).ok();
+    ctx.tx
+        .send(EngineMsg::Finished {
+            size,
+            caption_sidecars,
+        })
+        .ok();
 }
 
 pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: StartMode) {

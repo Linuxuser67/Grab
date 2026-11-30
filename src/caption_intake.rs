@@ -114,20 +114,20 @@ pub(crate) async fn publish_handoff_captions(
     item_id: u64,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     source_referer: Option<&str>,
-) {
+) -> Vec<String> {
     // The extension sends candidates only after pairing them with a video
     // element. Signed media URLs often have no meaningful file extension.
     if captions.is_empty() {
-        return;
+        return Vec::new();
     }
     let Some(destination_dir) = destination.parent() else {
-        return;
+        return Vec::new();
     };
     let destination_dir = match tokio::fs::canonicalize(destination_dir).await {
         Ok(directory) => directory,
         Err(error) => {
             tracing::warn!(item_id, error = %error, "browser caption sidecar skipped: destination directory unavailable");
-            return;
+            return Vec::new();
         }
     };
     let Some(media_stem) = caption_sidecar_stem(destination) else {
@@ -135,14 +135,14 @@ pub(crate) async fn publish_handoff_captions(
             item_id,
             "browser caption sidecar skipped: media filename is not a safe UTF-8 component"
         );
-        return;
+        return Vec::new();
     };
     if !crate::file_names::is_single_component(media_stem) {
         tracing::warn!(
             item_id,
             "browser caption sidecar skipped: unsafe media filename"
         );
-        return;
+        return Vec::new();
     }
 
     // Reuse the app-owned private item staging area, not the download directory.
@@ -155,15 +155,16 @@ pub(crate) async fn publish_handoff_captions(
         Ok(Ok(directory)) => directory,
         Ok(Err(error)) => {
             tracing::warn!(item_id, error = %error, "browser caption staging unavailable");
-            return;
+            return Vec::new();
         }
         Err(error) => {
             tracing::warn!(item_id, error = %error, "browser caption staging task failed");
-            return;
+            return Vec::new();
         }
     };
     let staged =
         stage_handoff_captions(handoff_url, captions, &staging_dir, proxy, source_referer).await;
+    let mut published_sidecars = Vec::new();
     for caption in staged {
         let format = caption
             .path
@@ -203,6 +204,8 @@ pub(crate) async fn publish_handoff_captions(
         .await
         {
             tracing::warn!(item_id, language, error = %error, "could not publish browser caption sidecar");
+        } else {
+            published_sidecars.push(format!("{language}.{format}"));
         }
     }
     let cleanup_destination = destination_dir.clone();
@@ -213,6 +216,43 @@ pub(crate) async fn publish_handoff_captions(
     {
         tracing::warn!(item_id, error = %error, "browser caption staging cleanup task failed");
     }
+    published_sidecars.sort();
+    published_sidecars.dedup();
+    published_sidecars
+}
+
+/// Resolve only the exact regular VTT/SRT sidecars recorded as published for
+/// this media row. Persisted suffixes are validated again before path joining.
+pub(crate) fn caption_sidecar_paths_for_media(media: &Path, suffixes: &[String]) -> Vec<PathBuf> {
+    let (Some(directory), Some(stem)) = (media.parent(), caption_sidecar_stem(media)) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for suffix in suffixes {
+        let Some((language, format)) = suffix.rsplit_once('.') else {
+            continue;
+        };
+        if language.is_empty()
+            || language.len() > 35
+            || !language
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || !matches!(format, "vtt" | "srt")
+        {
+            continue;
+        }
+        let file_name = format!("{stem}.{suffix}");
+        if !crate::file_names::is_single_component(&file_name) {
+            continue;
+        }
+        let path = directory.join(file_name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_file()) {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// Rename a completed media file and its browser-caption sidecars as one
@@ -1362,6 +1402,36 @@ mod tests {
             request.contains("referer: https://example.test/watch"),
             "{request}"
         );
+    }
+
+    #[test]
+    fn caption_sidecar_discovery_uses_only_recorded_regular_vtt_and_srt_files() {
+        let directory = tempfile::tempdir().expect("destination directory");
+        let media = directory.path().join("episode.mp4");
+        std::fs::write(&media, b"media").expect("media");
+        let english = directory.path().join("episode.en.vtt");
+        let french = directory.path().join("episode.fr-CA.srt");
+        std::fs::write(&english, b"WEBVTT").expect("English sidecar");
+        std::fs::write(&french, b"1").expect("French sidecar");
+        std::fs::write(directory.path().join("episode.notes.txt"), b"notes")
+            .expect("unrecorded user file");
+        std::fs::write(directory.path().join("episode.de.vtt"), b"unrecorded")
+            .expect("unrecorded sidecar-shaped file");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&english, directory.path().join("episode.es.vtt"))
+            .expect("create symlink lookalike");
+
+        let discovered = caption_sidecar_paths_for_media(
+            &media,
+            &[
+                "en.vtt".to_string(),
+                "fr-CA.srt".to_string(),
+                "es.vtt".to_string(),
+                "../escape.vtt".to_string(),
+                "en.ass".to_string(),
+            ],
+        );
+        assert_eq!(discovered, vec![english, french]);
     }
 
     #[test]

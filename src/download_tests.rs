@@ -154,8 +154,11 @@ fn start_finished_name_pump(
         .insert(id, suggested_name.to_string());
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
-    tx.send(crate::engine_msg::EngineMsg::Finished { size: 10 })
-        .expect("send finished event");
+    tx.send(crate::engine_msg::EngineMsg::Finished {
+        size: 10,
+        caption_sidecars: Vec::new(),
+    })
+    .expect("send finished event");
 }
 
 /// Wait for the asynchronous spawn preparation to hand a queued row to its engine.
@@ -233,6 +236,7 @@ fn stored_row(url: &str, dest_dir: &str, filename: &str, status: DownloadStatus)
         public_only: None,
         gallery: None,
         group: None,
+        caption_sidecars: Vec::new(),
     }
 }
 
@@ -1138,6 +1142,7 @@ fn overcap_queue_keeps_active_first() {
             public_only: None,
             gallery: None,
             group: None,
+            caption_sidecars: Vec::new(),
         },
         StoredItem {
             referer: None,
@@ -1158,6 +1163,7 @@ fn overcap_queue_keeps_active_first() {
             public_only: None,
             gallery: None,
             group: None,
+            caption_sidecars: Vec::new(),
         },
     ];
     for i in 0..1000 {
@@ -1180,6 +1186,7 @@ fn overcap_queue_keeps_active_first() {
             public_only: None,
             gallery: None,
             group: None,
+            caption_sidecars: Vec::new(),
         });
     }
     let queue = StoredQueue {
@@ -1849,6 +1856,7 @@ fn a_fresh_row_never_lands_on_a_dest_side_leftover_staging_dir() {
             public_only: None,
             gallery: None,
             group: None,
+            caption_sidecars: Vec::new(),
         },
         StoredItem {
             referer: None,
@@ -1869,6 +1877,7 @@ fn a_fresh_row_never_lands_on_a_dest_side_leftover_staging_dir() {
             public_only: None,
             gallery: None,
             group: None,
+            caption_sidecars: Vec::new(),
         },
     ];
     std::fs::write(
@@ -2265,6 +2274,7 @@ fn invalid_native_manifest_source_is_skipped_on_restore() {
         public_only: None,
         gallery: None,
         group: None,
+        caption_sidecars: Vec::new(),
     };
     std::fs::write(
         &queue_file,
@@ -2319,6 +2329,7 @@ fn mismatched_video_source_dropped_on_restore() {
             public_only: None,
             gallery: None,
             group: None,
+            caption_sidecars: Vec::new(),
         }],
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
@@ -2375,6 +2386,7 @@ fn done_video_keeps_page_source_on_restore() {
             public_only: None,
             gallery: None,
             group: None,
+            caption_sidecars: Vec::new(),
         }],
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
@@ -3917,6 +3929,7 @@ fn queue_roundtrip_and_mapping() {
                 public_only: None,
                 gallery: None,
                 group: None,
+                caption_sidecars: Vec::new(),
             },
             StoredItem {
                 referer: None,
@@ -3937,6 +3950,7 @@ fn queue_roundtrip_and_mapping() {
                 public_only: None,
                 gallery: None,
                 group: None,
+                caption_sidecars: Vec::new(),
             },
         ],
     };
@@ -4111,6 +4125,7 @@ fn batch_restore_hundred_done() {
             public_only: None,
             gallery: None,
             group: None,
+            caption_sidecars: Vec::new(),
         })
         .collect();
     let queue = StoredQueue {
@@ -4430,6 +4445,7 @@ fn restore_preserves_intent() {
         public_only: None,
         gallery: None,
         group: None,
+        caption_sidecars: Vec::new(),
     })
     .collect();
     let queue = StoredQueue {
@@ -5179,6 +5195,7 @@ fn killed_segmented_resume_starts_over() {
                 public_only: None,
                 gallery: None,
                 group: None,
+                caption_sidecars: Vec::new(),
             }],
         })
         .unwrap(),
@@ -7281,8 +7298,11 @@ fn finishing_download_keeps_previous_row_for_same_url() {
     manager.epoch.borrow_mut().insert(current.id(), 1);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(current.clone(), current.id(), 1, rx);
-    tx.send(crate::engine_msg::EngineMsg::Finished { size: 10 })
-        .expect("send finished event");
+    tx.send(crate::engine_msg::EngineMsg::Finished {
+        size: 10,
+        caption_sidecars: Vec::new(),
+    })
+    .expect("send finished event");
 
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -9725,6 +9745,7 @@ fn gallery_stored_item(status: DownloadStatus, job: Option<serde_json::Value>) -
         public_only: None,
         gallery: job,
         group: None,
+        caption_sidecars: Vec::new(),
     }
 }
 

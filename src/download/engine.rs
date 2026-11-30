@@ -632,7 +632,10 @@ impl DownloadManager {
                             }
                         }
                     }
-                    EngineMsg::Finished { size } => {
+                    EngineMsg::Finished {
+                        size,
+                        caption_sidecars,
+                    } => {
                         if item.status() != DownloadStatus::Cancelled
                             && item.status() != DownloadStatus::Paused
                         {
@@ -836,7 +839,9 @@ impl DownloadManager {
                             let weak_manager = Rc::downgrade(&this);
                             let weak_item = item.downgrade();
                             item.set_progress(1.0);
+                            item.set_caption_sidecars(caption_sidecars);
                             item.set_status(DownloadStatus::Done);
+                            this.persist_queue();
                             this.segment_state.borrow_mut().remove(&id);
                             this.torrent_pieces.borrow_mut().remove(&id);
                             if cleanup_torrent {
@@ -1871,7 +1876,11 @@ impl DownloadManager {
             let worker_tx = tx.clone();
             match crate::video::run_video_download(job, &gate, abort_rx, worker_tx).await {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {
-                    tx.send(EngineMsg::Finished { size }).ok();
+                    tx.send(EngineMsg::Finished {
+                        size,
+                        caption_sidecars: Vec::new(),
+                    })
+                    .ok();
                 }
                 // Aborted: the pauser/canceller already set the row status, so send nothing and let the pump tail no-op.
                 Ok(crate::video::VideoOutcome::Aborted) => {}
@@ -1983,7 +1992,11 @@ impl DownloadManager {
             .await
             {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {
-                    tx.send(EngineMsg::Finished { size }).ok();
+                    tx.send(EngineMsg::Finished {
+                        size,
+                        caption_sidecars: Vec::new(),
+                    })
+                    .ok();
                 }
                 Ok(crate::video::VideoOutcome::Aborted) => {}
                 Ok(crate::video::VideoOutcome::Expand(_)) => {
@@ -2069,7 +2082,11 @@ impl DownloadManager {
                 .await
             {
                 Ok(crate::manifest_runner::ManifestOutcome::Finished(size)) => {
-                    tx.send(EngineMsg::Finished { size }).ok();
+                    tx.send(EngineMsg::Finished {
+                        size,
+                        caption_sidecars: Vec::new(),
+                    })
+                    .ok();
                 }
                 Ok(crate::manifest_runner::ManifestOutcome::Paused) => {}
                 Ok(crate::manifest_runner::ManifestOutcome::Aborted) => {}

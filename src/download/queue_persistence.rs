@@ -217,7 +217,13 @@ impl DownloadManager {
                     referer: it.referer_opt(),
                     dest_dir: it.dest_dir().to_string(),
                     filename: it.filename().to_string(),
-                    status: it.status(),
+                    // Keep the on-disk enum backward-compatible: older builds
+                    // do not know the Seeding variant. Restore treats this as
+                    // an active row and queues it for a fresh torrent session.
+                    status: match it.status() {
+                        DownloadStatus::Seeding => DownloadStatus::Downloading,
+                        status => status,
+                    },
                     progress: it.progress(),
                     segments,
                     selected_files,

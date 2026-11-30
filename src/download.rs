@@ -3563,25 +3563,23 @@ impl DownloadManager {
         self.drop_finished_rows(&finished_owners);
         let removed_rows = (before - self.store.n_items()) as usize;
         if removed_rows > 0 {
-            // Same hygiene as a restart: drop archives and selections no remaining row references.
+            // Capture the cutoff before reading the queue. Any archive written
+            // while or after this snapshot is being taken is retained.
+            let snapshot_time = std::time::SystemTime::now();
             let referenced: std::collections::HashSet<String> = self
                 .items()
                 .map(|it| it.url().to_string())
                 .filter(|u| crate::torrent::is_torrent(u))
                 .collect();
-            // Archive directory traversal and removal can block on slow mounts.
-            // Keep the GTK snapshot above, but run all filesystem cleanup on
-            // GIO's blocking pool without carrying any GTK objects into it.
-            crate::runtime::tokio_rt().spawn(async move {
-                if let Err(error) = gio::spawn_blocking(move || {
-                    crate::torrent::sweep_archives(&referenced);
-                    crate::torrent::prune_selections(&referenced);
-                })
-                .await
-                {
-                    tracing::warn!(error = ?error, "torrent archive cleanup worker failed");
-                }
-            });
+            // Selection pruning is an in-memory map operation, not filesystem
+            // work; keep it atomic with this GTK-owned queue snapshot.
+            crate::torrent::prune_selections(&referenced);
+
+            // Only the archive traversal/removal belongs on a blocking worker.
+            // Detach the worker directly instead of nesting a GIO task in Tokio.
+            drop(crate::runtime::tokio_rt().spawn_blocking(move || {
+                crate::torrent::sweep_archives_before(&referenced, snapshot_time);
+            }));
             self.persist_queue();
             self.changed();
         }

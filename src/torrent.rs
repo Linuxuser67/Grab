@@ -659,8 +659,25 @@ pub fn sweep_archives(referenced: &std::collections::HashSet<String>) {
     sweep_archives_in(&torrents_dir(), referenced);
 }
 
+/// Sweep only archive files that existed before a queue snapshot. Files written
+/// after the snapshot may belong to a torrent being added concurrently.
+pub(crate) fn sweep_archives_before(
+    referenced: &std::collections::HashSet<String>,
+    snapshot_time: std::time::SystemTime,
+) {
+    sweep_archives_in_before(&torrents_dir(), referenced, Some(snapshot_time));
+}
+
 /// Testable core: keep only `.torrent` archives and magnet metadata referenced by queue URLs.
 pub fn sweep_archives_in(dir: &std::path::Path, referenced: &std::collections::HashSet<String>) {
+    sweep_archives_in_before(dir, referenced, None);
+}
+
+fn sweep_archives_in_before(
+    dir: &std::path::Path,
+    referenced: &std::collections::HashSet<String>,
+    snapshot_time: Option<std::time::SystemTime>,
+) {
     // The archive root is application state, not a user-selected directory.
     // Refuse a pre-planted symlink before read_dir/remove_file can sweep a
     // different directory through the archive path.
@@ -682,6 +699,17 @@ pub fn sweep_archives_in(dir: &std::path::Path, referenced: &std::collections::H
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        if let Some(snapshot_time) = snapshot_time {
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let Ok(modified) = metadata.modified() else {
+                continue;
+            };
+            if modified >= snapshot_time {
+                continue;
+            }
+        }
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("torrent") => {
                 let url = format!("torrent:{}", path.to_string_lossy());

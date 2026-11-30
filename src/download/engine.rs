@@ -68,7 +68,8 @@ impl DownloadManager {
         self.discards
             .borrow_mut()
             .retain(|_, pending| !pending.finalizer.is_finished());
-        while self.running_slot_ids().len() + self.preparing.borrow().len() < self.max_concurrent() {
+        while self.running_slot_ids().len() + self.preparing.borrow().len() < self.max_concurrent()
+        {
             let stopping = self
                 .stopping
                 .lock()

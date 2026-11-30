@@ -45,7 +45,6 @@ impl DownloadStatus {
     }
 }
 
-
 #[cfg(test)]
 mod concurrency_slot_tests {
     use super::DownloadStatus;

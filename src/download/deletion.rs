@@ -508,9 +508,8 @@ impl DownloadManager {
                     )
                 })?;
             if !metadata_cached {
-                let (magnet, config) = self
-                    .prepare_magnet_metadata_lookup(&url)
-                    .map_err(|error| {
+                let (magnet, config) =
+                    self.prepare_magnet_metadata_lookup(&url).map_err(|error| {
                         format!(
                             "{}: {error}",
                             gettext("Could not resolve torrent metadata before Trash")

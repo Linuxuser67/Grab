@@ -3343,8 +3343,7 @@ fn delete_download_magnet_without_valid_metadata_keeps_payload_and_row() {
     item.set_status(DownloadStatus::Done);
     store.append(&item);
 
-    let result =
-        glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
+    let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
     assert!(
         result.is_err(),
         "Trash must not report success when torrent ownership metadata cannot be verified"

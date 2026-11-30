@@ -2045,8 +2045,15 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         // persistence path).
         unpause_adopted(&session, id, &handle).await;
     }
-    let finished =
-        poll_loop(session.clone(), handle, &stub, seed, cache_magnet_metadata, &tx).await;
+    let finished = poll_loop(
+        session.clone(),
+        handle,
+        &stub,
+        seed,
+        cache_magnet_metadata,
+        &tx,
+    )
+    .await;
     // Finished rows leave the session unless still seeding (see
     // `maybe_evict`). Files stay on disk.
     maybe_evict(

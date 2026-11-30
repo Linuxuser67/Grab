@@ -7926,7 +7926,6 @@ fn torrent_proxy_failure_starts_the_next_queued_row() {
         torrent.clone(),
         magnet.to_string(),
         dest_dir.join("torrent-output"),
-        true,
     );
 
     assert_eq!(torrent.status(), DownloadStatus::Failed);
@@ -7987,7 +7986,6 @@ fn missing_archived_torrent_source_wakes_queue_without_registering_attempt() {
         missing.clone(),
         archived_url,
         dest_dir.join("torrent-output"),
-        true,
     );
 
     assert_eq!(missing.status(), DownloadStatus::Failed);

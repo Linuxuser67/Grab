@@ -1,6 +1,6 @@
 use crate::file_names::{
-    dedupe_filename, filename_from_url, fmt_bytes, name_stem, rename_noreplace,
-    restrict_filename_ascii, sane_filename, shorten_filename,
+    dedupe_filename, filename_from_url, fmt_bytes, name_stem, restrict_filename_ascii,
+    sane_filename, shorten_filename,
 };
 use crate::runtime::{lock_recover, tokio_rt};
 use gettextrs::gettext;

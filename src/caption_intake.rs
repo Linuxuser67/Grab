@@ -255,9 +255,9 @@ pub(crate) fn caption_sidecar_paths_for_media(media: &Path, suffixes: &[String])
     paths
 }
 
-/// Rename a completed media file and its browser-caption sidecars as one
-/// no-clobber operation. This is called by the finished-name worker, never
-/// from the GTK main context. `existing` is the worker's directory snapshot.
+/// Rename a completed media file and only its recorded browser-caption
+/// sidecars as one no-clobber operation. Call only from a blocking worker,
+/// never from the GTK main context.
 pub(crate) fn rename_media_with_caption_sidecars(
     old_media: &Path,
     new_media: &Path,

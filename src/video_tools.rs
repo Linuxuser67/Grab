@@ -2255,7 +2255,8 @@ mod extractor_args_compat_tests {
     use super::{
         custom_youtube_extractor_args, gallery_cookies_browser_spec_for_profile,
         has_custom_youtube_player_client, merge_youtube_extractor_args,
-        validated_ytdlp_extractor_args, youtube_cookie_player_client_args, ytdlp_runtime_args,
+        validated_ytdlp_extractor_args, youtube_cookie_player_client_args,
+        ytdlp_identity_args_with_deno, ytdlp_runtime_args,
     };
     use std::path::Path;
 
@@ -2361,6 +2362,24 @@ mod extractor_args_compat_tests {
             youtube_cookie_player_client_args("https://example.org/video", true, false),
             None,
         );
+    }
+
+    #[test]
+    fn identity_args_forward_the_cached_deno_path_for_youtube() {
+        // The synchronous public builder reads selected_deno_path_cached()
+        // and forwards that path to this shared argument builder.
+        let args = ytdlp_identity_args_with_deno(
+            "none",
+            None,
+            None,
+            "https://youtu.be/example",
+            Some(Path::new("/grab/test-libs/deno")),
+        );
+        let runtime = args
+            .windows(2)
+            .find(|pair| pair[0] == "--js-runtimes")
+            .map(|pair| pair[1].as_str());
+        assert_eq!(runtime, Some("deno:/grab/test-libs/deno"));
     }
 
     #[test]

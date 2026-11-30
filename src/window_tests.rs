@@ -63,6 +63,7 @@ fn should_pulse_covers_row_states() {
     assert!(should_pulse(Downloading, true, 0.9));
     // Non-downloading rows never animate: queued, paused, and terminal.
     assert!(!should_pulse(Queued, false, 0.0));
+    assert!(!should_pulse(Seeding, false, 1.0));
     assert!(!should_pulse(Paused, false, 0.0));
     assert!(!should_pulse(Paused, true, 0.0));
     assert!(!should_pulse(Done, true, 0.0));
@@ -101,6 +102,7 @@ fn the_pulse_timer_stops_only_where_the_row_cannot_come_back() {
     assert_eq!(pulse_tick(Failed, false, 0.5), Idle);
     assert_eq!(pulse_tick(Cancelled, false, 0.5), Idle);
     assert_eq!(pulse_tick(Paused, false, 0.0), Idle);
+    assert_eq!(pulse_tick(Seeding, false, 1.0), Idle);
     assert_eq!(pulse_tick(Queued, false, 0.0), Idle);
     // Rows that can still animate keep animating.
     assert_eq!(pulse_tick(Downloading, false, 0.0), Pulse);
@@ -273,7 +275,7 @@ fn media_icon_failed_reserves_red_for_failure() {
     // Red is the failure signal: only a failed download tints its icon.
     assert!(media_icon_failed(Failed));
     // Every other state — live capture included — stays neutral.
-    for s in [Queued, Scheduled, Downloading, Paused, Done, Cancelled] {
+    for s in [Queued, Scheduled, Downloading, Seeding, Paused, Done, Cancelled] {
         assert!(!media_icon_failed(s), "{s:?} must not take the error tint");
     }
 }
@@ -471,6 +473,13 @@ fn status_views_use_gnome_adaptive_view_switcher() {
             "/tmp",
         );
         scheduled.set_status(crate::download::DownloadStatus::Scheduled);
+        let seeding = crate::download::DownloadItem::new(
+            5,
+            "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+            "seeding.torrent",
+            "/tmp",
+        );
+        seeding.set_status(crate::download::DownloadStatus::Seeding);
         let downloaded = crate::download::DownloadItem::new(
             4,
             "https://example.com/downloaded",
@@ -481,6 +490,7 @@ fn status_views_use_gnome_adaptive_view_switcher() {
         manager.store().append(&queued);
         manager.store().append(&active);
         manager.store().append(&scheduled);
+        manager.store().append(&seeding);
         manager.store().append(&downloaded);
         let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
         let (window, _, add_card) = crate::window::build_window(&app, manager, settings, toasts);
@@ -629,9 +639,9 @@ fn status_views_use_gnome_adaptive_view_switcher() {
             // Paused and scheduled rows live in the Active section, queued rows in
             // their own; every page must show exactly the rows it filters in.
             let expected_rows = match name {
-                "active" => (2, 1, 0),
+                "active" => (3, 1, 0),
                 "downloaded" => (0, 0, 1),
-                _ => (2, 1, 1),
+                _ => (3, 1, 1),
             };
             assert_eq!(
                 (

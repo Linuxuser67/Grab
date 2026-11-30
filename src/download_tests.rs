@@ -3353,6 +3353,40 @@ fn torrent_delete_refuses_metadata_paths_through_internal_symlinks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn torrent_trash_refuses_a_single_file_target_replaced_with_a_directory() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("trash-torrent-single-directory");
+    let settings = test_settings();
+    let base = glib::user_data_dir().join(format!(
+        "grab-trash-torrent-single-directory-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("foo")).unwrap();
+
+    let pseudo =
+        crate::torrent::archive_torrent_file("single-directory.torrent", &single_torrent_bytes())
+            .unwrap();
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings);
+    let item = DownloadItem::new(14, &pseudo, "single-directory", &base.to_string_lossy());
+    item.set_status(DownloadStatus::Done);
+    store.append(&item);
+
+    let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
+    assert!(
+        result.is_err(),
+        "a directory cannot replace a single-file torrent output"
+    );
+    assert!(manager.find(item.id()).is_some(), "failed Trash keeps the row");
+    assert!(base.join("foo").is_dir());
+    assert_eq!(store.n_items(), 1);
+    drain_sizing(&manager);
+    crate::torrent::delete_archive_for_url(&pseudo);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[cfg(unix)]
 #[test]
 fn torrent_trash_refuses_a_single_file_target_swapped_for_a_symlink() {

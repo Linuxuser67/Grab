@@ -154,10 +154,13 @@ fn start_finished_name_pump(
         .insert(id, suggested_name.to_string());
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
-    tx.send(crate::engine_msg::EngineMsg::Finished {
-        size: 10,
-        caption_sidecars: Vec::new(),
-    })
+    tx.send(crate::engine_msg::EngineMsg::Finished(Box::new(
+        crate::engine_msg::FinishedEvent {
+            size: 10,
+            caption_sidecars: Vec::new(),
+            caption_publication: None,
+        },
+    )))
     .expect("send finished event");
 }
 
@@ -4944,6 +4947,8 @@ fn piece_rejects_changed_file_version() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+        caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::default(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -5677,6 +5682,8 @@ fn segmented_destination_mutation_stops_download(mutation: DestinationMutation) 
         dest: file.clone(),
         item_id: 0,
         handoff_captions: Vec::new(),
+        caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::default(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -6975,6 +6982,8 @@ fn direct_mode_ignores_proxy_env() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+        caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::default(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -7065,6 +7074,8 @@ fn single_connection_skips_probe() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+        caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::default(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -7298,10 +7309,13 @@ fn finishing_download_keeps_previous_row_for_same_url() {
     manager.epoch.borrow_mut().insert(current.id(), 1);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(current.clone(), current.id(), 1, rx);
-    tx.send(crate::engine_msg::EngineMsg::Finished {
-        size: 10,
-        caption_sidecars: Vec::new(),
-    })
+    tx.send(crate::engine_msg::EngineMsg::Finished(Box::new(
+        crate::engine_msg::FinishedEvent {
+            size: 10,
+            caption_sidecars: Vec::new(),
+            caption_publication: None,
+        },
+    )))
     .expect("send finished event");
 
     let context = glib::MainContext::default();
@@ -9196,6 +9210,8 @@ fn piece_sends_if_range_when_validator_set() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+        caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::default(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9251,6 +9267,8 @@ fn piece_rejects_200_after_if_range_mismatch() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+        caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::default(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9312,6 +9330,8 @@ fn piece_rejects_206_with_mismatched_validator() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+        caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::default(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9360,6 +9380,8 @@ fn probe_validator_sent_before_workers() {
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
+        caption_publication_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        caption_publication_cancelled: std::sync::Arc::default(),
         opts: DownloadOptions {
             ..Default::default()
         },
@@ -9385,9 +9407,7 @@ fn probe_validator_sent_before_workers() {
                 // Stop waiting once the download finishes or fails.
                 if matches!(
                     msg,
-                    EngineMsg::Finished { .. }
-                        | EngineMsg::Failed(_)
-                        | EngineMsg::ManifestRetryable(_)
+                    EngineMsg::Finished(_) | EngineMsg::Failed(_) | EngineMsg::ManifestRetryable(_)
                 ) {
                     return None;
                 }

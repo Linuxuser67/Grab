@@ -13,7 +13,7 @@ use crate::download_pieces::SegmentState;
 use crate::download_rate::{fmt_eta, format_amounts, parse_rate, publish_rate_limit};
 use crate::download_row::DownloadItem;
 use crate::download_store::DownloadStatus;
-use crate::engine_msg::{DEST_EXISTS, EngineMsg};
+use crate::engine_msg::{DEST_EXISTS, EngineMsg, FinishedEvent};
 use crate::file_names::{dedupe_filename, fmt_bytes, name_stem, rename_noreplace, sane_filename};
 use crate::runtime::{lock_recover, tokio_rt};
 use crate::video::AttemptGate;
@@ -372,6 +372,8 @@ impl DownloadManager {
             dest,
             item_id: item.id(),
             handoff_captions: item.handoff_captions(),
+            caption_publication_lock: item.caption_publication_lock(),
+            caption_publication_cancelled: item.caption_publication_cancelled(),
             opts,
             if_range: {
                 let lock = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -632,10 +634,12 @@ impl DownloadManager {
                             }
                         }
                     }
-                    EngineMsg::Finished {
-                        size,
-                        caption_sidecars,
-                    } => {
+                    EngineMsg::Finished(finished) => {
+                        let FinishedEvent {
+                            size,
+                            caption_sidecars,
+                            caption_publication,
+                        } = *finished;
                         if item.status() != DownloadStatus::Cancelled
                             && item.status() != DownloadStatus::Paused
                         {
@@ -850,6 +854,69 @@ impl DownloadManager {
                             }
                             if this.find(id).is_some() {
                                 this.notify_finished(&item, Ok(()));
+                            }
+                            if let Some(publication) = caption_publication {
+                                let destination = item.file_path();
+                                let weak_manager = Rc::downgrade(&this);
+                                let (published_tx, published_rx) = tokio::sync::oneshot::channel::<(
+                                    Vec<String>,
+                                    Option<tokio::sync::OwnedMutexGuard<()>>,
+                                )>(
+                                );
+                                glib::spawn_future_local(async move {
+                                    if let Ok((suffixes, reservation)) = published_rx.await {
+                                        if !suffixes.is_empty()
+                                            && let Some(manager) = weak_manager.upgrade()
+                                            && let Some(current) = manager.find(id)
+                                        {
+                                            current.set_caption_sidecars(suffixes);
+                                            manager.persist_queue();
+                                        }
+                                        drop(reservation);
+                                    }
+                                });
+                                crate::runtime::tokio_rt().spawn(async move {
+                                    let publication = *publication;
+                                    let prepared = crate::caption_intake::prepare_handoff_captions(
+                                        &publication.handoff_url,
+                                        &publication.captions,
+                                        &destination,
+                                        publication.item_id,
+                                        publication.proxy.as_ref(),
+                                        publication.source_referer.as_deref(),
+                                    )
+                                    .await;
+                                    let Some(prepared) = prepared else {
+                                        let _ = published_tx.send((Vec::new(), None));
+                                        return;
+                                    };
+
+                                    let reservation =
+                                        std::sync::Arc::clone(&publication.publication_lock)
+                                            .lock_owned()
+                                            .await;
+                                    if publication
+                                        .cancelled
+                                        .load(std::sync::atomic::Ordering::Acquire)
+                                    {
+                                        crate::caption_intake::discard_prepared_handoff_captions(
+                                            publication.item_id,
+                                            prepared,
+                                        )
+                                        .await;
+                                        let _ = published_tx.send((Vec::new(), None));
+                                        drop(reservation);
+                                        return;
+                                    }
+
+                                    let suffixes =
+                                        crate::caption_intake::publish_prepared_handoff_captions(
+                                            publication.item_id,
+                                            prepared,
+                                        )
+                                        .await;
+                                    let _ = published_tx.send((suffixes, Some(reservation)));
+                                });
                             }
                             if (keep_server_date && mtime.is_some()) || cleanup_torrent {
                                 let worker_url = url.clone();
@@ -1876,10 +1943,11 @@ impl DownloadManager {
             let worker_tx = tx.clone();
             match crate::video::run_video_download(job, &gate, abort_rx, worker_tx).await {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {
-                    tx.send(EngineMsg::Finished {
+                    tx.send(EngineMsg::Finished(Box::new(FinishedEvent {
                         size,
                         caption_sidecars: Vec::new(),
-                    })
+                        caption_publication: None,
+                    })))
                     .ok();
                 }
                 // Aborted: the pauser/canceller already set the row status, so send nothing and let the pump tail no-op.
@@ -1992,10 +2060,11 @@ impl DownloadManager {
             .await
             {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {
-                    tx.send(EngineMsg::Finished {
+                    tx.send(EngineMsg::Finished(Box::new(FinishedEvent {
                         size,
                         caption_sidecars: Vec::new(),
-                    })
+                        caption_publication: None,
+                    })))
                     .ok();
                 }
                 Ok(crate::video::VideoOutcome::Aborted) => {}
@@ -2082,10 +2151,11 @@ impl DownloadManager {
                 .await
             {
                 Ok(crate::manifest_runner::ManifestOutcome::Finished(size)) => {
-                    tx.send(EngineMsg::Finished {
+                    tx.send(EngineMsg::Finished(Box::new(FinishedEvent {
                         size,
                         caption_sidecars: Vec::new(),
-                    })
+                        caption_publication: None,
+                    })))
                     .ok();
                 }
                 Ok(crate::manifest_runner::ManifestOutcome::Paused) => {}

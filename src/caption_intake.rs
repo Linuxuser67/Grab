@@ -22,6 +22,25 @@ const MAX_CAPTION_REDIRECTS: usize = 5;
 const ALLOWED_CAPTION_HEADERS: [&str; 3] = ["referer", "origin", "accept-language"];
 type CaptionRedirectLeases = Vec<std::sync::Arc<crate::download_net::PublicResolutionLease>>;
 
+/// Browser caption fetch deferred until after the media row is marked complete.
+/// Staging runs without the row lock; publication is coordinated with Trash.
+pub(crate) struct PendingCaptionPublication {
+    pub(crate) handoff_url: String,
+    pub(crate) captions: Vec<Caption>,
+    pub(crate) item_id: u64,
+    pub(crate) proxy: Option<crate::net_types::ResolvedProxy>,
+    pub(crate) source_referer: Option<String>,
+    pub(crate) publication_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    pub(crate) cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Captions fetched and staged before entering the short publication critical section.
+pub(crate) struct PreparedHandoffCaptions {
+    destination_dir: PathBuf,
+    media_stem: String,
+    staged: Vec<StagedCaption>,
+}
+
 /// One caption file staged for later FFmpeg finalization (slice A3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StagedCaption {
@@ -105,44 +124,39 @@ pub(crate) async fn stage_handoff_captions(
     staged
 }
 
-/// Fetch the first usable browser caption and publish it beside a completed
-/// direct video file. Sidecars are never allowed to replace user files.
-pub(crate) async fn publish_handoff_captions(
+/// Fetch and stage browser captions without holding the row's Trash lock.
+pub(crate) async fn prepare_handoff_captions(
     handoff_url: &str,
     captions: &[Caption],
     destination: &Path,
     item_id: u64,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     source_referer: Option<&str>,
-) -> Vec<String> {
-    // The extension sends candidates only after pairing them with a video
-    // element. Signed media URLs often have no meaningful file extension.
+) -> Option<PreparedHandoffCaptions> {
     if captions.is_empty() {
-        return Vec::new();
+        return None;
     }
-    let Some(destination_dir) = destination.parent() else {
-        return Vec::new();
-    };
+    let destination_dir = destination.parent()?;
     let destination_dir = match tokio::fs::canonicalize(destination_dir).await {
         Ok(directory) => directory,
         Err(error) => {
             tracing::warn!(item_id, error = %error, "browser caption sidecar skipped: destination directory unavailable");
-            return Vec::new();
+            return None;
         }
     };
-    let Some(media_stem) = caption_sidecar_stem(destination) else {
+    let Some(media_stem) = caption_sidecar_stem(destination).map(str::to_owned) else {
         tracing::warn!(
             item_id,
             "browser caption sidecar skipped: media filename is not a safe UTF-8 component"
         );
-        return Vec::new();
+        return None;
     };
-    if !crate::file_names::is_single_component(media_stem) {
+    if !crate::file_names::is_single_component(&media_stem) {
         tracing::warn!(
             item_id,
             "browser caption sidecar skipped: unsafe media filename"
         );
-        return Vec::new();
+        return None;
     }
 
     // Reuse the app-owned private item staging area, not the download directory.
@@ -155,15 +169,37 @@ pub(crate) async fn publish_handoff_captions(
         Ok(Ok(directory)) => directory,
         Ok(Err(error)) => {
             tracing::warn!(item_id, error = %error, "browser caption staging unavailable");
-            return Vec::new();
+            return None;
         }
         Err(error) => {
             tracing::warn!(item_id, error = %error, "browser caption staging task failed");
-            return Vec::new();
+            return None;
         }
     };
+
     let staged =
         stage_handoff_captions(handoff_url, captions, &staging_dir, proxy, source_referer).await;
+    if staged.is_empty() {
+        clean_caption_staging(&destination_dir, item_id).await;
+        return None;
+    }
+    Some(PreparedHandoffCaptions {
+        destination_dir,
+        media_stem,
+        staged,
+    })
+}
+
+/// Publish already-fetched captions. Call only after acquiring the row's Trash lock.
+pub(crate) async fn publish_prepared_handoff_captions(
+    item_id: u64,
+    prepared: PreparedHandoffCaptions,
+) -> Vec<String> {
+    let PreparedHandoffCaptions {
+        destination_dir,
+        media_stem,
+        staged,
+    } = prepared;
     let mut published_sidecars = Vec::new();
     for caption in staged {
         let format = caption
@@ -195,7 +231,7 @@ pub(crate) async fn publish_handoff_captions(
         };
         if let Err(error) = publish_caption_sidecar(
             &destination_dir,
-            media_stem,
+            &media_stem,
             language,
             &format,
             &bytes,
@@ -208,7 +244,22 @@ pub(crate) async fn publish_handoff_captions(
             published_sidecars.push(format!("{language}.{format}"));
         }
     }
-    let cleanup_destination = destination_dir.clone();
+    clean_caption_staging(&destination_dir, item_id).await;
+    published_sidecars.sort();
+    published_sidecars.dedup();
+    published_sidecars
+}
+
+/// Discard fetched captions when Trash won the race before publication.
+pub(crate) async fn discard_prepared_handoff_captions(
+    item_id: u64,
+    prepared: PreparedHandoffCaptions,
+) {
+    clean_caption_staging(&prepared.destination_dir, item_id).await;
+}
+
+async fn clean_caption_staging(destination_dir: &Path, item_id: u64) {
+    let cleanup_destination = destination_dir.to_path_buf();
     if let Err(error) = tokio::task::spawn_blocking(move || {
         crate::video_staging::clean_manifest_staging_files(&cleanup_destination, item_id);
     })
@@ -216,9 +267,6 @@ pub(crate) async fn publish_handoff_captions(
     {
         tracing::warn!(item_id, error = %error, "browser caption staging cleanup task failed");
     }
-    published_sidecars.sort();
-    published_sidecars.dedup();
-    published_sidecars
 }
 
 /// Resolve only the exact regular VTT/SRT sidecars recorded as published for

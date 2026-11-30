@@ -115,7 +115,7 @@ fn torrent_folder_for_trash(
     dest_dir: &std::path::Path,
     url: &str,
     recorded: &str,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<Option<std::path::PathBuf>, String> {
     let path = if recorded.is_empty() {
         let Some(path) = crate::torrent::torrent_output_dir(dest_dir, url) else {
             // An older row may have lost its .torrent archive and never recorded

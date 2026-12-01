@@ -6,21 +6,41 @@ use gettextrs::{gettext, ngettext};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Parse a speed limit like `500K`/`2M`/`1.5G` into bytes/sec; `None` means unlimited or invalid.
+/// Parse a speed limit into bytes/sec. Bare K/M/G and KiB/MiB/GiB are binary;
+/// KB/MB/GB are decimal. A trailing /s is optional; None means unlimited or invalid.
+fn strip_rate_suffix<'a>(value: &'a str, suffix: &str) -> Option<&'a str> {
+    let start = value.len().checked_sub(suffix.len())?;
+    let actual = value.get(start..)?;
+    actual
+        .eq_ignore_ascii_case(suffix)
+        .then_some(&value[..start])
+}
+
 pub(crate) fn parse_rate(s: &str) -> Option<u64> {
     let s = s.trim();
-    if s.is_empty() || s == "0" {
+    if s.is_empty() {
         return None;
     }
-    let (num, mult) = match s.as_bytes().last()? {
-        b'K' | b'k' => (&s[..s.len() - 1], 1024u64),
-        b'M' | b'm' => (&s[..s.len() - 1], 1024 * 1024),
-        b'G' | b'g' => (&s[..s.len() - 1], 1024 * 1024 * 1024),
-        b'0'..=b'9' => (s, 1),
-        _ => return None,
-    };
-    let value = num.trim().parse::<f64>().ok()?;
-    let bytes_per_second = value * mult as f64;
+    let s = strip_rate_suffix(s, "/s").unwrap_or(s).trim_end();
+    let (number, multiplier) = [
+        ("gib", 1024u64.pow(3)),
+        ("gb", 1_000_000_000),
+        ("g", 1024u64.pow(3)),
+        ("mib", 1024u64.pow(2)),
+        ("mb", 1_000_000),
+        ("m", 1024u64.pow(2)),
+        ("kib", 1024),
+        ("kb", 1_000),
+        ("k", 1024),
+    ]
+    .into_iter()
+    .find_map(|(suffix, multiplier)| {
+        strip_rate_suffix(s, suffix).map(|number| (number, multiplier))
+    })
+    .unwrap_or((s, 1));
+
+    let value = number.trim().parse::<f64>().ok()?;
+    let bytes_per_second = value * multiplier as f64;
     if !bytes_per_second.is_finite()
         || bytes_per_second < 1.0
         || bytes_per_second >= u64::MAX as f64
@@ -85,5 +105,47 @@ pub(crate) fn fmt_eta(secs: u64) -> String {
         ngettext("1 minute", "{n} minutes", m as u32).replace("{n}", &m.to_string())
     } else {
         ngettext("1 second", "{n} seconds", s as u32).replace("{n}", &s.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_rate;
+
+    #[test]
+    fn parses_binary_and_decimal_rate_suffixes() {
+        let cases = [
+            ("500K", 512_000),
+            ("2M", 2_097_152),
+            ("1.5G", 1_610_612_736),
+            ("500KB", 500_000),
+            ("2MB", 2_000_000),
+            ("500KiB", 512_000),
+            ("1.5 MiB/s", 1_572_864),
+            ("1.5 MB/s", 1_500_000),
+            ("2M/s", 2_097_152),
+            ("500", 500),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(parse_rate(input), Some(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn rejects_empty_zero_and_unknown_rate_suffixes() {
+        for input in [
+            "",
+            " ",
+            "0",
+            "0K",
+            "-1M",
+            "500XB",
+            "500KBps",
+            "2.0.0M",
+            "1MB/s extra",
+        ] {
+            assert_eq!(parse_rate(input), None, "{input}");
+        }
     }
 }

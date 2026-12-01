@@ -21,6 +21,18 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Distinguish a complete Trash from removing a torrent row whose payload
+/// had to be preserved because its contents could not be verified.
+fn successful_trash_message(outcome: crate::download::DeleteOutcome) -> String {
+    if outcome.payload_left_in_place {
+        gettext(
+            "Removed from list; torrent files were left in place because their contents could not be verified.",
+        )
+    } else {
+        gettext("Moved to Trash")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FailureFeedback {
     Dialog,
@@ -1008,8 +1020,10 @@ pub(crate) fn build_download_group_row(
             let toasts = Rc::clone(&toasts);
             glib::spawn_future_local(async move {
                 match manager.delete_download_with_guard(owner_id, guard).await {
-                    Ok(()) => {
-                        toasts.add_toast(crate::ui_util::plain_toast(&gettext("Moved to Trash")));
+                    Ok(outcome) => {
+                        toasts.add_toast(crate::ui_util::plain_toast(
+                            &successful_trash_message(outcome),
+                        ));
                     }
                     Err(error) => {
                         // Releasing the operation lease refreshes the collection
@@ -1734,7 +1748,9 @@ pub(crate) fn build_row(
                         group_remove_btn.set_sensitive(true);
                         t.add_toast(crate::ui_util::plain_toast(&e));
                     }
-                    Ok(()) => t.add_toast(crate::ui_util::plain_toast(&gettext("Moved to Trash"))),
+                    Ok(outcome) => t.add_toast(crate::ui_util::plain_toast(
+                        &successful_trash_message(outcome),
+                    )),
                 }
             });
         });

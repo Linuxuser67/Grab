@@ -3270,9 +3270,10 @@ fn delete_download_magnet_without_progress_skips_metadata_lookup() {
     store.append(&item);
 
     let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
+    let outcome = result.expect("a magnet with no downloaded data is removable");
     assert!(
-        result.is_ok(),
-        "a magnet with no downloaded data is removable without metadata lookup: {result:?}"
+        !outcome.payload_left_in_place,
+        "a zero-progress magnet should not show an unverified-payload notice"
     );
     assert!(manager.find(item.id()).is_none());
     assert_eq!(store.n_items(), 0);
@@ -3315,9 +3316,12 @@ fn delete_download_magnet_with_unavailable_metadata_removes_row_and_preserves_pa
     store.append(&item);
 
     let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
+    let outcome = result.expect(
+        "an unavailable magnet metadata lookup must not block removing the queue row",
+    );
     assert!(
-        result.is_ok(),
-        "an unavailable magnet metadata lookup must not block removing the queue row: {result:?}"
+        outcome.payload_left_in_place,
+        "the UI must be told that the torrent payload was preserved"
     );
     assert!(
         manager.find(item.id()).is_none(),

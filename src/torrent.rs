@@ -925,17 +925,28 @@ fn trash_torrent_file(path: &Path, folder: &Path) -> Result<(), String> {
     }
 }
 
+/// Result of a torrent Trash whose metainfo is unavailable. The caller can
+/// still remove the queue row, but must tell the user the folder was preserved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TorrentTrashOutcome {
+    Complete,
+    MetadataUnavailable,
+}
+
 /// Trash only files explicitly named by the archived torrent metadata.
 /// Any notes, subtitles, renamed copies, or other user files in the output
 /// directory remain in place. An unavailable archive proves no file ownership,
 /// so the directory is left untouched.
-pub(crate) fn trash_torrent_contents(folder: &Path, url: &str) -> Result<(), String> {
+pub(crate) fn trash_torrent_contents(
+    folder: &Path,
+    url: &str,
+) -> Result<TorrentTrashOutcome, String> {
     let Some(bytes) = read_archive_bytes(url) else {
         tracing::info!(
             path = %folder.display(),
             "torrent delete left output folder untouched because metadata is unavailable"
         );
-        return Ok(());
+        return Ok(TorrentTrashOutcome::MetadataUnavailable);
     };
     let (_, entries) = torrent_file_list(&bytes).map_err(|error| error.to_string())?;
     if entries.is_empty() {
@@ -947,7 +958,7 @@ pub(crate) fn trash_torrent_contents(folder: &Path, url: &str) -> Result<(), Str
             trash_torrent_file(&folder.join(name), folder)?;
             remove_empty_torrent_output_folder(folder);
         }
-        return Ok(());
+        return Ok(TorrentTrashOutcome::Complete);
     }
     let keep = HashSet::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -956,7 +967,7 @@ pub(crate) fn trash_torrent_contents(folder: &Path, url: &str) -> Result<(), Str
         }
     }
     remove_empty_torrent_output_folder(folder);
-    Ok(())
+    Ok(TorrentTrashOutcome::Complete)
 }
 
 /// Filename of a single-file torrent's payload, from its archived metadata.

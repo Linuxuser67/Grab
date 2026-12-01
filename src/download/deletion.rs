@@ -75,6 +75,13 @@ pub(crate) struct UndoOperationGuard {
     _lease: OperationLockLease,
 }
 
+/// Successful Trash may remove the row while deliberately preserving an
+/// unverifiable torrent payload. The UI must distinguish that from a full Trash.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeleteOutcome {
+    pub(crate) payload_left_in_place: bool,
+}
+
 #[derive(Debug)]
 enum DeleteOperation {
     Gallery {
@@ -86,6 +93,7 @@ enum DeleteOperation {
         dest_dir: std::path::PathBuf,
         output_dir: String,
         filename: String,
+        report_unverified_payload: bool,
     },
     File {
         path: std::path::PathBuf,
@@ -169,7 +177,7 @@ fn single_torrent_file_for_trash(
 /// Execute a prepared delete without touching any GTK object. This job may
 /// include directory enumeration, torrent metadata reads, and cross-volume
 /// trash moves, all of which must stay off the GTK main thread.
-fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
+fn execute_delete_operation(operation: DeleteOperation) -> Result<DeleteOutcome, String> {
     match operation {
         DeleteOperation::Gallery { target, filename } => {
             if let Some(path) = target
@@ -177,13 +185,16 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
             {
                 trash_path(&path, &filename)?;
             }
+            Ok(DeleteOutcome::default())
         }
         DeleteOperation::Torrent {
             url,
             dest_dir,
             output_dir,
             filename,
+            report_unverified_payload,
         } => {
+            let mut outcome = DeleteOutcome::default();
             // An explicitly recorded output directory means the engine wrote
             // into that folder, including collision-renamed single-file torrents.
             // Without one, single-file .torrent downloads live directly in dest_dir.
@@ -196,14 +207,19 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
             {
                 // Metainfo is the ownership boundary: trash only torrent payload
                 // files and leave unrelated files in this folder untouched.
-                crate::torrent::trash_torrent_contents(&folder, &url)?;
+                outcome.payload_left_in_place = matches!(
+                    crate::torrent::trash_torrent_contents(&folder, &url)?,
+                    crate::torrent::TorrentTrashOutcome::MetadataUnavailable
+                ) && report_unverified_payload;
             } else {
                 tracing::info!(
                     "torrent delete: output folder cannot be resolved; leaving files in place"
                 );
+                outcome.payload_left_in_place = report_unverified_payload;
             }
             // Archive deletion can touch disk too, so it belongs to this job.
             crate::torrent::delete_archive_for_url(&url);
+            Ok(outcome)
         }
         DeleteOperation::File {
             path,
@@ -232,9 +248,9 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
                     );
                 }
             }
+            Ok(DeleteOutcome::default())
         }
     }
-    Ok(())
 }
 
 /// Apply the Trash result on GTK even when the original async waiter is dropped.
@@ -242,8 +258,8 @@ fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
 fn schedule_trash_completion(
     locks: std::sync::Weak<Mutex<OperationLocks>>,
     id: u64,
-    result: Result<(), String>,
-    completion: tokio::sync::oneshot::Sender<Result<(), String>>,
+    result: Result<DeleteOutcome, String>,
+    completion: tokio::sync::oneshot::Sender<Result<DeleteOutcome, String>>,
     worker_lease: OperationLockLease,
 ) {
     glib::idle_add_once(move || {
@@ -448,6 +464,7 @@ impl DownloadManager {
                 dest_dir: std::path::PathBuf::from(item.dest_dir().to_string()),
                 output_dir: item.output_dir().to_string(),
                 filename,
+                report_unverified_payload: item.progress() > 0.0,
             };
         }
 
@@ -478,7 +495,7 @@ impl DownloadManager {
 
     /// Test-only convenience wrapper for exercising the complete Trash worker.
     #[cfg(test)]
-    pub async fn delete_download_async(self: &Rc<Self>, id: u64) -> Result<(), String> {
+    pub async fn delete_download_async(self: &Rc<Self>, id: u64) -> Result<DeleteOutcome, String> {
         let guard = self.begin_trash(id)?;
         self.delete_download_with_guard(id, guard).await
     }
@@ -490,7 +507,7 @@ impl DownloadManager {
         self: &Rc<Self>,
         id: u64,
         guard: TrashOperationGuard,
-    ) -> Result<(), String> {
+    ) -> Result<DeleteOutcome, String> {
         if !guard.belongs_to(self, id) {
             return Err(gettext("Trash operation is no longer valid"));
         }

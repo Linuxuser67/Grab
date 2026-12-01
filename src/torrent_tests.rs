@@ -722,6 +722,43 @@ fn trash_torrent_contents_reaches_a_single_file_magnet_payload() {
 }
 
 #[test]
+fn trash_torrent_entries_attempts_safe_files_after_an_unsafe_entry() {
+    let bytes = format!(
+        "d8:announce12:http://t.co/4:infod5:filesld6:lengthi1e4:pathl5:a.txteed6:lengthi1e4:pathl5:b.txteed6:lengthi1e4:pathl5:c.txteee4:name3:bar12:piece lengthi16384e6:pieces20:{}ee",
+        "A".repeat(20)
+    )
+    .into_bytes();
+    let (_, entries) = torrent_file_list(&bytes).expect("parse synthetic three-file torrent");
+    let folder = std::path::Path::new("/tmp/grab-torrent-trash-partial-test");
+    let mut visited = Vec::new();
+
+    let error = trash_torrent_entries_with(folder, &entries, |path, _| {
+        let name = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("entry filename")
+            .to_string();
+        visited.push(name.clone());
+        if name == "b.txt" {
+            Err(format!("refused {}", path.display()))
+        } else {
+            Ok(())
+        }
+    })
+    .expect_err("an unsafe middle entry must be reported after processing all entries");
+
+    assert_eq!(
+        visited,
+        ["a.txt", "b.txt", "c.txt"],
+        "the loop must attempt safe entries both before and after the refusal"
+    );
+    assert!(
+        error.contains("b.txt"),
+        "the aggregated error must identify the refused path: {error}"
+    );
+}
+
+#[test]
 fn torrent_trash_prune_only_refuses_symlinked_parent_directories() {
     use std::os::unix::fs::symlink;
 

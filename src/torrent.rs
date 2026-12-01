@@ -949,12 +949,7 @@ pub(crate) fn trash_torrent_contents(folder: &Path, url: &str) -> Result<(), Str
         }
         return Ok(());
     }
-    let keep = HashSet::new();
-    for (index, entry) in entries.iter().enumerate() {
-        if let Some(path) = deletion_target(folder, index, &keep, entry) {
-            trash_torrent_file(&path, folder)?;
-        }
-    }
+    trash_torrent_entries_with(folder, &entries, trash_torrent_file)?;
     remove_empty_torrent_output_folder(folder);
     Ok(())
 }
@@ -1038,6 +1033,34 @@ pub(crate) fn deletion_target(
         return None;
     }
     Some(folder.join(&entry.raw_path))
+}
+
+/// Try every metadata-owned payload path, collecting refusals rather than
+/// stopping at the first one. This permits safe later files to be trashed even
+/// when another entry was replaced with an unsafe filesystem object.
+fn trash_torrent_entries_with(
+    folder: &Path,
+    entries: &[TorrentFileEntry],
+    mut trash_file: impl FnMut(&Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let keep = HashSet::new();
+    let mut failures = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(path) = deletion_target(folder, index, &keep, entry)
+            && let Err(error) = trash_file(&path, folder)
+        {
+            failures.push(error);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: {}",
+            gettext("Some torrent files could not be moved to Trash"),
+            failures.join("; ")
+        ))
+    }
 }
 
 /// Whether a torrent entry path may escape its folder (hostile entries are never joined).

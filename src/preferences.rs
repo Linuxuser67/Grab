@@ -987,9 +987,8 @@ pub fn show(
     settings
         .bind(crate::settings::key::EMBED_SUBS, &embed_subs, "active")
         .build();
-    embed_subs.set_sensitive(
-        crate::video::subtitle_language_index(&settings.subtitle_language()) != 0,
-    );
+    embed_subs
+        .set_sensitive(crate::video::subtitle_language_index(&settings.subtitle_language()) != 0);
     {
         let row = embed_subs.downgrade();
         settings.connect_changed(

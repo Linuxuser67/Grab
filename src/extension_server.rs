@@ -1937,9 +1937,8 @@ fn dash_element_info(
     let mut height = None;
     for attribute in element.attributes().filter_map(Result::ok) {
         let local_name = attribute.key.local_name();
-        let name = String::from_utf8_lossy(local_name.as_ref());
-        let raw_value = String::from_utf8_lossy(attribute.value.as_ref());
-        let value = raw_value.trim();
+        let name = local_name.as_ref();
+        let value = attribute.value.as_ref().trim();
         if name.eq_ignore_ascii_case("contentType") {
             video |= value.eq_ignore_ascii_case("video");
             audio |= value.eq_ignore_ascii_case("audio");

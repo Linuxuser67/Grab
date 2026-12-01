@@ -67,6 +67,18 @@ mod failure_feedback_tests {
     }
 
     #[test]
+    fn preserved_torrent_payload_does_not_report_a_successful_trash() {
+        let outcome = crate::download::DeleteOutcome {
+            payload_left_in_place: true,
+        };
+        assert_ne!(
+            successful_trash_message(outcome),
+            gettext("Moved to Trash")
+        );
+    }
+
+
+    #[test]
     fn inactive_window_does_not_queue_in_app_feedback() {
         assert_eq!(failure_feedback(true, false, false), FailureFeedback::None);
         assert_eq!(failure_feedback(false, false, true), FailureFeedback::None);

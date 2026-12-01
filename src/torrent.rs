@@ -961,10 +961,20 @@ pub(crate) fn trash_torrent_contents(
         return Ok(TorrentTrashOutcome::Complete);
     }
     let keep = HashSet::new();
+    let mut failures = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
-        if let Some(path) = deletion_target(folder, index, &keep, entry) {
-            trash_torrent_file(&path, folder)?;
+        if let Some(path) = deletion_target(folder, index, &keep, entry)
+            && let Err(error) = trash_torrent_file(&path, folder)
+        {
+            failures.push(error);
         }
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "{}: {}",
+            gettext("Some torrent files could not be moved to Trash"),
+            failures.join("; ")
+        ));
     }
     remove_empty_torrent_output_folder(folder);
     Ok(TorrentTrashOutcome::Complete)

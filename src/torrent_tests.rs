@@ -722,6 +722,60 @@ fn trash_torrent_contents_reaches_a_single_file_magnet_payload() {
 }
 
 #[test]
+fn trash_torrent_contents_processes_safe_files_after_an_unsafe_entry() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after Unix epoch")
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!(
+        "grab-torrent-trash-partial-{}-{unique}",
+        std::process::id()
+    ));
+    let folder = base.join("payload");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), b"first safe payload").unwrap();
+    std::fs::create_dir_all(folder.join("b.txt")).unwrap();
+    std::fs::write(folder.join("b.txt/keep.txt"), b"do not recurse").unwrap();
+    std::fs::write(folder.join("c.txt"), b"last safe payload").unwrap();
+
+    let bytes = format!(
+        "d8:announce12:http://t.co/4:infod5:filesld6:lengthi1e4:pathl5:a.txteed6:lengthi1e4:pathl5:b.txteed6:lengthi1e4:pathl5:c.txteee4:name3:bar12:piece lengthi16384e6:pieces20:{}ee",
+        "A".repeat(20)
+    )
+    .into_bytes();
+    let archive_name = format!("trash-partial-{unique}.torrent");
+    let pseudo = archive_torrent_file(&archive_name, &bytes).unwrap();
+
+    let error = trash_torrent_contents(&folder, &pseudo)
+        .expect_err("an unsafe middle entry must be reported after processing safe entries");
+    assert!(
+        error.contains("b.txt"),
+        "the aggregated error must identify the refused path: {error}"
+    );
+    assert!(
+        !folder.join("a.txt").exists(),
+        "safe files before the refused entry must still be trashed"
+    );
+    assert!(
+        folder.join("b.txt").is_dir(),
+        "the directory replacing a torrent-owned file must remain untouched"
+    );
+    assert_eq!(
+        std::fs::read(folder.join("b.txt/keep.txt")).unwrap(),
+        b"do not recurse"
+    );
+    assert!(
+        !folder.join("c.txt").exists(),
+        "safe files after the refused entry must also be trashed"
+    );
+
+    delete_archive_for_url(&pseudo);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn torrent_trash_prune_only_refuses_symlinked_parent_directories() {
     use std::os::unix::fs::symlink;
 

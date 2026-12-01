@@ -97,6 +97,7 @@ const SECRET_LEN: usize = 32;
 const SERVER_CONTEXT: &[u8] = b"grab-server\0";
 const CLIENT_CONTEXT: &[u8] = b"grab-client\0";
 const HLS_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-hls\0";
+const MANIFEST_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-manifest\\0";
 const HANDOFF_CLOCK_SKEW_MS: u64 = 120_000;
 const MAX_RECENT_HANDOFF_NONCES: usize = 4096;
 /// Bound read-only inspection independently from real handoff replay state.
@@ -1793,6 +1794,7 @@ fn router(state: AppState, port: u16) -> Router {
     Router::new()
         .route("/add", post(handle_add))
         .route("/inspect-hls", post(handle_inspect_hls))
+        .route("/inspect-manifest", post(handle_inspect_manifest))
         .route("/hello", get(handle_hello))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         // Outermost: rejected before the body is read.
@@ -1867,13 +1869,12 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
 
 const MAX_HLS_INSPECTION_BODY_BYTES: usize = 256 * 1024;
 
-/// Inspect a public HLS master with the caller's guarded DNS resolver.
-/// Only URI path identities are returned: query strings may contain signed
-/// tokens and must not cross the local extension API boundary.
-async fn inspect_hls_master_children_with_client(
+/// Fetch one manifest with a strict response-size bound. The caller's client
+/// has redirects disabled and the handler holds a public-only DNS lease.
+async fn fetch_manifest_body_with_client(
     client: &reqwest::Client,
     raw_url: &str,
-) -> Option<Vec<String>> {
+) -> Option<Vec<u8>> {
     use futures_util::StreamExt as _;
 
     let response = client
@@ -1902,47 +1903,139 @@ async fn inspect_hls_master_children_with_client(
         }
         body.extend_from_slice(&chunk);
     }
+    Some(body)
+}
 
-    let m3u8_rs::Playlist::MasterPlaylist(master) = m3u8_rs::parse_playlist_res(&body).ok()? else {
-        return None;
-    };
-    let base = url::Url::parse(raw_url).ok()?;
-    let mut child_keys = HashSet::new();
+/// Parse the largest explicitly advertised HLS variant height. This is
+/// informational only: yt-dlp still selects the actual rendition.
+fn hls_variant_max_height(body: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(body).ok()?;
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("#EXT-X-STREAM-INF:"))
+        .filter_map(|attributes| {
+            attributes.split(',').find_map(|attribute| {
+                let (name, value) = attribute.split_once('=')?;
+                if !name.trim().eq_ignore_ascii_case("RESOLUTION") {
+                    return None;
+                }
+                let (_, height) = value.trim().trim_matches('"').split_once('x')?;
+                let height = height.trim().parse::<u16>().ok()?;
+                (1..=8640).contains(&height).then_some(height)
+            })
+        })
+        .max()
+}
 
-    for variant in master.variants {
-        add_hls_inspection_child_key(&base, &variant.uri, &mut child_keys);
+/// Whether a DASH element describes video, audio, and/or an explicit height.
+/// DASH permits mimeType/contentType and height to be inherited from an
+/// AdaptationSet by its Representation children.
+fn dash_element_info(
+    element: &quick_xml::events::BytesStart<'_>,
+) -> (bool, bool, Option<u16>) {
+    let mut video = false;
+    let mut audio = false;
+    let mut height = None;
+    for attribute in element.attributes().filter_map(Result::ok) {
+        let name = attribute.key.local_name();
+        let name = name.as_ref();
+        let value = attribute.value.as_ref().trim();
+        if name.eq_ignore_ascii_case("contentType") {
+            video |= value.eq_ignore_ascii_case("video");
+            audio |= value.eq_ignore_ascii_case("audio");
+        } else if name.eq_ignore_ascii_case("mimeType") {
+            let value = value.to_ascii_lowercase();
+            video |= value.starts_with("video/");
+            audio |= value.starts_with("audio/");
+        } else if name.eq_ignore_ascii_case("height") {
+            height = value
+                .parse::<u16>()
+                .ok()
+                .filter(|height| (1..=8640).contains(height));
+        }
     }
-    for rendition in master.alternatives {
-        if let Some(uri) = rendition.uri.as_deref() {
-            add_hls_inspection_child_key(&base, uri, &mut child_keys);
+    video |= height.is_some() && !audio;
+    (video, audio, height)
+}
+
+fn update_manifest_max_height(current: &mut Option<u16>, value: Option<u16>) {
+    if let Some(value) = value {
+        *current = Some(current.map_or(value, |previous| previous.max(value)));
+    }
+}
+
+/// Parse a bounded DASH MPD without resolving BaseURL elements or fetching
+/// child resources. Only declared video representation heights are returned.
+fn dash_mpd_max_height(body: &[u8]) -> Option<Option<u16>> {
+    use quick_xml::events::Event;
+
+    let text = std::str::from_utf8(body).ok()?;
+    let mut reader = quick_xml::Reader::from_str(text);
+    reader.config_mut().trim_text(true);
+    let mut saw_mpd = false;
+    let mut adaptation: Option<(bool, Option<u16>)> = None;
+    let mut max_height = None;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) => {
+                let name = element.local_name();
+                match name.as_ref() {
+                    "MPD" => saw_mpd = true,
+                    "AdaptationSet" => {
+                        let (video, _audio, height) = dash_element_info(&element);
+                        adaptation = Some((video, height));
+                        if video {
+                            update_manifest_max_height(&mut max_height, height);
+                        }
+                    }
+                    "Representation" => {
+                        let (video, audio, height) = dash_element_info(&element);
+                        let inherited = adaptation.unwrap_or((false, None));
+                        if !audio && (video || inherited.0) {
+                            update_manifest_max_height(
+                                &mut max_height,
+                                height.or(if inherited.0 { inherited.1 } else { None }),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(element)) => {
+                let name = element.local_name();
+                match name.as_ref() {
+                    "MPD" => saw_mpd = true,
+                    "AdaptationSet" => {
+                        let (video, _audio, height) = dash_element_info(&element);
+                        if video {
+                            update_manifest_max_height(&mut max_height, height);
+                        }
+                    }
+                    "Representation" => {
+                        let (video, audio, height) = dash_element_info(&element);
+                        let inherited = adaptation.unwrap_or((false, None));
+                        if !audio && (video || inherited.0) {
+                            update_manifest_max_height(
+                                &mut max_height,
+                                height.or(if inherited.0 { inherited.1 } else { None }),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(element)) => {
+                if element.local_name().as_ref() == "AdaptationSet" {
+                    adaptation = None;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(_) => return None,
         }
     }
 
-    let mut child_keys: Vec<_> = child_keys.into_iter().collect();
-    child_keys.sort_unstable();
-    child_keys.truncate(256);
-    Some(child_keys)
-}
-
-fn add_hls_inspection_child_key(base: &url::Url, reference: &str, output: &mut HashSet<String>) {
-    if reference.is_empty() {
-        return;
-    }
-    let Ok(child) = base.join(reference) else {
-        return;
-    };
-    if !matches!(child.scheme(), "http" | "https")
-        || child.host_str().is_none()
-        || !child.username().is_empty()
-        || child.password().is_some()
-    {
-        return;
-    }
-    output.insert(format!(
-        "{}{}",
-        child.origin().ascii_serialization(),
-        child.path()
-    ));
+    saw_mpd.then_some(max_height)
 }
 
 #[derive(Deserialize)]
@@ -1968,13 +2061,114 @@ impl InspectHlsResponse {
     }
 }
 
-/// Inspect a browser-observed public HLS URL. This endpoint is paired-only,
-/// read-only, bounded, and performs the fetch inside Grab's public-only DNS
-/// resolver. It never follows redirects or forwards cookies/Referer values.
-async fn handle_inspect_hls(
-    State(st): State<AppState>,
+#[derive(Deserialize, Serialize)]
+struct InspectManifestResponse {
+    /// True for an HLS multivariant playlist; DASH uses the resolution only.
+    is_master: bool,
+    /// HLS child URL identities. Query strings are deliberately omitted.
+    child_keys: Vec<String>,
+    /// Highest video height advertised by this manifest, if known.
+    max_height: Option<u16>,
+}
+
+impl InspectManifestResponse {
+    fn unknown() -> Self {
+        Self {
+            is_master: false,
+            child_keys: Vec::new(),
+            max_height: None,
+        }
+    }
+}
+
+fn parse_hls_manifest(body: &[u8], raw_url: &str) -> Option<InspectManifestResponse> {
+    let m3u8_rs::Playlist::MasterPlaylist(master) = m3u8_rs::parse_playlist_res(body).ok()? else {
+        return None;
+    };
+    let base = url::Url::parse(raw_url).ok()?;
+    let mut child_keys = HashSet::new();
+
+    for variant in master.variants {
+        add_hls_inspection_child_key(&base, &variant.uri, &mut child_keys);
+    }
+    for rendition in master.alternatives {
+        if let Some(uri) = rendition.uri.as_deref() {
+            add_hls_inspection_child_key(&base, uri, &mut child_keys);
+        }
+    }
+
+    let mut child_keys: Vec<_> = child_keys.into_iter().collect();
+    child_keys.sort_unstable();
+    child_keys.truncate(256);
+    Some(InspectManifestResponse {
+        is_master: true,
+        child_keys,
+        max_height: hls_variant_max_height(body),
+    })
+}
+
+fn parse_dash_manifest(body: &[u8]) -> Option<InspectManifestResponse> {
+    Some(InspectManifestResponse {
+        is_master: false,
+        child_keys: Vec::new(),
+        max_height: dash_mpd_max_height(body)?,
+    })
+}
+
+async fn inspect_manifest_with_client(
+    client: &reqwest::Client,
+    raw_url: &str,
+) -> Option<InspectManifestResponse> {
+    let url = url::Url::parse(raw_url).ok()?;
+    let path = url.path().to_ascii_lowercase();
+    let body = fetch_manifest_body_with_client(client, raw_url).await?;
+    if path.ends_with(".mpd") {
+        parse_dash_manifest(&body)
+    } else if path.ends_with(".m3u8") || path.ends_with(".m3u") {
+        parse_hls_manifest(&body, raw_url)
+    } else {
+        None
+    }
+}
+
+/// Compatibility wrapper for the original HLS-only inspection tests/API.
+async fn inspect_hls_master_children_with_client(
+    client: &reqwest::Client,
+    raw_url: &str,
+) -> Option<Vec<String>> {
+    let inspection = inspect_manifest_with_client(client, raw_url).await?;
+    inspection.is_master.then_some(inspection.child_keys)
+}
+
+fn add_hls_inspection_child_key(base: &url::Url, reference: &str, output: &mut HashSet<String>) {
+    if reference.is_empty() {
+        return;
+    }
+    let Ok(child) = base.join(reference) else {
+        return;
+    };
+    if !matches!(child.scheme(), "http" | "https")
+        || child.host_str().is_none()
+        || !child.username().is_empty()
+        || child.password().is_some()
+    {
+        return;
+    }
+    output.insert(format!(
+        "{}{}",
+        child.origin().ascii_serialization(),
+        child.path()
+    ));
+}
+
+/// Inspect a browser-observed manifest. Both public HLS and DASH use Grab's
+/// guarded DNS resolver; no redirects, cookies, Referer, or child fetches.
+async fn handle_inspect_manifest_request(
+    st: AppState,
     headers: HeaderMap,
     body: Bytes,
+    token_context: &[u8],
+    allow_dash: bool,
 ) -> Response {
     if !is_json_content_type(&headers) {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
@@ -1988,7 +2182,7 @@ async fn handle_inspect_hls(
     else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if !pairing.verify_token_with_context(HLS_INSPECTION_CONTEXT, &body, token) {
+    if !pairing.verify_token_with_context(token_context, &body, token) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let request: InspectHlsRequest = match serde_json::from_slice(&body) {
@@ -2003,11 +2197,13 @@ async fn handle_inspect_hls(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let path = url.path().to_ascii_lowercase();
+    let is_hls = path.ends_with(".m3u8") || path.ends_with(".m3u");
+    let is_dash = path.ends_with(".mpd");
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
-        || !(path.ends_with(".m3u8") || path.ends_with(".m3u"))
+        || !(is_hls || (allow_dash && is_dash))
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -2030,11 +2226,17 @@ async fn handle_inspect_hls(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let Some(_resolution_lease) = crate::download_net::acquire_public_resolution(host) else {
+        if allow_dash {
+            return Json(InspectManifestResponse::unknown()).into_response();
+        }
         return Json(InspectHlsResponse::unknown()).into_response();
     };
     // Match the untrusted-handoff policy: never bypass a configured proxy or
     // delegate this guarded lookup to an upstream resolver.
     if crate::subprocess_proxy::validate_proxy_compatibility().is_err() {
+        if allow_dash {
+            return Json(InspectManifestResponse::unknown()).into_response();
+        }
         return Json(InspectHlsResponse::unknown()).into_response();
     }
     let client = match crate::download_net::client_builder(None)
@@ -2043,24 +2245,47 @@ async fn handle_inspect_hls(
     {
         Ok(client) => client,
         Err(error) => {
-            tracing::debug!(error = %error, "could not build guarded HLS inspection client");
+            tracing::debug!(error = %error, "could not build guarded manifest inspection client");
+            if allow_dash {
+                return Json(InspectManifestResponse::unknown()).into_response();
+            }
             return Json(InspectHlsResponse::unknown()).into_response();
         }
     };
 
     let lookup = tokio::time::timeout(
         Duration::from_secs(5),
-        inspect_hls_master_children_with_client(&client, &request.url),
+        inspect_manifest_with_client(&client, &request.url),
     )
     .await;
     match lookup {
-        Ok(Some(child_keys)) if !child_keys.is_empty() => Json(InspectHlsResponse {
-            is_master: true,
-            child_keys,
-        })
-        .into_response(),
+        Ok(Some(inspection)) if allow_dash => Json(inspection).into_response(),
+        Ok(Some(inspection)) if inspection.is_master && !inspection.child_keys.is_empty() => {
+            Json(InspectHlsResponse {
+                is_master: true,
+                child_keys: inspection.child_keys,
+            })
+            .into_response()
+        }
+        _ if allow_dash => Json(InspectManifestResponse::unknown()).into_response(),
         _ => Json(InspectHlsResponse::unknown()).into_response(),
     }
+}
+
+async fn handle_inspect_hls(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle_inspect_manifest_request(st, headers, body, HLS_INSPECTION_CONTEXT, false).await
+}
+
+async fn handle_inspect_manifest(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle_inspect_manifest_request(st, headers, body, MANIFEST_INSPECTION_CONTEXT, true).await
 }
 
 /// Attach the number of cookies serialized into the staged jar.
@@ -2409,6 +2634,11 @@ mod tests {
         token_with_context(body, HLS_INSPECTION_CONTEXT)
     }
 
+    /// `/inspect-manifest` request token.
+    fn manifest_token(body: &str) -> String {
+        token_with_context(body, MANIFEST_INSPECTION_CONTEXT)
+    }
+
     /// One request on a fresh connection; returns the raw response.
     async fn request_to(
         port: u16,
@@ -2487,6 +2717,119 @@ mod tests {
 
     const JSON: (&str, &str) = ("Content-Type", "application/json");
     const BODY: &str = r#"{"url":"https://example.com/file.zip"}"#;
+
+    #[test]
+    fn hls_manifest_inspection_reports_highest_advertised_variant_height() {
+        let body = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n",
+            "low.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=\"1280x720\"\n",
+            "mid.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n",
+            "high.m3u8\n",
+        );
+        let inspection = parse_hls_manifest(
+            body.as_bytes(),
+            "https://cdn.example.test/master.m3u8?signature=secret",
+        )
+        .expect("valid HLS master");
+        assert!(inspection.is_master);
+        assert_eq!(inspection.max_height, Some(1080));
+        assert_eq!(inspection.child_keys.len(), 3);
+        assert!(
+            inspection
+                .child_keys
+                .iter()
+                .all(|child| !child.contains('?')),
+            "signed query strings must not cross the local API boundary"
+        );
+    }
+
+    #[test]
+    fn dash_manifest_inspection_uses_video_representation_heights_only() {
+        let mpd = br#"<?xml version="1.0"?>
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011">
+              <Period>
+                <AdaptationSet contentType="audio" mimeType="audio/mp4">
+                  <Representation id="audio" bandwidth="128000"/>
+                </AdaptationSet>
+                <AdaptationSet contentType="video" mimeType="video/mp4">
+                  <Representation id="low" bandwidth="800000" width="640" height="360"/>
+                  <Representation id="high" bandwidth="5000000" width="1920" height="1080"/>
+                </AdaptationSet>
+                <AdaptationSet mimeType="video/mp4" height="720">
+                  <Representation id="inherited" bandwidth="2500000"/>
+                </AdaptationSet>
+              </Period>
+            </MPD>"#;
+        let inspection = parse_dash_manifest(mpd).expect("valid DASH MPD");
+        assert!(!inspection.is_master);
+        assert!(inspection.child_keys.is_empty());
+        assert_eq!(inspection.max_height, Some(1080));
+    }
+
+    #[test]
+    fn dash_manifest_without_a_video_height_has_no_resolution() {
+        let mpd = br#"<MPD><Period><AdaptationSet contentType="audio" mimeType="audio/mp4">
+            <Representation id="audio" bandwidth="128000"/>
+        </AdaptationSet></Period></MPD>"#;
+        let inspection = parse_dash_manifest(mpd).expect("valid DASH MPD");
+        assert_eq!(inspection.max_height, None);
+    }
+
+    #[tokio::test]
+    async fn manifest_inspection_uses_its_own_auth_context_and_accepts_dash_urls() {
+        let _guard = exclusive().await;
+        let mut srv = start(4).await;
+        let host = format!("127.0.0.1:{}", srv.port);
+        let body = serde_json::json!({
+            "url": "http://127.0.0.1:1234/manifest.mpd",
+            "timestamp_ms": unix_time_ms().expect("system clock"),
+            "nonce": format!("{:032x}", fresh_test_nonce())
+        })
+        .to_string();
+
+        let old_token = hls_token(&body);
+        let old_headers = [
+            ("Host", host.as_str()),
+            JSON,
+            ("X-Grab-Token", old_token.as_str()),
+        ];
+        let old_context = request_with_target(
+            srv.port,
+            "/inspect-manifest",
+            &old_headers,
+            &body,
+        )
+        .await;
+        assert_eq!(status(&old_context), "403", "{old_context}");
+
+        let new_token = manifest_token(&body);
+        let new_headers = [
+            ("Host", host.as_str()),
+            JSON,
+            ("X-Grab-Token", new_token.as_str()),
+        ];
+        let response = request_with_target(
+            srv.port,
+            "/inspect-manifest",
+            &new_headers,
+            &body,
+        )
+        .await;
+        assert_eq!(status(&response), "200", "{response}");
+        let response_body = response
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body)
+            .expect("HTTP response body");
+        let parsed: InspectManifestResponse =
+            serde_json::from_str(response_body).expect("manifest response JSON");
+        assert!(!parsed.is_master);
+        assert!(parsed.child_keys.is_empty());
+        assert_eq!(parsed.max_height, None);
+        assert!(srv.rx.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn hls_inspection_refuses_requests_over_the_concurrency_limit() {

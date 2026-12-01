@@ -35,29 +35,66 @@ fn bind_combo_row(
     });
 }
 
-/// Flag bad rate text immediately (empty/`0` = unlimited); error icon + tooltip keeps it perceivable without color.
+/// Empty and `0` mean unlimited; all other values must parse before they are stored.
+fn valid_rate_text(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty() || text == "0" || crate::download_rate::parse_rate(text).is_some()
+}
+
+/// Show inline validation without relying on color alone.
 fn mark_rate_row(live: &adw::EntryRow) {
     let icon = gtk4::Image::from_icon_name("dialog-error-symbolic");
     icon.set_tooltip_text(Some(&gettext(
-        "Invalid rate — use e.g. 500K, 2M, or leave empty for unlimited",
+        "Invalid rate — use e.g. 500K, 500KB, or 1.5 MiB/s; leave empty for unlimited",
     )));
     icon.set_visible(false);
     live.add_suffix(&icon);
-    let l = live.clone();
     let mark = move |row: &adw::EntryRow| {
-        let t = row.text().to_string();
-        let t = t.trim();
-        let ok = t.is_empty() || t == "0" || crate::download_rate::parse_rate(t).is_some();
-        if ok {
-            l.remove_css_class("error");
+        if valid_rate_text(row.text().as_str()) {
+            row.remove_css_class("error");
             icon.set_visible(false);
         } else {
-            l.add_css_class("error");
+            row.add_css_class("error");
             icon.set_visible(true);
         }
     };
     mark(live);
     live.connect_changed(mark);
+}
+
+/// Keep a rate entry synchronized with GSettings, but never persist invalid text.
+fn bind_rate_row(
+    row: &adw::EntryRow,
+    settings: &crate::settings::AppSettings,
+    key: &'static str,
+) {
+    let initial = settings.string(key);
+    row.set_text(initial.as_str());
+
+    {
+        let row = row.downgrade();
+        settings.connect_changed(Some(key), move |settings, _| {
+            if let Some(row) = row.upgrade() {
+                let value = settings.string(key);
+                if row.text().as_str() != value.as_str() {
+                    row.set_text(value.as_str());
+                }
+            }
+        });
+    }
+
+    {
+        let settings = settings.clone();
+        row.connect_changed(move |row| {
+            let value = row.text();
+            let value = value.trim();
+            if valid_rate_text(value) {
+                let _ = settings.set_string(key, value);
+            }
+        });
+    }
+
+    mark_rate_row(row);
 }
 
 /// Flatpak-only row under "Cookies from Browser": when the picked profile is
@@ -282,13 +319,10 @@ pub fn show(
         .title(gettext("Speed limit"))
         .build();
     limit.set_tooltip_text(Some(&gettext(
-        "Per download, e.g. 500K, 2M; empty means unlimited",
+        "Per download, e.g. 500K, 500KB, or 1.5 MiB/s; empty means unlimited",
     )));
     limit.set_input_purpose(gtk4::InputPurpose::FreeForm);
-    settings
-        .bind(crate::settings::key::SPEED_LIMIT, &limit, "text")
-        .build();
-    mark_rate_row(&limit);
+    bind_rate_row(&limit, settings, crate::settings::key::SPEED_LIMIT);
     net_group.add(&limit);
 
     let keep_date = adw::SwitchRow::builder()
@@ -686,17 +720,10 @@ pub fn show(
         .title(gettext("Upload speed limit"))
         .build();
     upload_limit.set_tooltip_text(Some(&gettext(
-        "Per torrent, e.g. 500K, 2M; empty means unlimited",
+        "Per torrent, e.g. 500K, 500KB, or 1.5 MiB/s; empty means unlimited",
     )));
     upload_limit.set_input_purpose(gtk4::InputPurpose::FreeForm);
-    settings
-        .bind(
-            crate::settings::key::TORRENT_UPLOAD_LIMIT,
-            &upload_limit,
-            "text",
-        )
-        .build();
-    mark_rate_row(&upload_limit);
+    bind_rate_row(&upload_limit, settings, crate::settings::key::TORRENT_UPLOAD_LIMIT);
     torrent_net_group.add(&upload_limit);
     let blocklist = adw::EntryRow::builder()
         .title(gettext("Peer blocklist"))

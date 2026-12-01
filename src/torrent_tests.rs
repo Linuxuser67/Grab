@@ -708,10 +708,11 @@ fn trash_torrent_contents_reaches_a_single_file_magnet_payload() {
     // instead of silently leaving the folder behind.
     std::fs::create_dir_all(folder.join(&name)).unwrap();
 
-    let result = trash_torrent_contents(&folder, &magnet);
+    let error = trash_torrent_contents(&folder, &magnet)
+        .expect_err("a single-file magnet payload path must be resolved and verified");
     assert!(
-        result.is_err(),
-        "a single-file magnet payload path must be resolved and verified"
+        error.contains(&name),
+        "the error must name the magnet payload, got: {error}"
     );
     assert!(folder.join(&name).is_dir());
 

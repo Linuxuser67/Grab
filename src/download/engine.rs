@@ -703,9 +703,6 @@ impl DownloadManager {
                         if item.status() != DownloadStatus::Cancelled
                             && item.status() != DownloadStatus::Paused
                         {
-                            // A torrent's output folder is its row path; remember it before
-                            // a finished name adoption can rename that folder.
-                            let path_before_adoption = item.file_path();
                             // A pause keeps its pending name: resumed single-stream attempts never re-suggest.
                             let pending = this.pending_names.borrow_mut().remove(&id);
                             // Drop the strong manager reference across the blocking directory
@@ -862,6 +859,15 @@ impl DownloadManager {
                                                 && final_name != current
                                             {
                                                 item.set_filename(final_name);
+                                                // The move renamed the torrent output folder
+                                                // (the row path): keep it recorded so Trash
+                                                // and finish cleanup find the payload.
+                                                if item.output_dir() == old_path.to_string_lossy() {
+                                                    let renamed = item.file_path();
+                                                    item.set_output_dir(
+                                                        renamed.to_string_lossy().into_owned(),
+                                                    );
+                                                }
                                             }
                                         }
                                         None => {
@@ -886,15 +892,6 @@ impl DownloadManager {
                                 done = true;
                                 break;
                             };
-                            // Adoption renames a torrent's output folder (its row path):
-                            // keep the recorded folder in sync for Trash and finish cleanup.
-                            if path_before_adoption.as_path()
-                                == std::path::Path::new(&item.output_dir())
-                            {
-                                item.set_output_dir(
-                                    item.file_path().to_string_lossy().into_owned(),
-                                );
-                            }
                             // Torrent stats report the complete metainfo size, including files
                             // the user deselected. Their bytes are removed below, so measure the
                             // output only after cleanup. Other engines' size remains authoritative.

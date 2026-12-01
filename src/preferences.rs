@@ -1014,6 +1014,23 @@ pub fn show(
     settings
         .bind(crate::settings::key::EMBED_SUBS, &embed_subs, "active")
         .build();
+    embed_subs
+        .set_sensitive(crate::video::subtitle_language_index(&settings.subtitle_language()) != 0);
+    {
+        let row = embed_subs.downgrade();
+        settings.connect_changed(
+            Some(crate::settings::key::SUBTITLE_LANGUAGE),
+            move |settings, _| {
+                if let Some(row) = row.upgrade() {
+                    row.set_sensitive(
+                        crate::video::subtitle_language_index(
+                            &settings.string(crate::settings::key::SUBTITLE_LANGUAGE),
+                        ) != 0,
+                    );
+                }
+            },
+        );
+    }
     video_post_group.add(&embed_subs);
     let sponsorblock = adw::SwitchRow::builder()
         .title(gettext("Remove sponsored segments"))

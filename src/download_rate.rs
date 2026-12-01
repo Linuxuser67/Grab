@@ -108,7 +108,6 @@ pub(crate) fn fmt_eta(secs: u64) -> String {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::parse_rate;

@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.7" date="2026-12-01">
+      <description>
+        <ul>
+          <li>Torrents: fix Trash for single-file magnets and keep magnet output paths aligned after finished-name renames, including when a failed rollback leaves the renamed folder in place.</li>
+          <li>Network: accept binary and decimal rate-limit units with optional per-second suffixes, and prevent invalid rate text from being saved.</li>
+          <li>Subtitles: keep Embed subtitles available for browser-forwarded captions even when the selected subtitle language is Off.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.6" date="2026-11-30">
       <description>
         <ul>

@@ -71,10 +71,7 @@ mod failure_feedback_tests {
         let outcome = crate::download::DeleteOutcome {
             payload_left_in_place: true,
         };
-        assert_ne!(
-            successful_trash_message(outcome),
-            gettext("Moved to Trash")
-        );
+        assert_ne!(successful_trash_message(outcome), gettext("Moved to Trash"));
     }
 
     #[test]
@@ -1032,9 +1029,9 @@ pub(crate) fn build_download_group_row(
             glib::spawn_future_local(async move {
                 match manager.delete_download_with_guard(owner_id, guard).await {
                     Ok(outcome) => {
-                        toasts.add_toast(crate::ui_util::plain_toast(
-                            &successful_trash_message(outcome),
-                        ));
+                        toasts.add_toast(crate::ui_util::plain_toast(&successful_trash_message(
+                            outcome,
+                        )));
                     }
                     Err(error) => {
                         // Releasing the operation lease refreshes the collection

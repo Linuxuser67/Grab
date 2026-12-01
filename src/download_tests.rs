@@ -3316,9 +3316,8 @@ fn delete_download_magnet_with_unavailable_metadata_removes_row_and_preserves_pa
     store.append(&item);
 
     let result = glib::MainContext::default().block_on(manager.delete_download_async(item.id()));
-    let outcome = result.expect(
-        "an unavailable magnet metadata lookup must not block removing the queue row",
-    );
+    let outcome = result
+        .expect("an unavailable magnet metadata lookup must not block removing the queue row");
     assert!(
         outcome.payload_left_in_place,
         "the UI must be told that the torrent payload was preserved"

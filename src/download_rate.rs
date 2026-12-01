@@ -50,48 +50,6 @@ pub(crate) fn parse_rate(s: &str) -> Option<u64> {
     Some(bytes_per_second as u64)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::parse_rate;
-
-    #[test]
-    fn parses_binary_and_decimal_rate_suffixes() {
-        let cases = [
-            ("500K", 512_000),
-            ("2M", 2_097_152),
-            ("1.5G", 1_610_612_736),
-            ("500KB", 500_000),
-            ("2MB", 2_000_000),
-            ("500KiB", 512_000),
-            ("1.5 MiB/s", 1_572_864),
-            ("1.5 MB/s", 1_500_000),
-            ("2M/s", 2_097_152),
-            ("500", 500),
-        ];
-
-        for (input, expected) in cases {
-            assert_eq!(parse_rate(input), Some(expected), "{input}");
-        }
-    }
-
-    #[test]
-    fn rejects_empty_zero_and_unknown_rate_suffixes() {
-        for input in [
-            "",
-            " ",
-            "0",
-            "0K",
-            "-1M",
-            "500XB",
-            "500KBps",
-            "2.0.0M",
-            "1MB/s extra",
-        ] {
-            assert_eq!(parse_rate(input), None, "{input}");
-        }
-    }
-}
-
 /// Live cap in bytes/sec (0 = unlimited), one atomic for all engines; `gio::Settings` is main-thread-only, hence the hop.
 static LIVE_RATE_LIMIT: AtomicU64 = AtomicU64::new(0);
 
@@ -147,5 +105,48 @@ pub(crate) fn fmt_eta(secs: u64) -> String {
         ngettext("1 minute", "{n} minutes", m as u32).replace("{n}", &m.to_string())
     } else {
         ngettext("1 second", "{n} seconds", s as u32).replace("{n}", &s.to_string())
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::parse_rate;
+
+    #[test]
+    fn parses_binary_and_decimal_rate_suffixes() {
+        let cases = [
+            ("500K", 512_000),
+            ("2M", 2_097_152),
+            ("1.5G", 1_610_612_736),
+            ("500KB", 500_000),
+            ("2MB", 2_000_000),
+            ("500KiB", 512_000),
+            ("1.5 MiB/s", 1_572_864),
+            ("1.5 MB/s", 1_500_000),
+            ("2M/s", 2_097_152),
+            ("500", 500),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(parse_rate(input), Some(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn rejects_empty_zero_and_unknown_rate_suffixes() {
+        for input in [
+            "",
+            " ",
+            "0",
+            "0K",
+            "-1M",
+            "500XB",
+            "500KBps",
+            "2.0.0M",
+            "1MB/s extra",
+        ] {
+            assert_eq!(parse_rate(input), None, "{input}");
+        }
     }
 }

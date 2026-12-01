@@ -758,7 +758,6 @@ fn trash_torrent_entries_attempts_safe_files_after_an_unsafe_entry() {
     );
 }
 
-
 #[test]
 fn torrent_trash_prune_only_refuses_symlinked_parent_directories() {
     use std::os::unix::fs::symlink;

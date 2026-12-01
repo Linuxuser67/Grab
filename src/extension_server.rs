@@ -1889,7 +1889,7 @@ async fn fetch_manifest_body_with_client(
     if !response.status().is_success()
         || response
             .content_length()
-            .is_some_and(|length| length > MAX_HLS_INSPECTION_BODY_BYTES as u64)
+            .is_some_and(|length| length > MAX_MANIFEST_INSPECTION_BODY_BYTES as u64)
     {
         return None;
     }
@@ -1898,7 +1898,7 @@ async fn fetch_manifest_body_with_client(
     let mut body = Vec::new();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.ok()?;
-        if body.len().saturating_add(chunk.len()) > MAX_HLS_INSPECTION_BODY_BYTES {
+        if body.len().saturating_add(chunk.len()) > MAX_MANIFEST_INSPECTION_BODY_BYTES {
             return None;
         }
         body.extend_from_slice(&chunk);

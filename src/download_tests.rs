@@ -11058,6 +11058,55 @@ fn finished_name_adoption_retries_after_stale_listing_collision() {
 }
 
 #[test]
+fn finished_name_adoption_moves_a_magnet_output_folder() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("magnet-finished-name-folder");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let directory = tempfile::tempdir().expect("create destination");
+    let id = 953_000 + std::process::id() as u64;
+    let item = DownloadItem::new(
+        id,
+        "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+        "old magnet folder",
+        &directory.path().to_string_lossy(),
+    );
+    let old_path = item.file_path();
+    std::fs::create_dir(&old_path).expect("create torrent output folder");
+    std::fs::write(old_path.join("payload.bin"), b"torrent data").expect("write payload");
+    item.set_output_dir(old_path.to_string_lossy().into_owned());
+
+    start_finished_name_pump(&manager, &item, "renamed magnet folder");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        !manager.pump_handles.borrow().contains_key(&id),
+        "finished pump did not complete"
+    );
+
+    let new_path = directory.path().join("renamed magnet folder");
+    assert_eq!(item.filename(), "renamed magnet folder");
+    assert!(
+        new_path.is_dir(),
+        "the output folder must follow the row name"
+    );
+    assert_eq!(
+        std::fs::read(new_path.join("payload.bin")).unwrap(),
+        b"torrent data"
+    );
+    assert_eq!(
+        std::path::Path::new(&item.output_dir()),
+        new_path.as_path(),
+        "the recorded output folder must track the rename"
+    );
+    drain_sizing(&manager);
+}
+
+#[test]
 fn pause_during_finished_name_rename_restores_the_original_path() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("pause-finished-name-rename");

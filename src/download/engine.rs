@@ -859,6 +859,15 @@ impl DownloadManager {
                                                 && final_name != current
                                             {
                                                 item.set_filename(final_name);
+                                                // The move renamed the torrent output folder
+                                                // (the row path): keep it recorded so Trash
+                                                // and finish cleanup find the payload.
+                                                if item.output_dir() == old_path.to_string_lossy() {
+                                                    let renamed = item.file_path();
+                                                    item.set_output_dir(
+                                                        renamed.to_string_lossy().into_owned(),
+                                                    );
+                                                }
                                             }
                                         }
                                         None => {

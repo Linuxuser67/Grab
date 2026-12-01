@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 fn strip_rate_suffix<'a>(value: &'a str, suffix: &str) -> Option<&'a str> {
     let start = value.len().checked_sub(suffix.len())?;
     let actual = value.get(start..)?;
-    actual.eq_ignore_ascii_case(suffix).then_some(&value[..start])
+    actual
+        .eq_ignore_ascii_case(suffix)
+        .then_some(&value[..start])
 }
 
 pub(crate) fn parse_rate(s: &str) -> Option<u64> {

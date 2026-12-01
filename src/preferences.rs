@@ -63,11 +63,7 @@ fn mark_rate_row(live: &adw::EntryRow) {
 }
 
 /// Keep a rate entry synchronized with GSettings, but never persist invalid text.
-fn bind_rate_row(
-    row: &adw::EntryRow,
-    settings: &crate::settings::AppSettings,
-    key: &'static str,
-) {
+fn bind_rate_row(row: &adw::EntryRow, settings: &crate::settings::AppSettings, key: &'static str) {
     let initial = settings.string(key);
     row.set_text(initial.as_str());
 
@@ -723,7 +719,11 @@ pub fn show(
         "Per torrent, e.g. 500K, 500KB, or 1.5 MiB/s; empty means unlimited",
     )));
     upload_limit.set_input_purpose(gtk4::InputPurpose::FreeForm);
-    bind_rate_row(&upload_limit, settings, crate::settings::key::TORRENT_UPLOAD_LIMIT);
+    bind_rate_row(
+        &upload_limit,
+        settings,
+        crate::settings::key::TORRENT_UPLOAD_LIMIT,
+    );
     torrent_net_group.add(&upload_limit);
     let blocklist = adw::EntryRow::builder()
         .title(gettext("Peer blocklist"))

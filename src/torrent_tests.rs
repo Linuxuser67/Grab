@@ -681,6 +681,46 @@ fn trash_torrent_contents_rejects_a_metadata_file_replaced_by_a_directory() {
 }
 
 #[test]
+fn trash_torrent_contents_reaches_a_single_file_magnet_payload() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after Unix epoch")
+        .as_nanos();
+    let name = format!("magnet-trash-{}-{unique}", std::process::id());
+    let bytes = format!(
+        "d8:announce12:http://t.co/4:infod6:lengthi1e4:name{}:{}12:piece lengthi16384e6:pieces20:{}ee",
+        name.len(),
+        name,
+        "A".repeat(20)
+    )
+    .into_bytes();
+    let metadata = librqbit::torrent_from_bytes(&bytes).expect("valid synthetic metainfo");
+    let info_hash = metadata.info_hash.as_string();
+    let magnet = format!("magnet:?xt=urn:btih:{info_hash}");
+    persist_magnet_metadata(&info_hash, &bytes).expect("persist magnet metainfo");
+
+    let base = std::env::temp_dir().join(format!("grab-magnet-trash-{unique}"));
+    let folder = base.join("payload");
+    // A directory at the payload path proves the magnet was resolved: GIO is
+    // never asked to trash a non-regular file, so the call must fail loudly
+    // instead of silently leaving the folder behind.
+    std::fs::create_dir_all(folder.join(&name)).unwrap();
+
+    let result = trash_torrent_contents(&folder, &magnet);
+    assert!(
+        result.is_err(),
+        "a single-file magnet payload path must be resolved and verified"
+    );
+    assert!(folder.join(&name).is_dir());
+
+    let cached = magnet_metadata_path_in(&torrents_dir(), &info_hash).expect("cache path");
+    let _ = std::fs::remove_file(cached);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn torrent_trash_prune_only_refuses_symlinked_parent_directories() {
     use std::os::unix::fs::symlink;
 

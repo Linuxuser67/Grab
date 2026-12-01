@@ -77,7 +77,6 @@ mod failure_feedback_tests {
         );
     }
 
-
     #[test]
     fn inactive_window_does_not_queue_in_app_feedback() {
         assert_eq!(failure_feedback(true, false, false), FailureFeedback::None);

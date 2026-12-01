@@ -819,8 +819,7 @@ impl DownloadManager {
                                                     if !matches!(rollback, Ok(Ok(()))) {
                                                         item.set_filename(final_name);
                                                         update_output_dir_after_finished_rename(
-                                                            &item,
-                                                            &old_path,
+                                                            &item, &old_path,
                                                         );
                                                     }
                                                 }
@@ -859,8 +858,7 @@ impl DownloadManager {
                                                     {
                                                         item.set_filename(final_name);
                                                         update_output_dir_after_finished_rename(
-                                                            &item,
-                                                            &old_path,
+                                                            &item, &old_path,
                                                         );
                                                         if row_removed {
                                                             // Removal already reserved old_path. Keep the
@@ -878,7 +876,9 @@ impl DownloadManager {
                                                 item.set_filename(final_name);
                                                 // Keep the recorded torrent output path aligned
                                                 // with the new row path for Trash and finish cleanup.
-                                                update_output_dir_after_finished_rename(&item, &old_path);
+                                                update_output_dir_after_finished_rename(
+                                                    &item, &old_path,
+                                                );
                                             }
                                         }
                                         None => {

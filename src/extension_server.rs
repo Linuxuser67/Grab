@@ -97,7 +97,7 @@ const SECRET_LEN: usize = 32;
 const SERVER_CONTEXT: &[u8] = b"grab-server\0";
 const CLIENT_CONTEXT: &[u8] = b"grab-client\0";
 const HLS_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-hls\0";
-const MANIFEST_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-manifest\\0";
+const MANIFEST_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-manifest\0";
 const HANDOFF_CLOCK_SKEW_MS: u64 = 120_000;
 const MAX_RECENT_HANDOFF_NONCES: usize = 4096;
 /// Bound read-only inspection independently from real handoff replay state.
@@ -1867,7 +1867,7 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
 }
 
-const MAX_HLS_INSPECTION_BODY_BYTES: usize = 256 * 1024;
+const MAX_MANIFEST_INSPECTION_BODY_BYTES: usize = 256 * 1024;
 
 /// Fetch one manifest with a strict response-size bound. The caller's client
 /// has redirects disabled and the handler holds a public-only DNS lease.
@@ -2131,7 +2131,8 @@ async fn inspect_manifest_with_client(
     }
 }
 
-/// Compatibility wrapper for the original HLS-only inspection tests/API.
+/// Compatibility wrapper used by the HLS inspection tests.
+#[cfg(test)]
 async fn inspect_hls_master_children_with_client(
     client: &reqwest::Client,
     raw_url: &str,

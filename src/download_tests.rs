@@ -11149,6 +11149,63 @@ fn pause_during_finished_name_rename_restores_the_original_path() {
 }
 
 #[test]
+fn pause_after_finished_magnet_rename_rollback_failure_updates_output_dir() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("pause-finished-magnet-rollback-failure");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let directory = tempfile::tempdir().expect("create destination");
+    let id = 954_000 + std::process::id() as u64;
+    let item = DownloadItem::new(
+        id,
+        "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+        "old magnet folder",
+        &directory.path().to_string_lossy(),
+    );
+    let old_path = item.file_path();
+    std::fs::create_dir(&old_path).expect("create torrent output folder");
+    std::fs::write(old_path.join("payload.bin"), b"torrent data").expect("write payload");
+    item.set_output_dir(old_path.to_string_lossy().into_owned());
+
+    let barrier = hold_final_name_worker_after_move(&manager);
+    start_finished_name_pump(&manager, &item, "renamed magnet folder");
+    barrier.wait_until_entered();
+
+    let moved_path = directory.path().join("renamed magnet folder");
+    assert_eq!(
+        std::fs::read(moved_path.join("payload.bin")).unwrap(),
+        b"torrent data"
+    );
+    // Claiming the original folder path forces the no-clobber rollback to fail.
+    std::fs::write(&old_path, b"foreign file").expect("occupy original output path");
+    manager.pause(id);
+    barrier.release();
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !manager.pump_handles.borrow().contains_key(&id),
+        "paused row's pump did not finish"
+    );
+    assert_eq!(item.status(), DownloadStatus::Paused);
+    assert_eq!(item.filename(), "renamed magnet folder");
+    assert_eq!(
+        std::path::Path::new(&item.output_dir()),
+        moved_path.as_path(),
+        "the recorded output directory must follow a failed rollback"
+    );
+    assert_eq!(
+        std::fs::read(moved_path.join("payload.bin")).unwrap(),
+        b"torrent data"
+    );
+    assert_eq!(std::fs::read(&old_path).unwrap(), b"foreign file");
+    drain_sizing(&manager);
+}
+
+#[test]
 fn remove_during_finished_name_rename_waits_for_final_path_cleanup() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("remove-finished-name-rename");

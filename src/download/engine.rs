@@ -33,6 +33,15 @@ fn can_apply_playlist_file_event(
     attempt_is_current && is_collection_owner && status == DownloadStatus::Downloading
 }
 
+/// Keep a torrent's recorded output directory aligned with a finished-name
+/// move when the original path could not be restored.
+fn update_output_dir_after_finished_rename(item: &DownloadItem, old_path: &std::path::Path) {
+    if item.output_dir() == old_path.to_string_lossy() {
+        let renamed = item.file_path();
+        item.set_output_dir(renamed.to_string_lossy().into_owned());
+    }
+}
+
 impl DownloadManager {
     /// Revoke this process's resume ownership when prefix recovery did not complete.
     ///
@@ -809,6 +818,9 @@ impl DownloadManager {
                                                     .await;
                                                     if !matches!(rollback, Ok(Ok(()))) {
                                                         item.set_filename(final_name);
+                                                        update_output_dir_after_finished_rename(
+                                                            &item, &old_path,
+                                                        );
                                                     }
                                                 }
                                                 done = true;
@@ -845,6 +857,9 @@ impl DownloadManager {
                                                         && update_detached_path
                                                     {
                                                         item.set_filename(final_name);
+                                                        update_output_dir_after_finished_rename(
+                                                            &item, &old_path,
+                                                        );
                                                         if row_removed {
                                                             // Removal already reserved old_path. Keep the
                                                             // new path until its discard finalizer finishes.
@@ -859,15 +874,11 @@ impl DownloadManager {
                                                 && final_name != current
                                             {
                                                 item.set_filename(final_name);
-                                                // The move renamed the torrent output folder
-                                                // (the row path): keep it recorded so Trash
-                                                // and finish cleanup find the payload.
-                                                if item.output_dir() == old_path.to_string_lossy() {
-                                                    let renamed = item.file_path();
-                                                    item.set_output_dir(
-                                                        renamed.to_string_lossy().into_owned(),
-                                                    );
-                                                }
+                                                // Keep the recorded torrent output path aligned
+                                                // with the new row path for Trash and finish cleanup.
+                                                update_output_dir_after_finished_rename(
+                                                    &item, &old_path,
+                                                );
                                             }
                                         }
                                         None => {

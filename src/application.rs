@@ -1320,8 +1320,8 @@ mod tests {
     use super::{
         Routed, TorrentFetchError, appstream_release_version, check_remote_torrent_uri,
         dispatch_open_files_or_defer, enqueue_direct_handoff, fetch_remote_torrent_bytes,
-        grab_handoff_needs_confirm, handoff_should_confirm, is_remote_torrent_url,
-        normalize_grab_uri, take_pending_open_files,
+        grab_handoff_needs_confirm, handoff_goes_to_card, handoff_should_confirm,
+        is_remote_torrent_url, normalize_grab_uri, take_pending_open_files,
     };
     use crate::download::DownloadManager;
     use gettextrs::gettext;
@@ -1349,6 +1349,26 @@ mod tests {
             .set_boolean(crate::settings::key::AUTO_ADD_DOWNLOADS, enabled)
             .expect("set auto-add preference");
         (settings, queue_file)
+    }
+
+    #[test]
+    fn named_text_hls_endpoint_routes_to_the_add_card_not_direct_file_queue() {
+        let playlist = url::Url::parse(
+            "https://cdn.example.test/hls/playlist.txt?token=secret",
+        )
+        .expect("valid playlist URL");
+        assert!(handoff_goes_to_card(&playlist));
+        assert!(!grab_handoff_needs_confirm(&playlist));
+
+        for raw in [
+            "https://cdn.example.test/notes.txt",
+            "https://cdn.example.test/hls/stream.txt",
+            "http://cdn.example.test/hls/playlist.txt",
+            "https://user:pass@cdn.example.test/hls/playlist.txt",
+        ] {
+            let uri = url::Url::parse(raw).expect("valid fixture URL");
+            assert!(!crate::manifest_intake::is_text_hls_endpoint_url(uri.as_str()), "{raw}");
+        }
     }
 
     #[test]

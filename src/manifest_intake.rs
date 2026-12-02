@@ -1392,7 +1392,7 @@ video.m3u8
             "https://cdn.example.test/hls/Master.txt",
             Some(ManifestHint::Hls),
         ));
-        assert!(!supports(
+        assert!(supports(
             "https://cdn.example.test/hls/playlist.txt?token=x"
         ));
         assert!(!supports_with_hint(
@@ -1446,6 +1446,74 @@ video.m3u8
         assert!(supports("https://cdn.example.test/manifest"));
         assert!(!supports("https://cdn.example.test/watch"));
         assert!(!supports("https://cdn.example.test/index"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn text_plain_playlist_txt_is_parsed_as_native_hls() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind text playlist fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let response_body = concat!(
+            "#EXTM3U\\n",
+            "#EXT-X-VERSION:3\\n",
+            "#EXT-X-TARGETDURATION:4\\n",
+            "#EXT-X-MEDIA-SEQUENCE:0\\n",
+            "#EXTINF:4.0,\\n",
+            "segment0.ts\\n",
+            "#EXT-X-ENDLIST\\n"
+        )
+        .to_string();
+        let server_body = response_body.clone();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept manifest request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read manifest request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                    break;
+                }
+                assert!(request.len() < 16 * 1024, "request headers stay bounded");
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\\r\\nContent-Type: text/plain; charset=utf-8\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{}",
+                server_body.len(),
+                server_body
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write text playlist response");
+        });
+
+        let url = format!("http://{address}/hls/playlist.txt?token=1");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local manifest client");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("text/plain HLS lookup")
+            .expect("named text playlist should enter native intake");
+        server.await.expect("fixture server task");
+
+        let NativeManifest::HlsMedia(plan) = lookup.manifest else {
+            panic!("text/plain HLS body should produce a native media playlist");
+        };
+        assert_eq!(lookup.source_url, url);
+        assert_eq!(plan.resources.len(), 1);
+        assert_eq!(
+            plan.resources[0].url.as_str(),
+            format!("https://{address}/hls/segment0.ts")
+        );
     }
 
     #[tokio::test]

@@ -547,10 +547,10 @@ impl DownloadManager {
         ))
     }
 
-    /// Clean row-owned native staging and switch one failed text-HLS row to yt-dlp.
+    /// Clean row-owned native staging and switch one hinted manifest row to yt-dlp.
     ///
-    /// Hinted text playlists may fail transiently after their native preview has
-    /// succeeded. They get one different-backend fallback, not a user retry.
+    /// Opaque HLS/DASH URLs can pass their preview but fail during transfer.
+    /// They get one different-backend fallback, not a user retry.
     async fn fallback_manifest_to_ytdlp(
         weak: std::rc::Weak<Self>,
         item: DownloadItem,

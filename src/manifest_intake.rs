@@ -348,12 +348,14 @@ fn is_native_manifest_candidate(
         || (transport_policy.accepts_url(url)
             && !crate::video_tools::is_youtube_url(url.as_str())
             && has_manifest_endpoint_name(url))
-        || (manifest_hint == Some(crate::extension_server::ManifestHint::Hls)
-            && transport_policy.accepts_url(url)
+        || (transport_policy.accepts_url(url)
             && url.username().is_empty()
             && url.password().is_none()
             && !crate::video_tools::is_youtube_url(url.as_str())
-            && has_text_hls_endpoint_name(url))
+            && has_text_hls_endpoint_name(url)
+            && manifest_hint.is_none_or(|hint| {
+                hint == crate::extension_server::ManifestHint::Hls
+            }))
 }
 
 /// Inspect only the bounded response body; arbitrary HTML pages never enter

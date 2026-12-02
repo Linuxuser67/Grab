@@ -337,8 +337,8 @@ fn has_text_hls_endpoint_name(url: &Url) -> bool {
         })
 }
 
-/// Make the allowlisted text-playlist URL shape retain its HLS contract after
-/// the transient authenticated handoff hint has been discarded from the queue.
+/// Keep named text-playlist URLs HLS-typed after their transient authenticated
+/// handoff hint has been discarded from the queue.
 fn effective_manifest_hint(
     url: &Url,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
@@ -440,7 +440,7 @@ fn manifest_kind_for_response(
     }
 }
 
-/// True for secure HTTPS manifest URLs whose path does not carry a durable protocol hint.
+/// True for secure HTTPS manifest URLs whose path/query does not identify HLS or DASH.
 pub(crate) fn is_opaque_manifest_url(raw_url: &str) -> bool {
     let Ok(url) = Url::parse(raw_url) else {
         return false;
@@ -448,7 +448,6 @@ pub(crate) fn is_opaque_manifest_url(raw_url: &str) -> bool {
     ManifestTransportPolicy::HttpsOnly.accepts_url(&url)
         && !crate::video_tools::is_youtube_url(url.as_str())
         && manifest_kind_for_transport(&url, ManifestTransportPolicy::HttpsOnly).is_none()
-        && !has_manifest_endpoint_name(&url)
         && !has_text_hls_endpoint_name(&url)
 }
 
@@ -460,8 +459,8 @@ pub(crate) fn supports(raw_url: &str) -> bool {
     supports_with_hint(raw_url, None)
 }
 
-/// Whether a standard manifest URL or a named text-HLS candidate can enter
-/// native intake. The response body signature remains mandatory.
+/// Whether a standard URL or an authenticated MIME-derived protocol candidate
+/// can enter native intake. The response body signature remains mandatory.
 pub(crate) fn supports_with_hint(
     raw_url: &str,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
@@ -1567,8 +1566,10 @@ video.m3u8
     #[test]
     fn opaque_manifest_urls_are_distinguished_from_durable_manifest_endpoints() {
         assert!(is_opaque_manifest_url("https://cdn.example.test/api/live?id=1"));
+        assert!(is_opaque_manifest_url("https://cdn.example.test/manifest"));
+        assert!(is_opaque_manifest_url("https://cdn.example.test/master"));
         assert!(!is_opaque_manifest_url("https://cdn.example.test/master.m3u8"));
-        assert!(!is_opaque_manifest_url("https://cdn.example.test/manifest"));
+        assert!(!is_opaque_manifest_url("https://cdn.example.test/stream?format=m3u8"));
         assert!(!is_opaque_manifest_url("http://cdn.example.test/api/live?id=1"));
     }
 

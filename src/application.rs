@@ -258,7 +258,6 @@ fn handoff_should_confirm(
     extension_authenticated: Option<bool>,
     uri: &url::Url,
     auto_add: bool,
-    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> bool {
     if !via_grab {
         return false;
@@ -268,9 +267,32 @@ fn handoff_should_confirm(
         .is_some_and(crate::download_net::is_local_or_private_host);
     let untrusted_extension =
         extension_authenticated == Some(false) && grab_handoff_needs_confirm(uri);
-    let authenticated_manifest = extension_authenticated == Some(true) && manifest_hint.is_some();
-    private || (!authenticated_manifest
-        && (untrusted_extension || (grab_handoff_needs_confirm(uri) && !auto_add)))
+    private || untrusted_extension || (grab_handoff_needs_confirm(uri) && !auto_add)
+}
+
+/// An authenticated manifest handoff is routed to the Add card, where its Add
+/// action (or configured auto-add behavior) owns confirmation. Private hosts
+/// retain the existing explicit-confirmation requirement.
+fn handoff_should_confirm_with_hint(
+    via_grab: bool,
+    extension_authenticated: Option<bool>,
+    uri: &url::Url,
+    auto_add: bool,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> bool {
+    if via_grab && extension_authenticated == Some(true) && manifest_hint.is_some() {
+        return uri
+            .host_str()
+            .is_some_and(crate::download_net::is_local_or_private_host);
+    }
+    handoff_should_confirm(via_grab, extension_authenticated, uri, auto_add)
+}
+
+fn handoff_goes_to_card_with_hint(
+    uri: &url::Url,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> bool {
+    manifest_hint.is_some() || handoff_goes_to_card(uri)
 }
 
 /// `grab:` handoffs bypass the intake's URL normalization, so re-apply its
@@ -378,7 +400,7 @@ async fn route_open_uri(
     // inline card path (pre-filled): the card probes it with yt-dlp exactly
     // like a pasted URL. Plain enqueue would save a raw page — or a manifest
     // — as a file.
-    if handoff_goes_to_card(&uri) || handoff.manifest_hint.is_some() {
+    if handoff_goes_to_card_with_hint(&uri, handoff.manifest_hint) {
         add_card.open_with_captions(
             Some(uri.as_str().to_string()),
             handoff.referer,
@@ -435,7 +457,7 @@ fn dispatch_handoff(
         s.add_card.clone(),
         s.settings.clone(),
     );
-    let requires_confirmation = handoff_should_confirm(
+    let requires_confirmation = handoff_should_confirm_with_hint(
         via_grab,
         extension_authenticated,
         &uri,
@@ -1324,8 +1346,9 @@ mod tests {
     use super::{
         Routed, TorrentFetchError, appstream_release_version, check_remote_torrent_uri,
         dispatch_open_files_or_defer, enqueue_direct_handoff, fetch_remote_torrent_bytes,
-        grab_handoff_needs_confirm, handoff_goes_to_card, handoff_should_confirm,
-        is_remote_torrent_url, normalize_grab_uri, take_pending_open_files,
+        grab_handoff_needs_confirm, handoff_goes_to_card, handoff_goes_to_card_with_hint,
+        handoff_should_confirm, handoff_should_confirm_with_hint, is_remote_torrent_url,
+        normalize_grab_uri, take_pending_open_files,
     };
     use crate::download::DownloadManager;
     use gettextrs::gettext;
@@ -1381,7 +1404,14 @@ mod tests {
         let opaque = url::Url::parse("https://cdn.example.test/media.mp4?id=1")
             .expect("opaque media URL");
         assert!(
-            !handoff_should_confirm(
+            handoff_goes_to_card_with_hint(
+                &opaque,
+                Some(crate::extension_server::ManifestHint::Dash),
+            ),
+            "even a file-looking URL with a trusted protocol hint must use the Add card",
+        );
+        assert!(
+            !handoff_should_confirm_with_hint(
                 true,
                 Some(true),
                 &opaque,
@@ -1391,7 +1421,7 @@ mod tests {
             "the card's Add button is the explicit user confirmation",
         );
         assert!(
-            handoff_should_confirm(
+            handoff_should_confirm_with_hint(
                 true,
                 Some(true),
                 &url::Url::parse("http://192.168.1.20/stream").expect("private URL"),

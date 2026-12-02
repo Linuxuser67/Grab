@@ -1135,7 +1135,11 @@ pub(super) async fn run_live_dash_tracks(
                     crate::video::StopIntent::Discard => DashLiveCaptureOutcome::Discard,
                 });
             }
-            result = crate::manifest_intake::lookup_with_client(client, source_url) => result,
+            result = crate::manifest_intake::lookup_with_client_and_hint(
+                client,
+                source_url,
+                crate::extension_server::ManifestHint::Dash,
+            ) => result,
         };
         let lookup = match lookup {
             Ok(Some(lookup)) if lookup.kind() == ManifestKind::Dash => lookup,

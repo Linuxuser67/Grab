@@ -1593,7 +1593,7 @@ struct AddRequest {
     /// Browser-provided source page; authenticated as part of the JSON body.
     #[serde(default)]
     referer: Option<String>,
-    /// Browser-side content-type/path candidate; native intake verifies its body.
+    /// Browser-side HLS/DASH protocol candidate; native intake verifies its body.
     #[serde(default)]
     manifest_hint: Option<ManifestHint>,
     /// Millisecond timestamp and unique nonce included in authenticated JSON bodies.
@@ -1657,7 +1657,7 @@ pub(crate) struct Handoff {
     /// the GTK side without fetching or finalizing them in this layer.
     /// Consumed by the caption intake/finalization slices.
     pub captions: Vec<Caption>,
-    /// Authenticated browser candidate hint. Native intake still verifies HLS.
+    /// Authenticated browser HLS/DASH hint. Native intake verifies the protocol body.
     pub manifest_hint: Option<ManifestHint>,
     /// GTK closes the dialog at this instant, so it cannot outlive the
     /// server's confirmation window.

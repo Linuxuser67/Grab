@@ -547,6 +547,87 @@ impl DownloadManager {
         ))
     }
 
+    /// Clean row-owned native staging and switch one failed text-HLS row to yt-dlp.
+    ///
+    /// Hinted text playlists may fail transiently after their native preview has
+    /// succeeded. They get one different-backend fallback, not a user retry.
+    async fn fallback_text_hls_to_ytdlp(
+        weak: std::rc::Weak<Self>,
+        item: DownloadItem,
+        id: u64,
+        generation: u64,
+        url: String,
+        error: String,
+    ) -> bool {
+        let Some(this) = weak.upgrade() else {
+            return false;
+        };
+        this.pending_names.borrow_mut().remove(&id);
+        this.server_mtime.borrow_mut().remove(&id);
+        if matches!(
+            item.status(),
+            DownloadStatus::Cancelled | DownloadStatus::Paused
+        ) {
+            return false;
+        }
+
+        tracing::debug!(
+            item_id = id,
+            reason = %crate::backend_debug::redact_query_tokens(&error),
+            "native text-HLS transfer failed; falling back to yt-dlp"
+        );
+
+        // Remove only files carrying this row's native-manifest ownership
+        // marker before switching the row to yt-dlp.
+        let directory = std::path::PathBuf::from(item.dest_dir());
+        let cleanup = gio::spawn_blocking(move || {
+            crate::video_staging::clean_manifest_staging_files(&directory, id);
+        });
+        drop(this);
+        if let Err(error) = cleanup.await {
+            tracing::warn!(
+                item_id = id,
+                error = ?error,
+                "native manifest staging cleanup failed before yt-dlp fallback"
+            );
+        }
+
+        let Some(this) = weak.upgrade() else {
+            return false;
+        };
+        if !this.is_current(id, generation)
+            || matches!(
+                item.status(),
+                DownloadStatus::Cancelled | DownloadStatus::Paused
+            )
+        {
+            return false;
+        }
+
+        this.video_sources.borrow_mut().insert(
+            id,
+            crate::media_types::VideoSource::Page {
+                page_url: url,
+                media_url: None,
+                expires_at: None,
+                quality: this.settings.video_quality(),
+                audio_only: false,
+                is_live: false,
+                video_format_id: None,
+                playlist_item_id: None,
+                backend: None,
+            },
+        );
+        item.set_detail(
+            gettext("Native stream failed ({error}); trying yt-dlp…")
+                .replace("{error}", &error),
+        );
+        item.set_progress(0.0);
+        item.set_status(DownloadStatus::Queued);
+        this.persist_queue();
+        true
+    }
+
     /// Drain one engine's message channel into its row. Shared by the HTTP and torrent engines.
     pub(super) fn pump(
         self: &Rc<Self>,
@@ -1084,81 +1165,34 @@ impl DownloadManager {
                         break;
                     }
                     EngineMsg::ManifestFallback(error) => {
-                        this.pending_names.borrow_mut().remove(&id);
-                        this.server_mtime.borrow_mut().remove(&id);
-                        if matches!(
-                            item.status(),
-                            DownloadStatus::Cancelled | DownloadStatus::Paused
-                        ) {
-                            done = true;
-                            break;
-                        }
-
-                        tracing::debug!(
-                            item_id = id,
-                            reason = %crate::backend_debug::redact_query_tokens(&error),
-                            "native manifest is unsupported; falling back to yt-dlp"
-                        );
-
-                        // Remove only files carrying this row's native-manifest
-                        // ownership marker before switching the row to yt-dlp.
-                        let directory = std::path::PathBuf::from(item.dest_dir());
-                        let manifest_id = id;
-                        let cleanup = gio::spawn_blocking(move || {
-                            crate::video_staging::clean_manifest_staging_files(
-                                &directory,
-                                manifest_id,
-                            );
-                        });
                         drop(this);
-                        if let Err(error) = cleanup.await {
-                            tracing::warn!(
-                                item_id = id,
-                                error = ?error,
-                                "native manifest staging cleanup failed before yt-dlp fallback"
-                            );
-                        }
-                        let Some(this) = weak.upgrade() else {
-                            done = true;
-                            break;
-                        };
-                        if !this.is_current(id, generation) {
-                            done = true;
-                            break;
-                        }
-                        if matches!(
-                            item.status(),
-                            DownloadStatus::Cancelled | DownloadStatus::Paused
-                        ) {
-                            done = true;
-                            break;
-                        }
-
-                        this.video_sources.borrow_mut().insert(
+                        let _ = Self::fallback_text_hls_to_ytdlp(
+                            weak.clone(),
+                            item.clone(),
                             id,
-                            crate::media_types::VideoSource::Page {
-                                page_url: url.clone(),
-                                media_url: None,
-                                expires_at: None,
-                                quality: this.settings.video_quality(),
-                                audio_only: false,
-                                is_live: false,
-                                video_format_id: None,
-                                playlist_item_id: None,
-                                backend: None,
-                            },
-                        );
-                        item.set_detail(
-                            gettext("Native stream failed ({error}); trying yt-dlp…")
-                                .replace("{error}", &error),
-                        );
-                        item.set_progress(0.0);
-                        item.set_status(DownloadStatus::Queued);
-                        this.persist_queue();
+                            generation,
+                            url.clone(),
+                            error,
+                        )
+                        .await;
                         done = true;
                         break;
                     }
                     EngineMsg::ManifestRetryable(error) => {
+                        if crate::manifest_intake::is_text_hls_endpoint_url(&url) {
+                            drop(this);
+                            let _ = Self::fallback_text_hls_to_ytdlp(
+                                weak.clone(),
+                                item.clone(),
+                                id,
+                                generation,
+                                url.clone(),
+                                error,
+                            )
+                            .await;
+                            done = true;
+                            break;
+                        }
                         this.pending_names.borrow_mut().remove(&id);
                         this.server_mtime.borrow_mut().remove(&id);
                         if matches!(

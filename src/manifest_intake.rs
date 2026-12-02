@@ -1457,13 +1457,13 @@ video.m3u8
             .expect("bind text playlist fixture");
         let address = listener.local_addr().expect("fixture address");
         let response_body = concat!(
-            "#EXTM3U\\n",
-            "#EXT-X-VERSION:3\\n",
-            "#EXT-X-TARGETDURATION:4\\n",
-            "#EXT-X-MEDIA-SEQUENCE:0\\n",
-            "#EXTINF:4.0,\\n",
-            "segment0.ts\\n",
-            "#EXT-X-ENDLIST\\n"
+            "#EXTM3U\n",
+            "#EXT-X-VERSION:3\n",
+            "#EXT-X-TARGETDURATION:4\n",
+            "#EXT-X-MEDIA-SEQUENCE:0\n",
+            "#EXTINF:4.0,\n",
+            "segment0.ts\n",
+            "#EXT-X-ENDLIST\n"
         )
         .to_string();
         let server_body = response_body.clone();
@@ -1478,13 +1478,13 @@ video.m3u8
                     .expect("read manifest request");
                 assert_ne!(read, 0, "request ended before HTTP headers");
                 request.extend_from_slice(&chunk[..read]);
-                if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
                     break;
                 }
                 assert!(request.len() < 16 * 1024, "request headers stay bounded");
             }
             let response = format!(
-                "HTTP/1.1 200 OK\\r\\nContent-Type: text/plain; charset=utf-8\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{}",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 server_body.len(),
                 server_body
             );

@@ -706,7 +706,7 @@ async fn lookup_media_inner(
     referer: Option<String>,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
-    if manifest_hint.is_some() || crate::manifest_intake::is_text_hls_endpoint_url(&url) {
+    if crate::manifest_intake::is_text_hls_endpoint_url(&url) {
         let manifest_hint = manifest_hint.unwrap_or(crate::extension_server::ManifestHint::Hls);
         let host = crate::video_probe::page_host(&url);
         let native_started = std::time::Instant::now();

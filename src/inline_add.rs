@@ -460,10 +460,12 @@ async fn lookup_media(
     newest_first: bool,
     proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
     let started = std::time::Instant::now();
     let host = crate::video_probe::page_host(&url);
-    let result = lookup_media_inner(url, browser, newest_first, proxy, referer).await;
+    let result =
+        lookup_media_inner(url, browser, newest_first, proxy, referer, manifest_hint).await;
     tracing::info!(
         url_host = %host,
         total_ms = started.elapsed().as_millis() as u64,
@@ -702,7 +704,59 @@ async fn lookup_media_inner(
     newest_first: bool,
     proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
+    if let Some(manifest_hint) = manifest_hint {
+        let host = crate::video_probe::page_host(&url);
+        let native_started = std::time::Instant::now();
+        let native_result = {
+            let referer_context = referer.as_deref().map(|source| {
+                crate::referrer::RefererContext {
+                    source,
+                    target: &url,
+                }
+            });
+            crate::manifest_intake::lookup_with_hint(
+                &url,
+                proxy.as_ref(),
+                referer_context,
+                Some(manifest_hint),
+            )
+            .await
+            .and_then(|lookup| {
+                lookup.ok_or_else(|| {
+                    gettext("The hinted URL did not resolve to an HLS playlist")
+                })
+            })
+        };
+
+        match native_result {
+            Ok(manifest) => {
+                tracing::info!(
+                    url_host = %host,
+                    native_ms = native_started.elapsed().as_millis() as u64,
+                    lookup_winner = "native",
+                    "text/plain HLS lookup resolved natively"
+                );
+                return Ok(MediaLookupOutcome::Manifest(Box::new(manifest)));
+            }
+            Err(native_error) => {
+                // Keep this path sequential: start extractor discovery only
+                // after the bounded native preview/parser has failed.
+                tracing::info!(
+                    url_host = %host,
+                    native_ms = native_started.elapsed().as_millis() as u64,
+                    lookup_winner = "yt_dlp_fallback",
+                    reason = %crate::backend_debug::redact_query_tokens(&native_error),
+                    "text/plain HLS native lookup failed; starting yt-dlp fallback"
+                );
+                let fallback =
+                    lookup_extractors_inner(url, browser, newest_first, proxy, referer).await;
+                return attach_native_fallback_reason(fallback, native_error);
+            }
+        }
+    }
+
     if !crate::manifest_intake::supports(&url) {
         if !plain_fallback_allowed(&url) {
             return lookup_extractors_inner(url, browser, newest_first, proxy, referer).await;

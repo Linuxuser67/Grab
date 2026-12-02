@@ -1577,12 +1577,14 @@ mod caption_debug_tests {
     }
 }
 
-/// Authenticated browser hint for a playlist whose URL ends in a known .txt name.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+/// Authenticated browser hint for a manifest whose URL does not identify its protocol.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ManifestHint {
     /// The bounded response body must still be identified as an HLS playlist.
     Hls,
+    /// The bounded response body must still be identified as a DASH MPD.
+    Dash,
 }
 
 #[derive(Deserialize)]

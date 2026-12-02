@@ -1419,8 +1419,12 @@ video.m3u8
         let hls = crate::media_types::ManifestKind::Hls;
 
         assert_eq!(
-            manifest_kind_for_response(None, b"\xef\xbb\xbf #EXTM3U\n#EXT-X-ENDLIST", Some(ManifestHint::Hls))
-                .expect("HLS body should satisfy the typed hint"),
+            manifest_kind_for_response(
+                None,
+                b"\xef\xbb\xbf #EXTM3U\n#EXT-X-ENDLIST",
+                Some(ManifestHint::Hls),
+            )
+            .expect("HLS body should satisfy the typed hint"),
             hls,
         );
         assert!(
@@ -1433,8 +1437,12 @@ video.m3u8
             "an HLS hint must never turn an MPD response into HLS",
         );
         assert!(
-            manifest_kind_for_response(None, b"<!doctype html><html></html>", Some(ManifestHint::Hls))
-                .is_err(),
+            manifest_kind_for_response(
+                None,
+                b"<!doctype html><html></html>",
+                Some(ManifestHint::Hls),
+            )
+            .is_err(),
             "HTML and plain text must yield to yt-dlp",
         );
     }

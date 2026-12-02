@@ -1440,6 +1440,26 @@ video.m3u8
     }
 
     #[test]
+    fn persisted_native_hls_source_accepts_named_txt_endpoint_on_restore() {
+        use crate::media_types::{ManifestKind, ManifestSource};
+
+        let source = ManifestSource {
+            url: "https://cdn.example.test/hls/playlist.txt?token=x".to_string(),
+            kind: ManifestKind::Hls,
+            representation_key: "hls-media".to_string(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        };
+        assert!(valid_source(&source));
+
+        let mut ordinary_text = source;
+        ordinary_text.url = "https://cdn.example.test/notes.txt".to_string();
+        assert!(!valid_source(&ordinary_text));
+    }
+
+    #[test]
     fn native_manifest_gate_accepts_only_named_extensionless_endpoints() {
         assert!(supports("https://cdn.example.test/master"));
         assert!(supports("https://cdn.example.test/live/playlist?token=x"));

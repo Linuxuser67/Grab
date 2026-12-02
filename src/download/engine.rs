@@ -551,16 +551,16 @@ impl DownloadManager {
     ///
     /// Hinted text playlists may fail transiently after their native preview has
     /// succeeded. They get one different-backend fallback, not a user retry.
-    async fn fallback_text_hls_to_ytdlp(
+    async fn fallback_manifest_to_ytdlp(
         weak: std::rc::Weak<Self>,
         item: DownloadItem,
         id: u64,
         generation: u64,
         url: String,
         error: String,
-    ) -> bool {
+    ) {
         let Some(this) = weak.upgrade() else {
-            return false;
+            return;
         };
         this.pending_names.borrow_mut().remove(&id);
         this.server_mtime.borrow_mut().remove(&id);
@@ -568,13 +568,13 @@ impl DownloadManager {
             item.status(),
             DownloadStatus::Cancelled | DownloadStatus::Paused
         ) {
-            return false;
+            return;
         }
 
         tracing::debug!(
             item_id = id,
             reason = %crate::backend_debug::redact_query_tokens(&error),
-            "native text-HLS transfer failed; falling back to yt-dlp"
+            "native manifest failed; falling back to yt-dlp"
         );
 
         // Remove only files carrying this row's native-manifest ownership
@@ -593,7 +593,7 @@ impl DownloadManager {
         }
 
         let Some(this) = weak.upgrade() else {
-            return false;
+            return;
         };
         if !this.is_current(id, generation)
             || matches!(
@@ -601,7 +601,7 @@ impl DownloadManager {
                 DownloadStatus::Cancelled | DownloadStatus::Paused
             )
         {
-            return false;
+            return;
         }
 
         this.video_sources.borrow_mut().insert(
@@ -625,7 +625,6 @@ impl DownloadManager {
         item.set_progress(0.0);
         item.set_status(DownloadStatus::Queued);
         this.persist_queue();
-        true
     }
 
     /// Drain one engine's message channel into its row. Shared by the HTTP and torrent engines.
@@ -1166,7 +1165,7 @@ impl DownloadManager {
                     }
                     EngineMsg::ManifestFallback(error) => {
                         drop(this);
-                        let _ = Self::fallback_text_hls_to_ytdlp(
+                        Self::fallback_manifest_to_ytdlp(
                             weak.clone(),
                             item.clone(),
                             id,
@@ -1181,7 +1180,7 @@ impl DownloadManager {
                     EngineMsg::ManifestRetryable(error) => {
                         if crate::manifest_intake::is_text_hls_endpoint_url(&url) {
                             drop(this);
-                            let _ = Self::fallback_text_hls_to_ytdlp(
+                            let _ = Self::fallback_manifest_to_ytdlp(
                                 weak.clone(),
                                 item.clone(),
                                 id,

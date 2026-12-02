@@ -1182,7 +1182,9 @@ impl DownloadManager {
                         break;
                     }
                     EngineMsg::ManifestRetryable(error) => {
-                        if crate::manifest_intake::is_text_hls_endpoint_url(&url) {
+                        if crate::manifest_intake::is_text_hls_endpoint_url(&url)
+                            || crate::manifest_intake::is_opaque_manifest_url(&url)
+                        {
                             drop(this);
                             Self::fallback_manifest_to_ytdlp(
                                 weak.clone(),

@@ -751,7 +751,7 @@ async fn lookup_media_inner(
                     "text/plain HLS native lookup failed; starting yt-dlp fallback"
                 );
                 let fallback =
-                    lookup_extractors_inner(url, browser, newest_first, proxy, referer).await;
+                    lookup_ytdlp_only_inner(url, browser, newest_first, proxy, referer).await;
                 return attach_native_fallback_reason(fallback, native_error);
             }
         }
@@ -840,6 +840,47 @@ async fn lookup_media_inner(
             attach_native_fallback_reason(extractor_result, native_error)
         }
     }
+}
+
+/// Use only yt-dlp for a failed native text-HLS preview.
+/// Gallery-dl is deliberately excluded because this URL is already known to be
+/// a candidate stream manifest, not a gallery/collection page.
+async fn lookup_ytdlp_only_inner(
+    url: String,
+    browser: String,
+    newest_first: bool,
+    proxy: Option<crate::net_types::ResolvedProxy>,
+    referer: Option<String>,
+) -> Result<MediaLookupOutcome, MediaLookupFailure> {
+    let youtube_bin = crate::video_tools::resolve_ytdlp_off_thread()
+        .await
+        .map_err(|error| MediaLookupFailure::MissingTools(error.to_string()))?;
+
+    // Keep the metadata-cache key identical to the normal yt-dlp lookup.
+    let key_url = crate::download::normalize_url(&url).unwrap_or_else(|_| url.clone());
+    let probe_json_key = crate::download::probe_json_key(
+        key_url,
+        browser.clone(),
+        proxy.as_ref().map(|proxy| proxy.cli_url.clone()),
+        referer.as_deref(),
+    );
+    let ytdlp_result = crate::video::fetch_video_infos(
+        youtube_bin,
+        url,
+        browser,
+        newest_first,
+        proxy,
+        referer,
+        None,
+    )
+    .await;
+
+    Ok(MediaLookupOutcome::Video(Box::new(VideoLookupResult {
+        probe_json_key,
+        ytdlp_result,
+        gallery_error: None,
+        native_fallback_reason: None,
+    })))
 }
 
 /// Resolve tools and run the existing yt-dlp/gallery-dl lookup without changing

@@ -311,11 +311,49 @@ fn has_manifest_endpoint_name(url: &Url) -> bool {
         })
 }
 
-fn is_native_manifest_candidate(url: &Url, transport_policy: ManifestTransportPolicy) -> bool {
+fn has_text_hls_endpoint_name(url: &Url) -> bool {
+    url.path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .is_some_and(|segment| {
+            let Some((name, extension)) = segment.rsplit_once('.') else {
+                return false;
+            };
+            extension.eq_ignore_ascii_case("txt")
+                && ["master", "playlist", "manifest"]
+                    .iter()
+                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
+        })
+}
+
+/// URL shape allowed to carry an extension-provided text/plain HLS hint.
+/// This only identifies a candidate; the response body is still verified.
+pub(crate) fn is_text_hls_endpoint_url(raw_url: &str) -> bool {
+    let Ok(url) = Url::parse(raw_url) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !crate::video_tools::is_youtube_url(url.as_str())
+        && has_text_hls_endpoint_name(&url)
+}
+
+fn is_native_manifest_candidate(
+    url: &Url,
+    transport_policy: ManifestTransportPolicy,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> bool {
     manifest_kind_for_transport(url, transport_policy).is_some()
         || (transport_policy.accepts_url(url)
             && !crate::video_tools::is_youtube_url(url.as_str())
             && has_manifest_endpoint_name(url))
+        || (manifest_hint == Some(crate::extension_server::ManifestHint::Hls)
+            && transport_policy.accepts_url(url)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && !crate::video_tools::is_youtube_url(url.as_str())
+            && has_text_hls_endpoint_name(url))
 }
 
 /// Inspect only the bounded response body; arbitrary HTML pages never enter
@@ -348,9 +386,22 @@ fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> 
 /// HTTPS manifest extensions, explicit format query hints, and common
 /// manifest endpoints are eligible; ordinary pages remain on yt-dlp.
 pub(crate) fn supports(raw_url: &str) -> bool {
-    Url::parse(raw_url)
-        .ok()
-        .is_some_and(|url| is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly))
+    supports_with_hint(raw_url, None)
+}
+
+/// Whether a standard manifest URL or an authenticated text-HLS candidate can
+/// enter native intake. The response body signature remains mandatory.
+pub(crate) fn supports_with_hint(
+    raw_url: &str,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> bool {
+    Url::parse(raw_url).ok().is_some_and(|url| {
+        is_native_manifest_candidate(
+            &url,
+            ManifestTransportPolicy::HttpsOnly,
+            manifest_hint,
+        )
+    })
 }
 
 pub(crate) use crate::manifest_plan::preferred_choice_index;
@@ -370,8 +421,23 @@ pub(crate) async fn lookup(
     proxy: Option<&crate::net_types::ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> Result<Option<ManifestLookup>, String> {
+    lookup_with_hint(raw_url, proxy, referer_context, None).await
+}
+
+/// Preview a hinted text playlist through native HLS intake. The hint never
+/// bypasses the actual HLS signature check performed on the bounded response.
+pub(crate) async fn lookup_with_hint(
+    raw_url: &str,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> Result<Option<ManifestLookup>, String> {
     let requested_url = Url::parse(raw_url).map_err(|_| gettext("Invalid stream manifest URL"))?;
-    if !is_native_manifest_candidate(&requested_url, ManifestTransportPolicy::HttpsOnly) {
+    if !is_native_manifest_candidate(
+        &requested_url,
+        ManifestTransportPolicy::HttpsOnly,
+        manifest_hint,
+    ) {
         return Ok(None);
     }
     // Snapshot the staged cookie path and UA once. Cache identity and the
@@ -400,9 +466,10 @@ pub(crate) async fn lookup(
     let (auth, lookup) = tokio::time::timeout(MANIFEST_LOOKUP_BUDGET, async move {
         let (client, auth) =
             client_for_preview(&request_url, proxy, handoff_identity, referer_context).await?;
-        let lookup = lookup_preview_with_client(&client, &request_url)
-            .await
-            .map_err(|error| error.to_string())?;
+        let lookup =
+            lookup_preview_with_client_and_hint(&client, &request_url, manifest_hint)
+                .await
+                .map_err(|error| error.to_string())?;
         Ok::<_, String>((auth, lookup))
     })
     .await
@@ -637,6 +704,7 @@ pub(crate) async fn lookup_with_client(
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Download,
+        None,
     )
     .await
 }
@@ -646,11 +714,20 @@ pub(crate) async fn lookup_preview_with_client(
     client: &reqwest::Client,
     raw_url: &str,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
+    lookup_preview_with_client_and_hint(client, raw_url, None).await
+}
+
+async fn lookup_preview_with_client_and_hint(
+    client: &reqwest::Client,
+    raw_url: &str,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Preview,
+        manifest_hint,
     )
     .await
 }
@@ -769,10 +846,11 @@ async fn lookup_with_client_policy(
     raw_url: &str,
     transport_policy: ManifestTransportPolicy,
     fetch_mode: ManifestFetchMode,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
-    if !is_native_manifest_candidate(&requested_url, transport_policy) {
+    if !is_native_manifest_candidate(&requested_url, transport_policy, manifest_hint) {
         return Ok(None);
     }
     let manifest_kind_hint = manifest_kind_for_transport(&requested_url, transport_policy);
@@ -787,13 +865,23 @@ async fn lookup_with_client_policy(
         }
     };
     let mut final_url = transport_policy.planning_url(final_url)?;
-    let kind = manifest_kind_hint
-        .or_else(|| sniff_manifest_kind(&body))
-        .ok_or_else(|| {
+    let sniffed_kind = sniff_manifest_kind(&body);
+    let kind = match manifest_hint {
+        Some(crate::extension_server::ManifestHint::Hls) => {
+            if sniffed_kind != Some(crate::media_types::ManifestKind::Hls) {
+                return Err(ManifestIntakeError::Unsupported(
+                    "The hinted text playlist response did not contain an HLS #EXTM3U signature"
+                        .to_string(),
+                ));
+            }
+            crate::media_types::ManifestKind::Hls
+        }
+        None => manifest_kind_hint.or(sniffed_kind).ok_or_else(|| {
             ManifestIntakeError::Unsupported(
                 "The response is not an HLS playlist or DASH MPD".to_string(),
             )
-        })?;
+        })?,
+    };
     let manifest = match kind {
         crate::media_types::ManifestKind::Hls => {
             crate::manifest::inherit_query_parameters_same_origin_on_redirect(
@@ -856,6 +944,7 @@ async fn lookup_with_http_fixture_client(
         raw_url,
         ManifestTransportPolicy::HttpFixture,
         ManifestFetchMode::Preview,
+        None,
     )
     .await
 }
@@ -1154,7 +1243,10 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
     let Ok(url) = Url::parse(&source.url) else {
         return false;
     };
-    if !is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly)
+    let restored_text_hls = source.kind == crate::media_types::ManifestKind::Hls
+        && is_text_hls_endpoint_url(&source.url);
+    if (!is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly, None)
+        && !restored_text_hls)
         || native_manifest_kind(&url).is_some_and(|kind| kind != source.kind)
         || source.representation_key.is_empty()
     {

@@ -1180,7 +1180,7 @@ impl DownloadManager {
                     EngineMsg::ManifestRetryable(error) => {
                         if crate::manifest_intake::is_text_hls_endpoint_url(&url) {
                             drop(this);
-                            let _ = Self::fallback_manifest_to_ytdlp(
+                            Self::fallback_manifest_to_ytdlp(
                                 weak.clone(),
                                 item.clone(),
                                 id,

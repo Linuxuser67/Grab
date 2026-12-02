@@ -381,6 +381,32 @@ fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> 
         .then_some(crate::media_types::ManifestKind::Dash)
 }
 
+/// Choose the parser from URL hints and the bounded response signature.
+/// An extension hint is a stricter contract: HLS must be proven from the body.
+fn manifest_kind_for_response(
+    manifest_kind_hint: Option<crate::media_types::ManifestKind>,
+    body: &[u8],
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> Result<crate::media_types::ManifestKind, ManifestIntakeError> {
+    let sniffed_kind = sniff_manifest_kind(body);
+    match manifest_hint {
+        Some(crate::extension_server::ManifestHint::Hls) => {
+            if sniffed_kind != Some(crate::media_types::ManifestKind::Hls) {
+                return Err(ManifestIntakeError::Unsupported(
+                    "The hinted text playlist response did not contain an HLS #EXTM3U signature"
+                        .to_string(),
+                ));
+            }
+            Ok(crate::media_types::ManifestKind::Hls)
+        }
+        None => manifest_kind_hint.or(sniffed_kind).ok_or_else(|| {
+            ManifestIntakeError::Unsupported(
+                "The response is not an HLS playlist or DASH MPD".to_string(),
+            )
+        }),
+    }
+}
+
 /// Whether a URL is eligible for the native HTTPS manifest lookup.
 ///
 /// HTTPS manifest extensions, explicit format query hints, and common
@@ -865,23 +891,7 @@ async fn lookup_with_client_policy(
         }
     };
     let mut final_url = transport_policy.planning_url(final_url)?;
-    let sniffed_kind = sniff_manifest_kind(&body);
-    let kind = match manifest_hint {
-        Some(crate::extension_server::ManifestHint::Hls) => {
-            if sniffed_kind != Some(crate::media_types::ManifestKind::Hls) {
-                return Err(ManifestIntakeError::Unsupported(
-                    "The hinted text playlist response did not contain an HLS #EXTM3U signature"
-                        .to_string(),
-                ));
-            }
-            crate::media_types::ManifestKind::Hls
-        }
-        None => manifest_kind_hint.or(sniffed_kind).ok_or_else(|| {
-            ManifestIntakeError::Unsupported(
-                "The response is not an HLS playlist or DASH MPD".to_string(),
-            )
-        })?,
-    };
+    let kind = manifest_kind_for_response(manifest_kind_hint, &body, manifest_hint)?;
     let manifest = match kind {
         crate::media_types::ManifestKind::Hls => {
             crate::manifest::inherit_query_parameters_same_origin_on_redirect(
@@ -1366,6 +1376,65 @@ video.m3u8
         ));
         assert!(!supports("https://cdn.example.test/watch?v=video"));
         assert!(!supports("http://cdn.example.test/stream?format=m3u8"));
+    }
+
+    #[test]
+    fn text_hls_hint_accepts_only_secure_named_txt_endpoints() {
+        use crate::extension_server::ManifestHint;
+
+        assert!(supports_with_hint(
+            "https://cdn.example.test/hls/playlist.txt?token=x",
+            Some(ManifestHint::Hls),
+        ));
+        assert!(supports_with_hint(
+            "https://cdn.example.test/hls/Master.txt",
+            Some(ManifestHint::Hls),
+        ));
+        assert!(!supports(
+            "https://cdn.example.test/hls/playlist.txt?token=x"
+        ));
+        assert!(!supports_with_hint(
+            "https://cdn.example.test/notes.txt",
+            Some(ManifestHint::Hls),
+        ));
+        assert!(!supports_with_hint(
+            "http://cdn.example.test/hls/playlist.txt",
+            Some(ManifestHint::Hls),
+        ));
+        assert!(!supports_with_hint(
+            "https://www.youtube.com/hls/playlist.txt",
+            Some(ManifestHint::Hls),
+        ));
+        assert!(!supports_with_hint(
+            "https://user:pass@cdn.example.test/hls/playlist.txt",
+            Some(ManifestHint::Hls),
+        ));
+    }
+
+    #[test]
+    fn text_hls_hint_requires_the_actual_hls_response_signature() {
+        use crate::extension_server::ManifestHint;
+        let hls = crate::media_types::ManifestKind::Hls;
+
+        assert_eq!(
+            manifest_kind_for_response(None, b"\\xef\\xbb\\xbf #EXTM3U\\n#EXT-X-ENDLIST", Some(ManifestHint::Hls))
+                .expect("HLS body should satisfy the typed hint"),
+            hls,
+        );
+        assert!(
+            manifest_kind_for_response(
+                None,
+                br#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#,
+                Some(ManifestHint::Hls),
+            )
+            .is_err(),
+            "an HLS hint must never turn an MPD response into HLS",
+        );
+        assert!(
+            manifest_kind_for_response(None, b"<!doctype html><html></html>", Some(ManifestHint::Hls))
+                .is_err(),
+            "HTML and plain text must yield to yt-dlp",
+        );
     }
 
     #[test]

@@ -1581,6 +1581,8 @@ mod caption_debug_tests {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ManifestHint {
+    /// Identify the protocol from the bounded response body.
+    Auto,
     /// The bounded response body must still be identified as an HLS playlist.
     Hls,
     /// The bounded response body must still be identified as a DASH MPD.
@@ -1657,7 +1659,7 @@ pub(crate) struct Handoff {
     /// the GTK side without fetching or finalizing them in this layer.
     /// Consumed by the caption intake/finalization slices.
     pub captions: Vec<Caption>,
-    /// Authenticated browser HLS/DASH hint. Native intake verifies the protocol body.
+    /// Authenticated browser HLS/DASH/auto hint. Native intake verifies the protocol body.
     pub manifest_hint: Option<ManifestHint>,
     /// GTK closes the dialog at this instant, so it cannot outlive the
     /// server's confirmation window.

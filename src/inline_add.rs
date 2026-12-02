@@ -706,7 +706,8 @@ async fn lookup_media_inner(
     referer: Option<String>,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
-    if crate::manifest_intake::is_text_hls_endpoint_url(&url) {
+    let text_hls_endpoint = crate::manifest_intake::is_text_hls_endpoint_url(&url);
+    if manifest_hint.is_some() || text_hls_endpoint {
         let manifest_hint = manifest_hint.unwrap_or(crate::extension_server::ManifestHint::Hls);
         let host = crate::video_probe::page_host(&url);
         let native_started = std::time::Instant::now();
@@ -726,7 +727,7 @@ async fn lookup_media_inner(
             )
             .await
             .and_then(|lookup| {
-                lookup.ok_or_else(|| gettext("The hinted URL did not resolve to an HLS playlist"))
+                lookup.ok_or_else(|| gettext("The hinted URL did not resolve to a supported HLS or DASH manifest"))
             })
         };
 
@@ -736,7 +737,7 @@ async fn lookup_media_inner(
                     url_host = %host,
                     native_ms = native_started.elapsed().as_millis() as u64,
                     lookup_winner = "native",
-                    "text/plain HLS lookup resolved natively"
+                    "protocol-hinted manifest lookup resolved natively"
                 );
                 return Ok(MediaLookupOutcome::Manifest(Box::new(manifest)));
             }
@@ -748,7 +749,7 @@ async fn lookup_media_inner(
                     native_ms = native_started.elapsed().as_millis() as u64,
                     lookup_winner = "yt_dlp_fallback",
                     reason = %crate::backend_debug::redact_query_tokens(&native_error),
-                    "text/plain HLS native lookup failed; starting yt-dlp fallback"
+                    "protocol-hinted native manifest lookup failed; starting yt-dlp fallback"
                 );
                 let fallback =
                     lookup_ytdlp_only_inner(url, browser, newest_first, proxy, referer).await;
@@ -842,7 +843,7 @@ async fn lookup_media_inner(
     }
 }
 
-/// Use only yt-dlp for a failed native text-HLS preview.
+/// Use only yt-dlp after a failed protocol-hinted native manifest preview.
 /// Gallery-dl is deliberately excluded because this URL is already known to be
 /// a candidate stream manifest, not a gallery/collection page.
 async fn lookup_ytdlp_only_inner(

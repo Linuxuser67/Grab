@@ -799,14 +799,7 @@ pub(crate) async fn lookup_with_client_and_hint(
     .await
 }
 
-/// Resolve a manifest for the Add-card preview using its shorter fallback budget.
-pub(crate) async fn lookup_preview_with_client(
-    client: &reqwest::Client,
-    raw_url: &str,
-) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
-    lookup_preview_with_client_and_hint(client, raw_url, None).await
-}
-
+/// Resolve an Add-card preview within its shorter budget, preserving protocol hints.
 async fn lookup_preview_with_client_and_hint(
     client: &reqwest::Client,
     raw_url: &str,

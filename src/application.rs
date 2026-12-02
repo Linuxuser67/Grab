@@ -234,7 +234,8 @@ fn handoff_goes_to_card(uri: &url::Url) -> bool {
     // even if their extensions ever land in the direct-file list.
     crate::video::is_http_url(uri.as_str())
         && (!crate::video::is_direct_file_url(uri.as_str())
-            || crate::video::is_stream_manifest_url(uri.as_str()))
+            || crate::video::is_stream_manifest_url(uri.as_str())
+            || crate::manifest_intake::is_text_hls_endpoint_url(uri.as_str()))
 }
 
 /// True for handoffs that would enqueue on their own: plain files, magnets,
@@ -284,6 +285,7 @@ fn check_remote_torrent_uri(uri: &url::Url) -> Result<(), String> {
 struct HandoffExtras {
     referer: Option<String>,
     captions: Vec<crate::extension_server::Caption>,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 }
 
 /// What `route_open_uri` did with a URI.
@@ -378,6 +380,7 @@ async fn route_open_uri(
             Some(uri.as_str().to_string()),
             handoff.referer,
             handoff.captions,
+            handoff.manifest_hint,
         );
         if let Some(lease) = public_host_lease {
             add_card.retain_public_resolution_lease(lease);
@@ -841,6 +844,7 @@ pub fn setup(app: &adw::Application) {
                         HandoffExtras {
                             referer: handoff.referer,
                             captions: handoff.captions,
+                            manifest_hint: handoff.manifest_hint,
                         },
                     );
                     let s = match bridge_state.borrow().as_ref().cloned() {

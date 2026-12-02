@@ -1417,7 +1417,7 @@ video.m3u8
         let hls = crate::media_types::ManifestKind::Hls;
 
         assert_eq!(
-            manifest_kind_for_response(None, b"\\xef\\xbb\\xbf #EXTM3U\\n#EXT-X-ENDLIST", Some(ManifestHint::Hls))
+            manifest_kind_for_response(None, b"\xef\xbb\xbf #EXTM3U\n#EXT-X-ENDLIST", Some(ManifestHint::Hls))
                 .expect("HLS body should satisfy the typed hint"),
             hls,
         );

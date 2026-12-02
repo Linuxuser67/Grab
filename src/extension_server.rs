@@ -1577,12 +1577,21 @@ mod caption_debug_tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ManifestHint {
+    Hls,
+}
+
 #[derive(Deserialize)]
 struct AddRequest {
     url: String,
     /// Browser-provided source page; authenticated as part of the JSON body.
     #[serde(default)]
     referer: Option<String>,
+    /// Browser-side content-type/path candidate; native intake verifies its body.
+    #[serde(default)]
+    manifest_hint: Option<ManifestHint>,
     /// Millisecond timestamp and unique nonce included in authenticated JSON bodies.
     /// Optional in JSON for unpaired callers; required when the pairing token is valid.
     #[serde(default)]
@@ -1644,6 +1653,8 @@ pub(crate) struct Handoff {
     /// the GTK side without fetching or finalizing them in this layer.
     /// Consumed by the caption intake/finalization slices.
     pub captions: Vec<Caption>,
+    /// Authenticated browser candidate hint. Native intake still verifies HLS.
+    pub manifest_hint: Option<ManifestHint>,
     /// GTK closes the dialog at this instant, so it cannot outlive the
     /// server's confirmation window.
     pub expires_at: Option<Instant>,
@@ -2143,6 +2154,8 @@ async fn handle_add(
     if !authenticated {
         captions.clear();
     }
+    // Hints share the same trust boundary as cookies and captions.
+    let manifest_hint = authenticated.then_some(req.manifest_hint).flatten();
     // An absent token is an ordinary unpaired handoff. Only a supplied token
     // that failed its MAC, freshness, or replay check means saved pairing is stale.
     let pairing_stale = headers.contains_key("x-grab-token") && !authenticated;
@@ -2189,6 +2202,7 @@ async fn handle_add(
         decision,
         authenticated,
         captions,
+        manifest_hint,
         expires_at: wait.then(|| Instant::now() + st.confirm_wait),
     };
     // Stage before queuing: the GTK side may start a probe the moment the

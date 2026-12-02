@@ -4908,6 +4908,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unpaired_manifest_hint_is_dropped_before_handoff_routing() {
+        let mut srv = start(4).await;
+        let host = format!("127.0.0.1:{}", srv.port);
+        let body = r#"{"url":"https://example.com/hls/playlist.txt","manifest_hint":"hls"}"#;
+        let (port, request_host) = (srv.port, host.clone());
+        let task = tokio::spawn(async move {
+            request_to(
+                port,
+                "POST",
+                "/add",
+                &[("Host", &request_host), JSON],
+                body,
+            )
+            .await
+        });
+
+        let handoff = srv.rx.recv().await.expect("URL handoff");
+        assert!(!handoff.authenticated);
+        assert_eq!(handoff.manifest_hint, None);
+        handoff
+            .decision
+            .expect("unpaired handoff requires confirmation")
+            .send(HandoffOutcome::Queued)
+            .unwrap();
+        assert_eq!(status(&task.await.unwrap()), "200");
+    }
+
+    #[tokio::test]
     async fn unpaired_captions_are_dropped_without_blocking_url_handoff() {
         let _g = exclusive().await;
         let mut srv = start(4).await;

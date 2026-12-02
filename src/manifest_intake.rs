@@ -336,7 +336,7 @@ fn effective_manifest_hint(
     })
 }
 
-/// URL shape allowed to carry an extension-provided text/plain HLS hint.
+/// URL shape for a named text/plain HLS candidate.
 /// This only identifies a candidate; the response body is still verified.
 pub(crate) fn is_text_hls_endpoint_url(raw_url: &str) -> bool {
     let Ok(url) = Url::parse(raw_url) else {
@@ -426,8 +426,8 @@ pub(crate) fn supports(raw_url: &str) -> bool {
     supports_with_hint(raw_url, None)
 }
 
-/// Whether a standard manifest URL or an authenticated text-HLS candidate can
-/// enter native intake. The response body signature remains mandatory.
+/// Whether a standard manifest URL or a named text-HLS candidate can enter
+/// native intake. The response body signature remains mandatory.
 pub(crate) fn supports_with_hint(
     raw_url: &str,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
@@ -1260,10 +1260,7 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
     let Ok(url) = Url::parse(&source.url) else {
         return false;
     };
-    let restored_text_hls = source.kind == crate::media_types::ManifestKind::Hls
-        && is_text_hls_endpoint_url(&source.url);
-    if (!is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly, None)
-        && !restored_text_hls)
+    if !is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly, None)
         || native_manifest_kind(&url).is_some_and(|kind| kind != source.kind)
         || source.representation_key.is_empty()
     {

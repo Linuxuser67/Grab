@@ -1353,10 +1353,8 @@ mod tests {
 
     #[test]
     fn named_text_hls_endpoint_routes_to_the_add_card_not_direct_file_queue() {
-        let playlist = url::Url::parse(
-            "https://cdn.example.test/hls/playlist.txt?token=secret",
-        )
-        .expect("valid playlist URL");
+        let playlist = url::Url::parse("https://cdn.example.test/hls/playlist.txt?token=secret")
+            .expect("valid playlist URL");
         assert!(handoff_goes_to_card(&playlist));
         assert!(!grab_handoff_needs_confirm(&playlist));
 
@@ -1367,7 +1365,10 @@ mod tests {
             "https://user:pass@cdn.example.test/hls/playlist.txt",
         ] {
             let uri = url::Url::parse(raw).expect("valid fixture URL");
-            assert!(!crate::manifest_intake::is_text_hls_endpoint_url(uri.as_str()), "{raw}");
+            assert!(
+                !crate::manifest_intake::is_text_hls_endpoint_url(uri.as_str()),
+                "{raw}"
+            );
         }
     }
 

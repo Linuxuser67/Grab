@@ -707,17 +707,17 @@ async fn lookup_media_inner(
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
     if manifest_hint.is_some() || crate::manifest_intake::is_text_hls_endpoint_url(&url) {
-        let manifest_hint =
-            manifest_hint.unwrap_or(crate::extension_server::ManifestHint::Hls);
+        let manifest_hint = manifest_hint.unwrap_or(crate::extension_server::ManifestHint::Hls);
         let host = crate::video_probe::page_host(&url);
         let native_started = std::time::Instant::now();
         let native_result = {
-            let referer_context = referer.as_deref().map(|source| {
-                crate::referrer::RefererContext {
-                    source,
-                    target: &url,
-                }
-            });
+            let referer_context =
+                referer
+                    .as_deref()
+                    .map(|source| crate::referrer::RefererContext {
+                        source,
+                        target: &url,
+                    });
             crate::manifest_intake::lookup_with_hint(
                 &url,
                 proxy.as_ref(),
@@ -726,9 +726,7 @@ async fn lookup_media_inner(
             )
             .await
             .and_then(|lookup| {
-                lookup.ok_or_else(|| {
-                    gettext("The hinted URL did not resolve to an HLS playlist")
-                })
+                lookup.ok_or_else(|| gettext("The hinted URL did not resolve to an HLS playlist"))
             })
         };
 
@@ -3552,22 +3550,24 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         let source_referer = Rc::clone(&step_b.source_referer);
                         let handoff_captions = Rc::clone(&step_b.handoff_captions);
                         let handoff_manifest_hint = Rc::clone(&step_b.handoff_manifest_hint);
-                        Rc::new(move |(next, referer, captions, manifest_hint): PendingUrl| {
-                            url_entry.set_text(&next);
-                            *source_referer.borrow_mut() =
-                                referer.map(|referer| (next.clone(), referer));
-                            *handoff_captions.borrow_mut() = Some((next.clone(), captions));
-                            *handoff_manifest_hint.borrow_mut() =
-                                manifest_hint.map(|hint| (next.clone(), hint));
-                            // Submit one idle later: the changed handler settles
-                            // on a 0 ms timeout, and submitting in this turn reads
-                            // the previous URL's state while the deferred edit
-                            // aborts the kick.
-                            let entry = url_entry.clone();
-                            glib::idle_add_local_once(move || {
-                                entry.activate();
-                            });
-                        })
+                        Rc::new(
+                            move |(next, referer, captions, manifest_hint): PendingUrl| {
+                                url_entry.set_text(&next);
+                                *source_referer.borrow_mut() =
+                                    referer.map(|referer| (next.clone(), referer));
+                                *handoff_captions.borrow_mut() = Some((next.clone(), captions));
+                                *handoff_manifest_hint.borrow_mut() =
+                                    manifest_hint.map(|hint| (next.clone(), hint));
+                                // Submit one idle later: the changed handler settles
+                                // on a 0 ms timeout, and submitting in this turn reads
+                                // the previous URL's state while the deferred edit
+                                // aborts the kick.
+                                let entry = url_entry.clone();
+                                glib::idle_add_local_once(move || {
+                                    entry.activate();
+                                });
+                            },
+                        )
                     },
                 };
                 // Owns the in-flight marker: every exit below clears it for

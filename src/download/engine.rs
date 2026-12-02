@@ -619,8 +619,7 @@ impl DownloadManager {
             },
         );
         item.set_detail(
-            gettext("Native stream failed ({error}); trying yt-dlp…")
-                .replace("{error}", &error),
+            gettext("Native stream failed ({error}); trying yt-dlp…").replace("{error}", &error),
         );
         item.set_progress(0.0);
         item.set_status(DownloadStatus::Queued);

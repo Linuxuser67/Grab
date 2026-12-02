@@ -332,8 +332,7 @@ fn effective_manifest_hint(
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Option<crate::extension_server::ManifestHint> {
     manifest_hint.or_else(|| {
-        has_text_hls_endpoint_name(url)
-            .then_some(crate::extension_server::ManifestHint::Hls)
+        has_text_hls_endpoint_name(url).then_some(crate::extension_server::ManifestHint::Hls)
     })
 }
 
@@ -365,9 +364,7 @@ fn is_native_manifest_candidate(
             && url.password().is_none()
             && !crate::video_tools::is_youtube_url(url.as_str())
             && has_text_hls_endpoint_name(url)
-            && manifest_hint.is_none_or(|hint| {
-                hint == crate::extension_server::ManifestHint::Hls
-            }))
+            && manifest_hint.is_none_or(|hint| hint == crate::extension_server::ManifestHint::Hls))
 }
 
 /// Inspect only the bounded response body; arbitrary HTML pages never enter
@@ -436,11 +433,7 @@ pub(crate) fn supports_with_hint(
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> bool {
     Url::parse(raw_url).ok().is_some_and(|url| {
-        is_native_manifest_candidate(
-            &url,
-            ManifestTransportPolicy::HttpsOnly,
-            manifest_hint,
-        )
+        is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly, manifest_hint)
     })
 }
 
@@ -506,10 +499,9 @@ pub(crate) async fn lookup_with_hint(
     let (auth, lookup) = tokio::time::timeout(MANIFEST_LOOKUP_BUDGET, async move {
         let (client, auth) =
             client_for_preview(&request_url, proxy, handoff_identity, referer_context).await?;
-        let lookup =
-            lookup_preview_with_client_and_hint(&client, &request_url, manifest_hint)
-                .await
-                .map_err(|error| error.to_string())?;
+        let lookup = lookup_preview_with_client_and_hint(&client, &request_url, manifest_hint)
+            .await
+            .map_err(|error| error.to_string())?;
         Ok::<_, String>((auth, lookup))
     })
     .await
@@ -1430,8 +1422,8 @@ video.m3u8
     fn named_txt_endpoint_keeps_hls_expectation_without_transient_hint() {
         let playlist =
             Url::parse("https://cdn.example.test/hls/playlist.txt?token=x").expect("playlist URL");
-        let ordinary = Url::parse("https://cdn.example.test/hls/playlist.mpd")
-            .expect("ordinary manifest URL");
+        let ordinary =
+            Url::parse("https://cdn.example.test/hls/playlist.mpd").expect("ordinary manifest URL");
 
         assert_eq!(
             effective_manifest_hint(&playlist, None),

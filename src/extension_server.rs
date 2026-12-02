@@ -4918,14 +4918,7 @@ mod tests {
         let body = r#"{"url":"https://example.com/hls/playlist.txt","manifest_hint":"hls"}"#;
         let (port, request_host) = (srv.port, host.clone());
         let task = tokio::spawn(async move {
-            request_to(
-                port,
-                "POST",
-                "/add",
-                &[("Host", &request_host), JSON],
-                body,
-            )
-            .await
+            request_to(port, "POST", "/add", &[("Host", &request_host), JSON], body).await
         });
 
         let handoff = srv.rx.recv().await.expect("URL handoff");

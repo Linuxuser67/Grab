@@ -562,6 +562,11 @@ impl DownloadManager {
         let Some(this) = weak.upgrade() else {
             return;
         };
+        // A stale engine message must not clear row-owned state or staging
+        // files belonging to a newer attempt for the same queue item.
+        if !this.is_current(id, generation) {
+            return;
+        }
         this.pending_names.borrow_mut().remove(&id);
         this.server_mtime.borrow_mut().remove(&id);
         if matches!(

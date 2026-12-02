@@ -186,6 +186,7 @@ type PendingUrl = (
     String,
     Option<String>,
     Vec<crate::extension_server::Caption>,
+    Option<crate::extension_server::ManifestHint>,
 );
 
 /// Starts the next queued link once the finished lookup's marker is cleared.
@@ -936,8 +937,16 @@ pub(crate) enum UrlEntryAction {
 /// Captions stay attached to the URL they came with while the card probes.
 pub(crate) type UrlBoundCaptions = (String, Vec<crate::extension_server::Caption>);
 pub(crate) type HandoffCaptionState = Rc<RefCell<Option<UrlBoundCaptions>>>;
-type AddCardOpen =
-    Rc<dyn Fn(Option<String>, Option<String>, Vec<crate::extension_server::Caption>)>;
+pub(crate) type UrlBoundManifestHint = (String, crate::extension_server::ManifestHint);
+pub(crate) type HandoffManifestHintState = Rc<RefCell<Option<UrlBoundManifestHint>>>;
+type AddCardOpen = Rc<
+    dyn Fn(
+        Option<String>,
+        Option<String>,
+        Vec<crate::extension_server::Caption>,
+        Option<crate::extension_server::ManifestHint>,
+    ),
+>;
 
 /// The video preview block inside the form: exactly one state shows at a
 /// time (ready rows, tools row, or the centered error card), driven by the
@@ -950,6 +959,8 @@ pub(crate) struct VideoStep {
     pub(crate) source_referer: Rc<RefCell<Option<(String, String)>>>,
     /// Browser caption candidates bound to that exact URL; never persisted.
     pub(crate) handoff_captions: HandoffCaptionState,
+    /// Authenticated manifest hint bound to the exact URL; never persisted.
+    pub(crate) handoff_manifest_hint: HandoffManifestHintState,
     /// Public-only hosts retained while this untrusted handoff card is open.
     public_host_leases: PublicHostLeases,
     /// Spinner paintable for the entry's secondary icon slot: GTK4 entries
@@ -1047,6 +1058,18 @@ fn handoff_captions_for_url(step: &VideoStep, url: &str) -> Vec<crate::extension
         .filter(|(bound_url, _)| bound_url == url)
         .map(|(_, captions)| captions.clone())
         .unwrap_or_default()
+}
+
+/// Read a native manifest hint only while it is bound to the exact current URL.
+fn handoff_manifest_hint_for_url(
+    step: &VideoStep,
+    url: &str,
+) -> Option<crate::extension_server::ManifestHint> {
+    step.handoff_manifest_hint
+        .borrow()
+        .as_ref()
+        .filter(|(bound_url, _)| bound_url == url)
+        .map(|(_, hint)| *hint)
 }
 
 /// Pair the collection's hidden button with the URL-entry queue-all action.
@@ -1397,6 +1420,7 @@ fn reset_video_step(step: &VideoStep) {
     abort_enumeration(step);
     abort_lookup(step);
     step.handoff_captions.borrow_mut().take();
+    step.handoff_manifest_hint.borrow_mut().take();
     clear_manifest_preview(step);
     // Drop the format options and the current pick.
     step.options.borrow_mut().clear();
@@ -2765,26 +2789,26 @@ impl AddCard {
         &self.nav
     }
 
-    /// Reveal a URL without any browser-supplied caption metadata.
+    /// Reveal a URL without browser-supplied metadata.
     ///
     /// Kept for tests that open the card directly.
     #[cfg(test)]
     pub fn open(&self, initial_url: Option<String>, referer: Option<String>) {
-        self.open_with_captions(initial_url, referer, Vec::new());
+        self.open_with_captions(initial_url, referer, Vec::new(), None);
     }
 
-    /// Reveal a browser URL with its validated, session-only caption candidates.
-    /// Candidates are bound to the exact URL and transferred to its queue row
-    /// only if the user selects a native manifest download.
+    /// Reveal a browser URL with its validated, session-only metadata.
+    /// Each candidate is bound to the exact URL and never persisted.
     pub(crate) fn open_with_captions(
         &self,
         initial_url: Option<String>,
         referer: Option<String>,
         captions: Vec<crate::extension_server::Caption>,
+        manifest_hint: Option<crate::extension_server::ManifestHint>,
     ) {
         let referer = referer.as_deref().and_then(crate::referrer::origin_only);
         self.public_host_leases.borrow_mut().activate();
-        (self.open)(initial_url, referer, captions)
+        (self.open)(initial_url, referer, captions, manifest_hint)
     }
 
     /// Shared toggle for every New Download affordance (header `+`,
@@ -3090,6 +3114,7 @@ fn build_video_preview(
         url_entry: url_entry.clone(),
         source_referer: Rc::new(RefCell::new(None)),
         handoff_captions: Rc::new(RefCell::new(None)),
+        handoff_manifest_hint: Rc::new(RefCell::new(None)),
         public_host_leases,
         spinner_paintable,
         looking_up: Cell::new(false),

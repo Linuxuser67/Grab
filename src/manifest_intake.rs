@@ -1559,7 +1559,7 @@ video.m3u8
         assert_eq!(plan.resources.len(), 1);
         assert_eq!(
             plan.resources[0].url.as_str(),
-            format!("https://{address}/hls/segment0.ts")
+            format!("https://{address}/hls/segment0.ts?token=1")
         );
     }
 

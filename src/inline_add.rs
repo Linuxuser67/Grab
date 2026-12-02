@@ -5244,7 +5244,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
             if open_state.is_open() {
                 close_card();
             } else {
-                open(None, None, Vec::new());
+                open(None, None, Vec::new(), None);
             }
         })
     };

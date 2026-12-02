@@ -1473,7 +1473,7 @@ video.m3u8
         let source = ManifestSource {
             url: "https://cdn.example.test/hls/playlist.txt?token=x".to_string(),
             kind: ManifestKind::Hls,
-            representation_key: "hls-media".to_string(),
+            representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
             subtitle_key: None,

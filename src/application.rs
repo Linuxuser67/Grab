@@ -258,6 +258,7 @@ fn handoff_should_confirm(
     extension_authenticated: Option<bool>,
     uri: &url::Url,
     auto_add: bool,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> bool {
     if !via_grab {
         return false;
@@ -267,7 +268,9 @@ fn handoff_should_confirm(
         .is_some_and(crate::download_net::is_local_or_private_host);
     let untrusted_extension =
         extension_authenticated == Some(false) && grab_handoff_needs_confirm(uri);
-    private || untrusted_extension || (grab_handoff_needs_confirm(uri) && !auto_add)
+    let authenticated_manifest = extension_authenticated == Some(true) && manifest_hint.is_some();
+    private || (!authenticated_manifest
+        && (untrusted_extension || (grab_handoff_needs_confirm(uri) && !auto_add)))
 }
 
 /// `grab:` handoffs bypass the intake's URL normalization, so re-apply its
@@ -332,7 +335,7 @@ async fn route_open_uri(
 ) -> Routed {
     // Remote .torrent files: fetch the bytes and run the
     // torrent intake instead of saving the .torrent itself.
-    if is_remote_torrent_url(&uri) {
+    if is_remote_torrent_url(&uri) && handoff.manifest_hint.is_none() {
         if let Err(e) = check_remote_torrent_uri(&uri) {
             toasts.add_toast(crate::ui_util::plain_toast(&e));
             return Routed::Failed;
@@ -375,7 +378,7 @@ async fn route_open_uri(
     // inline card path (pre-filled): the card probes it with yt-dlp exactly
     // like a pasted URL. Plain enqueue would save a raw page — or a manifest
     // — as a file.
-    if handoff_goes_to_card(&uri) {
+    if handoff_goes_to_card(&uri) || handoff.manifest_hint.is_some() {
         add_card.open_with_captions(
             Some(uri.as_str().to_string()),
             handoff.referer,
@@ -437,6 +440,7 @@ fn dispatch_handoff(
         extension_authenticated,
         &uri,
         settings.auto_add_downloads(),
+        handoff.manifest_hint,
     );
     // Only a browser handoff that skips confirmation is untrusted. Confirmed
     // handoffs and user-entered URLs retain the normal proxy/resolver behavior.
@@ -1370,6 +1374,32 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn authenticated_manifest_hints_open_the_card_without_a_second_confirmation() {
+        let opaque = url::Url::parse("https://cdn.example.test/media.mp4?id=1")
+            .expect("opaque media URL");
+        assert!(
+            !handoff_should_confirm(
+                true,
+                Some(true),
+                &opaque,
+                false,
+                Some(crate::extension_server::ManifestHint::Dash),
+            ),
+            "the card's Add button is the explicit user confirmation",
+        );
+        assert!(
+            handoff_should_confirm(
+                true,
+                Some(true),
+                &url::Url::parse("http://192.168.1.20/stream").expect("private URL"),
+                false,
+                Some(crate::extension_server::ManifestHint::Hls),
+            ),
+            "private targets still require confirmation",
+        );
     }
 
     #[test]

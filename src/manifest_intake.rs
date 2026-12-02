@@ -325,6 +325,18 @@ fn has_text_hls_endpoint_name(url: &Url) -> bool {
         })
 }
 
+/// Make the allowlisted text-playlist URL shape retain its HLS contract after
+/// the transient authenticated handoff hint has been discarded from the queue.
+fn effective_manifest_hint(
+    url: &Url,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> Option<crate::extension_server::ManifestHint> {
+    manifest_hint.or_else(|| {
+        has_text_hls_endpoint_name(url)
+            .then_some(crate::extension_server::ManifestHint::Hls)
+    })
+}
+
 /// URL shape allowed to carry an extension-provided text/plain HLS hint.
 /// This only identifies a candidate; the response body is still verified.
 pub(crate) fn is_text_hls_endpoint_url(raw_url: &str) -> bool {
@@ -881,6 +893,7 @@ async fn lookup_with_client_policy(
     if !is_native_manifest_candidate(&requested_url, transport_policy, manifest_hint) {
         return Ok(None);
     }
+    let manifest_hint = effective_manifest_hint(&requested_url, manifest_hint);
     let manifest_kind_hint = manifest_kind_for_transport(&requested_url, transport_policy);
     let original_request_url = requested_url.clone();
     let (final_url, body, server_now) = match fetch_mode {
@@ -1411,6 +1424,20 @@ video.m3u8
             "https://user:pass@cdn.example.test/hls/playlist.txt",
             Some(ManifestHint::Hls),
         ));
+    }
+
+    #[test]
+    fn named_txt_endpoint_keeps_hls_expectation_without_transient_hint() {
+        let playlist =
+            Url::parse("https://cdn.example.test/hls/playlist.txt?token=x").expect("playlist URL");
+        let ordinary = Url::parse("https://cdn.example.test/hls/playlist.mpd")
+            .expect("ordinary manifest URL");
+
+        assert_eq!(
+            effective_manifest_hint(&playlist, None),
+            Some(crate::extension_server::ManifestHint::Hls),
+        );
+        assert_eq!(effective_manifest_hint(&ordinary, None), None);
     }
 
     #[test]

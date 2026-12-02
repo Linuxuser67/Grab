@@ -432,6 +432,11 @@ fn manifest_kind_for_response(
             }
             Ok(crate::media_types::ManifestKind::Dash)
         }
+        Some(crate::extension_server::ManifestHint::Auto) => sniffed_kind.ok_or_else(|| {
+            ManifestIntakeError::Unsupported(
+                "The response is not an HLS playlist or DASH MPD".to_string(),
+            )
+        }),
         None => manifest_kind_hint.or(sniffed_kind).ok_or_else(|| {
             ManifestIntakeError::Unsupported(
                 "The response is not an HLS playlist or DASH MPD".to_string(),
@@ -1504,6 +1509,16 @@ video.m3u8
                 .expect("MPD body should satisfy the DASH hint"),
             dash,
         );
+        assert_eq!(
+            manifest_kind_for_response(None, playlist, Some(ManifestHint::Auto))
+                .expect("auto hint should identify HLS from the body"),
+            hls,
+        );
+        assert_eq!(
+            manifest_kind_for_response(None, mpd, Some(ManifestHint::Auto))
+                .expect("auto hint should identify DASH from the body"),
+            dash,
+        );
         assert!(manifest_kind_for_response(None, mpd, Some(ManifestHint::Hls)).is_err());
         assert!(manifest_kind_for_response(None, playlist, Some(ManifestHint::Dash)).is_err());
         assert!(
@@ -1514,6 +1529,15 @@ video.m3u8
             )
             .is_err(),
             "HTML must yield to yt-dlp",
+        );
+        assert!(
+            manifest_kind_for_response(
+                None,
+                b"<!doctype html><html></html>",
+                Some(ManifestHint::Auto),
+            )
+            .is_err(),
+            "the auto hint must not accept HTML",
         );
     }
 
@@ -3334,9 +3358,14 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         ).expect("DASH cache key");
         let unhinted = manifest_preview_cache_key(url, None, None, None)
             .expect("unhinted cache key");
+        let auto = manifest_preview_cache_key_with_hint(
+            url, None, None, None, Some(ManifestHint::Auto),
+        ).expect("auto cache key");
 
         assert_ne!(hls, dash, "different protocol hints must not share a cached parse");
         assert_ne!(hls, unhinted, "hinted and unhinted previews must remain separate");
+        assert_ne!(auto, hls, "auto and typed HLS hints must remain separate");
+        assert_ne!(auto, dash, "auto and typed DASH hints must remain separate");
     }
 
     #[test]

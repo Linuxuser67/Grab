@@ -491,8 +491,8 @@ pub(crate) async fn lookup(
     lookup_with_hint(raw_url, proxy, referer_context, None).await
 }
 
-/// Preview a hinted text playlist through native HLS intake. The hint never
-/// bypasses the actual HLS signature check performed on the bounded response.
+/// Preview an authenticated protocol-hinted HLS or DASH manifest natively.
+/// The hint never bypasses the matching body-signature check.
 pub(crate) async fn lookup_with_hint(
     raw_url: &str,
     proxy: Option<&crate::net_types::ResolvedProxy>,
@@ -772,6 +772,25 @@ pub(crate) async fn lookup_with_client(
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Download,
         None,
+    )
+    .await
+}
+
+/// Resolve a persisted manifest URL using its saved protocol identity. This is
+/// required for opaque URLs whose response MIME, rather than the path, revealed
+/// HLS or DASH during the Add-card preview. The response signature is checked
+/// again, so persisted metadata never bypasses body validation.
+pub(crate) async fn lookup_with_client_and_hint(
+    client: &reqwest::Client,
+    raw_url: &str,
+    manifest_hint: crate::extension_server::ManifestHint,
+) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
+    lookup_with_client_policy(
+        client,
+        raw_url,
+        ManifestTransportPolicy::HttpsOnly,
+        ManifestFetchMode::Download,
+        Some(manifest_hint),
     )
     .await
 }
@@ -1295,7 +1314,11 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
     let Ok(url) = Url::parse(&source.url) else {
         return false;
     };
-    if !is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly, None)
+    let expected_hint = Some(match source.kind {
+        crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
+        crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
+    });
+    if !is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly, expected_hint)
         || native_manifest_kind(&url).is_some_and(|kind| kind != source.kind)
         || source.representation_key.is_empty()
     {
@@ -1513,6 +1536,32 @@ video.m3u8
         let mut ordinary_text = source;
         ordinary_text.url = "https://cdn.example.test/notes.txt".to_string();
         assert!(!valid_source(&ordinary_text));
+    }
+
+    #[test]
+    fn persisted_manifest_kind_restores_opaque_hls_and_dash_urls() {
+        use crate::media_types::{ManifestKind, ManifestSource};
+
+        let mut source = ManifestSource {
+            url: "https://cdn.example.test/api/live?id=opaque-hls".to_string(),
+            kind: ManifestKind::Hls,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        };
+        assert!(valid_source(&source));
+
+        source.url = "https://cdn.example.test/api/live?id=opaque-dash".to_string();
+        source.kind = ManifestKind::Dash;
+        source.representation_key = format!("dash-{}", "a".repeat(32)).into();
+        assert!(valid_source(&source));
+
+        source.url = "http://cdn.example.test/api/live?id=opaque-dash".to_string();
+        assert!(!valid_source(&source), "persisted typed manifests remain HTTPS-only");
+        source.url = "https://user:pass@cdn.example.test/api/live?id=opaque-dash".to_string();
+        assert!(!valid_source(&source), "persisted typed manifests reject URL userinfo");
     }
 
     #[test]

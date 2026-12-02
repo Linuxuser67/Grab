@@ -3495,11 +3495,14 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         let url_entry = url_b.clone();
                         let source_referer = Rc::clone(&step_b.source_referer);
                         let handoff_captions = Rc::clone(&step_b.handoff_captions);
-                        Rc::new(move |(next, referer, captions): PendingUrl| {
+                        let handoff_manifest_hint = Rc::clone(&step_b.handoff_manifest_hint);
+                        Rc::new(move |(next, referer, captions, manifest_hint): PendingUrl| {
                             url_entry.set_text(&next);
                             *source_referer.borrow_mut() =
                                 referer.map(|referer| (next.clone(), referer));
                             *handoff_captions.borrow_mut() = Some((next.clone(), captions));
+                            *handoff_manifest_hint.borrow_mut() =
+                                manifest_hint.map(|hint| (next.clone(), hint));
                             // Submit one idle later: the changed handler settles
                             // on a 0 ms timeout, and submitting in this turn reads
                             // the previous URL's state while the deferred edit
@@ -3606,6 +3609,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 // lookup as a Tokio task and keep GTK updates on this context.
                 let lookup_url = url.clone();
                 let source_referer = source_referer_for(&step_b, &lookup_url);
+                let manifest_hint = handoff_manifest_hint_for_url(&step_b, &lookup_url);
                 // Keep the browser-handoff DNS policy alive until the detached
                 // Tokio lookup has actually stopped, even when card close
                 // aborts the outer GLib future.
@@ -3617,6 +3621,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         newest_first,
                         proxy,
                         source_referer.clone(),
+                        manifest_hint,
                     )));
                 let _abort_lookup_on_drop = AbortTaskOnDrop(lookup_task.abort_handle());
                 let outcome = match lookup_task.await {
@@ -4525,6 +4530,14 @@ fn wire_url_entry(
             {
                 step2.handoff_captions.borrow_mut().take();
             }
+            if step2
+                .handoff_manifest_hint
+                .borrow()
+                .as_ref()
+                .is_some_and(|(bound_url, _)| bound_url != &text)
+            {
+                step2.handoff_manifest_hint.borrow_mut().take();
+            }
             if !fresh {
                 hide_video_step(&step2);
                 step2.action_revealer.set_reveal_child(false);
@@ -4570,6 +4583,14 @@ fn wire_url_entry(
                 .is_some_and(|(bound_url, _)| bound_url != &text)
             {
                 step_sync.handoff_captions.borrow_mut().take();
+            }
+            if step_sync
+                .handoff_manifest_hint
+                .borrow()
+                .as_ref()
+                .is_some_and(|(bound_url, _)| bound_url != &text)
+            {
+                step_sync.handoff_manifest_hint.borrow_mut().take();
             }
             let looking_up = step_sync.looking_up.get();
             if edit_invalidates_lookup(last_text_sync.borrow().as_str(), &text, looking_up) {
@@ -4996,6 +5017,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         let url_entry = url_entry.clone();
         let source_referer = Rc::clone(&step.source_referer);
         let handoff_captions = Rc::clone(&step.handoff_captions);
+        let handoff_manifest_hint = Rc::clone(&step.handoff_manifest_hint);
         let probe = Rc::clone(&probe);
         let pending_url = Rc::clone(&pending_url);
         // The last URL the clipboard auto-paste inserted: a stale clipboard
@@ -5010,7 +5032,8 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         Rc::new(
             move |initial_url: Option<String>,
                   initial_referer: Option<String>,
-                  initial_captions: Vec<crate::extension_server::Caption>| {
+                  initial_captions: Vec<crate::extension_server::Caption>,
+                  initial_manifest_hint: Option<crate::extension_server::ManifestHint>| {
                 public_host_leases.borrow_mut().activate();
                 let already = open_state.is_open();
                 reveal();
@@ -5034,17 +5057,20 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
                             // Keep captions with their exact URL; a later click
                             // must not borrow metadata from the current card.
                             let mut queue = pending_url.borrow_mut();
-                            if let Some((_, _, queued_captions)) =
-                                queue.iter_mut().find(|(queued_url, queued_referer, _)| {
-                                    queued_url == &normalized && queued_referer == &initial_referer
-                                })
-                            {
+                            if let Some((_, _, queued_captions, _)) = queue.iter_mut().find(
+                                |(queued_url, queued_referer, _, queued_hint)| {
+                                    queued_url == &normalized
+                                        && queued_referer == &initial_referer
+                                        && queued_hint == &initial_manifest_hint
+                                },
+                            ) {
                                 *queued_captions = initial_captions;
                             } else {
                                 queue.push_back((
                                     normalized.clone(),
                                     initial_referer.clone(),
                                     initial_captions,
+                                    initial_manifest_hint,
                                 ));
                             }
                             return;
@@ -5053,22 +5079,28 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
                         *source_referer.borrow_mut() = initial_referer
                             .filter(|referer| !referer.is_empty())
                             .map(|referer| (normalized.clone(), referer));
-                        *handoff_captions.borrow_mut() = Some((normalized, initial_captions));
+                        *handoff_captions.borrow_mut() =
+                            Some((normalized.clone(), initial_captions));
+                        *handoff_manifest_hint.borrow_mut() =
+                            initial_manifest_hint.map(|hint| (normalized, hint));
                     }
                 } else if !already && url_entry.text().trim().is_empty() {
                     let next = { pending_url.borrow_mut().pop_front() };
-                    if let Some((next, referer, captions)) = next {
+                    if let Some((next, referer, captions, manifest_hint)) = next {
                         // A manifest preview may have held this FIFO entry until
                         // the user dismissed it. Resume the oldest queued URL first.
                         url_entry.set_text(&next);
                         *source_referer.borrow_mut() =
                             referer.map(|referer| (next.clone(), referer));
-                        *handoff_captions.borrow_mut() = Some((next, captions));
+                        *handoff_captions.borrow_mut() = Some((next.clone(), captions));
+                        *handoff_manifest_hint.borrow_mut() =
+                            manifest_hint.map(|hint| (next, hint));
                     } else {
                         // Single clipboard read per fresh open; no watch, no polling.
                         let url_entry = url_entry.clone();
                         let source_referer = Rc::clone(&source_referer);
                         let handoff_captions = Rc::clone(&handoff_captions);
+                        let handoff_manifest_hint = Rc::clone(&handoff_manifest_hint);
                         let last_auto_paste = Rc::clone(&last_auto_paste);
                         glib::spawn_future_local(async move {
                             let clipboard = gtk4::gdk::Display::default().map(|d| d.clipboard());
@@ -5090,6 +5122,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
                                 url_entry.set_text(&normalized);
                                 source_referer.borrow_mut().take();
                                 handoff_captions.borrow_mut().take();
+                                handoff_manifest_hint.borrow_mut().take();
                                 *last_auto_paste.borrow_mut() = Some(fingerprint.clone());
                                 // Persist so a restart doesn't re-paste the stale link.
                                 // The manager Rc isn't available in this async block;

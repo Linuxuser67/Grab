@@ -2023,6 +2023,7 @@ video.m3u8
     #[test]
     fn preferred_source_selects_the_configured_hls_representation() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720,STABLE-VARIANT-ID="fixture-variant-1"
 low.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1920x1080,STABLE-VARIANT-ID="fixture-variant-2"
@@ -2070,6 +2071,7 @@ highest.m3u8
     #[test]
     fn choices_sort_by_height_then_bandwidth_and_keep_ties_stable() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1920x1080,STABLE-VARIANT-ID="fixture-variant-4"
 first.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720,STABLE-VARIANT-ID="fixture-variant-5"
@@ -2145,6 +2147,7 @@ second.m3u8
     #[test]
     fn hls_audio_choices_are_scoped_to_variant_and_preselect_default() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-en",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,STABLE-RENDITION-ID="fixture-rendition-1",URI="audio/en.m3u8?sig=old"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-en",NAME="French",LANGUAGE="fr",DEFAULT=NO,AUTOSELECT=YES,STABLE-RENDITION-ID="fixture-rendition-2",URI="audio/fr.m3u8?sig=old"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-es",NAME="Spanish",LANGUAGE="es",DEFAULT=YES,AUTOSELECT=YES,STABLE-RENDITION-ID="fixture-rendition-3",URI="audio/es.m3u8"
@@ -2537,7 +2540,7 @@ video/es.m3u8
     fn hls_video_rendition_keys_combine_stable_variant_and_rendition_ids() {
         let make_master = |base: &str, variant_uri: &str, main_uri: &str, camera_uri: &str| {
             let body = format!(
-                "#EXTM3U\n#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"angles\",NAME=\"Main\",URI=\"{main_uri}\",STABLE-RENDITION-ID=\"main\"\n#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"angles\",NAME=\"Camera B\",URI=\"{camera_uri}\",STABLE-RENDITION-ID=\"camera-b\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,VIDEO=\"angles\",STABLE-VARIANT-ID=\"variant-1080\"\n{variant_uri}\n"
+                "#EXTM3U\n#EXT-X-VERSION:10\n#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"angles\",NAME=\"Main\",URI=\"{main_uri}\",STABLE-RENDITION-ID=\"main\"\n#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"angles\",NAME=\"Camera B\",URI=\"{camera_uri}\",STABLE-RENDITION-ID=\"camera-b\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,VIDEO=\"angles\",STABLE-VARIANT-ID=\"variant-1080\"\n{variant_uri}\n"
             );
             crate::manifest::parse_hls_master_playlist(base, body.as_bytes())
                 .expect("valid video rendition master")
@@ -2618,6 +2621,7 @@ video/es.m3u8
     #[test]
     fn selected_source_rejects_url_derived_hls_keys() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",STABLE-RENDITION-ID="rendition-en",URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,AUDIO="audio",STABLE-VARIANT-ID="variant-720"
 video/720.m3u8
@@ -2671,6 +2675,7 @@ video/720.m3u8
     #[test]
     fn hls_master_rejects_duplicate_track_identities() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",STABLE-RENDITION-ID="rendition-en",URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio",STABLE-VARIANT-ID="variant-720"
 video/720.m3u8
@@ -2715,7 +2720,7 @@ video/720.m3u8
     fn hls_master_supports_tracks_without_stable_ids() {
         // Twitter/X amplify-style master: attribute-less audio and variants.
         let body = br#"#EXTM3U
-#EXT-X-VERSION:6
+#EXT-X-VERSION:7
 #EXT-X-INDEPENDENT-SEGMENTS
 #EXT-X-MEDIA:NAME="Audio",TYPE=AUDIO,GROUP-ID="audio-32000",AUTOSELECT=YES,URI="/pl/mp4a/32000/a.m3u8"
 #EXT-X-MEDIA:NAME="Audio",TYPE=AUDIO,GROUP-ID="audio-128000",AUTOSELECT=YES,URI="/pl/mp4a/128000/b.m3u8"
@@ -2753,6 +2758,7 @@ video/720.m3u8
     #[test]
     fn hls_master_supports_subtitle_renditions_without_stable_ids() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",URI="subs/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,SUBTITLES="subs",STABLE-VARIANT-ID="variant-720"
 video/720.m3u8
@@ -2913,7 +2919,7 @@ video/720.m3u8
             .port();
         let seen_requests = Arc::new(Mutex::new(Vec::new()));
         let requests = Arc::clone(&seen_requests);
-        let manifest_body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,STABLE-VARIANT-ID=\"preview-variant\"\nvideo/720.m3u8?sig=child\n";
+        let manifest_body = "#EXTM3U\n#EXT-X-VERSION:10\n#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,STABLE-VARIANT-ID=\"preview-variant\"\nvideo/720.m3u8?sig=child\n";
         let response_body = manifest_body.to_string();
 
         let mut proxy_server = tokio::spawn(async move {

@@ -18,6 +18,10 @@ pub(crate) const MAX_HLS_MASTER_VARIANTS: usize = 4_096;
 /// Maximum combined audio, subtitle, and closed-caption renditions retained from an HLS master.
 pub(crate) const MAX_HLS_MASTER_RENDITIONS: usize = 4_096;
 
+/// Highest protocol version covered by the regular-HLS compatibility checks.
+/// Version 12 REQ-* requirements are rejected until Grab implements them.
+const MAX_SUPPORTED_HLS_PROTOCOL_VERSION: usize = 11;
+
 #[path = "manifest_dash.rs"]
 pub(crate) mod dash;
 
@@ -110,6 +114,255 @@ fn reject_unsupported_hls_session_keys(
         }
     }
     Ok(())
+}
+
+/// Validate the source compatibility version before rewriting the playlist.
+fn validate_hls_playlist_version(
+    body: &[u8],
+    declared_version: Option<usize>,
+    required_version: usize,
+) -> Result<(), ManifestError> {
+    let version_tag_count = body
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter(|line| line.starts_with(b"#EXT-X-VERSION:"))
+        .count();
+    if version_tag_count > 1 {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "multiple #EXT-X-VERSION tags".to_string(),
+        ));
+    }
+
+    // The compatibility version defaults to 1 when EXT-X-VERSION is absent.
+    let declared_version = declared_version.unwrap_or(1);
+    if declared_version == 0 {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "#EXT-X-VERSION must be a positive integer".to_string(),
+        ));
+    }
+    if declared_version > MAX_SUPPORTED_HLS_PROTOCOL_VERSION {
+        return Err(ManifestError::UnsupportedPlaylistFeature(format!(
+            "#EXT-X-VERSION:{declared_version} is outside Grab's supported protocol range 1..={MAX_SUPPORTED_HLS_PROTOCOL_VERSION}"
+        )));
+    }
+    if declared_version < required_version {
+        return Err(ManifestError::UnsupportedPlaylistFeature(format!(
+            "#EXT-X-VERSION:{declared_version} is below the required version {required_version}"
+        )));
+    }
+    Ok(())
+}
+
+/// Minimum compatibility version required by EXT-X-DEFINE declarations.
+fn required_hls_define_version(body: &[u8]) -> usize {
+    fn is_queryparam_attribute(attribute: &[u8]) -> bool {
+        attribute
+            .split(|byte| *byte == b'=')
+            .next()
+            .is_some_and(|name| name.trim_ascii() == b"QUERYPARAM")
+    }
+
+    let mut required_version = 1;
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line
+            .strip_suffix(b"\r")
+            .unwrap_or(raw_line)
+            .trim_ascii_start();
+        let Some(attributes) = line.strip_prefix(b"#EXT-X-DEFINE:") else {
+            continue;
+        };
+
+        // Commas inside quoted values do not delimit attributes.
+        let mut quoted = false;
+        let mut attribute_start = 0;
+        let mut has_queryparam = false;
+        for (index, byte) in attributes.iter().enumerate() {
+            match byte {
+                b'"' => quoted = !quoted,
+                b',' if !quoted => {
+                    has_queryparam |= is_queryparam_attribute(&attributes[attribute_start..index]);
+                    attribute_start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        has_queryparam |= is_queryparam_attribute(&attributes[attribute_start..]);
+        required_version = required_version.max(if has_queryparam { 11 } else { 8 });
+    }
+    required_version
+}
+
+fn hls_has_tag(body: &[u8], tag: &[u8]) -> bool {
+    body.split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line).trim_ascii())
+        .any(|line| line == tag)
+}
+
+fn hls_has_tag_prefix(body: &[u8], tag_prefix: &[u8]) -> bool {
+    body.split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line).trim_ascii_start())
+        .any(|line| line.starts_with(tag_prefix))
+}
+
+fn hls_tag_has_attribute(body: &[u8], tag_prefix: &[u8], attribute_name: &[u8]) -> bool {
+    fn is_attribute(attribute: &[u8], expected_name: &[u8]) -> bool {
+        attribute
+            .split(|byte| *byte == b'=')
+            .next()
+            .is_some_and(|name| name.trim_ascii() == expected_name)
+    }
+
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line
+            .strip_suffix(b"\r")
+            .unwrap_or(raw_line)
+            .trim_ascii_start();
+        let Some(attributes) = line.strip_prefix(tag_prefix) else {
+            continue;
+        };
+
+        let mut quoted = false;
+        let mut attribute_start = 0;
+        for (index, byte) in attributes.iter().enumerate() {
+            match byte {
+                b'"' => quoted = !quoted,
+                b',' if !quoted => {
+                    if is_attribute(&attributes[attribute_start..index], attribute_name) {
+                        return true;
+                    }
+                    attribute_start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        if is_attribute(&attributes[attribute_start..], attribute_name) {
+            return true;
+        }
+    }
+    false
+}
+
+fn required_hls_master_playlist_version(
+    playlist: &m3u8_rs::MasterPlaylist,
+    source_body: &[u8],
+) -> usize {
+    // EXT-X-SESSION-KEY and EXT-X-SESSION-DATA require protocol version 7.
+    let session_key_version = if playlist.session_key.is_empty()
+        && !hls_has_tag_prefix(source_body, b"#EXT-X-SESSION-DATA:")
+    {
+        1
+    } else {
+        7
+    };
+    let has_service_caption_rendition = playlist.alternatives.iter().any(|alternative| {
+        matches!(
+            alternative.instream_id.as_ref(),
+            Some(m3u8_rs::InstreamId::Service(_))
+        )
+    });
+    let service_caption_version = if has_service_caption_rendition { 7 } else { 1 };
+    let has_video_range = playlist.variants.iter().any(|variant| {
+        variant
+            .other_attributes
+            .as_ref()
+            .is_some_and(|attributes| attributes.contains_key("VIDEO-RANGE"))
+    });
+    let video_range_version = if has_video_range { 8 } else { 1 };
+    let has_v10_attributes = playlist.alternatives.iter().any(|alternative| {
+        alternative
+            .other_attributes
+            .as_ref()
+            .is_some_and(|attributes| attributes.contains_key("STABLE-RENDITION-ID"))
+    }) || playlist.variants.iter().any(|variant| {
+        variant.other_attributes.as_ref().is_some_and(|attributes| {
+            ["SCORE", "STABLE-VARIANT-ID", "SUPPLEMENTAL-CODECS"]
+                .iter()
+                .any(|name| attributes.contains_key(*name))
+        })
+    });
+    let has_v7_attributes = playlist.alternatives.iter().any(|alternative| {
+        alternative
+            .other_attributes
+            .as_ref()
+            .is_some_and(|attributes| attributes.contains_key("CHANNELS"))
+    }) || playlist.variants.iter().any(|variant| {
+        variant.average_bandwidth.is_some()
+            || variant.frame_rate.is_some()
+            || variant
+                .other_attributes
+                .as_ref()
+                .is_some_and(|attributes| attributes.contains_key("HDCP-LEVEL"))
+    });
+    let rendition_metadata_version = if has_v7_attributes { 7 } else { 1 };
+    let stable_metadata_version = if has_v10_attributes { 10 } else { 1 };
+    session_key_version
+        .max(service_caption_version)
+        .max(rendition_metadata_version)
+        .max(video_range_version)
+        .max(stable_metadata_version)
+        .max(required_hls_define_version(source_body))
+}
+
+fn hls_has_floating_extinf_duration(body: &[u8]) -> bool {
+    body.split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter_map(|line| line.strip_prefix(b"#EXTINF:"))
+        .any(|value| {
+            value
+                .split(|byte| *byte == b',')
+                .next()
+                .is_some_and(|duration| duration.contains(&b'.'))
+        })
+}
+
+fn required_hls_media_playlist_version(playlist: &MediaPlaylist, source_body: &[u8]) -> usize {
+    let mut required_version = if hls_has_floating_extinf_duration(source_body) {
+        3
+    } else {
+        1
+    };
+    if playlist.i_frames_only {
+        required_version = required_version.max(4);
+    }
+
+    for segment in &playlist.segments {
+        if segment.byte_range.is_some() {
+            required_version = required_version.max(4);
+        }
+        if let Some(key) = segment.key.as_ref() {
+            if key.iv.is_some() {
+                required_version = required_version.max(2);
+            }
+            if key.keyformat.is_some() || key.keyformatversions.is_some() {
+                required_version = required_version.max(5);
+            }
+        }
+        if segment.map.is_some() {
+            required_version = required_version.max(if playlist.i_frames_only { 5 } else { 6 });
+        }
+    }
+    if hls_has_tag(source_body, b"#EXT-X-GAP") {
+        // EXT-X-GAP was introduced in HLS 2nd Edition, protocol version 8.
+        required_version = required_version.max(8);
+    }
+    if hls_has_tag_prefix(source_body, b"#EXT-X-DATERANGE:") {
+        // EXT-X-DATERANGE requires protocol version 7.
+        required_version = required_version.max(7);
+    }
+    let has_v10_media_features = [
+        b"#EXT-X-SERVER-CONTROL:".as_slice(),
+        b"#EXT-X-PART-INF:",
+        b"#EXT-X-PART:",
+        b"#EXT-X-PRELOAD-HINT:",
+        b"#EXT-X-RENDITION-REPORT:",
+    ]
+    .iter()
+    .any(|tag| hls_has_tag_prefix(source_body, tag))
+        || hls_tag_has_attribute(source_body, b"#EXT-X-DATERANGE:", b"CUE");
+    if has_v10_media_features {
+        required_version = required_version.max(10);
+    }
+    required_version.max(required_hls_define_version(source_body))
 }
 
 /// m3u8-rs matches playlist types case-sensitively. Real playlists mix case,
@@ -1545,6 +1798,8 @@ pub(crate) fn parse_hls_master_playlist(
     let Playlist::MasterPlaylist(master) = playlist else {
         return Err(ManifestError::ExpectedMasterPlaylist);
     };
+    let declared_version = master.version;
+    let required_version = required_hls_master_playlist_version(&master, body);
 
     // Session keys are optional preloading hints, not media-key substitutes.
     // Never fetch them; the selected media playlist's EXT-X-KEY remains authoritative.
@@ -1820,6 +2075,8 @@ pub(crate) fn parse_hls_master_playlist(
         return Err(ManifestError::InvalidAudioGroup);
     }
 
+    validate_hls_playlist_version(body, declared_version, required_version)?;
+
     Ok(HlsMasterPlan {
         variants: variants.into_boxed_slice(),
         audio_renditions: audio_renditions.into_boxed_slice(),
@@ -1911,9 +2168,13 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
             "playlist exceeds its supported size limit".to_string(),
         ));
     }
-    let expanded_body =
-        hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
-    let body = expanded_body.as_deref().unwrap_or(body);
+    let source_body = body;
+    let expanded_body = hls_variables::expand_media_playlist_with_imports(
+        manifest_url,
+        source_body,
+        inherited_variables,
+    )?;
+    let body = expanded_body.as_deref().unwrap_or(source_body);
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
         .query_pairs()
@@ -1926,7 +2187,10 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         return Ok(plan);
     }
     let playlist = parse_hls_media_playlist(body)?;
+    let declared_version = playlist.version;
+    let required_version = required_hls_media_playlist_version(&playlist, source_body);
     let mut plan = build_hls_plan(base_url, playlist)?;
+    validate_hls_playlist_version(source_body, declared_version, required_version)?;
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     Ok(plan)
 }
@@ -2297,13 +2561,23 @@ fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
             .as_ref()
             .is_some_and(|key| key.keyformat.is_some() || key.keyformatversions.is_some())
     });
-    if has_initialization_map {
-        6
-    } else if has_key_format_attributes {
-        5
-    } else {
-        3
-    }
+    let has_date_ranges = playlist
+        .segments
+        .iter()
+        .any(|segment| segment.daterange.is_some());
+    let has_date_range_cue = playlist.segments.iter().any(|segment| {
+        segment
+            .daterange
+            .as_ref()
+            .and_then(|date_range| date_range.other_attributes.as_ref())
+            .is_some_and(|attributes| attributes.contains_key("CUE"))
+    });
+
+    3usize
+        .max(if has_initialization_map { 6 } else { 1 })
+        .max(if has_key_format_attributes { 5 } else { 1 })
+        .max(if has_date_ranges { 7 } else { 1 })
+        .max(if has_date_range_cue { 10 } else { 1 })
 }
 
 fn is_valid_https_resource_url(url: &Url) -> bool {
@@ -2855,6 +3129,7 @@ segment-2.m4s
     #[test]
     fn master_playlist_keeps_variants_in_manifest_order_and_audio_renditions() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1200000,AVERAGE-BANDWIDTH=1000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="audio"
 video/720.m3u8
@@ -2966,6 +3241,7 @@ video.m3u8
     #[test]
     fn master_playlist_preserves_audio_and_subtitle_rendition_selection_metadata() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",ASSOC-LANGUAGE="fr",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="6",CHARACTERISTICS="public.accessibility.describes-video",URI="audio/en.m3u8"
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English Forced",LANGUAGE="en",ASSOC-LANGUAGE="fr",AUTOSELECT=YES,FORCED=YES,CHARACTERISTICS="public.accessibility.transcribes-spoken-dialog,public.accessibility.describes-music-and-sound",URI="subs/en-forced.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="audio",SUBTITLES="subs"
@@ -3000,6 +3276,7 @@ video.m3u8
     #[test]
     fn master_playlist_preserves_mainstream_apple_codec_and_video_range_metadata() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:8
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="stereo",NAME="English stereo",CHANNELS="2",DEFAULT=YES,AUTOSELECT=YES,URI="audio/aac.m3u8"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="surround",NAME="English surround",CHANNELS="6",DEFAULT=YES,AUTOSELECT=YES,URI="audio/eac3.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="stereo",VIDEO-RANGE=SDR
@@ -3127,6 +3404,7 @@ video.m3u8
     #[test]
     fn closed_caption_groups_are_accepted_when_declared_by_a_variant() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="captions",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,INSTREAM-ID="CC1"
 #EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="captions",NAME="English Service",LANGUAGE="en",AUTOSELECT=YES,INSTREAM-ID="SERVICE63"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="captions"
@@ -3226,7 +3504,7 @@ video.m3u8
             "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/media.key\",IV=0x00000000000000000000000000000001,KEYFORMAT=\"identity\"\n",
         ] {
             let master = format!(
-                "#EXTM3U\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+                "#EXTM3U\n#EXT-X-VERSION:7\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
             );
             let plan = parse_hls_master_playlist(BASE_URL, master.as_bytes())
                 .expect("identity AES-128 session-key hints should be accepted");
@@ -3237,7 +3515,20 @@ video.m3u8
             );
         }
 
+        let unsupported_session_key = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-SESSION-KEY:METHOD=AES-128,URI="keys/media.key"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, unsupported_session_key),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
         let media = br#"#EXTM3U
+#EXT-X-VERSION:5
 #EXT-X-TARGETDURATION:2
 #EXT-X-KEY:METHOD=AES-128,URI="keys/media.key",IV=0x00000000000000000000000000000001,KEYFORMAT="identity"
 #EXTINF:2,
@@ -3281,6 +3572,7 @@ one.ts
     #[test]
     fn alternate_video_renditions_become_independent_video_choices() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="angles",NAME="Main",STABLE-RENDITION-ID="main"
 #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="angles",NAME="Camera B",URI="angles/camera-b.m3u8",STABLE-RENDITION-ID="camera-b"
 #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,VIDEO="angles",STABLE-VARIANT-ID="variant-1080"
@@ -3394,7 +3686,7 @@ second.ts
     #[test]
     fn local_playlist_round_trips_with_map_and_preserves_sequence_and_target() {
         let body = br#"#EXTM3U
-#EXT-X-VERSION:4
+#EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:99
 #EXT-X-MEDIA-SEQUENCE:338559
 #EXT-X-PLAYLIST-TYPE:VOD
@@ -3595,6 +3887,7 @@ video.m3u8
     #[test]
     fn encrypted_complete_segments_with_ll_control_tags_use_standard_hls_planner() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-TARGETDURATION:4
 #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES
 #EXT-X-PART-INF:PART-TARGET=0.5
@@ -3823,7 +4116,7 @@ segment.ts
 
         let later = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:601\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n601.m4s\n",
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:601\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n601.m4s\n",
         )
         .expect("later fMP4 live playlist with init map");
         let later_update = accumulator
@@ -3950,6 +4243,7 @@ segment.ts
     #[test]
     fn deduplicates_repeated_initialization_maps() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
 #EXT-X-MAP:URI="init.mp4"
 #EXTINF:2,
@@ -3990,7 +4284,7 @@ three.m4s
 
     #[test]
     fn implicit_byte_range_requires_the_immediately_previous_segment_on_same_resource() {
-        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nmedia.mp4\n#EXTINF:1,\n#EXT-X-BYTERANGE:4@0\nmedia.mp4\n#EXTINF:1,\n#EXT-X-BYTERANGE:4\nmedia.mp4\n#EXT-X-ENDLIST\n";
+        let body = b"#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nmedia.mp4\n#EXTINF:1,\n#EXT-X-BYTERANGE:4@0\nmedia.mp4\n#EXTINF:1,\n#EXT-X-BYTERANGE:4\nmedia.mp4\n#EXT-X-ENDLIST\n";
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("consecutive byte ranges of one resource should continue");
         assert_eq!(
@@ -4010,7 +4304,7 @@ three.m4s
 
     #[test]
     fn init_map_byte_range_requires_an_explicit_offset() {
-        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"16\"\n#EXTINF:2,\nmedia.mp4\n#EXT-X-ENDLIST\n";
+        let body = b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"16\"\n#EXTINF:2,\nmedia.mp4\n#EXT-X-ENDLIST\n";
         assert_eq!(
             plan_hls_media_playlist(BASE_URL, body).err(),
             Some(ManifestError::MissingByteRangeOffset)
@@ -4020,6 +4314,7 @@ three.m4s
     #[test]
     fn local_playlist_without_map_uses_version_three() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:3
 #EXTINF:2.1,
 one.ts
@@ -4041,6 +4336,7 @@ two.ts
     #[test]
     fn aes_128_key_url_is_absolutized_for_ffmpeg() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:5
 #EXT-X-TARGETDURATION:4
 #EXT-X-KEY:METHOD=AES-128,URI="../keys/media.key",IV=0x00000000000000000000000000000001,KEYFORMAT="identity"
 #EXTINF:2,
@@ -4075,6 +4371,7 @@ one.ts
     #[test]
     fn incremental_aes_128_playlist_snapshots_publish_only_the_committed_prefix() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:2
 #EXT-X-TARGETDURATION:4
 #EXT-X-MEDIA-SEQUENCE:17
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
@@ -4146,6 +4443,7 @@ one.ts
     #[test]
     fn carries_active_key_and_map_to_following_segments() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
 #EXTINF:2,
@@ -4254,6 +4552,7 @@ clear-2.ts
     #[test]
     fn method_none_rejects_unexpected_key_attributes() {
         let with_iv = br#"#EXTM3U
+#EXT-X-VERSION:2
 #EXT-X-TARGETDURATION:2
 #EXT-X-KEY:METHOD=NONE,IV=0x00000000000000000000000000000001
 #EXTINF:2,
@@ -4261,6 +4560,7 @@ one.ts
 #EXT-X-ENDLIST
 "#;
         let with_uri = br#"#EXTM3U
+#EXT-X-VERSION:2
 #EXT-X-TARGETDURATION:2
 #EXT-X-KEY:METHOD=NONE,URI="key.bin"
 #EXTINF:2,
@@ -4288,6 +4588,7 @@ one.ts
         );
 
         let understated = br#"#EXTM3U
+#EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:1
 #EXTINF:2.1,
 one.ts
@@ -4297,6 +4598,426 @@ one.ts
             plan_hls_media_playlist(BASE_URL, understated).err(),
             Some(ManifestError::InvalidDuration)
         );
+    }
+
+    #[test]
+    fn rejects_media_playlists_with_understated_protocol_versions() {
+        let cases: &[&[u8]] = &[
+            br#"#EXTM3U
+#EXT-X-VERSION:1
+#EXT-X-TARGETDURATION:2
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#,
+            br#"#EXTM3U
+#EXT-X-VERSION:2
+#EXT-X-TARGETDURATION:2
+#EXTINF:2.0,
+one.ts
+#EXT-X-ENDLIST
+"#,
+            br#"#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:2
+#EXT-X-BYTERANGE:4@0
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#,
+            br#"#EXTM3U
+#EXT-X-VERSION:4
+#EXT-X-TARGETDURATION:2
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",KEYFORMAT="identity",KEYFORMATVERSIONS="1"
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#,
+            br#"#EXTM3U
+#EXT-X-VERSION:5
+#EXT-X-TARGETDURATION:2
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:2,
+seg.m4s
+#EXT-X-ENDLIST
+"#,
+        ];
+
+        for body in cases {
+            assert!(
+                matches!(
+                    plan_hls_media_playlist(BASE_URL, body),
+                    Err(ManifestError::UnsupportedPlaylistFeature(message))
+                        if message.contains("#EXT-X-VERSION")
+                ),
+                "playlist with an understated protocol version must be rejected: {}",
+                String::from_utf8_lossy(body)
+            );
+        }
+
+        let missing_version = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXTINF:2.0,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, missing_version),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+    }
+
+    #[test]
+    fn rejects_media_playlist_with_duplicate_version_tags() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:2
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("multiple #EXT-X-VERSION")
+        ));
+    }
+
+    #[test]
+    fn requires_master_version_seven_for_service_caption_renditions() {
+        let version_six = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="English",INSTREAM-ID="SERVICE1"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="cc"
+video.m3u8
+"#;
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, version_six),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_seven = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="English",INSTREAM-ID="SERVICE1"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="cc"
+video.m3u8
+"#;
+        assert!(parse_hls_master_playlist(BASE_URL, version_seven).is_ok());
+    }
+
+    #[test]
+    fn rejects_zero_protocol_version() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:0
+#EXT-X-TARGETDURATION:2
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("positive integer")
+        ));
+    }
+
+    #[test]
+    fn accepts_higher_compatibility_version_when_known_features_are_supported() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:8
+#EXT-X-TARGETDURATION:2
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(plan_hls_media_playlist(BASE_URL, body).is_ok());
+    }
+
+    #[test]
+    fn rejects_protocol_versions_outside_grab_supported_range() {
+        for version in [12, 99] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\none.ts\n#EXT-X-ENDLIST\n"
+            );
+            assert!(matches!(
+                plan_hls_media_playlist(BASE_URL, body.as_bytes()),
+                Err(ManifestError::UnsupportedPlaylistFeature(message))
+                    if message.contains("outside Grab's supported protocol range")
+            ));
+        }
+    }
+
+    #[test]
+    fn hls2_variable_substitution_requires_protocol_version_eight() {
+        let version_seven = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-DEFINE:NAME="token",VALUE="abc"
+#EXTINF:4,
+segment-{$token}.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, version_seven),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_eight = br#"#EXTM3U
+#EXT-X-VERSION:8
+#EXT-X-TARGETDURATION:4
+#EXT-X-DEFINE:NAME="token",VALUE="abc"
+#EXTINF:4,
+segment-{$token}.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(plan_hls_media_playlist(BASE_URL, version_eight).is_ok());
+    }
+
+    #[test]
+    fn hls2_queryparam_variable_substitution_requires_protocol_version_eleven() {
+        let url = "https://cdn.example.test/path/master.m3u8?token=abc";
+        let version_ten = br#"#EXTM3U
+#EXT-X-VERSION:10
+#EXT-X-DEFINE:QUERYPARAM="token"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        assert!(matches!(
+            parse_hls_master_playlist(url, version_ten),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_eleven = br#"#EXTM3U
+#EXT-X-VERSION:11
+#EXT-X-DEFINE:QUERYPARAM="token"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        assert!(parse_hls_master_playlist(url, version_eleven).is_ok());
+
+        let media_url = "https://cdn.example.test/path/media.m3u8?token=abc";
+        let media_version_ten = br#"#EXTM3U
+#EXT-X-VERSION:10
+#EXT-X-TARGETDURATION:4
+#EXT-X-DEFINE:QUERYPARAM="token"
+#EXTINF:4,
+segment-{$token}.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(media_url, media_version_ten),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let media_version_eleven = br#"#EXTM3U
+#EXT-X-VERSION:11
+#EXT-X-TARGETDURATION:4
+#EXT-X-DEFINE:QUERYPARAM="token"
+#EXTINF:4,
+segment-{$token}.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(plan_hls_media_playlist(media_url, media_version_eleven).is_ok());
+    }
+
+    #[test]
+    fn hls2_gap_tag_requires_protocol_version_eight() {
+        let version_seven = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXTINF:4,
+first.ts
+#EXT-X-GAP
+#EXTINF:4,
+missing.ts
+#EXTINF:4,
+last.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, version_seven),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_eight = br#"#EXTM3U
+#EXT-X-VERSION:8
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXTINF:4,
+first.ts
+#EXT-X-GAP
+#EXTINF:4,
+missing.ts
+#EXTINF:4,
+last.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(plan_hls_media_playlist(BASE_URL, version_eight).is_ok());
+    }
+
+    #[test]
+    fn hls2_video_range_requires_protocol_version_eight() {
+        let version_seven = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,VIDEO-RANGE=SDR
+video.m3u8
+"#;
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, version_seven),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+    }
+
+    #[test]
+    fn average_bandwidth_and_channels_require_protocol_version_seven() {
+        let version_six = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",CHANNELS="2",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AVERAGE-BANDWIDTH=800000,AUDIO="audio"
+video.m3u8
+"#;
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, version_six),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_seven = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",CHANNELS="2",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AVERAGE-BANDWIDTH=800000,AUDIO="audio"
+video.m3u8
+"#;
+        assert!(parse_hls_master_playlist(BASE_URL, version_seven).is_ok());
+    }
+
+    #[test]
+    fn daterange_requires_protocol_version_seven() {
+        let version_six = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z"
+#EXTINF:4,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, version_six),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_seven = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z"
+#EXTINF:4,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, version_seven)
+            .expect("valid version-7 date range is accepted");
+        let output = String::from_utf8(plan.local_playlist_bytes().expect("local playlist"))
+            .expect("local playlist is UTF-8");
+        assert!(output.starts_with("#EXTM3U\n#EXT-X-VERSION:7\n"));
+    }
+
+    #[test]
+    fn daterange_cue_attribute_requires_protocol_version_ten() {
+        let version_nine = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:4
+#EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z",CUE="YES"
+#EXTINF:4,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, version_nine),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_ten = br#"#EXTM3U
+#EXT-X-VERSION:10
+#EXT-X-TARGETDURATION:4
+#EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z",CUE="YES"
+#EXTINF:4,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, version_ten)
+            .expect("valid version-10 date range with CUE is accepted");
+        let output = String::from_utf8(plan.local_playlist_bytes().expect("local playlist"))
+            .expect("local playlist is UTF-8");
+        assert!(output.starts_with("#EXTM3U\n#EXT-X-VERSION:10\n"));
+    }
+
+    #[test]
+    fn ll_hls_control_tags_on_complete_encrypted_segments_require_version_ten() {
+        let version_nine = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:4
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, version_nine),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_ten = br#"#EXTM3U
+#EXT-X-VERSION:10
+#EXT-X-TARGETDURATION:4
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(plan_hls_media_playlist(BASE_URL, version_ten).is_ok());
+    }
+
+    #[test]
+    fn stable_variant_and_rendition_ids_require_protocol_version_ten() {
+        let variant_v9 = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,STABLE-VARIANT-ID="variant-1"
+video.m3u8
+"#;
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, variant_v9),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let rendition_v9 = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",STABLE-RENDITION-ID="audio-en",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, rendition_v9),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
     }
 
     #[test]
@@ -4342,6 +5063,7 @@ video.m3u8
     #[test]
     fn rejects_encrypted_initialization_maps_without_an_explicit_iv() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin"
 #EXT-X-MAP:URI="init.mp4"
@@ -4383,6 +5105,7 @@ video.m3u8
         assert_eq!(duplicate_master.variants.len(), 1);
 
         let media = br#"#EXTM3U
+#EXT-X-VERSION:8
 #EXT-X-TARGETDURATION:2
 #EXT-X-DEFINE:NAME="path",VALUE="video"
 #EXTINF:2,
@@ -4675,6 +5398,7 @@ segment.ts?quality=1080&t=child-token
     #[test]
     fn parses_apple_stable_variant_and_rendition_ids() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",STABLE-RENDITION-ID="rendition-en",URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,AUDIO="audio",STABLE-VARIANT-ID="variant-720"
 video/720.m3u8

@@ -58,7 +58,7 @@ mod tests {
 
     #[test]
     fn complete_playlist_skips_gap_resources_without_fabricating_discontinuities() {
-        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4,\nfirst.ts\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\nlast.ts\n#EXT-X-ENDLIST\n";
+        let body = b"#EXTM3U\n#EXT-X-VERSION:8\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4,\nfirst.ts\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\nlast.ts\n#EXT-X-ENDLIST\n";
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("complete playlist with a gap should be planned");
 
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn discontinuity_on_a_skipped_gap_is_carried_to_the_next_kept_segment() {
-        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4,\nfirst.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\nlast.ts\n#EXT-X-ENDLIST\n";
+        let body = b"#EXTM3U\n#EXT-X-VERSION:8\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4,\nfirst.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\nlast.ts\n#EXT-X-ENDLIST\n";
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("discontinuity across a gap should be retained");
 
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn implicit_byte_ranges_continue_across_a_skipped_gap() {
-        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4,\n#EXT-X-BYTERANGE:4@0\nmedia.mp4\n#EXT-X-GAP\n#EXTINF:4,\n#EXT-X-BYTERANGE:4\nmedia.mp4\n#EXTINF:4,\n#EXT-X-BYTERANGE:4\nmedia.mp4\n#EXT-X-ENDLIST\n";
+        let body = b"#EXTM3U\n#EXT-X-VERSION:8\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4,\n#EXT-X-BYTERANGE:4@0\nmedia.mp4\n#EXT-X-GAP\n#EXTINF:4,\n#EXT-X-BYTERANGE:4\nmedia.mp4\n#EXTINF:4,\n#EXT-X-BYTERANGE:4\nmedia.mp4\n#EXT-X-ENDLIST\n";
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("implicit range after a gap should retain its source offset");
 
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn method_none_key_reset_inside_a_gap_is_preserved_for_the_next_kept_segment() {
-        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/encrypted.key\"\n#EXTINF:4,\nencrypted.ts\n#EXT-X-GAP\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\nclear.ts\n#EXT-X-ENDLIST\n";
+        let body = b"#EXTM3U\n#EXT-X-VERSION:8\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/encrypted.key\"\n#EXTINF:4,\nencrypted.ts\n#EXT-X-GAP\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\nclear.ts\n#EXT-X-ENDLIST\n";
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("METHOD=NONE inside a gap should carry forward");
 

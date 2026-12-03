@@ -586,6 +586,7 @@ https://{$host}/segment.ts?token={$token}
     #[test]
     fn imports_explicit_master_variables_before_child_local_definitions() {
         let master = br#"#EXTM3U
+#EXT-X-VERSION:11
 #EXT-X-DEFINE:QUERYPARAM="token"
 #EXT-X-DEFINE:NAME="root",VALUE="media/{$token}"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000
@@ -606,6 +607,7 @@ video.m3u8
         );
 
         let child = br#"#EXTM3U
+#EXT-X-VERSION:8
 #EXT-X-TARGETDURATION:4
 #EXT-X-DEFINE:IMPORT="root"
 #EXT-X-DEFINE:NAME="segment",VALUE="{$root}/part"
@@ -640,6 +642,7 @@ video.m3u8
     #[test]
     fn master_import_scope_survives_selected_video_audio_and_subtitle_planning() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-DEFINE:NAME="root",VALUE="media"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="{$root}/audio.m3u8",STABLE-RENDITION-ID="audio-en"
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="{$root}/subs.m3u8",STABLE-RENDITION-ID="subs-en"

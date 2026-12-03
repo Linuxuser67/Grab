@@ -687,6 +687,11 @@ fn validate_ll_hls_playlist(
             "CAN-SKIP-DATERANGES requires CAN-SKIP-UNTIL".to_string(),
         ));
     }
+    if end_list && !preload_hints.is_empty() {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "An HLS playlist with EXT-X-ENDLIST cannot contain EXT-X-PRELOAD-HINT".to_string(),
+        ));
+    }
     let recently_removed_daterange_ids = playlist
         .skip
         .as_ref()

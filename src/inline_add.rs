@@ -4308,12 +4308,10 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                 }
                 return;
             }
-            if crate::manifest_intake::supports(&url) {
-                let fallback_on_retryable_failure =
-                    should_fallback_to_ytdlp_on_retryable_failure(
-                        &url,
-                        handoff_manifest_hint_for_url(&step2, &url).is_some(),
-                    );
+            let manifest_hint = handoff_manifest_hint_for_url(&step2, &url);
+            let fallback_on_retryable_failure =
+                should_fallback_to_ytdlp_on_retryable_failure(&url, manifest_hint.is_some());
+            if crate::manifest_intake::supports_with_hint(&url, manifest_hint) {
                 let mut selected_source = {
                     let manifest = step2.manifest.borrow();
                     let selected = step2.manifest_selection.borrow();

@@ -2309,7 +2309,6 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
-    #[tokio::test]
     async fn unfinished_confirmed_preload_does_not_delay_resource_fetch() {
         use std::sync::atomic::AtomicBool;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -1013,7 +1013,7 @@ async fn poll_live_hls_track(
             }
             Err(error) => return Err(error.into()),
         };
-        let snapshot_received_at = Instant::now();
+        let snapshot_received_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
         track.snapshot_at = snapshot_received_at;
         if let Err(error) =
             guard_manifest_child_url(source_url, &plan.playlist_url, guarded_child_hosts)

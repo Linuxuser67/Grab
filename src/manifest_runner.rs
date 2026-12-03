@@ -612,6 +612,12 @@ struct PendingHlsPreload {
     task: tokio::task::JoinHandle<Result<HlsPreloadResponse, ManifestRunError>>,
 }
 
+impl Drop for PendingHlsPreload {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 #[derive(Debug)]
 struct HlsPreloadResponse {
     first_byte: u64,

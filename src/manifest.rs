@@ -2072,9 +2072,10 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
             "playlist exceeds its supported size limit".to_string(),
         ));
     }
+    let source_body = body;
     let expanded_body =
-        hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
-    let body = expanded_body.as_deref().unwrap_or(body);
+        hls_variables::expand_media_playlist_with_imports(manifest_url, source_body, inherited_variables)?;
+    let body = expanded_body.as_deref().unwrap_or(source_body);
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
         .query_pairs()
@@ -2088,9 +2089,9 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     }
     let playlist = parse_hls_media_playlist(body)?;
     let declared_version = playlist.version;
-    let required_version = required_hls_media_playlist_version(&playlist, body);
+    let required_version = required_hls_media_playlist_version(&playlist, source_body);
     let mut plan = build_hls_plan(base_url, playlist)?;
-    validate_hls_playlist_version(body, declared_version, required_version)?;
+    validate_hls_playlist_version(source_body, declared_version, required_version)?;
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     Ok(plan)
 }

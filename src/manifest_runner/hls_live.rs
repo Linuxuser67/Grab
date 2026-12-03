@@ -209,6 +209,7 @@ pub(super) async fn load_live_hls_track(
         target_duration: plan.source_target_duration,
         low_latency: plan.low_latency.clone(),
         pending_preloads: Vec::new(),
+        preload_budget: Arc::new(super::HlsPreloadBudget::new(0)),
         destination_part: None,
     })
 }
@@ -830,17 +831,14 @@ fn update_pending_preloads(
     client: &reqwest::Client,
     plan: &HlsPlan,
     track: &mut LiveHlsTrack,
-    connections: usize,
 ) {
-    let available_preload_slots = connections.saturating_sub(1).min(2);
-    let advertised_hints = if !plan.end_list {
+    let desired_hints = if !plan.end_list {
         plan.low_latency
             .as_ref()
             .map_or(&[][..], |state| state.preload_hints.as_ref())
     } else {
         &[]
     };
-    let desired_hints = &advertised_hints[..advertised_hints.len().min(available_preload_slots)];
     let mut retained = Vec::with_capacity(desired_hints.len());
     for pending in std::mem::take(&mut track.pending_preloads) {
         let should_keep = desired_hints.contains(&pending.hint)
@@ -859,12 +857,16 @@ fn update_pending_preloads(
         {
             continue;
         }
+        let Some(permit) = track.preload_budget.try_acquire() else {
+            break;
+        };
         let task_hint = hint.clone();
         let client = client.clone();
         let task = tokio::spawn(async move { fetch_preload_hint(client, task_hint).await });
         retained.push(PendingHlsPreload {
             hint: hint.clone(),
             task,
+            permit: Some(permit),
         });
     }
     track.pending_preloads = retained;
@@ -878,7 +880,9 @@ pub(super) async fn apply_live_hls_snapshot(
     other_rendition_bytes: u64,
 ) -> Result<LiveHlsSnapshotOutcome, ManifestRunError> {
     let client = transfer.client;
-    let connections = transfer.concurrency;
+    let connections = track
+        .preload_budget
+        .confirmed_connections(transfer.concurrency);
     let tx = transfer.tx;
     let downloaded = transfer.downloaded;
     if plan.is_live == plan.end_list {
@@ -1154,7 +1158,7 @@ pub(super) async fn apply_live_hls_snapshot(
     track.next_poll_at = next_poll_at;
     track.target_duration = plan.source_target_duration;
     track.low_latency = plan.low_latency.clone();
-    update_pending_preloads(client, plan, track, connections);
+    update_pending_preloads(client, plan, track);
     Ok(LiveHlsSnapshotOutcome::Committed)
 }
 
@@ -1550,9 +1554,15 @@ pub(super) async fn run_live_hls_tracks(
         abort,
     } = context;
     let super::LiveManifestTransfer { tx, downloaded, .. } = transfer;
+    let preload_budget = Arc::new(super::HlsPreloadBudget::new(transfer.concurrency));
     let mut video = load_live_hls_track(video_plan, video_dir).await?;
+    video.preload_budget = Arc::clone(&preload_budget);
     let mut audio = match audio_plan {
-        Some(plan) => Some(load_live_hls_track(plan, audio_dir).await?),
+        Some(plan) => {
+            let mut track = load_live_hls_track(plan, audio_dir).await?;
+            track.preload_budget = Arc::clone(&preload_budget);
+            Some(track)
+        }
         None => None,
     };
     let mut use_destination_parts = video_plan.is_plain_mpegts_presentation()
@@ -1885,6 +1895,20 @@ mod destination_part_tests {
         );
     }
 
+    #[test]
+    fn video_and_audio_share_the_configured_preload_connection_budget() {
+        let budget = super::HlsPreloadBudget::new(3);
+        let video_part = budget.try_acquire().expect("first preload slot");
+        let audio_map = budget.try_acquire().expect("second preload slot");
+
+        assert!(budget.try_acquire().is_none());
+        assert_eq!(budget.confirmed_connections(3), 1);
+
+        drop(video_part);
+        assert_eq!(budget.confirmed_connections(3), 2);
+        assert!(budget.try_acquire().is_some());
+    }
+
     #[tokio::test]
     async fn preload_hint_fetches_an_open_ended_byte_range_without_retries() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2051,7 +2075,7 @@ mod destination_part_tests {
         tokio::task::yield_now().await;
         track
             .pending_preloads
-            .push(PendingHlsPreload { hint, task });
+            .push(PendingHlsPreload { hint, task, permit: None });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
@@ -2225,7 +2249,7 @@ mod destination_part_tests {
         .expect("reconciliation should leave confirmed-resource fetching available");
 
         assert_eq!(track.pending_preloads.len(), 1);
-        update_pending_preloads(&reqwest::Client::new(), &plan, &mut track, 2);
+        update_pending_preloads(&reqwest::Client::new(), &plan, &mut track);
         tokio::task::yield_now().await;
         assert!(track.pending_preloads.is_empty());
         assert!(cancelled.load(Ordering::SeqCst));
@@ -2267,6 +2291,7 @@ mod destination_part_tests {
         track.pending_preloads.push(PendingHlsPreload {
             hint: old_hint,
             task,
+            permit: None,
         });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
@@ -2436,6 +2461,7 @@ mod destination_part_tests {
             target_duration: plan.source_target_duration,
             low_latency: plan.low_latency.clone(),
             pending_preloads: Vec::new(),
+            preload_budget: Arc::new(super::HlsPreloadBudget::new(0)),
             destination_part: None,
         }
     }
@@ -2659,6 +2685,7 @@ mod destination_part_tests {
             target_duration: first_plan.source_target_duration,
             low_latency: first_plan.low_latency.clone(),
             pending_preloads: Vec::new(),
+            preload_budget: Arc::new(super::HlsPreloadBudget::new(0)),
             destination_part: Some(destination_state.clone()),
         };
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();

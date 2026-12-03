@@ -4831,7 +4831,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
         source: crate::media_types::ManifestSource {
             url: "https://origin.fixture.invalid/master.m3u8".to_string(),
             kind: ManifestKind::Hls,
-            fallback_on_retryable_failure: false,
+            authenticated_manifest_hint: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -5166,7 +5166,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
         source: crate::media_types::ManifestSource {
             url: "https://origin.fixture.invalid/master.m3u8".to_string(),
             kind: ManifestKind::Hls,
-            fallback_on_retryable_failure: false,
+            authenticated_manifest_hint: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,

@@ -195,9 +195,6 @@ jobs:
           if cmp -s "$fixture" "$upstream"; then
             exit 0
           fi
-          # Permit the companion extension PR's canonical fixture while it is
-          # under review. Once merged, the main-branch comparison above wins.
-          curl --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 20 --max-time 60 -fsSL https://raw.githubusercontent.com/Linuxuser67/Grab-browser-extension/test/auto-hint-shared-fixture/test/fixtures/manifest-url-candidates.json -o "$upstream"
           cmp "$fixture" "$upstream"
   # Read-only secret and supply-chain scanning: gitleaks over the full
   # history, cargo-audit against the RustSec advisory DB, and cargo-deny

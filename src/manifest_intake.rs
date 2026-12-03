@@ -3476,16 +3476,22 @@ mod hls_live_reload_url_tests {
         )
         .expect("build complete blocking-reload URL");
         let query = url.query_pairs().collect::<Vec<_>>();
-        assert!(query
-            .iter()
-            .any(|(name, value)| name == "_HLS_msn" && value == "315"));
-        assert!(query
-            .iter()
-            .any(|(name, value)| name == "_HLS_part" && value == "2"));
+        assert!(
+            query
+                .iter()
+                .any(|(name, value)| name == "_HLS_msn" && value == "315")
+        );
+        assert!(
+            query
+                .iter()
+                .any(|(name, value)| name == "_HLS_part" && value == "2")
+        );
         assert!(!query.iter().any(|(name, _)| name == "_HLS_skip"));
-        assert!(query
-            .iter()
-            .any(|(name, value)| name == "token" && value == "secret"));
+        assert!(
+            query
+                .iter()
+                .any(|(name, value)| name == "token" && value == "secret")
+        );
     }
 
     #[test]

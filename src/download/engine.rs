@@ -2797,10 +2797,8 @@ mod manifest_fallback_terminal_tests {
         // writing a real queue file when persist_queue() is reached.
         manager.restore_state.set(RestoreState::Pending);
 
-        let destination = std::env::temp_dir().join(format!(
-            "grab-manifest-retry-pump-{}",
-            std::process::id()
-        ));
+        let destination =
+            std::env::temp_dir().join(format!("grab-manifest-retry-pump-{}", std::process::id()));
         std::fs::create_dir_all(&destination).expect("create manifest retry destination");
         let destination = destination.to_string_lossy().into_owned();
 
@@ -2828,8 +2826,10 @@ mod manifest_fallback_terminal_tests {
 
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             manager.pump(item.clone(), id, 1, rx);
-            tx.send(EngineMsg::ManifestRetryable("temporary HTTP 503".to_string()))
-                .expect("send retryable manifest event");
+            tx.send(EngineMsg::ManifestRetryable(
+                "temporary HTTP 503".to_string(),
+            ))
+            .expect("send retryable manifest event");
             drop(tx);
 
             let context = glib::MainContext::default();

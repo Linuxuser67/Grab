@@ -1853,7 +1853,12 @@ mod tests {
         let hint = plan
             .low_latency
             .as_ref()
-            .and_then(|state| state.preload_hint.as_ref())
+            .and_then(|state| {
+                state
+                    .preload_hints
+                    .iter()
+                    .find(|hint| hint.kind == HlsResourceKind::Segment)
+            })
             .expect("PART preload hint should be retained as metadata");
         assert_eq!(hint.kind, HlsResourceKind::Segment);
         assert_eq!(
@@ -1893,7 +1898,12 @@ mod tests {
         let hint = plan
             .low_latency
             .as_ref()
-            .and_then(|state| state.preload_hint.as_ref())
+            .and_then(|state| {
+                state
+                    .preload_hints
+                    .iter()
+                    .find(|hint| hint.kind == HlsResourceKind::InitMap)
+            })
             .expect("MAP preload hint should be retained");
         assert_eq!(hint.kind, HlsResourceKind::InitMap);
         assert_eq!(

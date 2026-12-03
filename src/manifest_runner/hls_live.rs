@@ -106,6 +106,7 @@ pub(super) async fn load_live_hls_track(
     plan: &HlsPlan,
     directory: &Path,
 ) -> Result<LiveHlsTrack, ManifestRunError> {
+    let playlist_received_at = Instant::now();
     let local_playlist = directory.join("local.m3u8");
     let metadata = super::inspect_staged_regular_file(&local_playlist)
         .await
@@ -201,7 +202,7 @@ pub(super) async fn load_live_hls_track(
         directory: directory.to_path_buf(),
         accumulator,
         snapshot_at: Instant::now(),
-        last_successful_playlist_at: Instant::now(),
+        last_successful_playlist_at: playlist_received_at,
         last_full_resource_verification: Instant::now(),
         ended: false,
         next_poll_at: None,

@@ -3583,7 +3583,7 @@ mod shared_manifest_url_fixture_tests {
         assert!(matches!(
             manifest_kind_for_response(
                 None,
-                b"#EXTM3U\n#EXTINF:2,\none.ts\n",\\none.ts\\n",
+                b"#EXTM3U\n#EXTINF:2,\none.ts\n",
                 Some(crate::extension_server::ManifestHint::Dash),
             ),
             Err(ManifestIntakeError::Unsupported(_))

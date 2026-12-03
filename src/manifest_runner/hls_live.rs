@@ -2401,13 +2401,7 @@ mod destination_part_tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::time::timeout(
             Duration::from_millis(100),
-            reconcile_pending_preloads(
-                &plan,
-                &mut track,
-                &mut abort,
-                downloaded.as_ref(),
-                &tx,
-            ),
+            reconcile_pending_preloads(&plan, &mut track, &mut abort, downloaded.as_ref(), &tx),
         )
         .await
         .expect("reconciliation must not wait for an unfinished confirmed hint")
@@ -2423,7 +2417,10 @@ mod destination_part_tests {
         .expect("cancelling the hint must release its speculative connection");
 
         let connections = track.preload_budget.confirmed_connections(2);
-        assert_eq!(connections, 2, "confirmed fetching regains the reserved slot");
+        assert_eq!(
+            connections, 2,
+            "confirmed fetching regains the reserved slot"
+        );
         let resources = super::super::hls_resources_from(std::slice::from_ref(resource));
         assert!(matches!(
             super::super::fetch_resources_with_stop(

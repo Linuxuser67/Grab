@@ -225,7 +225,7 @@ fn hls_has_tag_prefix(body: &[u8], tag_prefix: &[u8]) -> bool {
         .any(|line| line.starts_with(tag_prefix))
 }
 
-fn hls_tag_has_attribute(body: &[u8], tag_prefix: &[u8], attribute_name: &[u8]) -> bool {
+fn hls_attribute_list_has_attribute(attributes: &[u8], attribute_name: &[u8]) -> bool {
     fn is_attribute(attribute: &[u8], expected_name: &[u8]) -> bool {
         attribute
             .split(|byte| *byte == b'=')
@@ -233,34 +233,32 @@ fn hls_tag_has_attribute(body: &[u8], tag_prefix: &[u8], attribute_name: &[u8]) 
             .is_some_and(|name| name.trim_ascii() == expected_name)
     }
 
-    for raw_line in body.split(|byte| *byte == b'\n') {
-        let line = raw_line
-            .strip_suffix(b"\r")
-            .unwrap_or(raw_line)
-            .trim_ascii_start();
-        let Some(attributes) = line.strip_prefix(tag_prefix) else {
-            continue;
-        };
-
-        let mut quoted = false;
-        let mut attribute_start = 0;
-        for (index, byte) in attributes.iter().enumerate() {
-            match byte {
-                b'"' => quoted = !quoted,
-                b',' if !quoted => {
-                    if is_attribute(&attributes[attribute_start..index], attribute_name) {
-                        return true;
-                    }
-                    attribute_start = index + 1;
+    let mut quoted = false;
+    let mut attribute_start = 0;
+    for (index, byte) in attributes.iter().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                if is_attribute(&attributes[attribute_start..index], attribute_name) {
+                    return true;
                 }
-                _ => {}
+                attribute_start = index + 1;
             }
-        }
-        if is_attribute(&attributes[attribute_start..], attribute_name) {
-            return true;
+            _ => {}
         }
     }
-    false
+    is_attribute(&attributes[attribute_start..], attribute_name)
+}
+
+fn hls_tag_has_attribute(body: &[u8], tag_prefix: &[u8], attribute_name: &[u8]) -> bool {
+    body.split(|byte| *byte == b'\\n')
+        .map(|line| {
+            line.strip_suffix(b"\\r")
+                .unwrap_or(line)
+                .trim_ascii_start()
+        })
+        .filter_map(|line| line.strip_prefix(tag_prefix))
+        .any(|attributes| hls_attribute_list_has_attribute(attributes, attribute_name))
 }
 
 fn required_hls_master_playlist_version(
@@ -2688,16 +2686,26 @@ fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
             .as_ref()
             .is_some_and(|key| key.keyformat.is_some() || key.keyformatversions.is_some())
     });
-    let has_date_ranges = playlist
-        .segments
-        .iter()
-        .any(|segment| segment.daterange.is_some());
+    let has_date_ranges = playlist.segments.iter().any(|segment| {
+        segment.daterange.is_some()
+            || segment
+                .unknown_tags
+                .iter()
+                .any(|tag| tag.tag == "X-DATERANGE")
+    });
     let has_date_range_cue = playlist.segments.iter().any(|segment| {
         segment
             .daterange
             .as_ref()
             .and_then(|date_range| date_range.other_attributes.as_ref())
             .is_some_and(|attributes| attributes.contains_key("CUE"))
+            || segment.unknown_tags.iter().any(|tag| {
+                tag.tag == "X-DATERANGE"
+                    && tag
+                        .rest
+                        .as_deref()
+                        .is_some_and(|attributes| hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE"))
+            })
     });
 
     3usize
@@ -4841,9 +4849,9 @@ segment.ts
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
 #EXT-X-DATERANGE:ID="program-a",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z",END-DATE="2026-12-03T12:08:00Z"
+#EXT-X-GAP
 #EXTINF:4,
 unavailable.ts
-#EXT-X-GAP
 #EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:04:00Z
 #EXTINF:4,
 available.ts
@@ -4870,9 +4878,9 @@ available.ts
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
 #EXT-X-DATERANGE:ID="program-a",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z"
+#EXT-X-GAP
 #EXTINF:4,
 unavailable.ts
-#EXT-X-GAP
 #EXTINF:4,
 available.ts
 #EXT-X-ENDLIST

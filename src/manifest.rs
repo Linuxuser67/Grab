@@ -2680,10 +2680,16 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         }
     }
     playlist.segments = retained_segments;
-    // A trailing omitted GAP has no surviving segment to carry its pending
-    // DATERANGE tags. Preserve those records at playlist scope instead of
-    // dropping metadata or changing the media selection.
-    playlist.unknown_tags.append(&mut pending_date_range_tags);
+    // A trailing omitted GAP has no following segment for its pending
+    // DATERANGE tags. Keep them on the last retained segment so the local
+    // playlist serializer emits the records without restoring omitted media.
+    if !pending_date_range_tags.is_empty() {
+        let last_segment = playlist
+            .segments
+            .last_mut()
+            .ok_or(ManifestError::EmptyPlaylist)?;
+        last_segment.unknown_tags.append(&mut pending_date_range_tags);
+    }
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }

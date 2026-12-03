@@ -1238,7 +1238,7 @@ pub(super) async fn run_live_hls_tracks(
         }
     }
 
-    match apply_initial_live_hls_snapshot(
+    match apply_live_hls_snapshot(
         &transfer,
         video_plan,
         &mut video,
@@ -1273,7 +1273,7 @@ pub(super) async fn run_live_hls_tracks(
         }
     }
     if let (Some(plan), Some(track)) = (audio_plan, audio.as_mut()) {
-        let audio_outcome = apply_initial_live_hls_snapshot(
+        let audio_outcome = apply_live_hls_snapshot(
             &transfer,
             plan,
             track,
@@ -1578,7 +1578,7 @@ mod destination_part_tests {
         let (request_url, server, requests, server_address) =
             spawn_live_playlist_sequence_server(vec![delta_body.to_vec(), full_body.to_vec()])
                 .await;
-        track.playlist_url = request_url.to_string();
+        track.playlist_url = request_url;
         let client = reqwest::Client::builder()
             .no_proxy()
             .resolve("cdn.example.test", server_address)

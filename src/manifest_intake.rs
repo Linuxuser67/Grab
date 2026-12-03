@@ -3483,6 +3483,7 @@ mod hls_live_reload_url_tests {
             "https://cdn.example.test/live.m3u8?token=secret",
             Some((315, Some(2))),
             None,
+            false,
         )
         .expect("build complete blocking-reload URL");
         let query = url.query_pairs().collect::<Vec<_>>();

@@ -351,14 +351,17 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             pending_program_date_time = false;
         }
 
-        flags.partial_segments |= raw_line.starts_with(b"#EXT-X-PART:");
-        flags.delta_update |= raw_line.starts_with(b"#EXT-X-SKIP:");
-        flags.has_ll_hls_tags |= raw_line.starts_with(b"#EXT-X-SERVER-CONTROL:")
-            || raw_line.starts_with(b"#EXT-X-PART-INF:")
-            || raw_line.starts_with(b"#EXT-X-PART:")
-            || raw_line.starts_with(b"#EXT-X-PRELOAD-HINT:")
-            || raw_line.starts_with(b"#EXT-X-RENDITION-REPORT:")
-            || raw_line.starts_with(b"#EXT-X-SKIP:");
+        // Use the whitespace-trimmed line for dispatch too. Otherwise an
+        // indented LL-HLS tag can bypass the parser that understands its
+        // media-resource semantics and be discarded as an unknown extension.
+        flags.partial_segments |= line.starts_with(b"#EXT-X-PART:");
+        flags.delta_update |= line.starts_with(b"#EXT-X-SKIP:");
+        flags.has_ll_hls_tags |= line.starts_with(b"#EXT-X-SERVER-CONTROL:")
+            || line.starts_with(b"#EXT-X-PART-INF:")
+            || line.starts_with(b"#EXT-X-PART:")
+            || line.starts_with(b"#EXT-X-PRELOAD-HINT:")
+            || line.starts_with(b"#EXT-X-RENDITION-REPORT:")
+            || line.starts_with(b"#EXT-X-SKIP:");
 
         if let Some(attributes) = line.strip_prefix(b"#EXT-X-KEY:") {
             // Missing or malformed METHOD values fail closed. METHOD=NONE
@@ -454,6 +457,17 @@ mod ll_hls_tag_flag_tests {
         let flags = scan_ll_hls_tag_flags(b"  #EXT-X-KEY:METHOD=AES-128,URI=key.bin\n");
 
         assert!(flags.encrypted_media_key);
+    }
+
+    #[test]
+    fn indented_ll_hls_tags_are_still_dispatched() {
+        let flags = scan_ll_hls_tag_flags(
+            b"  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\r\n  #EXT-X-PART-INF:PART-TARGET=0.5\r\n  #EXT-X-PART:DURATION=0.5,URI=part.m4s\r\n  #EXT-X-PRELOAD-HINT:TYPE=PART,URI=next.m4s\r\n  #EXT-X-RENDITION-REPORT:URI=peer.m3u8,LAST-MSN=8\r\n  #EXT-X-SKIP:SKIPPED-SEGMENTS=1\r\n",
+        );
+
+        assert!(flags.partial_segments);
+        assert!(flags.delta_update);
+        assert!(flags.has_ll_hls_tags);
     }
 
     #[test]

@@ -1503,6 +1503,23 @@ fn validate_hls_closed_caption_groups(
     Ok(())
 }
 
+/// Reject recognized HLS features whose semantics are not implemented by the
+/// native planner. Genuinely unknown extension tags remain ignorable per RFC 8216.
+fn reject_unsupported_hls_semantic_tags<'a>(
+    tags: impl IntoIterator<Item = &'a str>,
+) -> Result<(), ManifestError> {
+    const UNSUPPORTED_TAGS: &[&str] = &["X-CONTENT-STEERING", "X-DATERANGE", "X-SKIP", "X-PART"];
+
+    for tag in tags {
+        if UNSUPPORTED_TAGS.contains(&tag) {
+            return Err(ManifestError::UnsupportedPlaylistFeature(format!(
+                "#EXT-{tag}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Parse an HLS master playlist into user-selectable video and audio choices.
 ///
 /// Variant order is preserved. I-frame-only entries are excluded because they
@@ -1545,6 +1562,8 @@ pub(crate) fn parse_hls_master_playlist(
     let Playlist::MasterPlaylist(master) = playlist else {
         return Err(ManifestError::ExpectedMasterPlaylist);
     };
+
+    reject_unsupported_hls_semantic_tags(master.unknown_tags.iter().map(|tag| tag.tag.as_str()))?;
 
     // Session keys are optional preloading hints, not media-key substitutes.
     // Never fetch them; the selected media playlist's EXT-X-KEY remains authoritative.
@@ -1901,6 +1920,19 @@ pub(crate) fn plan_hls_media_playlist(
 }
 
 /// Plan a child media playlist with the variable scope of its parent multivariant playlist.
+fn reject_unpreserved_hls_semantic_tags(body: &[u8]) -> Result<(), ManifestError> {
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        let tag = line.split(|byte| *byte == b':').next().unwrap_or(line);
+        if tag == b"#EXT-X-DATERANGE" {
+            return Err(ManifestError::UnsupportedPlaylistFeature(
+                "#EXT-X-DATERANGE".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn plan_hls_media_playlist_with_variables(
     manifest_url: &str,
     body: &[u8],
@@ -1914,6 +1946,7 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let expanded_body =
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);
+    reject_unpreserved_hls_semantic_tags(body)?;
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
         .query_pairs()
@@ -1968,9 +2001,26 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
-    // RFC 8216, Section 6.3.1: clients ignore unrecognized playlist tags.
-    // The typed tags above still receive their normal validation; opaque extension
-    // tags are not copied into the local playlist passed to FFmpeg.
+
+    // X-PART and X-SKIP are handled by the LL-HLS planner before reaching this
+    // path. If an incomplete or malformed LL-HLS declaration reaches the
+    // standard planner, never discard its partial-media or delta semantics.
+    // DATERANGE metadata also needs timing association that this planner lacks.
+    reject_unsupported_hls_semantic_tags(
+        playlist
+            .unknown_tags
+            .iter()
+            .chain(
+                playlist
+                    .segments
+                    .iter()
+                    .flat_map(|segment| segment.unknown_tags.iter()),
+            )
+            .map(|tag| tag.tag.as_str()),
+    )?;
+
+    // RFC 8216, Section 6.3.1: clients ignore genuinely unrecognized tags.
+    // The recognized semantic tags above are handled or rejected explicitly.
     playlist.unknown_tags.clear();
 
     let mut resources = Vec::with_capacity(playlist.segments.len());
@@ -4356,7 +4406,7 @@ one.ts
     }
 
     #[test]
-    fn content_steering_is_ignored_and_media_variables_still_expand() {
+    fn content_steering_requires_fallback_until_pathway_selection_is_implemented() {
         let body = br#"#EXTM3U
 #EXT-X-CONTENT-STEERING:SERVER-URI="steering.json",PATHWAY-ID="cdn-a"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,PATHWAY-ID="cdn-a"
@@ -4364,24 +4414,15 @@ video/a.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=2000000
 video/default.m3u8
 "#;
-        let master = parse_hls_master_playlist(BASE_URL, body)
-            .expect("Content Steering metadata must not block the master");
-        assert_eq!(master.variants.len(), 2);
-        assert_eq!(
-            master.variants[0].url.as_str(),
-            "https://cdn.example.test/path/video/a.m3u8"
-        );
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(feature))
+                if feature == "#EXT-X-CONTENT-STEERING"
+        ));
+    }
 
-        let duplicate = br#"#EXTM3U
-#EXT-X-CONTENT-STEERING:SERVER-URI="one.json"
-#EXT-X-CONTENT-STEERING:SERVER-URI="two.json"
-#EXT-X-STREAM-INF:BANDWIDTH=1000000
-video.m3u8
-"#;
-        let duplicate_master = parse_hls_master_playlist(BASE_URL, duplicate)
-            .expect("duplicate Content Steering declarations are ignored");
-        assert_eq!(duplicate_master.variants.len(), 1);
-
+    #[test]
+    fn media_variables_still_expand_before_native_planning() {
         let media = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2
 #EXT-X-DEFINE:NAME="path",VALUE="video"
@@ -4395,6 +4436,46 @@ video.m3u8
             plan.resources[0].url.as_str(),
             "https://cdn.example.test/path/video/one.ts"
         );
+    }
+
+    #[test]
+    fn daterange_metadata_requires_fallback_until_its_timing_is_preserved() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-DATERANGE:ID="splice-1",CLASS="com.example.splice",START-DATE="2026-12-03T12:00:00Z"
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(feature))
+                if feature == "#EXT-X-DATERANGE"
+        ));
+    }
+
+    #[test]
+    fn standard_planner_rejects_ll_tags_if_dispatch_does_not_consume_them() {
+        for tag in [
+            "#EXT-X-PART:DURATION=0.5,URI=\"part.m4s\"",
+            "#EXT-X-SKIP:SKIPPED-SEGMENTS=1",
+        ] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:2\n{tag}\n#EXTINF:2,\none.ts\n#EXT-X-ENDLIST\n"
+            );
+            let parsed = parse_hls_media_playlist(body.as_bytes())
+                .expect("the standard parser should retain an unhandled extension tag");
+            assert!(
+                matches!(
+                    build_hls_plan(
+                        parse_manifest_url(BASE_URL).expect("base URL parses"),
+                        parsed
+                    ),
+                    Err(ManifestError::UnsupportedPlaylistFeature(_))
+                ),
+                "standard planner must not silently discard {tag}"
+            );
+        }
     }
 
     #[test]

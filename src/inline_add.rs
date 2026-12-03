@@ -3718,11 +3718,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 let lookup_url = url.clone();
                 let source_referer = source_referer_for(&step_b, &lookup_url);
                 let manifest_hint = handoff_manifest_hint_for_url(&step_b, &lookup_url);
-                let fallback_on_retryable_failure =
-                    should_fallback_to_ytdlp_on_retryable_failure(
-                        &lookup_url,
-                        manifest_hint.is_some(),
-                    );
+                let fallback_on_retryable_failure = should_fallback_to_ytdlp_on_retryable_failure(
+                    &lookup_url,
+                    manifest_hint.is_some(),
+                );
                 // Keep the browser-handoff DNS policy alive until the detached
                 // Tokio lookup has actually stopped, even when card close
                 // aborts the outer GLib future.
@@ -5605,14 +5604,23 @@ mod tests {
     fn transient_ytdlp_fallback_requires_an_authenticated_opaque_manifest_hint() {
         let opaque = "https://cdn.example.test/api/playback?id=opaque";
         assert!(should_fallback_to_ytdlp_on_retryable_failure(opaque, true));
-        assert!(!should_fallback_to_ytdlp_on_retryable_failure(opaque, false));
+        assert!(!should_fallback_to_ytdlp_on_retryable_failure(
+            opaque, false
+        ));
 
         let text_hls = "https://cdn.example.test/hls/playlist.txt?token=x";
-        assert!(should_fallback_to_ytdlp_on_retryable_failure(text_hls, true));
-        assert!(!should_fallback_to_ytdlp_on_retryable_failure(text_hls, false));
+        assert!(should_fallback_to_ytdlp_on_retryable_failure(
+            text_hls, true
+        ));
+        assert!(!should_fallback_to_ytdlp_on_retryable_failure(
+            text_hls, false
+        ));
 
         let ordinary_manifest = "https://cdn.example.test/master.m3u8";
-        assert!(!should_fallback_to_ytdlp_on_retryable_failure(ordinary_manifest, true));
+        assert!(!should_fallback_to_ytdlp_on_retryable_failure(
+            ordinary_manifest,
+            true
+        ));
         assert!(!should_fallback_to_ytdlp_on_retryable_failure(
             "http://cdn.example.test/api/playback?id=opaque",
             true,

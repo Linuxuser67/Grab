@@ -1804,6 +1804,100 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn preload_hint_fetches_an_open_ended_byte_range_without_retries() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind preload-hint test server");
+        let address = listener.local_addr().expect("read preload-hint server address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept preload-hint request");
+            let mut request = [0_u8; 2048];
+            let length = socket.read(&mut request).await.expect("read preload-hint request");
+            let request = String::from_utf8_lossy(&request[..length]);
+            assert!(request.contains("Range: bytes=2-"), "{request}");
+            socket
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\\r\\nContent-Range: bytes 2-6/7\\r\\nContent-Length: 5\\r\\nConnection: close\\r\\n\\r\\ncdefg",
+                )
+                .await
+                .expect("write preload-hint range response");
+        });
+
+        let hint = crate::manifest::HlsPreloadHint {
+            url: Url::parse(&format!("http://{address}/live/part.m4s"))
+                .expect("valid local preload URL"),
+            kind: HlsResourceKind::Segment,
+            range_start: 2,
+            range_length: None,
+        };
+        let response = fetch_preload_hint(reqwest::Client::new(), hint)
+            .await
+            .expect("fetch open-ended preload-hint range");
+        server.await.expect("preload-hint test server");
+
+        assert_eq!(response.first_byte, 2);
+        assert_eq!(response.bytes, b"cdefg");
+    }
+
+    #[test]
+    fn preload_hint_response_can_supply_a_confirmed_part_subrange() {
+        let url = Url::parse("https://cdn.example.test/live/parts.bin")
+            .expect("valid preload URL");
+        let hint = crate::manifest::HlsPreloadHint {
+            url: url.clone(),
+            kind: HlsResourceKind::Segment,
+            range_start: 0,
+            range_length: None,
+        };
+        let resource = HlsResource {
+            url,
+            range: Some(crate::manifest::ManifestByteRange {
+                offset: 2,
+                length: 3,
+            }),
+            filename: "confirmed-part.m4s".to_string(),
+            kind: HlsResourceKind::Segment,
+        };
+        let response = HlsPreloadResponse {
+            first_byte: 0,
+            bytes: b"abcdefgh".to_vec(),
+        };
+        assert_eq!(
+            preloaded_resource_bytes(&hint, &resource, &response),
+            Some(&b"cde"[..])
+        );
+    }
+
+    #[test]
+    fn preload_hint_is_not_promoted_when_the_confirmed_resource_is_outside_its_range() {
+        let url = Url::parse("https://cdn.example.test/live/parts.bin")
+            .expect("valid preload URL");
+        let hint = crate::manifest::HlsPreloadHint {
+            url: url.clone(),
+            kind: HlsResourceKind::Segment,
+            range_start: 0,
+            range_length: Some(3),
+        };
+        let resource = HlsResource {
+            url,
+            range: Some(crate::manifest::ManifestByteRange {
+                offset: 2,
+                length: 3,
+            }),
+            filename: "confirmed-part.m4s".to_string(),
+            kind: HlsResourceKind::Segment,
+        };
+        let response = HlsPreloadResponse {
+            first_byte: 0,
+            bytes: b"abcdefgh".to_vec(),
+        };
+        assert_eq!(preloaded_resource_bytes(&hint, &resource, &response), None);
+    }
+
+    #[tokio::test]
     async fn delta_missing_captured_history_requests_a_complete_playlist() {
         let first = crate::manifest::plan_hls_media_playlist(
             BASE_URL,

@@ -1920,6 +1920,19 @@ pub(crate) fn plan_hls_media_playlist(
 }
 
 /// Plan a child media playlist with the variable scope of its parent multivariant playlist.
+fn reject_unpreserved_hls_semantic_tags(body: &[u8]) -> Result<(), ManifestError> {
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        let tag = line.split(|byte| *byte == b':').next().unwrap_or(line);
+        if tag == b"#EXT-X-DATERANGE" {
+            return Err(ManifestError::UnsupportedPlaylistFeature(
+                "#EXT-X-DATERANGE".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn plan_hls_media_playlist_with_variables(
     manifest_url: &str,
     body: &[u8],
@@ -1933,6 +1946,7 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let expanded_body =
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);
+    reject_unpreserved_hls_semantic_tags(body)?;
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
         .query_pairs()

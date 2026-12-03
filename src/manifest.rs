@@ -225,7 +225,7 @@ fn hls_has_tag_prefix(body: &[u8], tag_prefix: &[u8]) -> bool {
         .any(|line| line.starts_with(tag_prefix))
 }
 
-fn hls_tag_has_attribute(body: &[u8], tag_prefix: &[u8], attribute_name: &[u8]) -> bool {
+fn hls_attribute_list_has_attribute(attributes: &[u8], attribute_name: &[u8]) -> bool {
     fn is_attribute(attribute: &[u8], expected_name: &[u8]) -> bool {
         attribute
             .split(|byte| *byte == b'=')
@@ -233,34 +233,28 @@ fn hls_tag_has_attribute(body: &[u8], tag_prefix: &[u8], attribute_name: &[u8]) 
             .is_some_and(|name| name.trim_ascii() == expected_name)
     }
 
-    for raw_line in body.split(|byte| *byte == b'\n') {
-        let line = raw_line
-            .strip_suffix(b"\r")
-            .unwrap_or(raw_line)
-            .trim_ascii_start();
-        let Some(attributes) = line.strip_prefix(tag_prefix) else {
-            continue;
-        };
-
-        let mut quoted = false;
-        let mut attribute_start = 0;
-        for (index, byte) in attributes.iter().enumerate() {
-            match byte {
-                b'"' => quoted = !quoted,
-                b',' if !quoted => {
-                    if is_attribute(&attributes[attribute_start..index], attribute_name) {
-                        return true;
-                    }
-                    attribute_start = index + 1;
+    let mut quoted = false;
+    let mut attribute_start = 0;
+    for (index, byte) in attributes.iter().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                if is_attribute(&attributes[attribute_start..index], attribute_name) {
+                    return true;
                 }
-                _ => {}
+                attribute_start = index + 1;
             }
-        }
-        if is_attribute(&attributes[attribute_start..], attribute_name) {
-            return true;
+            _ => {}
         }
     }
-    false
+    is_attribute(&attributes[attribute_start..], attribute_name)
+}
+
+fn hls_tag_has_attribute(body: &[u8], tag_prefix: &[u8], attribute_name: &[u8]) -> bool {
+    body.split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line).trim_ascii_start())
+        .filter_map(|line| line.strip_prefix(tag_prefix))
+        .any(|attributes| hls_attribute_list_has_attribute(attributes, attribute_name))
 }
 
 fn required_hls_master_playlist_version(
@@ -1082,6 +1076,13 @@ enum HlsLiveUpdateKind {
     },
 }
 
+/// An opaque DATERANGE tag and the source segment it accompanies, when applicable.
+#[derive(Debug)]
+struct HlsDateRangeTag {
+    media_sequence: Option<u64>,
+    tag: m3u8_rs::ExtTag,
+}
+
 /// A validated playlist update whose media is committed only after its resources finish fetching.
 #[derive(Debug)]
 pub(crate) struct HlsLiveUpdate {
@@ -1092,6 +1093,7 @@ pub(crate) struct HlsLiveUpdate {
     new_segments: Vec<m3u8_rs::MediaSegment>,
     referenced_resources: Vec<String>,
     new_resource_names: Vec<String>,
+    date_range_tags: Vec<HlsDateRangeTag>,
     media_sequence: u64,
     target_duration: u64,
     kind: HlsLiveUpdateKind,
@@ -1134,7 +1136,10 @@ impl HlsLiveAccumulator {
             || playlist.playlist_type != Some(MediaPlaylistType::Vod)
             || playlist.segments.is_empty()
             || playlist.target_duration == 0
-            || !playlist.unknown_tags.is_empty()
+            || playlist
+                .unknown_tags
+                .iter()
+                .any(|tag| tag.tag != "X-DATERANGE" || tag.rest.is_none())
         {
             return Err(ManifestError::UnsupportedPlaylist);
         }
@@ -1144,7 +1149,10 @@ impl HlsLiveAccumulator {
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
         for segment in &playlist.segments {
             if segment.byte_range.is_some()
-                || !segment.unknown_tags.is_empty()
+                || segment
+                    .unknown_tags
+                    .iter()
+                    .any(|tag| tag.tag != "X-DATERANGE" || tag.rest.is_none())
                 || segment
                     .map
                     .as_ref()
@@ -1345,6 +1353,8 @@ impl HlsLiveAccumulator {
             resources.push((*resource).clone());
         }
 
+        let date_range_tags =
+            collect_new_hls_daterange_tags(&snapshot.local_playlist, self.local_playlist.as_ref())?;
         let new_resource_names = resources
             .iter()
             .map(|resource| resource.filename.clone())
@@ -1352,7 +1362,7 @@ impl HlsLiveAccumulator {
 
         Ok(HlsLiveUpdate {
             resources,
-            changed: !new_segments.is_empty(),
+            changed: !new_segments.is_empty() || !date_range_tags.is_empty(),
             end_list: snapshot.end_list,
             initial_playlist: self
                 .local_playlist
@@ -1361,6 +1371,7 @@ impl HlsLiveAccumulator {
             new_segments,
             referenced_resources,
             new_resource_names,
+            date_range_tags,
             media_sequence: snapshot.local_playlist.media_sequence,
             target_duration,
             kind: HlsLiveUpdateKind::Standard,
@@ -1397,6 +1408,7 @@ impl HlsLiveAccumulator {
                     return Err(ManifestError::UnsupportedPlaylist);
                 };
                 playlist.segments.clear();
+                playlist.unknown_tags.clear();
                 playlist.media_sequence = update.media_sequence;
                 playlist.target_duration = update.target_duration;
                 playlist.playlist_type = Some(MediaPlaylistType::Vod);
@@ -1418,9 +1430,8 @@ impl HlsLiveAccumulator {
         {
             return Err(ManifestError::LiveCaptureLimit);
         }
-        let next_sequence = self
-            .next_sequence
-            .unwrap_or(update.media_sequence)
+        let first_new_sequence = self.next_sequence.unwrap_or(update.media_sequence);
+        let next_sequence = first_new_sequence
             .checked_add(
                 u64::try_from(update.new_segments.len())
                     .map_err(|_| ManifestError::DurationOverflow)?,
@@ -1429,6 +1440,28 @@ impl HlsLiveAccumulator {
         playlist
             .segments
             .extend(update.new_segments.iter().cloned());
+        for date_range in update.date_range_tags {
+            if let Some(media_sequence) = date_range.media_sequence {
+                // Newly appended segments already carry the DATERANGE metadata
+                // cloned from this snapshot. Only apply metadata updates to
+                // segments that were part of an earlier committed snapshot.
+                if media_sequence >= first_new_sequence {
+                    continue;
+                }
+                let segment_offset = media_sequence
+                    .checked_sub(playlist.media_sequence)
+                    .ok_or(ManifestError::LiveSequenceGap)?;
+                let segment_index =
+                    usize::try_from(segment_offset).map_err(|_| ManifestError::DurationOverflow)?;
+                let segment = playlist
+                    .segments
+                    .get_mut(segment_index)
+                    .ok_or(ManifestError::LiveSequenceGap)?;
+                segment.unknown_tags.push(date_range.tag);
+            } else {
+                playlist.unknown_tags.push(date_range.tag);
+            }
+        }
         let required_version = minimum_hls_playlist_version(&playlist);
         playlist.version = Some(playlist.version.unwrap_or_default().max(required_version));
         let key_resources: HashSet<String> = playlist
@@ -1607,6 +1640,78 @@ fn is_safe_staged_resource_name(filename: &str) -> bool {
             || filename.starts_with("init-")
             || filename.starts_with("key-"))
         && filename.ends_with(".bin")
+}
+
+fn collect_hls_daterange_tags(
+    playlist: &MediaPlaylist,
+) -> Result<Vec<HlsDateRangeTag>, ManifestError> {
+    let mut date_range_tags = playlist
+        .unknown_tags
+        .iter()
+        .filter(|tag| tag.tag == "X-DATERANGE")
+        .cloned()
+        .map(|tag| HlsDateRangeTag {
+            media_sequence: None,
+            tag,
+        })
+        .collect::<Vec<_>>();
+
+    for (index, segment) in playlist.segments.iter().enumerate() {
+        let segment_offset = u64::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
+        let media_sequence = playlist
+            .media_sequence
+            .checked_add(segment_offset)
+            .ok_or(ManifestError::DurationOverflow)?;
+        date_range_tags.extend(
+            segment
+                .unknown_tags
+                .iter()
+                .filter(|tag| tag.tag == "X-DATERANGE")
+                .cloned()
+                .map(|tag| HlsDateRangeTag {
+                    media_sequence: Some(media_sequence),
+                    tag,
+                }),
+        );
+    }
+
+    if date_range_tags
+        .iter()
+        .any(|date_range| date_range.tag.rest.is_none())
+    {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+    Ok(date_range_tags)
+}
+
+fn collect_new_hls_daterange_tags(
+    snapshot: &MediaPlaylist,
+    committed: Option<&MediaPlaylist>,
+) -> Result<Vec<HlsDateRangeTag>, ManifestError> {
+    let mut committed_tag_counts = HashMap::<String, usize>::new();
+    if let Some(committed) = committed {
+        for date_range in collect_hls_daterange_tags(committed)? {
+            let rest = date_range
+                .tag
+                .rest
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+            *committed_tag_counts.entry(rest).or_default() += 1;
+        }
+    }
+
+    let mut new_date_range_tags = Vec::new();
+    for date_range in collect_hls_daterange_tags(snapshot)? {
+        let rest = date_range
+            .tag
+            .rest
+            .as_deref()
+            .ok_or(ManifestError::UnsupportedPlaylist)?;
+        match committed_tag_counts.get_mut(rest) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => new_date_range_tags.push(date_range),
+        }
+    }
+    Ok(new_date_range_tags)
 }
 
 fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
@@ -2162,6 +2267,48 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
         .playlist_type
         .take()
         .and_then(normalize_hls_playlist_type);
+
+    // m3u8-rs stores only the last EXT-X-DATERANGE in its typed segment field.
+    // Preserve every source attribute-list verbatim as inert metadata instead.
+    let has_date_range_tags = body
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .any(|line| line.starts_with(b"#EXT-X-DATERANGE:"));
+    if has_date_range_tags
+        && !playlist
+            .segments
+            .iter()
+            .any(|segment| segment.program_date_time.is_some())
+    {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "#EXT-X-DATERANGE requires #EXT-X-PROGRAM-DATE-TIME".to_string(),
+        ));
+    }
+    for segment in &mut playlist.segments {
+        segment.daterange = None;
+    }
+    let mut pending_date_range_tags = Vec::new();
+    let mut segment_index = 0;
+    for line in body.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if let Some(attributes) = line.strip_prefix(b"#EXT-X-DATERANGE:") {
+            let rest = std::str::from_utf8(attributes).map_err(|error| {
+                ManifestError::Parse(format!("invalid EXT-X-DATERANGE tag: {error}"))
+            })?;
+            pending_date_range_tags.push(m3u8_rs::ExtTag {
+                tag: "X-DATERANGE".to_string(),
+                rest: Some(rest.to_string()),
+            });
+        } else if !line.is_empty() && !line.starts_with(b"#") {
+            if let Some(segment) = playlist.segments.get_mut(segment_index) {
+                segment.unknown_tags.append(&mut pending_date_range_tags);
+            } else {
+                playlist.unknown_tags.append(&mut pending_date_range_tags);
+            }
+            segment_index += 1;
+        }
+    }
+    playlist.unknown_tags.append(&mut pending_date_range_tags);
     Ok(playlist)
 }
 
@@ -2247,10 +2394,10 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
-    // RFC 8216, Section 6.3.1: clients ignore unrecognized playlist tags.
-    // The typed tags above still receive their normal validation; opaque extension
-    // tags are not copied into the local playlist passed to FFmpeg.
-    playlist.unknown_tags.clear();
+    // Preserve recognized DATERANGE metadata; discard opaque playlist extensions.
+    playlist
+        .unknown_tags
+        .retain(|tag| tag.tag == "X-DATERANGE" && tag.rest.is_some());
 
     let mut resources = Vec::with_capacity(playlist.segments.len());
     let mut map_filenames: HashMap<(String, Option<ManifestByteRange>), String> = HashMap::new();
@@ -2270,6 +2417,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     let mut pending_discontinuity = false;
 
     let gap_removal = hls_gaps::plan_gap_removal(&playlist, is_live)?;
+    let mut pending_date_range_tags = Vec::new();
 
     for (index, segment) in playlist.segments.iter_mut().enumerate() {
         let sequence_index = u64::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
@@ -2300,14 +2448,27 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                 "#EXT-X-GAP".to_string(),
             ));
         }
-        // RFC 8216, Section 6.3.1: ignore unrecognized segment tags.
-        // Retain only the known ad markers as inert metadata; they never remove media.
-        segment.unknown_tags.retain(|tag| {
-            matches!(
+        // Preserve DATERANGE records as inert metadata; they never alter media selection.
+        // If the existing GAP policy omits their source segment, carry them forward.
+        let mut segment_date_range_tags = Vec::new();
+        let mut retained_unknown_tags = Vec::new();
+        for tag in std::mem::take(&mut segment.unknown_tags) {
+            if tag.tag == "X-DATERANGE" {
+                segment_date_range_tags.push(tag);
+            } else if matches!(
                 tag.tag.as_str(),
                 "X-CUE-OUT" | "X-CUE-OUT-CONT" | "X-CUE-IN" | "OATCLS-SCTE35" | "X-ASSET"
-            )
-        });
+            ) {
+                retained_unknown_tags.push(tag);
+            }
+        }
+        segment.unknown_tags = retained_unknown_tags;
+        if skip_gap_segment {
+            pending_date_range_tags.append(&mut segment_date_range_tags);
+        } else {
+            segment.unknown_tags.append(&mut pending_date_range_tags);
+            segment.unknown_tags.append(&mut segment_date_range_tags);
+        }
 
         // Preserve the first METHOD=NONE reset on the next kept program
         // segment if its original boundary was inside an omitted gap.
@@ -2519,8 +2680,42 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         }
     }
     playlist.segments = retained_segments;
+    // A trailing omitted GAP has no following segment for its pending
+    // DATERANGE tags. Keep them on the last retained segment so the local
+    // playlist serializer emits the records without restoring omitted media.
+    if !pending_date_range_tags.is_empty() {
+        let last_segment = playlist
+            .segments
+            .last_mut()
+            .ok_or(ManifestError::EmptyPlaylist)?;
+        last_segment
+            .unknown_tags
+            .append(&mut pending_date_range_tags);
+    }
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
+    }
+    // GAP omission can remove the only PROGRAM-DATE-TIME tag. Do not serialize
+    // DATERANGE metadata into a local playlist that no longer has its required
+    // timeline anchor.
+    if (playlist
+        .unknown_tags
+        .iter()
+        .any(|tag| tag.tag == "X-DATERANGE")
+        || playlist.segments.iter().any(|segment| {
+            segment
+                .unknown_tags
+                .iter()
+                .any(|tag| tag.tag == "X-DATERANGE")
+        }))
+        && !playlist
+            .segments
+            .iter()
+            .any(|segment| segment.program_date_time.is_some())
+    {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "#EXT-X-DATERANGE requires #EXT-X-PROGRAM-DATE-TIME".to_string(),
+        ));
     }
 
     // Preserve checked cumulative-duration validation without storing an
@@ -2574,15 +2769,33 @@ fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
             .is_some_and(|key| key.keyformat.is_some() || key.keyformatversions.is_some())
     });
     let has_date_ranges = playlist
-        .segments
+        .unknown_tags
         .iter()
-        .any(|segment| segment.daterange.is_some());
-    let has_date_range_cue = playlist.segments.iter().any(|segment| {
+        .any(|tag| tag.tag == "X-DATERANGE")
+        || playlist.segments.iter().any(|segment| {
+            segment.daterange.is_some()
+                || segment
+                    .unknown_tags
+                    .iter()
+                    .any(|tag| tag.tag == "X-DATERANGE")
+        });
+    let has_date_range_cue = playlist.unknown_tags.iter().any(|tag| {
+        tag.tag == "X-DATERANGE"
+            && tag.rest.as_deref().is_some_and(|attributes| {
+                hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
+            })
+    }) || playlist.segments.iter().any(|segment| {
         segment
             .daterange
             .as_ref()
             .and_then(|date_range| date_range.other_attributes.as_ref())
             .is_some_and(|attributes| attributes.contains_key("CUE"))
+            || segment.unknown_tags.iter().any(|tag| {
+                tag.tag == "X-DATERANGE"
+                    && tag.rest.as_deref().is_some_and(|attributes| {
+                        hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
+                    })
+            })
     });
 
     3usize
@@ -4666,6 +4879,239 @@ one.ts
     }
 
     #[test]
+    fn preserves_all_daterange_records_and_restores_them() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
+#EXT-X-DATERANGE:ID="program-a",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z",END-DATE="2026-12-03T12:04:00Z"
+#EXTINF:4,
+first.ts
+#EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:04:00Z
+#EXT-X-DATERANGE:ID="marker-b",CLASS="com.example.marker",START-DATE="2026-12-03T12:04:00Z",END-DATE="2026-12-03T12:08:00Z"
+#EXTINF:4,
+second.ts
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body).expect("valid VOD daterange playlist");
+        let bytes = plan
+            .local_playlist_bytes()
+            .expect("serialize local playlist");
+        let serialized = String::from_utf8(bytes.clone()).expect("UTF-8 playlist");
+
+        assert_eq!(serialized.matches("#EXT-X-DATERANGE:").count(), 2);
+        assert!(serialized.contains(
+            r#"#EXT-X-DATERANGE:ID="program-a",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z",END-DATE="2026-12-03T12:04:00Z""#
+        ));
+        assert!(serialized.contains(
+            r#"#EXT-X-DATERANGE:ID="marker-b",CLASS="com.example.marker",START-DATE="2026-12-03T12:04:00Z",END-DATE="2026-12-03T12:08:00Z""#
+        ));
+        let first_segment_uri = plan.local_playlist.segments[0].uri.as_str();
+        let second_segment_uri = plan.local_playlist.segments[1].uri.as_str();
+        let first_segment = serialized
+            .find(first_segment_uri)
+            .expect("first staged segment URI");
+        let second_date_range = serialized
+            .find(r#"ID="marker-b""#)
+            .expect("second DATERANGE tag");
+        let second_segment = serialized
+            .find(second_segment_uri)
+            .expect("second staged segment URI");
+        assert!(first_segment < second_date_range && second_date_range < second_segment);
+
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(&bytes)
+            .expect("staged playlist with inert daterange metadata restores");
+        let restored_bytes = restored
+            .local_playlist_bytes()
+            .expect("serialize restored local playlist");
+        let restored_text = String::from_utf8(restored_bytes).expect("UTF-8 restored playlist");
+        assert_eq!(restored_text.matches("#EXT-X-DATERANGE:").count(), 2);
+    }
+
+    #[test]
+    fn rejects_daterange_playlist_without_program_date_time() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-DATERANGE:ID="program-a",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z"
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-DATERANGE")
+                    && message.contains("#EXT-X-PROGRAM-DATE-TIME")
+        ));
+    }
+
+    #[test]
+    fn daterange_metadata_survives_gap_segment_omission() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:8
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
+#EXT-X-DATERANGE:ID="program-a",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z",END-DATE="2026-12-03T12:08:00Z"
+#EXT-X-GAP
+#EXTINF:4,
+unavailable.ts
+#EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:04:00Z
+#EXTINF:4,
+available.ts
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("DATERANGE metadata survives omission of its unavailable segment");
+        let bytes = plan
+            .local_playlist_bytes()
+            .expect("serialize local playlist");
+        let serialized = String::from_utf8(bytes).expect("UTF-8 playlist");
+
+        assert!(!serialized.contains("unavailable.ts"));
+        assert_eq!(plan.local_playlist.segments.len(), 1);
+        assert_eq!(plan.resources.len(), 1);
+        assert!(
+            plan.resources[0].url.path().ends_with("/available.ts"),
+            "the only staged media resource must come from the surviving segment"
+        );
+        assert!(
+            serialized.contains(plan.local_playlist.segments[0].uri.as_str()),
+            "the local playlist must reference the surviving staged segment"
+        );
+        assert_eq!(serialized.matches("#EXT-X-DATERANGE:").count(), 1);
+        assert!(serialized.contains("#EXT-X-PROGRAM-DATE-TIME:"));
+    }
+
+    #[test]
+    fn rejects_daterange_when_gap_omits_the_only_program_date_time() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:8
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
+#EXT-X-DATERANGE:ID="program-a",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z"
+#EXT-X-GAP
+#EXTINF:4,
+unavailable.ts
+#EXTINF:4,
+available.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-DATERANGE")
+                    && message.contains("#EXT-X-PROGRAM-DATE-TIME")
+        ));
+    }
+
+    #[test]
+    fn preserves_daterange_attached_only_to_a_final_gap_segment() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:8
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
+#EXTINF:4,
+available.ts
+#EXT-X-DATERANGE:ID="final-gap",CLASS="com.example.program",START-DATE="2026-12-03T12:04:00Z"
+#EXT-X-GAP
+#EXTINF:4,
+unavailable.ts
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("final-gap DATERANGE remains inert local metadata");
+        let bytes = plan
+            .local_playlist_bytes()
+            .expect("serialize local playlist");
+        let serialized = String::from_utf8(bytes).expect("UTF-8 local playlist");
+
+        assert_eq!(plan.local_playlist.segments.len(), 1);
+        assert_eq!(plan.resources.len(), 1);
+        assert!(
+            plan.resources[0].url.path().ends_with("/available.ts"),
+            "the omitted GAP resource must not be staged"
+        );
+        assert!(!serialized.contains("unavailable.ts"));
+        assert!(serialized.contains(
+            r#"#EXT-X-DATERANGE:ID="final-gap",CLASS="com.example.program",START-DATE="2026-12-03T12:04:00Z""#
+        ));
+        assert!(serialized.contains("#EXT-X-PROGRAM-DATE-TIME:"));
+    }
+
+    #[test]
+    fn live_daterange_updates_merge_without_changing_media_identity() {
+        let initial_body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
+#EXT-X-DATERANGE:ID="live-range",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z"
+#EXTINF:4,
+100.ts
+"#;
+        let initial_plan =
+            plan_hls_media_playlist(BASE_URL, initial_body).expect("initial live playlist");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial_update = accumulator
+            .prepare_update(&initial_plan)
+            .expect("prepare initial live update");
+        accumulator
+            .commit_update_with_budget(initial_update, 0, 0)
+            .expect("commit initial live update");
+        let initial_output = accumulator
+            .local_playlist_bytes()
+            .expect("serialize initial live playlist");
+        assert_eq!(
+            String::from_utf8(initial_output)
+                .expect("UTF-8 initial live playlist")
+                .matches("#EXT-X-DATERANGE:")
+                .count(),
+            1,
+            "newly committed segment metadata is not duplicated"
+        );
+
+        let updated_body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
+#EXT-X-DATERANGE:ID="live-range",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z"
+#EXT-X-DATERANGE:ID="live-range",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z",END-DATE="2026-12-03T12:04:00Z"
+#EXTINF:4,
+100.ts
+"#;
+        let updated_plan =
+            plan_hls_media_playlist(BASE_URL, updated_body).expect("updated live playlist");
+        let update = accumulator
+            .prepare_update(&updated_plan)
+            .expect("prepare metadata-only live update");
+        assert!(
+            update.changed,
+            "new DATERANGE metadata is a playlist change"
+        );
+        assert!(
+            update.resources.is_empty(),
+            "existing media is not downloaded again"
+        );
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit metadata-only live update");
+
+        let output = accumulator
+            .local_playlist_bytes()
+            .expect("serialize merged live playlist");
+        let text = String::from_utf8(output).expect("UTF-8 live playlist");
+        assert_eq!(text.matches("#EXT-X-DATERANGE:").count(), 2);
+        assert!(text.contains(
+            r#"#EXT-X-DATERANGE:ID="live-range",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z",END-DATE="2026-12-03T12:04:00Z""#
+        ));
+    }
+
+    #[test]
     fn rejects_media_playlists_with_understated_protocol_versions() {
         let cases: &[&[u8]] = &[
             br#"#EXTM3U
@@ -4971,6 +5417,7 @@ video.m3u8
         let version_six = br#"#EXTM3U
 #EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
 #EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z"
 #EXTINF:4,
 one.ts
@@ -4985,6 +5432,7 @@ one.ts
         let version_seven = br#"#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
 #EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z"
 #EXTINF:4,
 one.ts
@@ -5002,6 +5450,7 @@ one.ts
         let version_nine = br#"#EXTM3U
 #EXT-X-VERSION:9
 #EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
 #EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z",CUE="YES"
 #EXTINF:4,
 one.ts
@@ -5016,6 +5465,7 @@ one.ts
         let version_ten = br#"#EXTM3U
 #EXT-X-VERSION:10
 #EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
 #EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z",CUE="YES"
 #EXTINF:4,
 one.ts

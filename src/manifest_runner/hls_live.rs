@@ -2,8 +2,6 @@
 
 use std::collections::HashSet;
 
-use futures_util::StreamExt as _;
-
 use super::*;
 
 async fn read_local_live_hls_plan(
@@ -791,16 +789,23 @@ async fn reconcile_pending_preloads(
                     promote_preloaded_resource(&track.directory, &pending.hint, resource, &response)
                         .await?
             {
-                let previous = downloaded
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |total| {
-                        total.checked_add(size)
-                    })
-                    .map_err(|_| {
-                        ManifestRunError::Failed("The downloaded byte total overflowed".to_string())
+                let mut previous = downloaded.load(Ordering::Acquire);
+                let total = loop {
+                    let next = previous.checked_add(size).ok_or_else(|| {
+                        ManifestRunError::Failed(
+                            "The downloaded byte total overflowed".to_string(),
+                        )
                     })?;
-                let total = previous.checked_add(size).ok_or_else(|| {
-                    ManifestRunError::Failed("The downloaded byte total overflowed".to_string())
-                })?;
+                    match downloaded.compare_exchange_weak(
+                        previous,
+                        next,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break next,
+                        Err(observed) => previous = observed,
+                    }
+                };
                 tx.send(super::progress_message(total)).ok();
             }
         } else {

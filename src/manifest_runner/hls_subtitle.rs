@@ -62,6 +62,7 @@ mod tests {
 
     const SUBTITLE_URL: &str = "https://cdn.example.test/subtitles/index.m3u8";
     const FINITE_VOD: &[u8] = br#"#EXTM3U
+#EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:4
 #EXTINF:4.0,
 caption.vtt
@@ -81,6 +82,7 @@ caption.vtt
     fn rejects_event_playlist_without_end_list() {
         let plan = plan(
             br#"#EXTM3U
+#EXT-X-VERSION:3
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-TARGETDURATION:4
 #EXTINF:4.0,
@@ -97,6 +99,7 @@ caption.vtt
     fn rejects_playlist_without_end_list_or_vod_type() {
         let plan = plan(
             br#"#EXTM3U
+#EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:4
 #EXTINF:4.0,
 caption.vtt

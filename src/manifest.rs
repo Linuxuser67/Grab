@@ -1639,11 +1639,8 @@ pub(crate) fn parse_hls_master_playlist(
     let Playlist::MasterPlaylist(master) = playlist else {
         return Err(ManifestError::ExpectedMasterPlaylist);
     };
-    validate_hls_playlist_version(
-        body,
-        master.version,
-        required_hls_master_playlist_version(&master),
-    )?;
+    let declared_version = master.version;
+    let required_version = required_hls_master_playlist_version(&master);
 
     // Session keys are optional preloading hints, not media-key substitutes.
     // Never fetch them; the selected media playlist's EXT-X-KEY remains authoritative.
@@ -1919,6 +1916,10 @@ pub(crate) fn parse_hls_master_playlist(
         return Err(ManifestError::InvalidAudioGroup);
     }
 
+    // Check source compatibility after validating the typed entries, so malformed
+    // renditions retain their specific errors. Nothing is fetched before this check.
+    validate_hls_playlist_version(body, declared_version, required_version)?;
+
     Ok(HlsMasterPlan {
         variants: variants.into_boxed_slice(),
         audio_renditions: audio_renditions.into_boxed_slice(),
@@ -2025,12 +2026,12 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         return Ok(plan);
     }
     let playlist = parse_hls_media_playlist(body)?;
-    validate_hls_playlist_version(
-        body,
-        playlist.version,
-        required_hls_media_playlist_version(&playlist, body),
-    )?;
+    let declared_version = playlist.version;
+    let required_version = required_hls_media_playlist_version(&playlist, body);
     let mut plan = build_hls_plan(base_url, playlist)?;
+    // Semantic planning errors take precedence; the source version is checked
+    // before this function returns a usable plan to its caller.
+    validate_hls_playlist_version(body, declared_version, required_version)?;
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     Ok(plan)
 }
@@ -3231,6 +3232,7 @@ video.m3u8
     #[test]
     fn closed_caption_groups_are_accepted_when_declared_by_a_variant() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="captions",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,INSTREAM-ID="CC1"
 #EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="captions",NAME="English Service",LANGUAGE="en",AUTOSELECT=YES,INSTREAM-ID="SERVICE63"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="captions"
@@ -3313,7 +3315,7 @@ video.m3u8
     fn closed_caption_instream_ids_are_limited_to_supported_hls_values() {
         for instream_id in ["CC0", "CC5", "SERVICE0", "SERVICE64", "OTHER"] {
             let body = format!(
-                "#EXTM3U\n#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"captions\",NAME=\"English\",LANGUAGE=\"en\",INSTREAM-ID=\"{instream_id}\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS=\"captions\"\nvideo.m3u8\n"
+                "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"captions\",NAME=\"English\",LANGUAGE=\"en\",INSTREAM-ID=\"{instream_id}\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS=\"captions\"\nvideo.m3u8\n"
             );
             assert_eq!(
                 parse_hls_master_playlist(BASE_URL, body.as_bytes()).err(),
@@ -3330,7 +3332,7 @@ video.m3u8
             "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/media.key\",IV=0x00000000000000000000000000000001,KEYFORMAT=\"identity\"\n",
         ] {
             let master = format!(
-                "#EXTM3U\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+                "#EXTM3U\n#EXT-X-VERSION:5\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
             );
             let plan = parse_hls_master_playlist(BASE_URL, master.as_bytes())
                 .expect("identity AES-128 session-key hints should be accepted");
@@ -3342,6 +3344,7 @@ video.m3u8
         }
 
         let media = br#"#EXTM3U
+#EXT-X-VERSION:5
 #EXT-X-TARGETDURATION:2
 #EXT-X-KEY:METHOD=AES-128,URI="keys/media.key",IV=0x00000000000000000000000000000001,KEYFORMAT="identity"
 #EXTINF:2,
@@ -3498,7 +3501,7 @@ second.ts
     #[test]
     fn local_playlist_round_trips_with_map_and_preserves_sequence_and_target() {
         let body = br#"#EXTM3U
-#EXT-X-VERSION:4
+#EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:99
 #EXT-X-MEDIA-SEQUENCE:338559
 #EXT-X-PLAYLIST-TYPE:VOD
@@ -3699,6 +3702,7 @@ video.m3u8
     #[test]
     fn encrypted_complete_segments_with_ll_control_tags_use_standard_hls_planner() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:4
 #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES
 #EXT-X-PART-INF:PART-TARGET=0.5
@@ -3927,7 +3931,7 @@ segment.ts
 
         let later = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:601\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n601.m4s\n",
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:601\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n601.m4s\n",
         )
         .expect("later fMP4 live playlist with init map");
         let later_update = accumulator
@@ -4054,6 +4058,7 @@ segment.ts
     #[test]
     fn deduplicates_repeated_initialization_maps() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
 #EXT-X-MAP:URI="init.mp4"
 #EXTINF:2,
@@ -4124,6 +4129,7 @@ three.m4s
     #[test]
     fn local_playlist_without_map_uses_version_three() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:3
 #EXTINF:2.1,
 one.ts
@@ -4145,6 +4151,7 @@ two.ts
     #[test]
     fn aes_128_key_url_is_absolutized_for_ffmpeg() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:5
 #EXT-X-TARGETDURATION:4
 #EXT-X-KEY:METHOD=AES-128,URI="../keys/media.key",IV=0x00000000000000000000000000000001,KEYFORMAT="identity"
 #EXTINF:2,
@@ -4250,6 +4257,7 @@ one.ts
     #[test]
     fn carries_active_key_and_map_to_following_segments() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
 #EXTINF:2,

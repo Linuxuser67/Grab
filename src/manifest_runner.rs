@@ -1172,7 +1172,17 @@ async fn resolve_manifest_tracks(
             )
         })?
     } else {
-        match crate::manifest_intake::lookup_with_client(&client, &job.source.url).await {
+        let manifest_hint = match job.source.kind {
+            crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
+            crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
+        };
+        match crate::manifest_intake::lookup_with_client_and_hint(
+            &client,
+            &job.source.url,
+            manifest_hint,
+        )
+        .await
+        {
             Ok(Some(lookup)) if lookup.kind() == job.source.kind => {
                 match resolve_tracks(&client, lookup, &job.source, &mut guarded_child_hosts).await {
                     Ok(tracks) => tracks,

@@ -234,7 +234,8 @@ fn handoff_goes_to_card(uri: &url::Url) -> bool {
     // even if their extensions ever land in the direct-file list.
     crate::video::is_http_url(uri.as_str())
         && (!crate::video::is_direct_file_url(uri.as_str())
-            || crate::video::is_stream_manifest_url(uri.as_str()))
+            || crate::video::is_stream_manifest_url(uri.as_str())
+            || crate::manifest_intake::is_text_hls_endpoint_url(uri.as_str()))
 }
 
 /// True for handoffs that would enqueue on their own: plain files, magnets,
@@ -269,6 +270,31 @@ fn handoff_should_confirm(
     private || untrusted_extension || (grab_handoff_needs_confirm(uri) && !auto_add)
 }
 
+/// An authenticated manifest handoff is routed to the Add card, where its Add
+/// action (or configured auto-add behavior) owns confirmation. Private hosts
+/// retain the existing explicit-confirmation requirement.
+fn handoff_should_confirm_with_hint(
+    via_grab: bool,
+    extension_authenticated: Option<bool>,
+    uri: &url::Url,
+    auto_add: bool,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> bool {
+    if via_grab && extension_authenticated == Some(true) && manifest_hint.is_some() {
+        return uri
+            .host_str()
+            .is_some_and(crate::download_net::is_local_or_private_host);
+    }
+    handoff_should_confirm(via_grab, extension_authenticated, uri, auto_add)
+}
+
+fn handoff_goes_to_card_with_hint(
+    uri: &url::Url,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> bool {
+    manifest_hint.is_some() || handoff_goes_to_card(uri)
+}
+
 /// `grab:` handoffs bypass the intake's URL normalization, so re-apply its
 /// userinfo rejection here: credentials must never be sent to a server as
 /// Basic auth on a torrent fetch.
@@ -284,6 +310,7 @@ fn check_remote_torrent_uri(uri: &url::Url) -> Result<(), String> {
 struct HandoffExtras {
     referer: Option<String>,
     captions: Vec<crate::extension_server::Caption>,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 }
 
 /// What `route_open_uri` did with a URI.
@@ -330,7 +357,7 @@ async fn route_open_uri(
 ) -> Routed {
     // Remote .torrent files: fetch the bytes and run the
     // torrent intake instead of saving the .torrent itself.
-    if is_remote_torrent_url(&uri) {
+    if is_remote_torrent_url(&uri) && handoff.manifest_hint.is_none() {
         if let Err(e) = check_remote_torrent_uri(&uri) {
             toasts.add_toast(crate::ui_util::plain_toast(&e));
             return Routed::Failed;
@@ -373,11 +400,12 @@ async fn route_open_uri(
     // inline card path (pre-filled): the card probes it with yt-dlp exactly
     // like a pasted URL. Plain enqueue would save a raw page — or a manifest
     // — as a file.
-    if handoff_goes_to_card(&uri) {
+    if handoff_goes_to_card_with_hint(&uri, handoff.manifest_hint) {
         add_card.open_with_captions(
             Some(uri.as_str().to_string()),
             handoff.referer,
             handoff.captions,
+            handoff.manifest_hint,
         );
         if let Some(lease) = public_host_lease {
             add_card.retain_public_resolution_lease(lease);
@@ -429,11 +457,12 @@ fn dispatch_handoff(
         s.add_card.clone(),
         s.settings.clone(),
     );
-    let requires_confirmation = handoff_should_confirm(
+    let requires_confirmation = handoff_should_confirm_with_hint(
         via_grab,
         extension_authenticated,
         &uri,
         settings.auto_add_downloads(),
+        handoff.manifest_hint,
     );
     // Only a browser handoff that skips confirmation is untrusted. Confirmed
     // handoffs and user-entered URLs retain the normal proxy/resolver behavior.
@@ -841,6 +870,7 @@ pub fn setup(app: &adw::Application) {
                         HandoffExtras {
                             referer: handoff.referer,
                             captions: handoff.captions,
+                            manifest_hint: handoff.manifest_hint,
                         },
                     );
                     let s = match bridge_state.borrow().as_ref().cloned() {
@@ -1316,7 +1346,8 @@ mod tests {
     use super::{
         Routed, TorrentFetchError, appstream_release_version, check_remote_torrent_uri,
         dispatch_open_files_or_defer, enqueue_direct_handoff, fetch_remote_torrent_bytes,
-        grab_handoff_needs_confirm, handoff_should_confirm, is_remote_torrent_url,
+        grab_handoff_needs_confirm, handoff_goes_to_card, handoff_goes_to_card_with_hint,
+        handoff_should_confirm, handoff_should_confirm_with_hint, is_remote_torrent_url,
         normalize_grab_uri, take_pending_open_files,
     };
     use crate::download::DownloadManager;
@@ -1345,6 +1376,60 @@ mod tests {
             .set_boolean(crate::settings::key::AUTO_ADD_DOWNLOADS, enabled)
             .expect("set auto-add preference");
         (settings, queue_file)
+    }
+
+    #[test]
+    fn named_text_hls_endpoint_routes_to_the_add_card_not_direct_file_queue() {
+        let playlist = url::Url::parse("https://cdn.example.test/hls/playlist.txt?token=secret")
+            .expect("valid playlist URL");
+        assert!(handoff_goes_to_card(&playlist));
+        assert!(!grab_handoff_needs_confirm(&playlist));
+
+        for raw in [
+            "https://cdn.example.test/notes.txt",
+            "https://cdn.example.test/hls/stream.txt",
+            "http://cdn.example.test/hls/playlist.txt",
+            "https://user:pass@cdn.example.test/hls/playlist.txt",
+        ] {
+            let uri = url::Url::parse(raw).expect("valid fixture URL");
+            assert!(
+                !crate::manifest_intake::is_text_hls_endpoint_url(uri.as_str()),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn authenticated_manifest_hints_open_the_card_without_a_second_confirmation() {
+        let opaque =
+            url::Url::parse("https://cdn.example.test/media.mp4?id=1").expect("opaque media URL");
+        assert!(
+            handoff_goes_to_card_with_hint(
+                &opaque,
+                Some(crate::extension_server::ManifestHint::Dash),
+            ),
+            "even a file-looking URL with a trusted protocol hint must use the Add card",
+        );
+        assert!(
+            !handoff_should_confirm_with_hint(
+                true,
+                Some(true),
+                &opaque,
+                false,
+                Some(crate::extension_server::ManifestHint::Dash),
+            ),
+            "the card's Add button is the explicit user confirmation",
+        );
+        assert!(
+            handoff_should_confirm_with_hint(
+                true,
+                Some(true),
+                &url::Url::parse("http://192.168.1.20/stream").expect("private URL"),
+                false,
+                Some(crate::extension_server::ManifestHint::Hls),
+            ),
+            "private targets still require confirmation",
+        );
     }
 
     #[test]

@@ -186,6 +186,7 @@ type PendingUrl = (
     String,
     Option<String>,
     Vec<crate::extension_server::Caption>,
+    Option<crate::extension_server::ManifestHint>,
 );
 
 /// Starts the next queued link once the finished lookup's marker is cleared.
@@ -459,10 +460,12 @@ async fn lookup_media(
     newest_first: bool,
     proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
     let started = std::time::Instant::now();
     let host = crate::video_probe::page_host(&url);
-    let result = lookup_media_inner(url, browser, newest_first, proxy, referer).await;
+    let result =
+        lookup_media_inner(url, browser, newest_first, proxy, referer, manifest_hint).await;
     tracing::info!(
         url_host = %host,
         total_ms = started.elapsed().as_millis() as u64,
@@ -701,7 +704,62 @@ async fn lookup_media_inner(
     newest_first: bool,
     proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
+    let text_hls_endpoint = crate::manifest_intake::is_text_hls_endpoint_url(&url);
+    if manifest_hint.is_some() || text_hls_endpoint {
+        let manifest_hint = manifest_hint.unwrap_or(crate::extension_server::ManifestHint::Hls);
+        let host = crate::video_probe::page_host(&url);
+        let native_started = std::time::Instant::now();
+        let native_result = {
+            let referer_context =
+                referer
+                    .as_deref()
+                    .map(|source| crate::referrer::RefererContext {
+                        source,
+                        target: &url,
+                    });
+            crate::manifest_intake::lookup_with_hint(
+                &url,
+                proxy.as_ref(),
+                referer_context,
+                Some(manifest_hint),
+            )
+            .await
+            .and_then(|lookup| {
+                lookup.ok_or_else(|| {
+                    gettext("The hinted URL did not resolve to a supported HLS or DASH manifest")
+                })
+            })
+        };
+
+        match native_result {
+            Ok(manifest) => {
+                tracing::info!(
+                    url_host = %host,
+                    native_ms = native_started.elapsed().as_millis() as u64,
+                    lookup_winner = "native",
+                    "protocol-hinted manifest lookup resolved natively"
+                );
+                return Ok(MediaLookupOutcome::Manifest(Box::new(manifest)));
+            }
+            Err(native_error) => {
+                // Keep this path sequential: start extractor discovery only
+                // after the bounded native preview/parser has failed.
+                tracing::info!(
+                    url_host = %host,
+                    native_ms = native_started.elapsed().as_millis() as u64,
+                    lookup_winner = "yt_dlp_fallback",
+                    reason = %crate::backend_debug::redact_query_tokens(&native_error),
+                    "protocol-hinted native manifest lookup failed; starting yt-dlp fallback"
+                );
+                let fallback =
+                    lookup_ytdlp_only_inner(url, browser, newest_first, proxy, referer).await;
+                return attach_native_fallback_reason(fallback, native_error);
+            }
+        }
+    }
+
     if !crate::manifest_intake::supports(&url) {
         if !plain_fallback_allowed(&url) {
             return lookup_extractors_inner(url, browser, newest_first, proxy, referer).await;
@@ -785,6 +843,47 @@ async fn lookup_media_inner(
             attach_native_fallback_reason(extractor_result, native_error)
         }
     }
+}
+
+/// Use only yt-dlp after a failed protocol-hinted native manifest preview.
+/// Gallery-dl is deliberately excluded because this URL is already known to be
+/// a candidate stream manifest, not a gallery/collection page.
+async fn lookup_ytdlp_only_inner(
+    url: String,
+    browser: String,
+    newest_first: bool,
+    proxy: Option<crate::net_types::ResolvedProxy>,
+    referer: Option<String>,
+) -> Result<MediaLookupOutcome, MediaLookupFailure> {
+    let youtube_bin = crate::video_tools::resolve_ytdlp_off_thread()
+        .await
+        .map_err(|error| MediaLookupFailure::MissingTools(error.to_string()))?;
+
+    // Keep the metadata-cache key identical to the normal yt-dlp lookup.
+    let key_url = crate::download::normalize_url(&url).unwrap_or_else(|_| url.clone());
+    let probe_json_key = crate::download::probe_json_key(
+        key_url,
+        browser.clone(),
+        proxy.as_ref().map(|proxy| proxy.cli_url.clone()),
+        referer.as_deref(),
+    );
+    let ytdlp_result = crate::video::fetch_video_infos(
+        youtube_bin,
+        url,
+        browser,
+        newest_first,
+        proxy,
+        referer,
+        None,
+    )
+    .await;
+
+    Ok(MediaLookupOutcome::Video(Box::new(VideoLookupResult {
+        probe_json_key,
+        ytdlp_result,
+        gallery_error: None,
+        native_fallback_reason: None,
+    })))
 }
 
 /// Resolve tools and run the existing yt-dlp/gallery-dl lookup without changing
@@ -936,8 +1035,16 @@ pub(crate) enum UrlEntryAction {
 /// Captions stay attached to the URL they came with while the card probes.
 pub(crate) type UrlBoundCaptions = (String, Vec<crate::extension_server::Caption>);
 pub(crate) type HandoffCaptionState = Rc<RefCell<Option<UrlBoundCaptions>>>;
-type AddCardOpen =
-    Rc<dyn Fn(Option<String>, Option<String>, Vec<crate::extension_server::Caption>)>;
+pub(crate) type UrlBoundManifestHint = (String, crate::extension_server::ManifestHint);
+pub(crate) type HandoffManifestHintState = Rc<RefCell<Option<UrlBoundManifestHint>>>;
+type AddCardOpen = Rc<
+    dyn Fn(
+        Option<String>,
+        Option<String>,
+        Vec<crate::extension_server::Caption>,
+        Option<crate::extension_server::ManifestHint>,
+    ),
+>;
 
 /// The video preview block inside the form: exactly one state shows at a
 /// time (ready rows, tools row, or the centered error card), driven by the
@@ -950,6 +1057,8 @@ pub(crate) struct VideoStep {
     pub(crate) source_referer: Rc<RefCell<Option<(String, String)>>>,
     /// Browser caption candidates bound to that exact URL; never persisted.
     pub(crate) handoff_captions: HandoffCaptionState,
+    /// Authenticated manifest hint bound to the exact URL; never persisted.
+    pub(crate) handoff_manifest_hint: HandoffManifestHintState,
     /// Public-only hosts retained while this untrusted handoff card is open.
     public_host_leases: PublicHostLeases,
     /// Spinner paintable for the entry's secondary icon slot: GTK4 entries
@@ -1047,6 +1156,18 @@ fn handoff_captions_for_url(step: &VideoStep, url: &str) -> Vec<crate::extension
         .filter(|(bound_url, _)| bound_url == url)
         .map(|(_, captions)| captions.clone())
         .unwrap_or_default()
+}
+
+/// Read a native manifest hint only while it is bound to the exact current URL.
+fn handoff_manifest_hint_for_url(
+    step: &VideoStep,
+    url: &str,
+) -> Option<crate::extension_server::ManifestHint> {
+    step.handoff_manifest_hint
+        .borrow()
+        .as_ref()
+        .filter(|(bound_url, _)| bound_url == url)
+        .map(|(_, hint)| *hint)
 }
 
 /// Pair the collection's hidden button with the URL-entry queue-all action.
@@ -1397,6 +1518,7 @@ fn reset_video_step(step: &VideoStep) {
     abort_enumeration(step);
     abort_lookup(step);
     step.handoff_captions.borrow_mut().take();
+    step.handoff_manifest_hint.borrow_mut().take();
     clear_manifest_preview(step);
     // Drop the format options and the current pick.
     step.options.borrow_mut().clear();
@@ -2765,26 +2887,26 @@ impl AddCard {
         &self.nav
     }
 
-    /// Reveal a URL without any browser-supplied caption metadata.
+    /// Reveal a URL without browser-supplied metadata.
     ///
     /// Kept for tests that open the card directly.
     #[cfg(test)]
     pub fn open(&self, initial_url: Option<String>, referer: Option<String>) {
-        self.open_with_captions(initial_url, referer, Vec::new());
+        self.open_with_captions(initial_url, referer, Vec::new(), None);
     }
 
-    /// Reveal a browser URL with its validated, session-only caption candidates.
-    /// Candidates are bound to the exact URL and transferred to its queue row
-    /// only if the user selects a native manifest download.
+    /// Reveal a browser URL with its validated, session-only metadata.
+    /// Each candidate is bound to the exact URL and never persisted.
     pub(crate) fn open_with_captions(
         &self,
         initial_url: Option<String>,
         referer: Option<String>,
         captions: Vec<crate::extension_server::Caption>,
+        manifest_hint: Option<crate::extension_server::ManifestHint>,
     ) {
         let referer = referer.as_deref().and_then(crate::referrer::origin_only);
         self.public_host_leases.borrow_mut().activate();
-        (self.open)(initial_url, referer, captions)
+        (self.open)(initial_url, referer, captions, manifest_hint)
     }
 
     /// Shared toggle for every New Download affordance (header `+`,
@@ -3090,6 +3212,7 @@ fn build_video_preview(
         url_entry: url_entry.clone(),
         source_referer: Rc::new(RefCell::new(None)),
         handoff_captions: Rc::new(RefCell::new(None)),
+        handoff_manifest_hint: Rc::new(RefCell::new(None)),
         public_host_leases,
         spinner_paintable,
         looking_up: Cell::new(false),
@@ -3470,20 +3593,25 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         let url_entry = url_b.clone();
                         let source_referer = Rc::clone(&step_b.source_referer);
                         let handoff_captions = Rc::clone(&step_b.handoff_captions);
-                        Rc::new(move |(next, referer, captions): PendingUrl| {
-                            url_entry.set_text(&next);
-                            *source_referer.borrow_mut() =
-                                referer.map(|referer| (next.clone(), referer));
-                            *handoff_captions.borrow_mut() = Some((next.clone(), captions));
-                            // Submit one idle later: the changed handler settles
-                            // on a 0 ms timeout, and submitting in this turn reads
-                            // the previous URL's state while the deferred edit
-                            // aborts the kick.
-                            let entry = url_entry.clone();
-                            glib::idle_add_local_once(move || {
-                                entry.activate();
-                            });
-                        })
+                        let handoff_manifest_hint = Rc::clone(&step_b.handoff_manifest_hint);
+                        Rc::new(
+                            move |(next, referer, captions, manifest_hint): PendingUrl| {
+                                url_entry.set_text(&next);
+                                *source_referer.borrow_mut() =
+                                    referer.map(|referer| (next.clone(), referer));
+                                *handoff_captions.borrow_mut() = Some((next.clone(), captions));
+                                *handoff_manifest_hint.borrow_mut() =
+                                    manifest_hint.map(|hint| (next.clone(), hint));
+                                // Submit one idle later: the changed handler settles
+                                // on a 0 ms timeout, and submitting in this turn reads
+                                // the previous URL's state while the deferred edit
+                                // aborts the kick.
+                                let entry = url_entry.clone();
+                                glib::idle_add_local_once(move || {
+                                    entry.activate();
+                                });
+                            },
+                        )
                     },
                 };
                 // Owns the in-flight marker: every exit below clears it for
@@ -3581,6 +3709,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 // lookup as a Tokio task and keep GTK updates on this context.
                 let lookup_url = url.clone();
                 let source_referer = source_referer_for(&step_b, &lookup_url);
+                let manifest_hint = handoff_manifest_hint_for_url(&step_b, &lookup_url);
                 // Keep the browser-handoff DNS policy alive until the detached
                 // Tokio lookup has actually stopped, even when card close
                 // aborts the outer GLib future.
@@ -3592,6 +3721,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         newest_first,
                         proxy,
                         source_referer.clone(),
+                        manifest_hint,
                     )));
                 let _abort_lookup_on_drop = AbortTaskOnDrop(lookup_task.abort_handle());
                 let outcome = match lookup_task.await {
@@ -4500,6 +4630,14 @@ fn wire_url_entry(
             {
                 step2.handoff_captions.borrow_mut().take();
             }
+            if step2
+                .handoff_manifest_hint
+                .borrow()
+                .as_ref()
+                .is_some_and(|(bound_url, _)| bound_url != &text)
+            {
+                step2.handoff_manifest_hint.borrow_mut().take();
+            }
             if !fresh {
                 hide_video_step(&step2);
                 step2.action_revealer.set_reveal_child(false);
@@ -4545,6 +4683,14 @@ fn wire_url_entry(
                 .is_some_and(|(bound_url, _)| bound_url != &text)
             {
                 step_sync.handoff_captions.borrow_mut().take();
+            }
+            if step_sync
+                .handoff_manifest_hint
+                .borrow()
+                .as_ref()
+                .is_some_and(|(bound_url, _)| bound_url != &text)
+            {
+                step_sync.handoff_manifest_hint.borrow_mut().take();
             }
             let looking_up = step_sync.looking_up.get();
             if edit_invalidates_lookup(last_text_sync.borrow().as_str(), &text, looking_up) {
@@ -4971,6 +5117,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         let url_entry = url_entry.clone();
         let source_referer = Rc::clone(&step.source_referer);
         let handoff_captions = Rc::clone(&step.handoff_captions);
+        let handoff_manifest_hint = Rc::clone(&step.handoff_manifest_hint);
         let probe = Rc::clone(&probe);
         let pending_url = Rc::clone(&pending_url);
         // The last URL the clipboard auto-paste inserted: a stale clipboard
@@ -4985,7 +5132,8 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         Rc::new(
             move |initial_url: Option<String>,
                   initial_referer: Option<String>,
-                  initial_captions: Vec<crate::extension_server::Caption>| {
+                  initial_captions: Vec<crate::extension_server::Caption>,
+                  initial_manifest_hint: Option<crate::extension_server::ManifestHint>| {
                 public_host_leases.borrow_mut().activate();
                 let already = open_state.is_open();
                 reveal();
@@ -5009,17 +5157,20 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
                             // Keep captions with their exact URL; a later click
                             // must not borrow metadata from the current card.
                             let mut queue = pending_url.borrow_mut();
-                            if let Some((_, _, queued_captions)) =
-                                queue.iter_mut().find(|(queued_url, queued_referer, _)| {
-                                    queued_url == &normalized && queued_referer == &initial_referer
-                                })
-                            {
+                            if let Some((_, _, queued_captions, _)) = queue.iter_mut().find(
+                                |(queued_url, queued_referer, _, queued_hint)| {
+                                    queued_url == &normalized
+                                        && queued_referer == &initial_referer
+                                        && queued_hint == &initial_manifest_hint
+                                },
+                            ) {
                                 *queued_captions = initial_captions;
                             } else {
                                 queue.push_back((
                                     normalized.clone(),
                                     initial_referer.clone(),
                                     initial_captions,
+                                    initial_manifest_hint,
                                 ));
                             }
                             return;
@@ -5028,22 +5179,28 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
                         *source_referer.borrow_mut() = initial_referer
                             .filter(|referer| !referer.is_empty())
                             .map(|referer| (normalized.clone(), referer));
-                        *handoff_captions.borrow_mut() = Some((normalized, initial_captions));
+                        *handoff_captions.borrow_mut() =
+                            Some((normalized.clone(), initial_captions));
+                        *handoff_manifest_hint.borrow_mut() =
+                            initial_manifest_hint.map(|hint| (normalized, hint));
                     }
                 } else if !already && url_entry.text().trim().is_empty() {
                     let next = { pending_url.borrow_mut().pop_front() };
-                    if let Some((next, referer, captions)) = next {
+                    if let Some((next, referer, captions, manifest_hint)) = next {
                         // A manifest preview may have held this FIFO entry until
                         // the user dismissed it. Resume the oldest queued URL first.
                         url_entry.set_text(&next);
                         *source_referer.borrow_mut() =
                             referer.map(|referer| (next.clone(), referer));
-                        *handoff_captions.borrow_mut() = Some((next, captions));
+                        *handoff_captions.borrow_mut() = Some((next.clone(), captions));
+                        *handoff_manifest_hint.borrow_mut() =
+                            manifest_hint.map(|hint| (next, hint));
                     } else {
                         // Single clipboard read per fresh open; no watch, no polling.
                         let url_entry = url_entry.clone();
                         let source_referer = Rc::clone(&source_referer);
                         let handoff_captions = Rc::clone(&handoff_captions);
+                        let handoff_manifest_hint = Rc::clone(&handoff_manifest_hint);
                         let last_auto_paste = Rc::clone(&last_auto_paste);
                         glib::spawn_future_local(async move {
                             let clipboard = gtk4::gdk::Display::default().map(|d| d.clipboard());
@@ -5065,6 +5222,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
                                 url_entry.set_text(&normalized);
                                 source_referer.borrow_mut().take();
                                 handoff_captions.borrow_mut().take();
+                                handoff_manifest_hint.borrow_mut().take();
                                 *last_auto_paste.borrow_mut() = Some(fingerprint.clone());
                                 // Persist so a restart doesn't re-paste the stale link.
                                 // The manager Rc isn't available in this async block;
@@ -5089,7 +5247,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
             if open_state.is_open() {
                 close_card();
             } else {
-                open(None, None, Vec::new());
+                open(None, None, Vec::new(), None);
             }
         })
     };

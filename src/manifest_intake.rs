@@ -38,6 +38,7 @@ const MANIFEST_PREVIEW_CACHE_CAPACITY: usize = 32;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ManifestPreviewCacheKey {
     url: String,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
     handoff_cookie_hash: Option<[u8; 32]>,
     handoff_user_agent_hash: Option<[u8; 32]>,
     referer_hash: Option<[u8; 32]>,
@@ -75,11 +76,22 @@ fn has_query_parameters(url: &Url) -> bool {
     url.query().is_some_and(|query| !query.is_empty())
 }
 
+#[cfg(test)]
 fn manifest_preview_cache_key(
     raw_url: &str,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     handoff_identity: Option<&(PathBuf, Option<String>)>,
     referer: Option<&str>,
+) -> Option<ManifestPreviewCacheKey> {
+    manifest_preview_cache_key_with_hint(raw_url, proxy, handoff_identity, referer, None)
+}
+
+fn manifest_preview_cache_key_with_hint(
+    raw_url: &str,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+    handoff_identity: Option<&(PathBuf, Option<String>)>,
+    referer: Option<&str>,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Option<ManifestPreviewCacheKey> {
     let mut url = Url::parse(raw_url).ok()?;
     url.set_fragment(None);
@@ -106,6 +118,7 @@ fn manifest_preview_cache_key(
 
     Some(ManifestPreviewCacheKey {
         url: url.to_string(),
+        manifest_hint,
         handoff_cookie_hash,
         handoff_user_agent_hash,
         referer_hash,
@@ -311,11 +324,63 @@ fn has_manifest_endpoint_name(url: &Url) -> bool {
         })
 }
 
-fn is_native_manifest_candidate(url: &Url, transport_policy: ManifestTransportPolicy) -> bool {
+fn has_text_hls_endpoint_name(url: &Url) -> bool {
+    url.path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .is_some_and(|segment| {
+            let Some((name, extension)) = segment.rsplit_once('.') else {
+                return false;
+            };
+            extension.eq_ignore_ascii_case("txt")
+                && ["master", "playlist", "manifest"]
+                    .iter()
+                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
+        })
+}
+
+/// Keep named text-playlist URLs HLS-typed after their transient authenticated
+/// handoff hint has been discarded from the queue.
+fn effective_manifest_hint(
+    url: &Url,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> Option<crate::extension_server::ManifestHint> {
+    manifest_hint.or_else(|| {
+        has_text_hls_endpoint_name(url).then_some(crate::extension_server::ManifestHint::Hls)
+    })
+}
+
+/// URL shape for a named text/plain HLS candidate.
+/// This only identifies a candidate; the response body is still verified.
+pub(crate) fn is_text_hls_endpoint_url(raw_url: &str) -> bool {
+    let Ok(url) = Url::parse(raw_url) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !crate::video_tools::is_youtube_url(url.as_str())
+        && has_text_hls_endpoint_name(&url)
+}
+
+fn is_native_manifest_candidate(
+    url: &Url,
+    transport_policy: ManifestTransportPolicy,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> bool {
     manifest_kind_for_transport(url, transport_policy).is_some()
         || (transport_policy.accepts_url(url)
             && !crate::video_tools::is_youtube_url(url.as_str())
             && has_manifest_endpoint_name(url))
+        || (transport_policy.accepts_url(url)
+            && !crate::video_tools::is_youtube_url(url.as_str())
+            && manifest_hint.is_some())
+        || (transport_policy.accepts_url(url)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && !crate::video_tools::is_youtube_url(url.as_str())
+            && has_text_hls_endpoint_name(url)
+            && manifest_hint.is_none_or(|hint| hint == crate::extension_server::ManifestHint::Hls))
 }
 
 /// Inspect only the bounded response body; arbitrary HTML pages never enter
@@ -343,14 +408,72 @@ fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> 
         .then_some(crate::media_types::ManifestKind::Dash)
 }
 
+/// Choose the parser from URL hints and the bounded response signature.
+/// An extension hint is a stricter contract: HLS must be proven from the body.
+fn manifest_kind_for_response(
+    manifest_kind_hint: Option<crate::media_types::ManifestKind>,
+    body: &[u8],
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> Result<crate::media_types::ManifestKind, ManifestIntakeError> {
+    let sniffed_kind = sniff_manifest_kind(body);
+    match manifest_hint {
+        Some(crate::extension_server::ManifestHint::Hls) => {
+            if sniffed_kind != Some(crate::media_types::ManifestKind::Hls) {
+                return Err(ManifestIntakeError::Unsupported(
+                    "The hinted response did not contain an HLS #EXTM3U signature".to_string(),
+                ));
+            }
+            Ok(crate::media_types::ManifestKind::Hls)
+        }
+        Some(crate::extension_server::ManifestHint::Dash) => {
+            if sniffed_kind != Some(crate::media_types::ManifestKind::Dash) {
+                return Err(ManifestIntakeError::Unsupported(
+                    "The hinted response did not contain a DASH MPD signature".to_string(),
+                ));
+            }
+            Ok(crate::media_types::ManifestKind::Dash)
+        }
+        Some(crate::extension_server::ManifestHint::Auto) => sniffed_kind.ok_or_else(|| {
+            ManifestIntakeError::Unsupported(
+                "The response is not an HLS playlist or DASH MPD".to_string(),
+            )
+        }),
+        None => manifest_kind_hint.or(sniffed_kind).ok_or_else(|| {
+            ManifestIntakeError::Unsupported(
+                "The response is not an HLS playlist or DASH MPD".to_string(),
+            )
+        }),
+    }
+}
+
+/// True for secure HTTPS manifest URLs whose path/query does not identify HLS or DASH.
+pub(crate) fn is_opaque_manifest_url(raw_url: &str) -> bool {
+    let Ok(url) = Url::parse(raw_url) else {
+        return false;
+    };
+    ManifestTransportPolicy::HttpsOnly.accepts_url(&url)
+        && !crate::video_tools::is_youtube_url(url.as_str())
+        && manifest_kind_for_transport(&url, ManifestTransportPolicy::HttpsOnly).is_none()
+        && !has_text_hls_endpoint_name(&url)
+}
+
 /// Whether a URL is eligible for the native HTTPS manifest lookup.
 ///
 /// HTTPS manifest extensions, explicit format query hints, and common
 /// manifest endpoints are eligible; ordinary pages remain on yt-dlp.
 pub(crate) fn supports(raw_url: &str) -> bool {
-    Url::parse(raw_url)
-        .ok()
-        .is_some_and(|url| is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly))
+    supports_with_hint(raw_url, None)
+}
+
+/// Whether a standard URL or an authenticated MIME-derived protocol candidate
+/// can enter native intake. The response body signature remains mandatory.
+pub(crate) fn supports_with_hint(
+    raw_url: &str,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> bool {
+    Url::parse(raw_url).ok().is_some_and(|url| {
+        is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly, manifest_hint)
+    })
 }
 
 pub(crate) use crate::manifest_plan::preferred_choice_index;
@@ -370,8 +493,23 @@ pub(crate) async fn lookup(
     proxy: Option<&crate::net_types::ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> Result<Option<ManifestLookup>, String> {
+    lookup_with_hint(raw_url, proxy, referer_context, None).await
+}
+
+/// Preview an authenticated protocol-hinted HLS or DASH manifest natively.
+/// The hint never bypasses the matching body-signature check.
+pub(crate) async fn lookup_with_hint(
+    raw_url: &str,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> Result<Option<ManifestLookup>, String> {
     let requested_url = Url::parse(raw_url).map_err(|_| gettext("Invalid stream manifest URL"))?;
-    if !is_native_manifest_candidate(&requested_url, ManifestTransportPolicy::HttpsOnly) {
+    if !is_native_manifest_candidate(
+        &requested_url,
+        ManifestTransportPolicy::HttpsOnly,
+        manifest_hint,
+    ) {
         return Ok(None);
     }
     // Snapshot the staged cookie path and UA once. Cache identity and the
@@ -380,11 +518,12 @@ pub(crate) async fn lookup(
     let handoff_identity = crate::extension_server::live_handoff_identity(raw_url);
     // The source page can affect an access-controlled manifest response.
     // Its hash is part of the key, allowing reuse only for the same context.
-    let cache_key = manifest_preview_cache_key(
+    let cache_key = manifest_preview_cache_key_with_hint(
         raw_url,
         proxy,
         handoff_identity.as_ref(),
         referer_context.map(|context| context.source),
+        effective_manifest_hint(&requested_url, manifest_hint),
     );
     if let Some(key) = cache_key.as_ref()
         && let Some(mut cached) = manifest_preview_cache_get(key)
@@ -400,7 +539,7 @@ pub(crate) async fn lookup(
     let (auth, lookup) = tokio::time::timeout(MANIFEST_LOOKUP_BUDGET, async move {
         let (client, auth) =
             client_for_preview(&request_url, proxy, handoff_identity, referer_context).await?;
-        let lookup = lookup_preview_with_client(&client, &request_url)
+        let lookup = lookup_preview_with_client_and_hint(&client, &request_url, manifest_hint)
             .await
             .map_err(|error| error.to_string())?;
         Ok::<_, String>((auth, lookup))
@@ -624,33 +763,37 @@ async fn client_with_browser_jar(
     }
 }
 
-/// Fetch a manifest with an existing per-attempt client so manifests and media
-/// resources share the same proxy and DNS policy.
-/// Resolve a manifest for a queued download, retaining the download-time
-/// network timeout and retry policy.
-pub(crate) async fn lookup_with_client(
+/// Resolve a persisted manifest URL using its saved protocol identity. This is
+/// required for opaque URLs whose response MIME, rather than the path, revealed
+/// HLS or DASH during the Add-card preview. The response signature is checked
+/// again, so persisted metadata never bypasses body validation.
+pub(crate) async fn lookup_with_client_and_hint(
     client: &reqwest::Client,
     raw_url: &str,
+    manifest_hint: crate::extension_server::ManifestHint,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Download,
+        Some(manifest_hint),
     )
     .await
 }
 
-/// Resolve a manifest for the Add-card preview using its shorter fallback budget.
-pub(crate) async fn lookup_preview_with_client(
+/// Resolve an Add-card preview within its shorter budget, preserving protocol hints.
+async fn lookup_preview_with_client_and_hint(
     client: &reqwest::Client,
     raw_url: &str,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Preview,
+        manifest_hint,
     )
     .await
 }
@@ -769,12 +912,14 @@ async fn lookup_with_client_policy(
     raw_url: &str,
     transport_policy: ManifestTransportPolicy,
     fetch_mode: ManifestFetchMode,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
-    if !is_native_manifest_candidate(&requested_url, transport_policy) {
+    if !is_native_manifest_candidate(&requested_url, transport_policy, manifest_hint) {
         return Ok(None);
     }
+    let manifest_hint = effective_manifest_hint(&requested_url, manifest_hint);
     let manifest_kind_hint = manifest_kind_for_transport(&requested_url, transport_policy);
     let original_request_url = requested_url.clone();
     let (final_url, body, server_now) = match fetch_mode {
@@ -787,13 +932,7 @@ async fn lookup_with_client_policy(
         }
     };
     let mut final_url = transport_policy.planning_url(final_url)?;
-    let kind = manifest_kind_hint
-        .or_else(|| sniff_manifest_kind(&body))
-        .ok_or_else(|| {
-            ManifestIntakeError::Unsupported(
-                "The response is not an HLS playlist or DASH MPD".to_string(),
-            )
-        })?;
+    let kind = manifest_kind_for_response(manifest_kind_hint, &body, manifest_hint)?;
     let manifest = match kind {
         crate::media_types::ManifestKind::Hls => {
             crate::manifest::inherit_query_parameters_same_origin_on_redirect(
@@ -856,6 +995,7 @@ async fn lookup_with_http_fixture_client(
         raw_url,
         ManifestTransportPolicy::HttpFixture,
         ManifestFetchMode::Preview,
+        None,
     )
     .await
 }
@@ -1154,7 +1294,11 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
     let Ok(url) = Url::parse(&source.url) else {
         return false;
     };
-    if !is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly)
+    let expected_hint = Some(match source.kind {
+        crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
+        crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
+    });
+    if !is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly, expected_hint)
         || native_manifest_kind(&url).is_some_and(|kind| kind != source.kind)
         || source.representation_key.is_empty()
     {
@@ -1277,12 +1421,251 @@ video.m3u8
     }
 
     #[test]
+    fn authenticated_protocol_hint_accepts_secure_opaque_manifest_urls() {
+        use crate::extension_server::ManifestHint;
+
+        assert!(supports_with_hint(
+            "https://cdn.example.test/hls/playlist.txt?token=x",
+            Some(ManifestHint::Hls),
+        ));
+        assert!(supports_with_hint(
+            "https://cdn.example.test/api/watch?id=123",
+            Some(ManifestHint::Hls),
+        ));
+        assert!(supports_with_hint(
+            "https://cdn.example.test/api/manifest?id=123",
+            Some(ManifestHint::Dash),
+        ));
+        assert!(supports(
+            "https://cdn.example.test/hls/playlist.txt?token=x"
+        ));
+        assert!(!supports_with_hint(
+            "http://cdn.example.test/api/watch?id=123",
+            Some(ManifestHint::Hls),
+        ));
+        assert!(!supports_with_hint(
+            "https://www.youtube.com/api/watch?id=123",
+            Some(ManifestHint::Dash),
+        ));
+        assert!(!supports_with_hint(
+            "https://user:pass@cdn.example.test/api/watch?id=123",
+            Some(ManifestHint::Dash),
+        ));
+    }
+
+    #[test]
+    fn named_txt_endpoint_keeps_hls_expectation_without_transient_hint() {
+        let playlist =
+            Url::parse("https://cdn.example.test/hls/playlist.txt?token=x").expect("playlist URL");
+        let ordinary =
+            Url::parse("https://cdn.example.test/hls/playlist.mpd").expect("ordinary manifest URL");
+
+        assert_eq!(
+            effective_manifest_hint(&playlist, None),
+            Some(crate::extension_server::ManifestHint::Hls),
+        );
+        assert_eq!(effective_manifest_hint(&ordinary, None), None);
+    }
+
+    #[test]
+    fn typed_protocol_hints_require_the_matching_manifest_signature() {
+        use crate::extension_server::ManifestHint;
+        let hls = crate::media_types::ManifestKind::Hls;
+        let dash = crate::media_types::ManifestKind::Dash;
+        let mpd = br#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#;
+        let playlist = b"\xef\xbb\xbf #EXTM3U\n#EXT-X-ENDLIST";
+
+        assert_eq!(
+            manifest_kind_for_response(None, playlist, Some(ManifestHint::Hls))
+                .expect("HLS body should satisfy the HLS hint"),
+            hls,
+        );
+        assert_eq!(
+            manifest_kind_for_response(None, mpd, Some(ManifestHint::Dash))
+                .expect("MPD body should satisfy the DASH hint"),
+            dash,
+        );
+        assert_eq!(
+            manifest_kind_for_response(None, playlist, Some(ManifestHint::Auto))
+                .expect("auto hint should identify HLS from the body"),
+            hls,
+        );
+        assert_eq!(
+            manifest_kind_for_response(None, mpd, Some(ManifestHint::Auto))
+                .expect("auto hint should identify DASH from the body"),
+            dash,
+        );
+        assert!(manifest_kind_for_response(None, mpd, Some(ManifestHint::Hls)).is_err());
+        assert!(manifest_kind_for_response(None, playlist, Some(ManifestHint::Dash)).is_err());
+        assert!(
+            manifest_kind_for_response(
+                None,
+                b"<!doctype html><html></html>",
+                Some(ManifestHint::Dash),
+            )
+            .is_err(),
+            "HTML must yield to yt-dlp",
+        );
+        assert!(
+            manifest_kind_for_response(
+                None,
+                b"<!doctype html><html></html>",
+                Some(ManifestHint::Auto),
+            )
+            .is_err(),
+            "the auto hint must not accept HTML",
+        );
+    }
+
+    #[test]
+    fn persisted_native_hls_source_restores_with_its_verified_protocol_hint() {
+        use crate::media_types::{ManifestKind, ManifestSource};
+
+        let source = ManifestSource {
+            url: "https://cdn.example.test/hls/playlist.txt?token=x".to_string(),
+            kind: ManifestKind::Hls,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        };
+        assert!(valid_source(&source));
+
+        // An ordinary text URL is not an unhinted native candidate. A persisted
+        // source retains its previously verified protocol hint, but the response
+        // signature is checked again before the body is parsed during download.
+        let mut ordinary_text = source;
+        ordinary_text.url = "https://cdn.example.test/notes.txt".to_string();
+        assert!(!supports(&ordinary_text.url));
+        assert!(valid_source(&ordinary_text));
+    }
+
+    #[test]
+    fn persisted_manifest_kind_restores_opaque_hls_and_dash_urls() {
+        use crate::media_types::{ManifestKind, ManifestSource};
+
+        let mut source = ManifestSource {
+            url: "https://cdn.example.test/api/live?id=opaque-hls".to_string(),
+            kind: ManifestKind::Hls,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        };
+        assert!(valid_source(&source));
+
+        source.url = "https://cdn.example.test/api/live?id=opaque-dash".to_string();
+        source.kind = ManifestKind::Dash;
+        source.representation_key = format!("dash-{}", "a".repeat(32)).into();
+        assert!(valid_source(&source));
+
+        source.url = "http://cdn.example.test/api/live?id=opaque-dash".to_string();
+        assert!(
+            !valid_source(&source),
+            "persisted typed manifests remain HTTPS-only"
+        );
+        source.url = "https://user:pass@cdn.example.test/api/live?id=opaque-dash".to_string();
+        assert!(
+            !valid_source(&source),
+            "persisted typed manifests reject URL userinfo"
+        );
+    }
+
+    #[test]
+    fn opaque_manifest_urls_are_distinguished_from_durable_manifest_endpoints() {
+        assert!(is_opaque_manifest_url(
+            "https://cdn.example.test/api/live?id=1"
+        ));
+        assert!(is_opaque_manifest_url("https://cdn.example.test/manifest"));
+        assert!(is_opaque_manifest_url("https://cdn.example.test/master"));
+        assert!(!is_opaque_manifest_url(
+            "https://cdn.example.test/master.m3u8"
+        ));
+        assert!(!is_opaque_manifest_url(
+            "https://cdn.example.test/stream?format=m3u8"
+        ));
+        assert!(!is_opaque_manifest_url(
+            "http://cdn.example.test/api/live?id=1"
+        ));
+    }
+
+    #[test]
     fn native_manifest_gate_accepts_only_named_extensionless_endpoints() {
         assert!(supports("https://cdn.example.test/master"));
         assert!(supports("https://cdn.example.test/live/playlist?token=x"));
         assert!(supports("https://cdn.example.test/manifest"));
         assert!(!supports("https://cdn.example.test/watch"));
         assert!(!supports("https://cdn.example.test/index"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn text_plain_playlist_txt_is_parsed_as_native_hls() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind text playlist fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let response_body = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-VERSION:3\n",
+            "#EXT-X-TARGETDURATION:4\n",
+            "#EXT-X-MEDIA-SEQUENCE:0\n",
+            "#EXTINF:4.0,\n",
+            "segment0.ts\n",
+            "#EXT-X-ENDLIST\n"
+        )
+        .to_string();
+        let server_body = response_body.clone();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept manifest request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read manifest request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+                assert!(request.len() < 16 * 1024, "request headers stay bounded");
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                server_body.len(),
+                server_body
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write text playlist response");
+        });
+
+        let url = format!("http://{address}/hls/playlist.txt?token=1");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local manifest client");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("text/plain HLS lookup")
+            .expect("named text playlist should enter native intake");
+        server.await.expect("fixture server task");
+
+        let NativeManifest::HlsMedia(plan) = lookup.manifest else {
+            panic!("text/plain HLS body should produce a native media playlist");
+        };
+        assert_eq!(lookup.source_url, url);
+        assert_eq!(plan.resources.len(), 1);
+        assert_eq!(
+            plan.resources[0].url.as_str(),
+            format!("https://{address}/hls/segment0.ts?token=1")
+        );
     }
 
     #[tokio::test]
@@ -2644,6 +3027,7 @@ segment.ts
 
         let key = ManifestPreviewCacheKey {
             url: lookup.source_url.clone(),
+            manifest_hint: None,
             handoff_cookie_hash: None,
             handoff_user_agent_hash: None,
             referer_hash: None,
@@ -2696,6 +3080,7 @@ segment.ts
     fn preview_cache_expires_entries_after_the_ttl() {
         let key = ManifestPreviewCacheKey {
             url: "https://cache-expiry.example.test/media.m3u8".to_string(),
+            manifest_hint: None,
             handoff_cookie_hash: None,
             handoff_user_agent_hash: None,
             referer_hash: None,
@@ -2952,6 +3337,35 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
             manifest_preview_cache_key(url, None, Some(&explicit_default_identity), None),
             "an omitted handoff UA and an explicit default UA produce the same request identity"
         );
+    }
+
+    #[test]
+    fn preview_cache_identity_includes_the_expected_manifest_protocol() {
+        use crate::extension_server::ManifestHint;
+
+        let url = "https://cache-preview.example.test/opaque?id=one";
+        let hls =
+            manifest_preview_cache_key_with_hint(url, None, None, None, Some(ManifestHint::Hls))
+                .expect("HLS cache key");
+        let dash =
+            manifest_preview_cache_key_with_hint(url, None, None, None, Some(ManifestHint::Dash))
+                .expect("DASH cache key");
+        let unhinted =
+            manifest_preview_cache_key(url, None, None, None).expect("unhinted cache key");
+        let auto =
+            manifest_preview_cache_key_with_hint(url, None, None, None, Some(ManifestHint::Auto))
+                .expect("auto cache key");
+
+        assert_ne!(
+            hls, dash,
+            "different protocol hints must not share a cached parse"
+        );
+        assert_ne!(
+            hls, unhinted,
+            "hinted and unhinted previews must remain separate"
+        );
+        assert_ne!(auto, hls, "auto and typed HLS hints must remain separate");
+        assert_ne!(auto, dash, "auto and typed DASH hints must remain separate");
     }
 
     #[test]

@@ -1577,12 +1577,27 @@ mod caption_debug_tests {
     }
 }
 
+/// Authenticated browser hint for a manifest whose URL does not identify its protocol.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ManifestHint {
+    /// Identify the protocol from the bounded response body.
+    Auto,
+    /// The bounded response body must still be identified as an HLS playlist.
+    Hls,
+    /// The bounded response body must still be identified as a DASH MPD.
+    Dash,
+}
+
 #[derive(Deserialize)]
 struct AddRequest {
     url: String,
     /// Browser-provided source page; authenticated as part of the JSON body.
     #[serde(default)]
     referer: Option<String>,
+    /// Browser-side HLS/DASH protocol candidate; native intake verifies its body.
+    #[serde(default)]
+    manifest_hint: Option<ManifestHint>,
     /// Millisecond timestamp and unique nonce included in authenticated JSON bodies.
     /// Optional in JSON for unpaired callers; required when the pairing token is valid.
     #[serde(default)]
@@ -1644,6 +1659,8 @@ pub(crate) struct Handoff {
     /// the GTK side without fetching or finalizing them in this layer.
     /// Consumed by the caption intake/finalization slices.
     pub captions: Vec<Caption>,
+    /// Authenticated browser HLS/DASH/auto hint. Native intake verifies the protocol body.
+    pub manifest_hint: Option<ManifestHint>,
     /// GTK closes the dialog at this instant, so it cannot outlive the
     /// server's confirmation window.
     pub expires_at: Option<Instant>,
@@ -2143,6 +2160,8 @@ async fn handle_add(
     if !authenticated {
         captions.clear();
     }
+    // Hints share the same trust boundary as cookies and captions.
+    let manifest_hint = authenticated.then_some(req.manifest_hint).flatten();
     // An absent token is an ordinary unpaired handoff. Only a supplied token
     // that failed its MAC, freshness, or replay check means saved pairing is stale.
     let pairing_stale = headers.contains_key("x-grab-token") && !authenticated;
@@ -2189,6 +2208,7 @@ async fn handle_add(
         decision,
         authenticated,
         captions,
+        manifest_hint,
         expires_at: wait.then(|| Instant::now() + st.confirm_wait),
     };
     // Stage before queuing: the GTK side may start a probe the moment the
@@ -4889,6 +4909,27 @@ mod tests {
         )
         .expect("unknown fields must remain acceptable");
         assert!(unknown.captions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unpaired_manifest_hint_is_dropped_before_handoff_routing() {
+        let mut srv = start(4).await;
+        let host = format!("127.0.0.1:{}", srv.port);
+        let body = r#"{"url":"https://example.com/hls/playlist.txt","manifest_hint":"hls"}"#;
+        let (port, request_host) = (srv.port, host.clone());
+        let task = tokio::spawn(async move {
+            request_to(port, "POST", "/add", &[("Host", &request_host), JSON], body).await
+        });
+
+        let handoff = srv.rx.recv().await.expect("URL handoff");
+        assert!(!handoff.authenticated);
+        assert_eq!(handoff.manifest_hint, None);
+        handoff
+            .decision
+            .expect("unpaired handoff requires confirmation")
+            .send(HandoffOutcome::Queued)
+            .unwrap();
+        assert_eq!(status(&task.await.unwrap()), "200");
     }
 
     #[tokio::test]

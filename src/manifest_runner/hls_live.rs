@@ -2086,7 +2086,9 @@ mod destination_part_tests {
             .find(|resource| {
                 resource.kind == HlsResourceKind::Segment
                     && crate::manifest::hls_ll::HlsLiveUnitId::from_staged_name(&resource.filename)
-                        .is_some_and(|unit| matches!(unit, crate::manifest::hls_ll::HlsLiveUnitId::Part { .. }))
+                        .is_some_and(|unit| {
+                            matches!(unit, crate::manifest::hls_ll::HlsLiveUnitId::Part { .. })
+                        })
             })
             .expect("confirmed PART resource");
         let hint = crate::manifest::HlsPreloadHint {
@@ -2103,14 +2105,9 @@ mod destination_part_tests {
         let staging = tempfile::tempdir().expect("create preload staging");
         let downloaded = AtomicU64::new(super::MAX_MANIFEST_DOWNLOAD_BYTES);
 
-        let result = promote_preloaded_resource(
-            staging.path(),
-            &hint,
-            resource,
-            &response,
-            &downloaded,
-        )
-        .await;
+        let result =
+            promote_preloaded_resource(staging.path(), &hint, resource, &response, &downloaded)
+                .await;
 
         assert!(
             matches!(result, Err(ManifestRunError::Failed(_))),

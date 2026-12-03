@@ -937,6 +937,7 @@ async fn poll_live_hls_track(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     guarded_child_hosts: &mut crate::download_net::PublicResolutionSet,
     other_rendition_bytes: u64,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
 ) -> Result<LiveHlsSnapshotOutcome, ManifestRunError> {
     let client = transfer.client;
 
@@ -956,12 +957,13 @@ async fn poll_live_hls_track(
                     crate::video::stop_intent_or_pause(stop),
                 ));
             }
-            result = crate::manifest_intake::lookup_hls_live_media(
+            result = crate::manifest_intake::lookup_hls_live_media_with_policy(
                 client,
                 track.playlist_url.as_str(),
                 track.blocking_reload(),
                 can_skip_until,
                 &track.inherited_variables,
+                transport_policy,
             ) => result,
         };
         let plan = match result {
@@ -1286,7 +1288,7 @@ pub(super) async fn run_live_hls_tracks(
                     output,
                 ));
             }
-            LiveHlsSnapshotOutcome::NeedsFullPlaylist | LiveHlsSnapshotOutcome::ContinuityLost => {
+            LiveHlsSnapshotOutcome::ContinuityLost => {
                 return finish_after_live_hls_continuity_loss(
                     &video,
                     staging_dir,
@@ -1347,6 +1349,7 @@ pub(super) async fn run_live_hls_tracks(
                 audio
                     .as_ref()
                     .map_or(0, |track| track.accumulator.resource_bytes()),
+                crate::manifest_intake::ManifestTransportPolicy::HttpsOnly,
             )
             .await?
             {
@@ -1392,6 +1395,7 @@ pub(super) async fn run_live_hls_tracks(
                 abort,
                 guarded_child_hosts,
                 video.accumulator.resource_bytes(),
+                crate::manifest_intake::ManifestTransportPolicy::HttpsOnly,
             )
             .await?
             {
@@ -1409,8 +1413,7 @@ pub(super) async fn run_live_hls_tracks(
                         output,
                     ));
                 }
-                LiveHlsSnapshotOutcome::NeedsFullPlaylist
-                | LiveHlsSnapshotOutcome::ContinuityLost => {
+                LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
                         &video,
                         staging_dir,

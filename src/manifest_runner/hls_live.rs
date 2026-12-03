@@ -1573,11 +1573,9 @@ mod destination_part_tests {
         fixture_plan_url
             .set_scheme("https")
             .expect("convert fixture URL to its planning scheme");
-        let initial = crate::manifest::plan_hls_media_playlist(
-            fixture_plan_url.as_str(),
-            initial_body,
-        )
-        .expect("initial live snapshot");
+        let initial =
+            crate::manifest::plan_hls_media_playlist(fixture_plan_url.as_str(), initial_body)
+                .expect("initial live snapshot");
         let full = crate::manifest::plan_hls_media_playlist(fixture_plan_url.as_str(), full_body)
             .expect("complete recovery snapshot");
         let directory = tempfile::tempdir().expect("create live HLS recovery directory");

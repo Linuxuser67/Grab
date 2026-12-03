@@ -76,6 +76,7 @@ fn has_query_parameters(url: &Url) -> bool {
     url.query().is_some_and(|query| !query.is_empty())
 }
 
+#[cfg(test)]
 fn manifest_preview_cache_key(
     raw_url: &str,
     proxy: Option<&crate::net_types::ResolvedProxy>,
@@ -760,24 +761,6 @@ async fn client_with_browser_jar(
             Ok(None)
         }
     }
-}
-
-/// Fetch a manifest with an existing per-attempt client so manifests and media
-/// resources share the same proxy and DNS policy.
-/// Resolve a manifest for a queued download, retaining the download-time
-/// network timeout and retry policy.
-pub(crate) async fn lookup_with_client(
-    client: &reqwest::Client,
-    raw_url: &str,
-) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
-    lookup_with_client_policy(
-        client,
-        raw_url,
-        ManifestTransportPolicy::HttpsOnly,
-        ManifestFetchMode::Download,
-        None,
-    )
-    .await
 }
 
 /// Resolve a persisted manifest URL using its saved protocol identity. This is
@@ -1575,19 +1558,33 @@ video.m3u8
         assert!(valid_source(&source));
 
         source.url = "http://cdn.example.test/api/live?id=opaque-dash".to_string();
-        assert!(!valid_source(&source), "persisted typed manifests remain HTTPS-only");
+        assert!(
+            !valid_source(&source),
+            "persisted typed manifests remain HTTPS-only"
+        );
         source.url = "https://user:pass@cdn.example.test/api/live?id=opaque-dash".to_string();
-        assert!(!valid_source(&source), "persisted typed manifests reject URL userinfo");
+        assert!(
+            !valid_source(&source),
+            "persisted typed manifests reject URL userinfo"
+        );
     }
 
     #[test]
     fn opaque_manifest_urls_are_distinguished_from_durable_manifest_endpoints() {
-        assert!(is_opaque_manifest_url("https://cdn.example.test/api/live?id=1"));
+        assert!(is_opaque_manifest_url(
+            "https://cdn.example.test/api/live?id=1"
+        ));
         assert!(is_opaque_manifest_url("https://cdn.example.test/manifest"));
         assert!(is_opaque_manifest_url("https://cdn.example.test/master"));
-        assert!(!is_opaque_manifest_url("https://cdn.example.test/master.m3u8"));
-        assert!(!is_opaque_manifest_url("https://cdn.example.test/stream?format=m3u8"));
-        assert!(!is_opaque_manifest_url("http://cdn.example.test/api/live?id=1"));
+        assert!(!is_opaque_manifest_url(
+            "https://cdn.example.test/master.m3u8"
+        ));
+        assert!(!is_opaque_manifest_url(
+            "https://cdn.example.test/stream?format=m3u8"
+        ));
+        assert!(!is_opaque_manifest_url(
+            "http://cdn.example.test/api/live?id=1"
+        ));
     }
 
     #[test]
@@ -3343,20 +3340,26 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         use crate::extension_server::ManifestHint;
 
         let url = "https://cache-preview.example.test/opaque?id=one";
-        let hls = manifest_preview_cache_key_with_hint(
-            url, None, None, None, Some(ManifestHint::Hls),
-        ).expect("HLS cache key");
-        let dash = manifest_preview_cache_key_with_hint(
-            url, None, None, None, Some(ManifestHint::Dash),
-        ).expect("DASH cache key");
-        let unhinted = manifest_preview_cache_key(url, None, None, None)
-            .expect("unhinted cache key");
-        let auto = manifest_preview_cache_key_with_hint(
-            url, None, None, None, Some(ManifestHint::Auto),
-        ).expect("auto cache key");
+        let hls =
+            manifest_preview_cache_key_with_hint(url, None, None, None, Some(ManifestHint::Hls))
+                .expect("HLS cache key");
+        let dash =
+            manifest_preview_cache_key_with_hint(url, None, None, None, Some(ManifestHint::Dash))
+                .expect("DASH cache key");
+        let unhinted =
+            manifest_preview_cache_key(url, None, None, None).expect("unhinted cache key");
+        let auto =
+            manifest_preview_cache_key_with_hint(url, None, None, None, Some(ManifestHint::Auto))
+                .expect("auto cache key");
 
-        assert_ne!(hls, dash, "different protocol hints must not share a cached parse");
-        assert_ne!(hls, unhinted, "hinted and unhinted previews must remain separate");
+        assert_ne!(
+            hls, dash,
+            "different protocol hints must not share a cached parse"
+        );
+        assert_ne!(
+            hls, unhinted,
+            "hinted and unhinted previews must remain separate"
+        );
         assert_ne!(auto, hls, "auto and typed HLS hints must remain separate");
         assert_ne!(auto, dash, "auto and typed DASH hints must remain separate");
     }

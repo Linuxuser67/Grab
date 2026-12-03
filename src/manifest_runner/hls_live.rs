@@ -413,6 +413,7 @@ async fn verify_live_hls_resource_files<'a>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LiveHlsApplyStepOutcome {
     Committed,
+    RetryScheduled,
     NeedsFullPlaylist,
     Stopped(crate::video::StopIntent),
     ContinuityLost,
@@ -718,6 +719,9 @@ pub(super) async fn apply_live_hls_snapshot(
         LiveHlsApplyStepOutcome::NeedsFullPlaylist => Ok(LiveHlsApplyOutcome::NeedsFullPlaylist),
         LiveHlsApplyStepOutcome::Committed => Ok(LiveHlsApplyOutcome::Snapshot(
             LiveHlsSnapshotOutcome::Committed,
+        )),
+        LiveHlsApplyStepOutcome::RetryScheduled => Ok(LiveHlsApplyOutcome::Snapshot(
+            LiveHlsSnapshotOutcome::RetryScheduled,
         )),
         LiveHlsApplyStepOutcome::Stopped(intent) => Ok(LiveHlsApplyOutcome::Snapshot(
             LiveHlsSnapshotOutcome::Stopped(intent),

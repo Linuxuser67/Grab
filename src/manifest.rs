@@ -112,6 +112,103 @@ fn reject_unsupported_hls_session_keys(
     Ok(())
 }
 
+/// Validate the source compatibility version before rewriting the playlist.
+fn validate_hls_playlist_version(
+    body: &[u8],
+    declared_version: Option<usize>,
+    required_version: usize,
+) -> Result<(), ManifestError> {
+    let version_tag_count = body
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter(|line| line.starts_with(b"#EXT-X-VERSION:"))
+        .count();
+    if version_tag_count > 1 {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "multiple #EXT-X-VERSION tags".to_string(),
+        ));
+    }
+
+    // The compatibility version defaults to 1 when EXT-X-VERSION is absent.
+    let declared_version = declared_version.unwrap_or(1);
+    if declared_version < required_version {
+        return Err(ManifestError::UnsupportedPlaylistFeature(format!(
+            "#EXT-X-VERSION:{declared_version} is below the required version {required_version}"
+        )));
+    }
+    Ok(())
+}
+
+fn required_hls_master_playlist_version(playlist: &m3u8_rs::MasterPlaylist) -> usize {
+    let session_key_version = playlist
+        .session_key
+        .iter()
+        .map(|session_key| {
+            let key = &session_key.0;
+            if key.keyformat.is_some() || key.keyformatversions.is_some() {
+                5
+            } else if key.iv.is_some() {
+                2
+            } else {
+                1
+            }
+        })
+        .max()
+        .unwrap_or(1);
+    let has_service_caption_rendition = playlist.alternatives.iter().any(|alternative| {
+        matches!(
+            alternative.instream_id.as_ref(),
+            Some(m3u8_rs::InstreamId::Service(_))
+        )
+    });
+    let service_caption_version = if has_service_caption_rendition { 7 } else { 1 };
+    session_key_version.max(service_caption_version)
+}
+
+fn hls_has_floating_extinf_duration(body: &[u8]) -> bool {
+    body.split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter_map(|line| line.strip_prefix(b"#EXTINF:"))
+        .any(|value| {
+            value
+                .split(|byte| *byte == b',')
+                .next()
+                .is_some_and(|duration| duration.contains(&b'.'))
+        })
+}
+
+fn required_hls_media_playlist_version(
+    playlist: &MediaPlaylist,
+    source_body: &[u8],
+) -> usize {
+    let mut required_version = if hls_has_floating_extinf_duration(source_body) {
+        3
+    } else {
+        1
+    };
+    if playlist.i_frames_only {
+        required_version = required_version.max(4);
+    }
+
+    for segment in &playlist.segments {
+        if segment.byte_range.is_some() {
+            required_version = required_version.max(4);
+        }
+        if let Some(key) = segment.key.as_ref() {
+            if key.iv.is_some() {
+                required_version = required_version.max(2);
+            }
+            if key.keyformat.is_some() || key.keyformatversions.is_some() {
+                required_version = required_version.max(5);
+            }
+        }
+        if segment.map.is_some() {
+            required_version = required_version.max(if playlist.i_frames_only { 5 } else { 6 });
+        }
+    }
+    required_version
+}
+
 /// m3u8-rs matches playlist types case-sensitively. Real playlists mix case,
 /// and some emit `LIVE`, which RFC 8216 leaves to ENDLIST semantics.
 fn normalize_hls_playlist_type(playlist_type: MediaPlaylistType) -> Option<MediaPlaylistType> {
@@ -1545,6 +1642,11 @@ pub(crate) fn parse_hls_master_playlist(
     let Playlist::MasterPlaylist(master) = playlist else {
         return Err(ManifestError::ExpectedMasterPlaylist);
     };
+    validate_hls_playlist_version(
+        body,
+        master.version,
+        required_hls_master_playlist_version(&master),
+    )?;
 
     // Session keys are optional preloading hints, not media-key substitutes.
     // Never fetch them; the selected media playlist's EXT-X-KEY remains authoritative.
@@ -1926,6 +2028,11 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         return Ok(plan);
     }
     let playlist = parse_hls_media_playlist(body)?;
+    validate_hls_playlist_version(
+        body,
+        playlist.version,
+        required_hls_media_playlist_version(&playlist, body),
+    )?;
     let mut plan = build_hls_plan(base_url, playlist)?;
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     Ok(plan)
@@ -4297,6 +4404,105 @@ one.ts
             plan_hls_media_playlist(BASE_URL, understated).err(),
             Some(ManifestError::InvalidDuration)
         );
+    }
+
+    #[test]
+    fn rejects_media_playlists_with_understated_protocol_versions() {
+        let cases: &[&[u8]] = &[
+            br#"#EXTM3U
+#EXT-X-VERSION:1
+#EXT-X-TARGETDURATION:2
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#,
+            br#"#EXTM3U
+#EXT-X-VERSION:2
+#EXT-X-TARGETDURATION:2
+#EXTINF:2.0,
+one.ts
+#EXT-X-ENDLIST
+"#,
+            br#"#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:2
+#EXT-X-BYTERANGE:4@0
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#,
+            br#"#EXTM3U
+#EXT-X-VERSION:4
+#EXT-X-TARGETDURATION:2
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",KEYFORMAT="identity",KEYFORMATVERSIONS="1"
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#,
+            br#"#EXTM3U
+#EXT-X-VERSION:5
+#EXT-X-TARGETDURATION:2
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:2,
+seg.m4s
+#EXT-X-ENDLIST
+"#,
+        ];
+
+        for body in cases {
+            assert!(
+                matches!(
+                    plan_hls_media_playlist(BASE_URL, body),
+                    Err(ManifestError::UnsupportedPlaylistFeature(message))
+                        if message.contains("#EXT-X-VERSION")
+                ),
+                "playlist with an understated protocol version must be rejected: {}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_media_playlist_with_duplicate_version_tags() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:2
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(
+            matches!(
+                plan_hls_media_playlist(BASE_URL, body),
+                Err(ManifestError::UnsupportedPlaylistFeature(message))
+                    if message.contains("multiple #EXT-X-VERSION")
+            )
+        );
+    }
+
+    #[test]
+    fn requires_master_version_seven_for_service_caption_renditions() {
+        let version_six = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="English",INSTREAM-ID="SERVICE1"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="cc"
+video.m3u8
+"#;
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, version_six),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_seven = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="English",INSTREAM-ID="SERVICE1"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="cc"
+video.m3u8
+"#;
+        assert!(parse_hls_master_playlist(BASE_URL, version_seven).is_ok());
     }
 
     #[test]

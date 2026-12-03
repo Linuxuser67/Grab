@@ -419,6 +419,20 @@ enum LiveHlsApplyStepOutcome {
     ContinuityLost,
 }
 
+fn preserve_captured_or_fail_apply(
+    track: &LiveHlsTrack,
+    playlist_url: &Url,
+    context: &'static str,
+    error: ManifestRunError,
+) -> Result<LiveHlsApplyStepOutcome, ManifestRunError> {
+    preserve_captured_or_fail(track, playlist_url, context, error).map(|outcome| match outcome {
+        LiveHlsSnapshotOutcome::Committed => LiveHlsApplyStepOutcome::Committed,
+        LiveHlsSnapshotOutcome::RetryScheduled => LiveHlsApplyStepOutcome::RetryScheduled,
+        LiveHlsSnapshotOutcome::Stopped(intent) => LiveHlsApplyStepOutcome::Stopped(intent),
+        LiveHlsSnapshotOutcome::ContinuityLost => LiveHlsApplyStepOutcome::ContinuityLost,
+    })
+}
+
 async fn apply_live_hls_snapshot_step(
     transfer: &LiveManifestTransfer<'_>,
     plan: &HlsPlan,
@@ -557,7 +571,7 @@ async fn apply_live_hls_snapshot_step(
     };
     let fetch_outcome = match fetch_outcome {
         Err(error @ ManifestRunError::Unsupported(_)) => {
-            return preserve_captured_or_fail(
+            return preserve_captured_or_fail_apply(
                 track,
                 &playlist_url,
                 "live HLS resource update is no longer supported",
@@ -585,7 +599,7 @@ async fn apply_live_hls_snapshot_step(
         match fetched_hls_resource_bytes(&track.directory, &newly_accounted_resources).await {
             Ok(bytes) => bytes,
             Err(error @ ManifestRunError::Unsupported(_)) => {
-                return preserve_captured_or_fail(
+                return preserve_captured_or_fail_apply(
                     track,
                     &playlist_url,
                     "a newly fetched live HLS resource is invalid",
@@ -648,7 +662,7 @@ async fn apply_live_hls_snapshot_step(
                 let error = ManifestRunError::Unsupported(
                     "A live HLS segment response contains a text error body".to_string(),
                 );
-                return preserve_captured_or_fail(
+                return preserve_captured_or_fail_apply(
                     track,
                     &playlist_url,
                     "a live HLS segment response was not media content",

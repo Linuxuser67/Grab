@@ -564,8 +564,8 @@ fn validate_program_date_time_tag(tag: &str) -> Result<(), ManifestError> {
         .map_err(|_| ManifestError::UnsupportedPlaylist)
 }
 
-const MAX_RECENTLY_REMOVED_DATERANGES: usize = 64;
-const MAX_DATERANGE_ID_BYTES: usize = 256;
+const MAX_RECENTLY_REMOVED_DATERANGES: usize = 4_096;
+const MAX_DATERANGE_ID_BYTES: usize = 1_024;
 
 /// Validated inputs shared by the LL-HLS planning stages.
 struct ValidatedLlHlsPlaylist {
@@ -1139,7 +1139,7 @@ fn validate_playlist_tags(
 ) -> Result<(), ManifestError> {
     // The 0.9+ parser records tolerated defects instead of failing parse.
     // Native planning remains fail-closed for malformed PDT, truncated segment
-    // records, and ambiguous date-range metadata.
+    // records, and malformed date-range identity/timing metadata.
     if !playlist.diagnostics.is_empty() || tag_flags.duplicate_program_date_time {
         return Err(ManifestError::UnsupportedPlaylist);
     }
@@ -2429,7 +2429,7 @@ segment.ts
             r#"#EXT-X-DATERANGE:ID="chapter-1",START-DATE="2026-12-03T10:00:00Z",END-DATE="2026-12-02T10:00:00Z""#,
         ] {
             let body = format!(
-                "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n{tag}\\n#EXTINF:2,\\n102.ts\\n"
+                "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n{tag}\n#EXTINF:2,\n102.ts\n"
             );
             assert!(plan_hls_media_playlist(BASE, body.as_bytes()).is_err(), "{tag}");
         }

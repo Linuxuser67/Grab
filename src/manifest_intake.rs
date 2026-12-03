@@ -1002,6 +1002,7 @@ pub(crate) async fn lookup_hls_media_with_variables(
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
     let (mut final_url, body, _) = fetch_bounded_manifest(client, requested_url.clone()).await?;
+    let playlist_received_at = Instant::now();
     crate::manifest::inherit_query_parameters_same_origin_on_redirect(
         &requested_url,
         &mut final_url,
@@ -1013,6 +1014,7 @@ pub(crate) async fn lookup_hls_media_with_variables(
     )
     .map_err(|error| ManifestIntakeError::Unsupported(error.to_string()))?;
     plan.requested_playlist_url = requested_url;
+    plan.playlist_received_at = Some(playlist_received_at);
     Ok(plan)
 }
 
@@ -1052,6 +1054,7 @@ pub(crate) async fn lookup_hls_live_media_with_policy(
         ManifestFetchOptions::download(transport_policy),
     )
     .await?;
+    let playlist_received_at = Instant::now();
     let mut final_url =
         transport_policy.planning_url(strip_hls_blocking_reload_query(&final_url))?;
     crate::manifest::inherit_query_parameters_same_origin_on_redirect(
@@ -1065,6 +1068,7 @@ pub(crate) async fn lookup_hls_live_media_with_policy(
     )
     .map_err(|error| ManifestIntakeError::Unsupported(error.to_string()))?;
     plan.requested_playlist_url = authorization_url;
+    plan.playlist_received_at = Some(playlist_received_at);
     Ok(plan)
 }
 

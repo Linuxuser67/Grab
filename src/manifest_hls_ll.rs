@@ -955,6 +955,7 @@ fn build_plan(
 #[derive(Clone, Debug)]
 pub(crate) struct HlsRenditionReport {
     pub(crate) playlist_url: Url,
+    /// None when LAST-MSN was omitted from the source report.
     pub(crate) last_msn: Option<u64>,
     pub(crate) last_part: Option<u64>,
 }
@@ -963,6 +964,10 @@ impl HlsRenditionReport {
     /// The first media position the peer playlist should be asked to expose.
     /// LAST-PART identifies the last available partial segment, so request its
     /// successor; otherwise request the next media sequence.
+    ///
+    /// HLS2 allows an omitted LAST-MSN to be inferred from the current playlist.
+    /// Grab deliberately does not infer it, so a missing value disables peer
+    /// reload scheduling rather than synthesizing a potentially misaligned request.
     pub(crate) fn next_reload(&self) -> Option<(u64, Option<u64>)> {
         let last_msn = self.last_msn?;
         match self.last_part {
@@ -2599,6 +2604,42 @@ segment.ts
                     .any(|resource| { resource.url.path().ends_with("/7.0.m4s") })
             );
         }
+    }
+
+    #[test]
+    fn omitted_last_msn_stays_aligned_with_multiple_reports_and_crlf() {
+        let body = concat!(
+            "#EXTM3U\r\n",
+            "#EXT-X-TARGETDURATION:2\r\n",
+            "#EXT-X-MEDIA-SEQUENCE:20\r\n",
+            "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\r\n",
+            "#EXTINF:1.0,\r\n",
+            "20.ts\r\n",
+            "#EXT-X-RENDITION-REPORT:URI=\"audio/omitted.m3u8\"\r\n",
+            "#EXT-X-RENDITION-REPORT:URI=\"audio/explicit.m3u8\",LAST-MSN=31,LAST-PART=2\r\n",
+        );
+        let plan = plan_hls_media_playlist(BASE, body.as_bytes())
+            .expect("multiple CRLF rendition reports should parse")
+            .expect("LL-HLS detected");
+        let reports = &plan
+            .low_latency
+            .as_ref()
+            .expect("LL metadata")
+            .rendition_reports;
+
+        assert_eq!(reports.len(), 2);
+        assert_eq!(
+            reports[0].playlist_url.as_str(),
+            "https://cdn.example.test/live/audio/omitted.m3u8"
+        );
+        assert_eq!(reports[0].last_msn, None);
+        assert_eq!(reports[0].next_reload(), None);
+        assert_eq!(
+            reports[1].playlist_url.as_str(),
+            "https://cdn.example.test/live/audio/explicit.m3u8"
+        );
+        assert_eq!(reports[1].last_msn, Some(31));
+        assert_eq!(reports[1].next_reload(), Some((31, Some(3))));
     }
 
     #[test]

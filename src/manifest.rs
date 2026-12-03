@@ -4912,11 +4912,17 @@ second.ts
         assert!(serialized.contains(
             r#"#EXT-X-DATERANGE:ID="marker-b",CLASS="com.example.marker",START-DATE="2026-12-03T12:04:00Z",END-DATE="2026-12-03T12:08:00Z""#
         ));
-        let first_segment = serialized.find("first.ts").expect("first segment URI");
+        let first_segment_uri = plan.local_playlist.segments[0].uri.as_str();
+        let second_segment_uri = plan.local_playlist.segments[1].uri.as_str();
+        let first_segment = serialized
+            .find(first_segment_uri)
+            .expect("first staged segment URI");
         let second_date_range = serialized
             .find(r#"ID="marker-b""#)
             .expect("second DATERANGE tag");
-        let second_segment = serialized.find("second.ts").expect("second segment URI");
+        let second_segment = serialized
+            .find(second_segment_uri)
+            .expect("second staged segment URI");
         assert!(first_segment < second_date_range && second_date_range < second_segment);
 
         let restored = HlsLiveAccumulator::from_local_playlist_bytes(&bytes)
@@ -4970,7 +4976,16 @@ available.ts
         let serialized = String::from_utf8(bytes).expect("UTF-8 playlist");
 
         assert!(!serialized.contains("unavailable.ts"));
-        assert!(serialized.contains("available.ts"));
+        assert_eq!(plan.local_playlist.segments.len(), 1);
+        assert_eq!(plan.resources.len(), 1);
+        assert!(
+            plan.resources[0].url.path().ends_with("/available.ts"),
+            "the only staged media resource must come from the surviving segment"
+        );
+        assert!(
+            serialized.contains(plan.local_playlist.segments[0].uri.as_str()),
+            "the local playlist must reference the surviving staged segment"
+        );
         assert_eq!(serialized.matches("#EXT-X-DATERANGE:").count(), 1);
         assert!(serialized.contains("#EXT-X-PROGRAM-DATE-TIME:"));
     }

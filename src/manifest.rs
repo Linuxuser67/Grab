@@ -92,14 +92,6 @@ pub(crate) enum ManifestError {
     LiveSequenceGap,
 }
 
-/// Unknown tags that do not affect resource selection or timing.
-fn is_benign_hls_tag(tag: &m3u8_rs::ExtTag) -> bool {
-    matches!(
-        tag.tag.as_str(),
-        "X-ALLOW-CACHE" | "X-BITRATE" | "X-CONTENT-STEERING"
-    )
-}
-
 /// Accept only identity AES-128 session keys; media-playlist keys remain authoritative.
 fn reject_unsupported_hls_session_keys(
     session_keys: &[m3u8_rs::SessionKey],
@@ -118,28 +110,6 @@ fn reject_unsupported_hls_session_keys(
         }
     }
     Ok(())
-}
-
-fn reject_unsupported_hls_tags_except(
-    tags: &[m3u8_rs::ExtTag],
-    allowed: &[&str],
-) -> Result<(), ManifestError> {
-    let mut rejected: Vec<&str> = tags
-        .iter()
-        .filter(|tag| !is_benign_hls_tag(tag) && !allowed.contains(&tag.tag.as_str()))
-        .map(|tag| tag.tag.as_str())
-        .collect();
-    if rejected.is_empty() {
-        return Ok(());
-    }
-    rejected.sort_unstable();
-    rejected.dedup();
-    let names = rejected
-        .iter()
-        .map(|tag| format!("#EXT-{}", tag.escape_default()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(ManifestError::UnsupportedPlaylistFeature(names))
 }
 
 /// m3u8-rs matches playlist types case-sensitively. Real playlists mix case,
@@ -1579,7 +1549,6 @@ pub(crate) fn parse_hls_master_playlist(
     // Session keys are optional preloading hints, not media-key substitutes.
     // Never fetch them; the selected media playlist's EXT-X-KEY remains authoritative.
     reject_unsupported_hls_session_keys(&master.session_key)?;
-    reject_unsupported_hls_tags_except(&master.unknown_tags, &[])?;
 
     // m3u8-rs stores extension attributes on typed playlist entries in
     // `other_attributes`; they are not reported through `unknown_tags`.
@@ -1999,18 +1968,10 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
-    // LL-HLS control metadata may accompany a complete-segment playlist.
-    // These advisory tags do not alter the complete resource plan; actual
-    // Partial Segments are routed through the dedicated LL-HLS planner.
-    reject_unsupported_hls_tags_except(
-        &playlist.unknown_tags,
-        &[
-            "X-SERVER-CONTROL",
-            "X-PART-INF",
-            "X-PRELOAD-HINT",
-            "X-RENDITION-REPORT",
-        ],
-    )?;
+    // RFC 8216, Section 6.3.1: clients ignore unrecognized playlist tags.
+    // The typed tags above still receive their normal validation; opaque extension
+    // tags are not copied into the local playlist passed to FFmpeg.
+    playlist.unknown_tags.clear();
 
     let mut resources = Vec::with_capacity(playlist.segments.len());
     let mut map_filenames: HashMap<(String, Option<ManifestByteRange>), String> = HashMap::new();
@@ -2053,26 +2014,21 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         }
         if skip_gap_segment {
             segment.unknown_tags.retain(|tag| tag.tag != "X-GAP");
+        } else if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
+            // EXT-X-GAP has media-omission semantics; never treat it as an
+            // ignorable vendor tag when the native gap path did not consume it.
+            return Err(ManifestError::UnsupportedPlaylistFeature(
+                "#EXT-X-GAP".to_string(),
+            ));
         }
-        // m3u8-rs associates leading LL-HLS control tags with the next
-        // Media Segment, so allow the same non-resource metadata here as at
-        // playlist level. All other unrecognized segment tags still fall back.
-        reject_unsupported_hls_tags_except(
-            &segment.unknown_tags,
-            &[
-                "X-SERVER-CONTROL",
-                "X-PART-INF",
-                "X-PRELOAD-HINT",
-                "X-RENDITION-REPORT",
-                // Preserve ad markers as inert metadata; no ad intervals are removed.
-                "X-CUE-OUT",
-                "X-CUE-OUT-CONT",
-                "X-CUE-IN",
-                "OATCLS-SCTE35",
-                "X-ASSET",
-            ],
-        )?;
-        segment.unknown_tags.retain(|tag| !is_benign_hls_tag(tag));
+        // RFC 8216, Section 6.3.1: ignore unrecognized segment tags.
+        // Retain only the known ad markers as inert metadata; they never remove media.
+        segment.unknown_tags.retain(|tag| {
+            matches!(
+                tag.tag.as_str(),
+                "X-CUE-OUT" | "X-CUE-OUT-CONT" | "X-CUE-IN" | "OATCLS-SCTE35" | "X-ASSET"
+            )
+        });
 
         // Preserve the first METHOD=NONE reset on the next kept program
         // segment if its original boundary was inside an omitted gap.
@@ -4344,32 +4300,33 @@ one.ts
     }
 
     #[test]
-    fn unknown_hls_extensions_fall_back() {
+    fn ignores_unknown_hls_tags_per_rfc8216() {
         let media = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2
 #EXT-X-EXPERIMENTAL:URI="other.m3u8"
 #EXTINF:2,
+#EXT-X-EXPERIMENTAL-SEGMENT:VALUE="ignored"
 one.ts
 #EXT-X-ENDLIST
 "#;
-        assert_eq!(
-            plan_hls_media_playlist(BASE_URL, media).err(),
-            Some(ManifestError::UnsupportedPlaylistFeature(
-                "#EXT-X-EXPERIMENTAL".to_string(),
-            ))
-        );
+        let plan = plan_hls_media_playlist(BASE_URL, media)
+            .expect("unknown playlist and segment tags must be ignored");
+        assert_eq!(plan.resources.len(), 1);
+        let local = String::from_utf8(
+            plan.local_playlist_bytes()
+                .expect("serialize local HLS playlist"),
+        )
+        .expect("local playlist is UTF-8");
+        assert!(!local.contains("EXPERIMENTAL"));
 
         let master = br#"#EXTM3U
 #EXT-X-EXPERIMENTAL:URI="other.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000
 video.m3u8
 "#;
-        assert_eq!(
-            parse_hls_master_playlist(BASE_URL, master).err(),
-            Some(ManifestError::UnsupportedPlaylistFeature(
-                "#EXT-X-EXPERIMENTAL".to_string(),
-            ))
-        );
+        let plan = parse_hls_master_playlist(BASE_URL, master)
+            .expect("unknown master-playlist tags must be ignored");
+        assert_eq!(plan.variants.len(), 1);
     }
 
     #[test]

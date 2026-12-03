@@ -855,6 +855,18 @@ pub(super) async fn apply_live_hls_snapshot(
         }
         Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
     };
+    match reconcile_pending_preload(plan, track, abort).await {
+        Ok(Some(intent)) => return Ok(LiveHlsSnapshotOutcome::Stopped(intent)),
+        Ok(None) => {}
+        Err(error) => {
+            return preserve_captured_or_fail(
+                track,
+                &playlist_url,
+                "a confirmed HLS preload request could not be completed",
+                error,
+            );
+        }
+    }
     let changed = update.changed;
     let end_list = update.end_list;
     let reload_delay = if plan
@@ -1059,6 +1071,7 @@ pub(super) async fn apply_live_hls_snapshot(
     track.next_poll_at = next_poll_at;
     track.target_duration = plan.source_target_duration;
     track.low_latency = plan.low_latency.clone();
+    update_pending_preload(client, plan, track);
     Ok(LiveHlsSnapshotOutcome::Committed)
 }
 

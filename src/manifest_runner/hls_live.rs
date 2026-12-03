@@ -106,6 +106,7 @@ pub(super) async fn load_live_hls_track(
     plan: &HlsPlan,
     directory: &Path,
 ) -> Result<LiveHlsTrack, ManifestRunError> {
+    let playlist_received_at = Instant::now();
     let local_playlist = directory.join("local.m3u8");
     let metadata = super::inspect_staged_regular_file(&local_playlist)
         .await
@@ -201,6 +202,7 @@ pub(super) async fn load_live_hls_track(
         directory: directory.to_path_buf(),
         accumulator,
         snapshot_at: Instant::now(),
+        last_successful_playlist_at: playlist_received_at,
         last_full_resource_verification: Instant::now(),
         ended: false,
         next_poll_at: None,
@@ -440,6 +442,18 @@ pub(super) async fn apply_live_hls_snapshot(
     let playlist_url = plan.playlist_url.clone();
     let update = match track.accumulator.prepare_update(plan) {
         Ok(update) => update,
+        Err(crate::manifest::ManifestError::LiveSequenceGap)
+            if plan
+                .low_latency
+                .as_ref()
+                .is_some_and(|state| state.skipped_segments.is_some()) =>
+        {
+            tracing::debug!(
+                playlist = %diagnostic_url(&playlist_url),
+                "LL-HLS delta omitted media not present in the local capture; requesting a complete playlist"
+            );
+            return Ok(LiveHlsSnapshotOutcome::NeedsFullPlaylist);
+        }
         Err(crate::manifest::ManifestError::LiveSequenceGap) => {
             tracing::warn!(
                 playlist = %diagnostic_url(&playlist_url),
@@ -876,73 +890,108 @@ async fn poll_live_hls_track(
     other_rendition_bytes: u64,
 ) -> Result<LiveHlsSnapshotOutcome, ManifestRunError> {
     let client = transfer.client;
-    let result = tokio::select! {
-        biased;
-        stop = &mut *abort => {
-            return Ok(LiveHlsSnapshotOutcome::Stopped(
-                crate::video::stop_intent_or_pause(stop),
-            ));
-        }
-        result = crate::manifest_intake::lookup_hls_live_media(
-            client,
-            track.playlist_url.as_str(),
-            track.blocking_reload(),
-            track.can_skip_until(),
-            &track.inherited_variables,
-        ) => result,
-    };
-    let plan = match result {
-        Ok(plan) => plan,
-        Err(crate::manifest_intake::ManifestIntakeError::Retryable(error)) => {
-            // One failed blocking reload is not retried in-place. Schedule the
-            // next normal live poll and preserve already committed resources.
-            let delay = track
-                .part_target()
-                .unwrap_or_else(|| live_hls_poll_interval(track.target_duration, false))
-                .min(MAX_LIVE_HLS_POLL_INTERVAL);
-            track.snapshot_at = Instant::now();
-            let Some(next_poll_at) = track.snapshot_at.checked_add(delay) else {
-                return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
-            };
-            track.next_poll_at = Some(next_poll_at);
-            tracing::debug!(
-                playlist = %diagnostic_url(&track.playlist_url),
-                error = %error,
-                delay_ms = delay.as_millis() as u64,
-                "live HLS reload failed transiently; preserving capture and rescheduling the next poll"
-            );
-            return Ok(LiveHlsSnapshotOutcome::RetryScheduled);
-        }
-        Err(crate::manifest_intake::ManifestIntakeError::Unsupported(error)) => {
+
+    // If a delta cannot be reconstructed, HLS requires one complete playlist
+    // request without _HLS_skip. This is a control-plane reconciliation, not a
+    // retry of any media-resource transfer.
+    for attempt in 0..2 {
+        let can_skip_until = if attempt == 0 {
+            track.can_skip_until()
+        } else {
+            None
+        };
+        let result = tokio::select! {
+            biased;
+            stop = &mut *abort => {
+                return Ok(LiveHlsSnapshotOutcome::Stopped(
+                    crate::video::stop_intent_or_pause(stop),
+                ));
+            }
+            result = crate::manifest_intake::lookup_hls_live_media(
+                client,
+                track.playlist_url.as_str(),
+                track.blocking_reload(),
+                can_skip_until,
+                &track.inherited_variables,
+            ) => result,
+        };
+        let plan = match result {
+            Ok(plan) => plan,
+            Err(crate::manifest_intake::ManifestIntakeError::Retryable(error)) => {
+                // Failed reloads are not retried in-place. Preserve the latest
+                // committed snapshot and schedule the next normal live poll.
+                let delay = track
+                    .part_target()
+                    .unwrap_or_else(|| live_hls_poll_interval(track.target_duration, false))
+                    .min(MAX_LIVE_HLS_POLL_INTERVAL);
+                track.snapshot_at = Instant::now();
+                let Some(next_poll_at) = track.snapshot_at.checked_add(delay) else {
+                    return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+                };
+                track.next_poll_at = Some(next_poll_at);
+                tracing::debug!(
+                    playlist = %diagnostic_url(&track.playlist_url),
+                    error = %error,
+                    delay_ms = delay.as_millis() as u64,
+                    "live HLS reload failed transiently; preserving capture and rescheduling the next poll"
+                );
+                return Ok(LiveHlsSnapshotOutcome::RetryScheduled);
+            }
+            Err(crate::manifest_intake::ManifestIntakeError::Unsupported(error)) => {
+                return preserve_captured_or_fail(
+                    track,
+                    &track.playlist_url,
+                    "live HLS playlist is no longer supported",
+                    ManifestRunError::Unsupported(error.to_string()),
+                );
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let snapshot_received_at = Instant::now();
+        track.snapshot_at = snapshot_received_at;
+        if let Err(error) =
+            guard_manifest_child_url(source_url, &plan.playlist_url, guarded_child_hosts)
+        {
             return preserve_captured_or_fail(
                 track,
-                &track.playlist_url,
-                "live HLS playlist is no longer supported",
+                &plan.playlist_url,
+                "live HLS playlist host is no longer eligible",
                 ManifestRunError::Unsupported(error.to_string()),
             );
         }
-        Err(error) => return Err(error.into()),
-    };
-    track.snapshot_at = Instant::now();
-    if let Err(error) =
-        guard_manifest_child_url(source_url, &plan.playlist_url, guarded_child_hosts)
-    {
-        return preserve_captured_or_fail(
-            track,
-            &plan.playlist_url,
-            "live HLS playlist host is no longer eligible",
-            ManifestRunError::Unsupported(error.to_string()),
-        );
+        if let Err(error) = guard_hls_resources(source_url, &plan, guarded_child_hosts) {
+            return preserve_captured_or_fail(
+                track,
+                &plan.playlist_url,
+                "live HLS resource host is no longer eligible",
+                ManifestRunError::Unsupported(error.to_string()),
+            );
+        }
+
+        let outcome =
+            apply_live_hls_snapshot(transfer, &plan, track, abort, other_rendition_bytes).await?;
+        if outcome == LiveHlsSnapshotOutcome::Committed {
+            track.last_successful_playlist_at = snapshot_received_at;
+        }
+        match outcome {
+            LiveHlsSnapshotOutcome::NeedsFullPlaylist if attempt == 0 => {
+                tracing::debug!(
+                    playlist = %diagnostic_url(&plan.playlist_url),
+                    "requesting a complete HLS playlist after an unreconstructable delta"
+                );
+            }
+            LiveHlsSnapshotOutcome::NeedsFullPlaylist => {
+                tracing::warn!(
+                    playlist = %diagnostic_url(&plan.playlist_url),
+                    "a complete HLS playlist still has a continuity gap; preserving captured media"
+                );
+                return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+            }
+            outcome => return Ok(outcome),
+        }
     }
-    if let Err(error) = guard_hls_resources(source_url, &plan, guarded_child_hosts) {
-        return preserve_captured_or_fail(
-            track,
-            &plan.playlist_url,
-            "live HLS resource host is no longer eligible",
-            ManifestRunError::Unsupported(error.to_string()),
-        );
-    }
-    apply_live_hls_snapshot(transfer, &plan, track, abort, other_rendition_bytes).await
+
+    Ok(LiveHlsSnapshotOutcome::ContinuityLost)
 }
 
 #[derive(Clone, Copy)]
@@ -1138,7 +1187,7 @@ pub(super) async fn run_live_hls_tracks(
                 output,
             ));
         }
-        LiveHlsSnapshotOutcome::ContinuityLost => {
+        LiveHlsSnapshotOutcome::NeedsFullPlaylist | LiveHlsSnapshotOutcome::ContinuityLost => {
             return finish_after_live_hls_continuity_loss(
                 &video,
                 staging_dir,
@@ -1188,7 +1237,7 @@ pub(super) async fn run_live_hls_tracks(
                     output,
                 ));
             }
-            LiveHlsSnapshotOutcome::ContinuityLost => {
+            LiveHlsSnapshotOutcome::NeedsFullPlaylist | LiveHlsSnapshotOutcome::ContinuityLost => {
                 return finish_after_live_hls_continuity_loss(
                     &video,
                     staging_dir,
@@ -1266,7 +1315,8 @@ pub(super) async fn run_live_hls_tracks(
                         output,
                     ));
                 }
-                LiveHlsSnapshotOutcome::ContinuityLost => {
+                LiveHlsSnapshotOutcome::NeedsFullPlaylist
+                | LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
                         &video,
                         staging_dir,
@@ -1311,7 +1361,8 @@ pub(super) async fn run_live_hls_tracks(
                         output,
                     ));
                 }
-                LiveHlsSnapshotOutcome::ContinuityLost => {
+                LiveHlsSnapshotOutcome::NeedsFullPlaylist
+                | LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
                         &video,
                         staging_dir,
@@ -1357,6 +1408,60 @@ mod destination_part_tests {
             !is_obvious_text_error_body(b"upstream response is not a transport stream"),
             "the conservative check must not reject arbitrary text-looking bytes"
         );
+    }
+
+    #[tokio::test]
+    async fn delta_missing_captured_history_requests_a_complete_playlist() {
+        let first = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n",
+        )
+        .expect("initial LL-HLS snapshot");
+        let delta = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:2,\n703.ts\n",
+        )
+        .expect("delta playlist with skipped history");
+        assert_eq!(
+            delta
+                .low_latency
+                .as_ref()
+                .and_then(|state| state.skipped_segments),
+            Some(3)
+        );
+
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial_update = accumulator
+            .prepare_update(&first)
+            .expect("prepare initial live playlist");
+        accumulator
+            .commit_update_with_budget(initial_update, 0, 0)
+            .expect("commit initial media identities");
+        let video_dir = tempfile::tempdir().expect("create delta recovery staging");
+        let mut track = live_track_from_plan(&first, accumulator);
+        track.directory = video_dir.path().to_path_buf();
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let outcome = apply_live_hls_snapshot(
+            &LiveManifestTransfer {
+                client: &client,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &delta,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("an unreconstructable delta requests a complete snapshot");
+
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::NeedsFullPlaylist);
+        assert_eq!(track.accumulator.segment_count(), 2);
     }
 
     #[tokio::test]
@@ -1453,6 +1558,7 @@ mod destination_part_tests {
             directory: PathBuf::new(),
             accumulator,
             snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
             ended: false,
             next_poll_at: Some(Instant::now() + Duration::from_secs(30)),
@@ -1471,6 +1577,22 @@ mod destination_part_tests {
             .commit_update_with_budget(update, 0, 0)
             .expect("commit peer LL-HLS media identities");
         accumulator
+    }
+
+    #[test]
+    fn delta_reload_requires_a_recent_committed_playlist_snapshot() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXTINF:2,\n7.ts\n",
+        )
+        .expect("LL-HLS playlist with delta-update support");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+
+        track.last_successful_playlist_at = Instant::now() - Duration::from_secs(5);
+        assert_eq!(track.can_skip_until(), Some(Duration::from_secs(12)));
+
+        track.last_successful_playlist_at = Instant::now() - Duration::from_secs(7);
+        assert_eq!(track.can_skip_until(), None);
     }
 
     #[test]
@@ -1658,6 +1780,7 @@ mod destination_part_tests {
             directory: video_dir.clone(),
             accumulator,
             snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
             ended: false,
             next_poll_at: None,

@@ -3468,6 +3468,33 @@ mod hls_live_reload_url_tests {
     }
 
     #[test]
+    fn complete_playlist_reconciliation_keeps_blocking_position_without_skip() {
+        let url = hls_live_reload_url(
+            "https://cdn.example.test/live.m3u8?token=secret",
+            Some((315, Some(2))),
+            None,
+        )
+        .expect("build complete blocking-reload URL");
+        let query = url.query_pairs().collect::<Vec<_>>();
+        assert!(
+            query
+                .iter()
+                .any(|(name, value)| name == "_HLS_msn" && value == "315")
+        );
+        assert!(
+            query
+                .iter()
+                .any(|(name, value)| name == "_HLS_part" && value == "2")
+        );
+        assert!(!query.iter().any(|(name, _)| name == "_HLS_skip"));
+        assert!(
+            query
+                .iter()
+                .any(|(name, value)| name == "token" && value == "secret")
+        );
+    }
+
+    #[test]
     fn stripping_reload_parameters_preserves_signed_origin_query() {
         let url = Url::parse(
             "https://cdn.example.test/live.m3u8?token=secret&_HLS_msn=10&_HLS_part=1&_HLS_skip=YES",

@@ -2076,6 +2076,59 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn preload_promotion_obeys_the_manifest_download_byte_budget() {
+        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:4\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXT-X-PART-INF:PART-TARGET=0.5\\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\\n";
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+            .expect("confirmed PART playlist");
+        let resource = plan
+            .resources
+            .iter()
+            .find(|resource| {
+                resource.kind == HlsResourceKind::Segment
+                    && crate::manifest::hls_ll::HlsLiveUnitId::from_staged_name(&resource.filename)
+                        .is_some_and(|unit| matches!(unit, crate::manifest::hls_ll::HlsLiveUnitId::Part { .. }))
+            })
+            .expect("confirmed PART resource");
+        let hint = crate::manifest::HlsPreloadHint {
+            url: resource.url.clone(),
+            kind: HlsResourceKind::Segment,
+            range_start: 0,
+            range_length: None,
+        };
+        let response = HlsPreloadResponse {
+            first_byte: 0,
+            complete_entity: true,
+            bytes: transport_stream(17),
+        };
+        let staging = tempfile::tempdir().expect("create preload staging");
+        let downloaded = AtomicU64::new(super::MAX_MANIFEST_DOWNLOAD_BYTES);
+
+        let result = promote_preloaded_resource(
+            staging.path(),
+            &hint,
+            resource,
+            &response,
+            &downloaded,
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(ManifestRunError::Failed(_))),
+            "speculative bytes must use the same aggregate byte budget as media transfers"
+        );
+        assert_eq!(
+            downloaded.load(Ordering::Relaxed),
+            super::MAX_MANIFEST_DOWNLOAD_BYTES
+        );
+        assert!(
+            tokio::fs::symlink_metadata(staging.path().join(&resource.filename))
+                .await
+                .is_err(),
+            "a resource rejected by the aggregate byte budget must not be published"
+        );
+    }
+
+    #[tokio::test]
     async fn failed_speculative_request_does_not_fail_a_confirmed_part() {
         let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\n";
         let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)

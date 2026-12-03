@@ -291,14 +291,13 @@ fn validate_date_range_tag(tag: &str) -> Result<(), ManifestError> {
                 .ok_or(ManifestError::UnsupportedPlaylist)?;
         }
     }
-    if let Some(value) = hls_attribute_value(attributes, b"END-ON-NEXT") {
-        if !value.eq_ignore_ascii_case(b"YES")
+    if let Some(value) = hls_attribute_value(attributes, b"END-ON-NEXT")
+        && (!value.eq_ignore_ascii_case(b"YES")
             || hls_quoted_attribute_value(attributes, b"CLASS").is_none()
             || hls_attribute_value(attributes, b"END-DATE").is_some()
-            || hls_attribute_value(attributes, b"DURATION").is_some()
-        {
-            return Err(ManifestError::UnsupportedPlaylist);
-        }
+            || hls_attribute_value(attributes, b"DURATION").is_some())
+    {
+        return Err(ManifestError::UnsupportedPlaylist);
     }
     Ok(())
 }

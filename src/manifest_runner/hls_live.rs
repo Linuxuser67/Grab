@@ -1476,6 +1476,26 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn initial_live_track_uses_playlist_response_receive_time() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:2,\n7.ts\n",
+        )
+        .expect("initial live playlist");
+        let directory = tempfile::tempdir().expect("create live HLS directory");
+        let received_at = Instant::now() - Duration::from_secs(5);
+        let mut plan = plan;
+        plan.playlist_received_at = Some(received_at);
+
+        let track = load_live_hls_track(&plan, directory.path())
+            .await
+            .expect("load live HLS track");
+
+        assert_eq!(track.last_successful_playlist_at, received_at);
+        assert_eq!(track.snapshot_at, received_at);
+    }
+
+    #[tokio::test]
     async fn delta_missing_captured_history_requests_a_complete_playlist() {
         let first = crate::manifest::plan_hls_media_playlist(
             BASE_URL,

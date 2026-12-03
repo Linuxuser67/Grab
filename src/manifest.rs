@@ -2704,7 +2704,9 @@ fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
                     && tag
                         .rest
                         .as_deref()
-                        .is_some_and(|attributes| hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE"))
+                        .is_some_and(|attributes| {
+                            hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
+                        })
             })
     });
 

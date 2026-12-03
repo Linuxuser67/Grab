@@ -303,6 +303,75 @@ fn validate_date_range_tag(tag: &str) -> Result<(), ManifestError> {
     Ok(())
 }
 
+fn parse_preload_hint_integer(value: &[u8]) -> Result<u64, ManifestError> {
+    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+        return Err(ManifestError::InvalidByteRange);
+    }
+    std::str::from_utf8(value)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or(ManifestError::InvalidByteRange)
+}
+
+/// Collect at most the first PART and first MAP hint from the original playlist.
+/// The typed parser retains only one hint, while HLS 2nd Edition allows one of
+/// each type in a single playlist.
+fn parse_preload_hint_descriptors(
+    manifest_url: &str,
+    text: &str,
+) -> Result<Box<[crate::manifest::HlsPreloadHint]>, ManifestError> {
+    let base_url = parse_manifest_url(manifest_url)?;
+    let mut saw_part = false;
+    let mut saw_map = false;
+    let mut hints = Vec::with_capacity(2);
+
+    for line in text.lines() {
+        let Some(attributes) = line
+            .trim_ascii()
+            .strip_prefix("#EXT-X-PRELOAD-HINT:")
+        else {
+            continue;
+        };
+        let attributes = attributes.as_bytes();
+        let kind = match hls_attribute_value(attributes, b"TYPE") {
+            Some(value) if value.eq_ignore_ascii_case(b"PART") => HlsResourceKind::Segment,
+            Some(value) if value.eq_ignore_ascii_case(b"MAP") => HlsResourceKind::InitMap,
+            _ => continue,
+        };
+        let seen = match kind {
+            HlsResourceKind::Segment => &mut saw_part,
+            HlsResourceKind::InitMap => &mut saw_map,
+            HlsResourceKind::Key => continue,
+        };
+        if *seen {
+            continue;
+        }
+        *seen = true;
+
+        let uri = hls_quoted_attribute_value(attributes, b"URI")
+            .filter(|uri| !uri.is_empty())
+            .ok_or(ManifestError::UnsupportedPlaylist)?;
+        let range_start = hls_attribute_value(attributes, b"BYTERANGE-START")
+            .map_or(Ok(0), parse_preload_hint_integer)?;
+        let range_length = hls_attribute_value(attributes, b"BYTERANGE-LENGTH")
+            .map(parse_preload_hint_integer)
+            .transpose()?;
+        if range_length.is_some_and(|length| {
+            length == 0 || range_start.checked_add(length).is_none()
+        }) {
+            return Err(ManifestError::InvalidByteRange);
+        }
+        hints.push(crate::manifest::HlsPreloadHint {
+            url: resolve_hls_media_resource_url(&base_url, uri)?,
+            kind,
+            range_start,
+            range_length,
+        });
+    }
+
+    Ok(hints.into_boxed_slice())
+}
+
 fn rendition_report_omits_last_msn(line: &str) -> Option<bool> {
     let line = line
         .strip_suffix("\r\n")
@@ -533,11 +602,19 @@ pub(crate) fn plan_hls_media_playlist(
     }
     let text = std::str::from_utf8(body)
         .map_err(|error| ManifestError::Parse(format!("LL-HLS playlist is not UTF-8: {error}")))?;
+    let preload_hints = parse_preload_hint_descriptors(manifest_url, text)?;
     let (parse_text, omitted_report_last_msn) = normalize_missing_rendition_report_last_msn(text);
     let playlist = LlMediaPlaylist::parse(parse_text.as_ref()).map_err(|error| {
         ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
     })?;
-    build_plan(manifest_url, playlist, tag_flags, &omitted_report_last_msn).map(Some)
+    build_plan(
+        manifest_url,
+        playlist,
+        tag_flags,
+        &omitted_report_last_msn,
+        &preload_hints,
+    )
+    .map(Some)
 }
 
 /// Convert broadcast-hls's typed UTC timestamp to m3u8-rs's output date-time type.
@@ -573,6 +650,7 @@ struct ValidatedLlHlsPlaylist {
     part_target: Option<Duration>,
     can_skip_until: Option<Duration>,
     can_skip_dateranges: bool,
+    preload_hints: Box<[crate::manifest::HlsPreloadHint]>,
     can_block_reload: bool,
 }
 
@@ -580,6 +658,7 @@ fn validate_ll_hls_playlist(
     manifest_url: &str,
     playlist: &LlMediaPlaylist,
     tag_flags: &LlHlsTagFlags,
+    preload_hints: &[crate::manifest::HlsPreloadHint],
 ) -> Result<ValidatedLlHlsPlaylist, ManifestError> {
     let base_url = parse_manifest_url(manifest_url)?;
     let source_target_duration = u64::from(playlist.target_duration);
@@ -739,6 +818,7 @@ fn validate_ll_hls_playlist(
         part_target,
         can_skip_until,
         can_skip_dateranges: low_latency.can_skip_dateranges,
+        preload_hints: preload_hints.to_vec().into_boxed_slice(),
         can_block_reload: low_latency.can_block_reload,
     })
 }
@@ -999,6 +1079,7 @@ impl LlHlsPlanBuilder {
                 can_skip_until: validated.can_skip_until,
                 skipped_segments: playlist.skip.as_ref().map(|skip| skip.skipped_segments),
                 can_skip_dateranges: validated.can_skip_dateranges,
+                preload_hints: validated.preload_hints,
                 blocking_reload,
                 first_part_independent,
                 rendition_reports,
@@ -1013,8 +1094,10 @@ fn build_plan(
     playlist: LlMediaPlaylist,
     tag_flags: LlHlsTagFlags,
     omitted_report_last_msn: &[bool],
+    preload_hints: &[crate::manifest::HlsPreloadHint],
 ) -> Result<HlsPlan, ManifestError> {
-    let validated = validate_ll_hls_playlist(manifest_url, &playlist, &tag_flags)?;
+    let validated =
+        validate_ll_hls_playlist(manifest_url, &playlist, &tag_flags, preload_hints)?;
     let mut builder = LlHlsPlanBuilder::new(&validated);
     builder.append_closed_segments(&playlist)?;
     builder.append_open_segment(&playlist, tag_flags.trailing_open_discontinuity)?;
@@ -1767,6 +1850,23 @@ mod tests {
                 .and_then(|state| state.blocking_reload),
             Some((101, Some(1)))
         );
+        let hint = plan
+            .low_latency
+            .as_ref()
+            .and_then(|state| {
+                state
+                    .preload_hints
+                    .iter()
+                    .find(|hint| hint.kind == HlsResourceKind::Segment)
+            })
+            .expect("PART preload hint should be retained as metadata");
+        assert_eq!(hint.kind, HlsResourceKind::Segment);
+        assert_eq!(
+            hint.url.as_str(),
+            "https://cdn.example.test/live/101.1.m4s"
+        );
+        assert_eq!(hint.range_start, 0);
+        assert_eq!(hint.range_length, None);
         assert!(
             !plan
                 .resources
@@ -1779,6 +1879,81 @@ mod tests {
                 .iter()
                 .any(|resource| resource.url.path().ends_with("101.1.m4s"))
         );
+    }
+
+    #[test]
+    fn plans_map_preload_hint_with_its_advertised_byte_range() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:3
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0
+#EXT-X-PART-INF:PART-TARGET=0.333
+#EXT-X-PART:DURATION=0.333,URI="3.0.m4s",INDEPENDENT=YES
+#EXT-X-PRELOAD-HINT:TYPE=MAP,URI="init-next.mp4",BYTERANGE-START=10,BYTERANGE-LENGTH=20
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("MAP preload hint should be accepted")
+            .expect("LL-HLS detected");
+        let hint = plan
+            .low_latency
+            .as_ref()
+            .and_then(|state| {
+                state
+                    .preload_hints
+                    .iter()
+                    .find(|hint| hint.kind == HlsResourceKind::InitMap)
+            })
+            .expect("MAP preload hint should be retained");
+        assert_eq!(hint.kind, HlsResourceKind::InitMap);
+        assert_eq!(
+            hint.url.as_str(),
+            "https://cdn.example.test/live/init-next.mp4"
+        );
+        assert_eq!(hint.range_start, 10);
+        assert_eq!(hint.range_length, Some(20));
+        assert!(
+            !plan
+                .resources
+                .iter()
+                .any(|resource| resource.url == hint.url),
+            "a preload hint is not a committed resource before it is confirmed"
+        );
+    }
+
+    #[test]
+    fn retains_first_part_and_map_preload_hints_from_one_playlist() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:4
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0
+#EXT-X-PART-INF:PART-TARGET=0.333
+#EXT-X-PART:DURATION=0.333,URI="4.0.m4s",INDEPENDENT=YES
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="4.1.m4s"
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="4.2.m4s"
+#EXT-X-PRELOAD-HINT:TYPE=MAP,URI="init-next.mp4",BYTERANGE-START=32,BYTERANGE-LENGTH=64
+#EXT-X-PRELOAD-HINT:TYPE=MAP,URI="init-later.mp4"
+#EXT-X-PRELOAD-HINT:TYPE=FUTURE,URI="ignored-resource.bin"
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("playlist with PART and MAP hints should parse")
+            .expect("LL-HLS detected");
+        let hints = plan
+            .low_latency
+            .as_ref()
+            .expect("LL-HLS metadata")
+            .preload_hints
+            .as_ref();
+        assert_eq!(hints.len(), 2, "only the first hint of each type is retained");
+        assert_eq!(
+            hints.iter().map(|hint| hint.kind).collect::<Vec<_>>(),
+            [HlsResourceKind::Segment, HlsResourceKind::InitMap]
+        );
+        assert!(hints[0].url.path().ends_with("/4.1.m4s"));
+        assert!(hints[1].url.path().ends_with("/init-next.mp4"));
+        assert_eq!(hints[1].range_start, 32);
+        assert_eq!(hints[1].range_length, Some(64));
     }
 
     #[test]

@@ -727,7 +727,9 @@ async fn lookup_media_inner(
             )
             .await
             .and_then(|lookup| {
-                lookup.ok_or_else(|| gettext("The hinted URL did not resolve to a supported HLS or DASH manifest"))
+                lookup.ok_or_else(|| {
+                    gettext("The hinted URL did not resolve to a supported HLS or DASH manifest")
+                })
             })
         };
 

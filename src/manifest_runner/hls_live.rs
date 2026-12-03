@@ -413,7 +413,6 @@ async fn verify_live_hls_resource_files<'a>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LiveHlsApplyStepOutcome {
     Committed,
-    RetryScheduled,
     NeedsFullPlaylist,
     Stopped(crate::video::StopIntent),
     ContinuityLost,
@@ -717,18 +716,15 @@ pub(super) async fn apply_live_hls_snapshot(
 ) -> Result<LiveHlsApplyOutcome, ManifestRunError> {
     match apply_live_hls_snapshot_step(transfer, plan, track, abort, other_rendition_bytes).await? {
         LiveHlsApplyStepOutcome::NeedsFullPlaylist => Ok(LiveHlsApplyOutcome::NeedsFullPlaylist),
-        LiveHlsApplyStepOutcome::Committed => {
-            Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Committed))
-        }
-        LiveHlsApplyStepOutcome::RetryScheduled => {
-            Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::RetryScheduled))
-        }
-        LiveHlsApplyStepOutcome::Stopped(intent) => {
-            Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(intent)))
-        }
-        LiveHlsApplyStepOutcome::ContinuityLost => {
-            Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::ContinuityLost))
-        }
+        LiveHlsApplyStepOutcome::Committed => Ok(LiveHlsApplyOutcome::Snapshot(
+            LiveHlsSnapshotOutcome::Committed,
+        )),
+        LiveHlsApplyStepOutcome::Stopped(intent) => Ok(LiveHlsApplyOutcome::Snapshot(
+            LiveHlsSnapshotOutcome::Stopped(intent),
+        )),
+        LiveHlsApplyStepOutcome::ContinuityLost => Ok(LiveHlsApplyOutcome::Snapshot(
+            LiveHlsSnapshotOutcome::ContinuityLost,
+        )),
     }
 }
 
@@ -746,7 +742,6 @@ async fn apply_initial_live_hls_snapshot(
         )),
     }
 }
-
 
 fn reload_target_is_ahead(candidate: (u64, Option<u64>), current: (u64, Option<u64>)) -> bool {
     if candidate.0 != current.0 {
@@ -1601,7 +1596,11 @@ mod destination_part_tests {
         assert_eq!(outcome, LiveHlsSnapshotOutcome::Committed);
         assert_eq!(track.accumulator.segment_count(), 4);
         let requests = requests.lock().expect("read recorded requests");
-        assert_eq!(requests.len(), 2, "the recovery must use exactly two requests");
+        assert_eq!(
+            requests.len(),
+            2,
+            "the recovery must use exactly two requests"
+        );
         assert!(
             requests[0].contains("_HLS_skip=YES"),
             "the first request should use the permitted delta update: {}",
@@ -1716,8 +1715,14 @@ mod destination_part_tests {
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/vnd.apple.mpegurl\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
-                socket.write_all(headers.as_bytes()).await.expect("write response headers");
-                socket.write_all(&body).await.expect("write playlist response");
+                socket
+                    .write_all(headers.as_bytes())
+                    .await
+                    .expect("write response headers");
+                socket
+                    .write_all(&body)
+                    .await
+                    .expect("write playlist response");
             }
         });
         let url = Url::parse(&format!(

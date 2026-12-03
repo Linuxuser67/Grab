@@ -177,10 +177,7 @@ fn hls_has_floating_extinf_duration(body: &[u8]) -> bool {
         })
 }
 
-fn required_hls_media_playlist_version(
-    playlist: &MediaPlaylist,
-    source_body: &[u8],
-) -> usize {
+fn required_hls_media_playlist_version(playlist: &MediaPlaylist, source_body: &[u8]) -> usize {
     let mut required_version = if hls_has_floating_extinf_duration(source_body) {
         3
     } else {
@@ -4485,13 +4482,11 @@ one.ts
 one.ts
 #EXT-X-ENDLIST
 "#;
-        assert!(
-            matches!(
-                plan_hls_media_playlist(BASE_URL, body),
-                Err(ManifestError::UnsupportedPlaylistFeature(message))
-                    if message.contains("multiple #EXT-X-VERSION")
-            )
-        );
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("multiple #EXT-X-VERSION")
+        ));
     }
 
     #[test]

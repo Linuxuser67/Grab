@@ -280,9 +280,24 @@ fn required_hls_master_playlist_version(
                 .any(|name| attributes.contains_key(*name))
         })
     });
+    let has_v7_attributes = master.alternatives.iter().any(|alternative| {
+        alternative
+            .other_attributes
+            .as_ref()
+            .is_some_and(|attributes| attributes.contains_key("CHANNELS"))
+    }) || master.variants.iter().any(|variant| {
+        variant.average_bandwidth.is_some()
+            || variant.frame_rate.is_some()
+            || variant
+                .other_attributes
+                .as_ref()
+                .is_some_and(|attributes| attributes.contains_key("HDCP-LEVEL"))
+    });
+    let rendition_metadata_version = if has_v7_attributes { 7 } else { 1 };
     let stable_metadata_version = if has_v10_attributes { 10 } else { 1 };
     session_key_version
         .max(service_caption_version)
+        .max(rendition_metadata_version)
         .max(video_range_version)
         .max(stable_metadata_version)
         .max(required_hls_define_version(source_body))
@@ -3104,6 +3119,7 @@ segment-2.m4s
     #[test]
     fn master_playlist_keeps_variants_in_manifest_order_and_audio_renditions() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1200000,AVERAGE-BANDWIDTH=1000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="audio"
 video/720.m3u8
@@ -3215,6 +3231,7 @@ video.m3u8
     #[test]
     fn master_playlist_preserves_audio_and_subtitle_rendition_selection_metadata() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",ASSOC-LANGUAGE="fr",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="6",CHARACTERISTICS="public.accessibility.describes-video",URI="audio/en.m3u8"
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English Forced",LANGUAGE="en",ASSOC-LANGUAGE="fr",AUTOSELECT=YES,FORCED=YES,CHARACTERISTICS="public.accessibility.transcribes-spoken-dialog,public.accessibility.describes-music-and-sound",URI="subs/en-forced.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="audio",SUBTITLES="subs"
@@ -4848,6 +4865,29 @@ video.m3u8
             Err(ManifestError::UnsupportedPlaylistFeature(message))
                 if message.contains("#EXT-X-VERSION")
         ));
+    }
+
+    #[test]
+    fn average_bandwidth_and_channels_require_protocol_version_seven() {
+        let version_six = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",CHANNELS="2",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AVERAGE-BANDWIDTH=800000,AUDIO="audio"
+video.m3u8
+"#;
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, version_six),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
+
+        let version_seven = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",CHANNELS="2",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AVERAGE-BANDWIDTH=800000,AUDIO="audio"
+video.m3u8
+"#;
+        assert!(parse_hls_master_playlist(BASE_URL, version_seven).is_ok());
     }
 
     #[test]

@@ -1998,6 +1998,7 @@ fn native_manifest_source_survives_queue_restore() {
     std::fs::create_dir_all(&dest).expect("destination directory");
     let dest_string = dest.to_string_lossy().into_owned();
     let source = crate::media_types::ManifestSource {
+        fallback_on_retryable_failure: false,
         url: "https://cdn.example.test/master.m3u8?token=rotating".to_string(),
         kind: crate::media_types::ManifestKind::Hls,
         representation_key: "hls-variant-0123456789abcdef0123456789abcdef".into(),
@@ -2072,6 +2073,7 @@ fn native_manifest_queue_deduplicates_repeated_requested_filenames() {
     let directory = dest.to_string_lossy().into_owned();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
     let source = crate::media_types::ManifestSource {
+        fallback_on_retryable_failure: false,
         url: "https://cdn.example.test/master.m3u8".to_string(),
         kind: crate::media_types::ManifestKind::Hls,
         representation_key: "hls-variant-0123456789abcdef0123456789abcdef".into(),
@@ -2119,6 +2121,7 @@ fn native_manifest_without_a_supplied_name_uses_a_title_from_the_manifest_url() 
     let directory = dest.to_string_lossy().into_owned();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
     let source = crate::media_types::ManifestSource {
+        fallback_on_retryable_failure: false,
         url: "https://cdn.example.test/media/my_video.m3u8?token=rotating".to_string(),
         kind: crate::media_types::ManifestKind::Hls,
         representation_key: "hls-variant-0123456789abcdef0123456789abcdef".into(),
@@ -2145,6 +2148,7 @@ fn native_manifest_accepts_mp4_mkv_and_ts_but_rejects_other_containers() {
     let directory = dest.to_string_lossy().into_owned();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
     let source = crate::media_types::ManifestSource {
+        fallback_on_retryable_failure: false,
         url: "https://cdn.example.test/master.m3u8".to_string(),
         kind: crate::media_types::ManifestKind::Hls,
         representation_key: "hls-variant-0123456789abcdef0123456789abcdef".into(),
@@ -2282,6 +2286,7 @@ fn invalid_native_manifest_source_is_skipped_on_restore() {
         output_dir: None,
         video_source: Some(crate::media_types::VideoSource::Manifest {
             source: crate::media_types::ManifestSource {
+                fallback_on_retryable_failure: false,
                 url: "https://cdn.example.test/another.mpd".to_string(),
                 kind: crate::media_types::ManifestKind::Dash,
                 representation_key: "dash-0123456789abcdef0123456789abcdef".into(),
@@ -6749,6 +6754,7 @@ fn pause_sends_a_distinct_intent_to_native_live_manifest_workers() {
         id,
         crate::media_types::VideoSource::Manifest {
             source: crate::media_types::ManifestSource {
+                fallback_on_retryable_failure: false,
                 url: "https://example.com/live.m3u8".to_string(),
                 kind: crate::media_types::ManifestKind::Hls,
                 representation_key: "hls-variant-test".into(),
@@ -6794,6 +6800,7 @@ fn finish_live_recording_sends_finish_without_marking_the_row_cancelled() {
         id,
         crate::media_types::VideoSource::Manifest {
             source: crate::media_types::ManifestSource {
+                fallback_on_retryable_failure: false,
                 url: "https://example.com/live.m3u8".to_string(),
                 kind: crate::media_types::ManifestKind::Hls,
                 representation_key: "hls-variant-test".into(),

@@ -739,7 +739,9 @@ pub(super) async fn apply_live_hls_snapshot(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     other_rendition_bytes: u64,
 ) -> Result<LiveHlsSnapshotOutcome, ManifestRunError> {
-    match apply_live_hls_snapshot_with_recovery(transfer, plan, track, abort, other_rendition_bytes).await? {
+    match apply_live_hls_snapshot_with_recovery(transfer, plan, track, abort, other_rendition_bytes)
+        .await?
+    {
         LiveHlsApplyOutcome::Snapshot(outcome) => Ok(outcome),
         LiveHlsApplyOutcome::NeedsFullPlaylist => Err(ManifestRunError::Unsupported(
             "The initial live HLS playlist was a delta and cannot be reconstructed".to_string(),

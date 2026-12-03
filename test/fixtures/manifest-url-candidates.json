@@ -71,6 +71,13 @@
       "hint": "auto",
       "grab_native": true,
       "extension_page_candidate": true
+    },
+    {
+      "name": "named text HLS endpoint with DASH handoff hint",
+      "url": "https://cdn.example.test/hls/playlist.txt?token=x",
+      "hint": "dash",
+      "grab_native": true,
+      "extension_page_candidate": false
     }
   ]
 }

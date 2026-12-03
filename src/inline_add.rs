@@ -1677,8 +1677,8 @@ fn source_referer_for(step: &VideoStep, submitted_url: &str) -> Option<String> {
         .map(|(_, referer)| referer.clone())
 }
 
-/// Permit the transfer-time backend switch only for an opaque URL whose exact
-/// browser handoff carried an authenticated HLS/DASH protocol hint.
+/// Permit the transfer-time backend switch only for an opaque URL or named
+/// text-HLS endpoint whose exact browser handoff carried an authenticated hint.
 fn should_fallback_to_ytdlp_on_retryable_failure(url: &str, authenticated_hint: bool) -> bool {
     authenticated_hint
         && (crate::manifest_intake::is_text_hls_endpoint_url(url)

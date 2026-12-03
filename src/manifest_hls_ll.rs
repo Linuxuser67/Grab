@@ -1934,6 +1934,7 @@ mod tests {
 #EXT-X-PRELOAD-HINT:TYPE=PART,URI="4.2.m4s"
 #EXT-X-PRELOAD-HINT:TYPE=MAP,URI="init-next.mp4",BYTERANGE-START=32,BYTERANGE-LENGTH=64
 #EXT-X-PRELOAD-HINT:TYPE=MAP,URI="init-later.mp4"
+#EXT-X-PRELOAD-HINT:TYPE=FUTURE,URI="ignored-resource.bin"
 "#;
         let plan = plan_hls_media_playlist(BASE, body)
             .expect("playlist with PART and MAP hints should parse")

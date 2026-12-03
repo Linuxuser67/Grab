@@ -900,6 +900,7 @@ async fn poll_live_hls_track(
         } else {
             None
         };
+        let can_skip_dateranges = attempt == 0 && track.can_skip_dateranges();
         let result = tokio::select! {
             biased;
             stop = &mut *abort => {
@@ -912,6 +913,7 @@ async fn poll_live_hls_track(
                 track.playlist_url.as_str(),
                 track.blocking_reload(),
                 can_skip_until,
+                can_skip_dateranges,
                 &track.inherited_variables,
             ) => result,
         };

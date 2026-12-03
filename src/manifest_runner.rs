@@ -639,6 +639,12 @@ impl LiveHlsTrack {
             .then_some(skip_boundary)
     }
 
+    fn can_skip_dateranges(&self) -> bool {
+        self.low_latency
+            .as_ref()
+            .is_some_and(|state| state.can_skip_dateranges)
+    }
+
     fn rendition_reports(&self) -> &[crate::manifest::hls_ll::HlsRenditionReport] {
         self.low_latency
             .as_ref()

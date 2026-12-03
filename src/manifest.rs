@@ -384,6 +384,8 @@ pub(crate) struct HlsLowLatencyPlan {
     pub(crate) can_skip_until: Option<Duration>,
     /// Number of leading media segments omitted by this delta playlist, if any.
     pub(crate) skipped_segments: Option<u64>,
+    /// Whether the server permits delta responses to omit older EXT-X-DATERANGE tags.
+    pub(crate) can_skip_dateranges: bool,
     pub(crate) blocking_reload: Option<(u64, Option<u64>)>,
     pub(crate) first_part_independent: Option<bool>,
     pub(crate) rendition_reports: Box<[hls_ll::HlsRenditionReport]>,

@@ -1023,9 +1023,15 @@ pub(crate) async fn lookup_hls_live_media(
     raw_url: &str,
     blocking_reload: Option<(u64, Option<u64>)>,
     can_skip_until: Option<Duration>,
+    can_skip_dateranges: bool,
     inherited_variables: &[(String, String)],
 ) -> Result<HlsPlan, ManifestIntakeError> {
-    let requested_url = hls_live_reload_url(raw_url, blocking_reload, can_skip_until)?;
+    let requested_url = hls_live_reload_url(
+        raw_url,
+        blocking_reload,
+        can_skip_until,
+        can_skip_dateranges,
+    )?;
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
@@ -1052,6 +1058,7 @@ fn hls_live_reload_url(
     raw_url: &str,
     blocking_reload: Option<(u64, Option<u64>)>,
     can_skip_until: Option<Duration>,
+    can_skip_dateranges: bool,
 ) -> Result<Url, ManifestIntakeError> {
     let mut requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
@@ -1063,7 +1070,8 @@ fn hls_live_reload_url(
         }
     }
     if can_skip_until.is_some() {
-        reload_parameters.push("_HLS_skip=YES".to_string());
+        let skip_mode = if can_skip_dateranges { "v2" } else { "YES" };
+        reload_parameters.push(format!("_HLS_skip={skip_mode}"));
     }
     if !reload_parameters.is_empty() {
         let existing_query = requested_url.query().unwrap_or_default();
@@ -3424,6 +3432,7 @@ mod hls_live_reload_url_tests {
             "https://cdn.example.test/live.m3u8?token=secret",
             Some((314, None)),
             None,
+            false,
         )
         .expect("build blocking reload URL");
         let query = url.query_pairs().collect::<Vec<_>>();
@@ -3447,6 +3456,7 @@ mod hls_live_reload_url_tests {
             "https://cdn.example.test/live.m3u8",
             Some((315, Some(2))),
             Some(Duration::from_secs(24)),
+            false,
         )
         .expect("build delta blocking reload URL");
         let query = url.query_pairs().collect::<Vec<_>>();
@@ -3473,6 +3483,7 @@ mod hls_live_reload_url_tests {
             "https://cdn.example.test/live.m3u8?token=secret",
             Some((315, Some(2))),
             None,
+            false,
         )
         .expect("build complete blocking-reload URL");
         let query = url.query_pairs().collect::<Vec<_>>();
@@ -3492,6 +3503,49 @@ mod hls_live_reload_url_tests {
                 .iter()
                 .any(|(name, value)| name == "token" && value == "secret")
         );
+    }
+
+    #[test]
+    fn delta_reload_uses_v2_only_when_date_ranges_are_advertised() {
+        for (can_skip_dateranges, expected) in [(false, "YES"), (true, "v2")] {
+            let url = hls_live_reload_url(
+                "https://cdn.example.test/live.m3u8?token=secret",
+                Some((315, Some(2))),
+                Some(Duration::from_secs(24)),
+                can_skip_dateranges,
+            )
+            .expect("build date-range aware delta URL");
+            let query = url.query_pairs().collect::<Vec<_>>();
+            assert!(
+                query
+                    .iter()
+                    .any(|(name, value)| { name == "_HLS_skip" && value == expected })
+            );
+            assert!(
+                query
+                    .iter()
+                    .any(|(name, value)| name == "_HLS_msn" && value == "315")
+            );
+            assert!(
+                query
+                    .iter()
+                    .any(|(name, value)| name == "_HLS_part" && value == "2")
+            );
+            assert!(
+                query
+                    .iter()
+                    .any(|(name, value)| name == "token" && value == "secret")
+            );
+        }
+
+        let no_delta = hls_live_reload_url(
+            "https://cdn.example.test/live.m3u8",
+            Some((315, Some(2))),
+            None,
+            true,
+        )
+        .expect("build blocking-only URL");
+        assert!(!no_delta.query().unwrap_or_default().contains("_HLS_skip"));
     }
 
     #[test]

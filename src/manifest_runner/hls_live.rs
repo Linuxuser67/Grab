@@ -208,6 +208,7 @@ pub(super) async fn load_live_hls_track(
         next_poll_at: None,
         target_duration: plan.source_target_duration,
         low_latency: plan.low_latency.clone(),
+        pending_preload: None,
         destination_part: None,
     })
 }
@@ -1566,6 +1567,7 @@ mod destination_part_tests {
             next_poll_at: Some(Instant::now() + Duration::from_secs(30)),
             target_duration: plan.source_target_duration,
             low_latency: plan.low_latency.clone(),
+            pending_preload: None,
             destination_part: None,
         }
     }
@@ -1788,6 +1790,7 @@ mod destination_part_tests {
             next_poll_at: None,
             target_duration: first_plan.source_target_duration,
             low_latency: first_plan.low_latency.clone(),
+            pending_preload: None,
             destination_part: Some(destination_state.clone()),
         };
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();

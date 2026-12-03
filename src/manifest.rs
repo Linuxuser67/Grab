@@ -4461,6 +4461,18 @@ seg.m4s
                 String::from_utf8_lossy(body)
             );
         }
+
+        let missing_version = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXTINF:2.0,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, missing_version),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-VERSION")
+        ));
     }
 
     #[test]

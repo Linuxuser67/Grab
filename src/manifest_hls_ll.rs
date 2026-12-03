@@ -2409,7 +2409,8 @@ segment.ts
 102.ts
 "#;
         let plan = plan_hls_media_playlist(BASE, body)
-            .expect("valid v2 date-range delta should be accepted");
+            .expect("valid v2 date-range delta should be accepted")
+            .expect("LL-HLS detected");
         let state = plan.low_latency.as_ref().expect("LL-HLS state");
         assert!(state.can_skip_dateranges);
         assert_eq!(state.unit_ids.first(), Some(&HlsLiveUnitId::Segment(102)));

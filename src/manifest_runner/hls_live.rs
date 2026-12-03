@@ -1314,7 +1314,8 @@ pub(super) async fn run_live_hls_tracks(
                         output,
                     ));
                 }
-                LiveHlsSnapshotOutcome::NeedsFullPlaylist | LiveHlsSnapshotOutcome::ContinuityLost => {
+                LiveHlsSnapshotOutcome::NeedsFullPlaylist
+                | LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
                         &video,
                         staging_dir,
@@ -1359,7 +1360,8 @@ pub(super) async fn run_live_hls_tracks(
                         output,
                     ));
                 }
-                LiveHlsSnapshotOutcome::NeedsFullPlaylist | LiveHlsSnapshotOutcome::ContinuityLost => {
+                LiveHlsSnapshotOutcome::NeedsFullPlaylist
+                | LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
                         &video,
                         staging_dir,
@@ -1420,7 +1422,10 @@ mod destination_part_tests {
         )
         .expect("delta playlist with skipped history");
         assert_eq!(
-            delta.low_latency.as_ref().and_then(|state| state.skipped_segments),
+            delta
+                .low_latency
+                .as_ref()
+                .and_then(|state| state.skipped_segments),
             Some(3)
         );
 

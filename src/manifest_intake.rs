@@ -3562,4 +3562,31 @@ mod shared_manifest_url_fixture_tests {
             "the fixture must retain a native-only candidate"
         );
     }
+
+    #[test]
+    fn auto_hint_accepts_opaque_https_candidate_urls() {
+        let url = "https://cdn.example.test/api/playback?id=auto";
+        assert!(supports_with_hint(
+            url,
+            Some(crate::extension_server::ManifestHint::Auto),
+        ));
+    }
+
+    #[test]
+    fn mismatched_hint_does_not_override_named_text_hls_body_signature() {
+        let url = "https://cdn.example.test/hls/playlist.txt?token=x";
+        assert!(supports_with_hint(
+            url,
+            Some(crate::extension_server::ManifestHint::Dash),
+        ));
+
+        assert!(matches!(
+            manifest_kind_for_response(
+                None,
+                b"#EXTM3U\\n#EXTINF:2,\\none.ts\\n",
+                Some(crate::extension_server::ManifestHint::Dash),
+            ),
+            Err(ManifestIntakeError::Unsupported(_))
+        ));
+    }
 }

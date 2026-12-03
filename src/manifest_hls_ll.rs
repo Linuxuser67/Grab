@@ -468,7 +468,7 @@ mod ll_hls_tag_flag_tests {
   #EXT-X-PART-INF:PART-TARGET=0.5
   #EXT-X-PART:DURATION=0.5,URI="10.0.m4s",INDEPENDENT=YES
 "#;
-        let plan = plan_hls_media_playlist(BASE, body)
+        let plan = plan_hls_media_playlist("https://cdn.example.test/live/index.m3u8", body)
             .expect("indented LL-HLS playlist should parse")
             .expect("indented LL-HLS tags should route to the LL-HLS planner");
 

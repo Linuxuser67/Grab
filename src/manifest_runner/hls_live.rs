@@ -605,6 +605,8 @@ async fn fetch_preload_hint(
             .min(MAX_HLS_PRELOAD_BYTES as usize),
     );
     let mut prefix = [0_u8; LIVE_HLS_RESPONSE_PREFIX_BYTES];
+    let pace_start = Instant::now();
+    let mut paced = 0_u64;
     loop {
         let next = tokio::time::timeout(super::RESOURCE_IDLE_TIMEOUT, stream.next())
             .await
@@ -636,6 +638,13 @@ async fn fetch_preload_hint(
             prefix[bytes.len()..bytes.len() + count].copy_from_slice(&chunk[..count]);
         }
         bytes.extend_from_slice(&chunk);
+        crate::download_rate::pace_chunk(
+            &mut paced,
+            pace_start,
+            crate::download_rate::live_rate_limit(),
+            chunk.len(),
+        )
+        .await;
         debug_assert_eq!(bytes.len(), next_size);
     }
 
@@ -813,15 +822,17 @@ fn update_pending_preloads(
     client: &reqwest::Client,
     plan: &HlsPlan,
     track: &mut LiveHlsTrack,
-    has_pipeline_capacity: bool,
+    connections: usize,
 ) {
-    let desired_hints = if has_pipeline_capacity && !plan.end_list {
+    let available_preload_slots = connections.saturating_sub(1).min(2);
+    let advertised_hints = if !plan.end_list {
         plan.low_latency
             .as_ref()
             .map_or(&[][..], |state| state.preload_hints.as_ref())
     } else {
         &[]
     };
+    let desired_hints = &advertised_hints[..advertised_hints.len().min(available_preload_slots)];
     let mut retained = Vec::with_capacity(desired_hints.len());
     for pending in std::mem::take(&mut track.pending_preloads) {
         let should_keep = desired_hints.contains(&pending.hint)
@@ -1134,7 +1145,7 @@ pub(super) async fn apply_live_hls_snapshot(
     track.next_poll_at = next_poll_at;
     track.target_duration = plan.source_target_duration;
     track.low_latency = plan.low_latency.clone();
-    update_pending_preloads(client, plan, track, connections > 1);
+    update_pending_preloads(client, plan, track, connections);
     Ok(LiveHlsSnapshotOutcome::Committed)
 }
 
@@ -2014,6 +2025,49 @@ mod destination_part_tests {
                 .expect("read promoted PART"),
             bytes
         );
+    }
+
+    #[tokio::test]
+    async fn failed_speculative_request_does_not_fail_a_confirmed_part() {
+        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:4\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXT-X-PART-INF:PART-TARGET=0.5\\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\\n";
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+            .expect("confirmed PART playlist")
+            .expect("LL-HLS detected");
+        let resource = plan
+            .resources
+            .iter()
+            .find(|resource| {
+                resource.kind == HlsResourceKind::Segment
+                    && crate::manifest::hls_ll::HlsLiveUnitId::from_staged_name(
+                        &resource.filename,
+                    )
+                    .is_some_and(|unit| {
+                        matches!(unit, crate::manifest::hls_ll::HlsLiveUnitId::Part { .. })
+                    })
+            })
+            .expect("confirmed PART resource");
+        let hint = crate::manifest::HlsPreloadHint {
+            url: resource.url.clone(),
+            kind: HlsResourceKind::Segment,
+            range_start: 0,
+            range_length: None,
+        };
+        let task = tokio::spawn(async {
+            Err::<HlsPreloadResponse, _>(ManifestRunError::Retryable(
+                "the speculative response is unavailable".to_string(),
+            ))
+        });
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.pending_preloads.push(PendingHlsPreload { hint, task });
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let downloaded = AtomicU64::new(0);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+        reconcile_pending_preloads(&plan, &mut track, &mut abort, &downloaded, &tx)
+            .await
+            .expect("a speculative failure must not interrupt confirmed-resource fetching");
+        assert!(track.pending_preloads.is_empty());
+        assert_eq!(downloaded.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

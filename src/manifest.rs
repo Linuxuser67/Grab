@@ -18,7 +18,8 @@ pub(crate) const MAX_HLS_MASTER_VARIANTS: usize = 4_096;
 /// Maximum combined audio, subtitle, and closed-caption renditions retained from an HLS master.
 pub(crate) const MAX_HLS_MASTER_RENDITIONS: usize = 4_096;
 
-/// Highest HLS protocol version whose feature set Grab currently accepts.
+/// Highest protocol version covered by the regular-HLS compatibility checks.
+/// Version 12 REQ-* requirements are rejected until Grab implements them.
 const MAX_SUPPORTED_HLS_PROTOCOL_VERSION: usize = 11;
 
 #[path = "manifest_dash.rs"]

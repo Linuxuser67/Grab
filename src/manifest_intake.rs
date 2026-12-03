@@ -3477,3 +3477,46 @@ mod hls_live_reload_url_tests {
         assert_eq!(clean.query(), Some("token=secret"));
     }
 }
+
+#[cfg(test)]
+mod shared_manifest_url_fixture_tests {
+    use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        version: u32,
+        cases: Vec<Case>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        url: String,
+        hint: Option<String>,
+        grab_native: bool,
+    }
+
+    #[test]
+    fn native_intake_matches_the_shared_extension_url_fixture() {
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../test/fixtures/manifest-url-candidates.json"
+        ))
+        .expect("shared URL fixture parses");
+        assert_eq!(fixture.version, 1);
+
+        for case in fixture.cases {
+            let hint = case.hint.as_deref().map(|value| match value {
+                "hls" => crate::extension_server::ManifestHint::Hls,
+                "dash" => crate::extension_server::ManifestHint::Dash,
+                other => panic!("unknown manifest hint in fixture: {other}"),
+            });
+            assert_eq!(
+                supports_with_hint(&case.url, hint),
+                case.grab_native,
+                "{}: {}",
+                case.name,
+                case.url,
+            );
+        }
+    }
+}

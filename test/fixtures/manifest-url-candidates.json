@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "description": "Cross-repository URL cases. grab_native and extension_page_candidate describe different pipeline stages; they are not expected to be identical.",
+  "cases": [
+    {
+      "name": "HLS file suffix",
+      "url": "https://cdn.example.test/hls/master.m3u8",
+      "hint": null,
+      "grab_native": true,
+      "extension_page_candidate": false
+    },
+    {
+      "name": "DASH file suffix",
+      "url": "https://cdn.example.test/dash/manifest.mpd",
+      "hint": null,
+      "grab_native": true,
+      "extension_page_candidate": false
+    },
+    {
+      "name": "named text HLS endpoint",
+      "url": "https://cdn.example.test/hls/playlist.txt?token=x",
+      "hint": null,
+      "grab_native": true,
+      "extension_page_candidate": false
+    },
+    {
+      "name": "opaque HTTPS HLS body candidate",
+      "url": "https://cdn.example.test/api/playback?id=hls",
+      "hint": "hls",
+      "grab_native": true,
+      "extension_page_candidate": true
+    },
+    {
+      "name": "opaque HTTPS DASH body candidate",
+      "url": "https://cdn.example.test/api/playback?id=dash",
+      "hint": "dash",
+      "grab_native": true,
+      "extension_page_candidate": true
+    },
+    {
+      "name": "ordinary text resource without a hint",
+      "url": "https://cdn.example.test/notes.txt",
+      "hint": null,
+      "grab_native": false,
+      "extension_page_candidate": true
+    },
+    {
+      "name": "opaque HTTP candidate",
+      "url": "http://cdn.example.test/api/playback?id=hls",
+      "hint": "hls",
+      "grab_native": false,
+      "extension_page_candidate": true
+    },
+    {
+      "name": "credentialed opaque candidate",
+      "url": "https://user:pass@cdn.example.test/api/playback?id=hls",
+      "hint": "hls",
+      "grab_native": false,
+      "extension_page_candidate": false
+    },
+    {
+      "name": "YouTube opaque candidate",
+      "url": "https://www.youtube.com/api/playback?id=hls",
+      "hint": "hls",
+      "grab_native": false,
+      "extension_page_candidate": true
+    }
+  ]
+}

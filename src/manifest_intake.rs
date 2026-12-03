@@ -225,7 +225,7 @@ impl From<String> for ManifestIntakeError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ManifestTransportPolicy {
+pub(crate) enum ManifestTransportPolicy {
     HttpsOnly,
     #[cfg(test)]
     HttpFixture,
@@ -924,6 +924,7 @@ async fn lookup_with_client_policy(
             fetch_bounded_manifest_with_policy(client, requested_url, transport_policy).await?
         }
     };
+    let playlist_received_at = Instant::now();
     let mut final_url = transport_policy.planning_url(final_url)?;
     let kind = manifest_kind_for_response(manifest_kind_hint, &body, manifest_hint)?;
     let manifest = match kind {
@@ -947,6 +948,7 @@ async fn lookup_with_client_policy(
                                 ))
                             })?;
                     plan.requested_playlist_url = original_request_url;
+                    plan.playlist_received_at = Some(playlist_received_at);
                     NativeManifest::HlsMedia(Box::new(plan))
                 }
                 Err(error) => {
@@ -1002,6 +1004,7 @@ pub(crate) async fn lookup_hls_media_with_variables(
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
     let (mut final_url, body, _) = fetch_bounded_manifest(client, requested_url.clone()).await?;
+    let playlist_received_at = Instant::now();
     crate::manifest::inherit_query_parameters_same_origin_on_redirect(
         &requested_url,
         &mut final_url,
@@ -1013,6 +1016,7 @@ pub(crate) async fn lookup_hls_media_with_variables(
     )
     .map_err(|error| ManifestIntakeError::Unsupported(error.to_string()))?;
     plan.requested_playlist_url = requested_url;
+    plan.playlist_received_at = Some(playlist_received_at);
     Ok(plan)
 }
 
@@ -1024,16 +1028,19 @@ pub(crate) async fn lookup_hls_live_media(
     blocking_reload: Option<(u64, Option<u64>)>,
     can_skip_until: Option<Duration>,
     inherited_variables: &[(String, String)],
+    transport_policy: ManifestTransportPolicy,
 ) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url = hls_live_reload_url(raw_url, blocking_reload, can_skip_until)?;
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
         &requested_url,
-        ManifestFetchOptions::download(ManifestTransportPolicy::HttpsOnly),
+        ManifestFetchOptions::download(transport_policy),
     )
     .await?;
-    let mut final_url = strip_hls_blocking_reload_query(&final_url);
+    let playlist_received_at = Instant::now();
+    let mut final_url =
+        transport_policy.planning_url(strip_hls_blocking_reload_query(&final_url))?;
     crate::manifest::inherit_query_parameters_same_origin_on_redirect(
         &authorization_url,
         &mut final_url,
@@ -1045,6 +1052,7 @@ pub(crate) async fn lookup_hls_live_media(
     )
     .map_err(|error| ManifestIntakeError::Unsupported(error.to_string()))?;
     plan.requested_playlist_url = authorization_url;
+    plan.playlist_received_at = Some(playlist_received_at);
     Ok(plan)
 }
 
@@ -1688,6 +1696,10 @@ video.m3u8
             panic!("text/plain HLS body should produce a native media playlist");
         };
         assert_eq!(lookup.source_url, url);
+        assert!(
+            plan.playlist_received_at.is_some(),
+            "the direct HLS media response receive time must be retained"
+        );
         assert_eq!(plan.resources.len(), 1);
         assert_eq!(
             plan.resources[0].url.as_str(),

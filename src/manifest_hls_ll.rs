@@ -924,6 +924,7 @@ impl LlHlsPlanBuilder {
             is_live: !validated.end_list,
             end_list: validated.end_list,
             source_target_duration: validated.source_target_duration,
+            playlist_received_at: None,
             local_playlist,
             low_latency: Some(crate::manifest::HlsLowLatencyPlan {
                 unit_ids: unit_ids.into_boxed_slice(),

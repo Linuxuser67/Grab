@@ -699,9 +699,17 @@ enum ResourceFetchOutcome {
 enum LiveHlsSnapshotOutcome {
     Committed,
     RetryScheduled,
-    NeedsFullPlaylist,
     Stopped(crate::video::StopIntent),
     ContinuityLost,
+}
+
+/// Result of applying one fetched playlist, including the delta-recovery signal.
+/// Initial snapshot callers convert this signal to an unsupported initial input;
+/// only the live poll loop can issue a full-playlist recovery request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveHlsApplyOutcome {
+    Snapshot(LiveHlsSnapshotOutcome),
+    NeedsFullPlaylist,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -2688,7 +2688,9 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
             .segments
             .last_mut()
             .ok_or(ManifestError::EmptyPlaylist)?;
-        last_segment.unknown_tags.append(&mut pending_date_range_tags);
+        last_segment
+            .unknown_tags
+            .append(&mut pending_date_range_tags);
     }
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);

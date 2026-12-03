@@ -1436,7 +1436,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
         )
         .await
         .expect("fetch and commit initial live window"),
-        LiveHlsSnapshotOutcome::Committed
+        LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Committed)
     );
     assert_eq!(track.accumulator.segment_count(), 2);
     tokio::fs::remove_file(

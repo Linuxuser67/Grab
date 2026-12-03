@@ -1290,10 +1290,12 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
     // Opaque HTTPS endpoints are valid only when the queue row records
     // that the browser supplied an authenticated protocol hint and the
     // response was already accepted as a manifest during preview.
-    let expected_hint = source.fallback_on_retryable_failure.then_some(match source.kind {
-        crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
-        crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
-    });
+    let expected_hint = source
+        .fallback_on_retryable_failure
+        .then_some(match source.kind {
+            crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
+            crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
+        });
     if !is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly, expected_hint)
         || native_manifest_kind(&url).is_some_and(|kind| kind != source.kind)
         || source.representation_key.is_empty()

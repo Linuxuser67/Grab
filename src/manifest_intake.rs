@@ -1524,6 +1524,7 @@ video.m3u8
         let source = ManifestSource {
             url: "https://cdn.example.test/hls/playlist.txt?token=x".to_string(),
             kind: ManifestKind::Hls,
+            fallback_on_retryable_failure: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -1548,6 +1549,7 @@ video.m3u8
         let mut source = ManifestSource {
             url: "https://cdn.example.test/api/live?id=opaque-hls".to_string(),
             kind: ManifestKind::Hls,
+            fallback_on_retryable_failure: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -2354,6 +2356,7 @@ video/es.m3u8
         let mut source = crate::media_types::ManifestSource {
             url: "https://cdn.example.test/master.m3u8".to_string(),
             kind: crate::media_types::ManifestKind::Hls,
+            fallback_on_retryable_failure: false,
             representation_key: "hls-variant-0123456789abcdef0123456789abcdef".into(),
             output_container: None,
             audio_key: Some("hls-audio-0123456789abcdef0123456789abcdef".into()),

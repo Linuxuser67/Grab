@@ -1879,7 +1879,7 @@ mod destination_part_tests {
             let mut request = [0_u8; 2048];
             let length = socket.read(&mut request).await.expect("read preload-hint request");
             let request = String::from_utf8_lossy(&request[..length]);
-            assert!(request.to_ascii_lowercase().contains("range: bytes=2-"), "{request}");
+            assert!(request.to_ascii_lowercase().contains("range: bytes=2-9007199254740991"), "{request}");
             socket
                 .write_all(
                     b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-6/7\r\nContent-Length: 5\r\nConnection: close\r\n\r\ncdefg",

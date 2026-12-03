@@ -253,6 +253,56 @@ fn hls_attribute_value<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option
     }
 }
 
+fn hls_quoted_attribute_value<'a>(
+    attributes: &'a [u8],
+    expected_name: &[u8],
+) -> Option<&'a str> {
+    let value = hls_attribute_value(attributes, expected_name)?;
+    let value = value.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    std::str::from_utf8(value).ok()
+}
+
+/// Validate the timing identity used by EXT-X-DATERANGE while leaving the
+/// date-range itself inert for this download-only local VOD representation.
+fn validate_date_range_tag(tag: &str) -> Result<(), ManifestError> {
+    const PREFIX: &str = "#EXT-X-DATERANGE:";
+    let attributes = tag
+        .strip_prefix(PREFIX)
+        .ok_or(ManifestError::UnsupportedPlaylist)?;
+    let attributes = attributes.as_bytes();
+    let id = hls_quoted_attribute_value(attributes, b"ID")
+        .filter(|id| !id.is_empty() && id.len() <= MAX_DATERANGE_ID_BYTES)
+        .filter(|id| !id.chars().any(char::is_control))
+        .ok_or(ManifestError::UnsupportedPlaylist)?;
+    let start_date = hls_quoted_attribute_value(attributes, b"START-DATE")
+        .ok_or(ManifestError::UnsupportedPlaylist)?;
+    let start_date = chrono::DateTime::parse_from_rfc3339(start_date)
+        .map_err(|_| ManifestError::UnsupportedPlaylist)?;
+    if let Some(end_date) = hls_quoted_attribute_value(attributes, b"END-DATE") {
+        let end_date = chrono::DateTime::parse_from_rfc3339(end_date)
+            .map_err(|_| ManifestError::UnsupportedPlaylist)?;
+        if end_date < start_date {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+    }
+    for name in [b"DURATION".as_slice(), b"PLANNED-DURATION".as_slice()] {
+        if let Some(value) = hls_attribute_value(attributes, name) {
+            let value = std::str::from_utf8(value)
+                .ok()
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+        }
+    }
+    if let Some(value) = hls_attribute_value(attributes, b"END-ON-NEXT") {
+        if !value.eq_ignore_ascii_case(b"YES") && !value.eq_ignore_ascii_case(b"NO") {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+    }
+    let _ = id;
+    Ok(())
+}
+
 fn rendition_report_omits_last_msn(line: &str) -> Option<bool> {
     let line = line
         .strip_suffix("\r\n")
@@ -1116,6 +1166,10 @@ fn validate_playlist_tags(
                     .flat_map(|segment| segment.pre_tags.iter()),
             ),
     ) {
+        if tag.starts_with("#EXT-X-DATERANGE:") {
+            validate_date_range_tag(tag)?;
+            continue;
+        }
         if tag.starts_with("#EXT-X-KEY:") {
             if is_hls_method_none_key_tag(tag) {
                 continue;
@@ -2345,6 +2399,50 @@ segment.ts
             accumulator.prepare_update(&parent_plan).err(),
             Some(ManifestError::LiveSequenceGap)
         );
+    }
+
+    #[test]
+    fn date_range_delta_requires_server_capability_and_retains_removed_ids() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=24.0,CAN-SKIP-DATERANGES=YES
+#EXT-X-SKIP:SKIPPED-SEGMENTS=2,RECENTLY-REMOVED-DATERANGES="old-ad-1\told-ad-2"
+#EXT-X-DATERANGE:ID="chapter-1",CLASS="chapter",START-DATE="2026-12-03T10:00:00Z",DURATION=30.0
+#EXTINF:2.0,
+102.ts
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("valid v2 date-range delta should be accepted");
+        let state = plan.low_latency.as_ref().expect("LL-HLS state");
+        assert!(state.can_skip_dateranges);
+        assert_eq!(
+            state.recently_removed_daterange_ids.as_ref(),
+            ["old-ad-1", "old-ad-2"]
+        );
+        assert_eq!(state.unit_ids.first(), Some(&HlsLiveUnitId::Segment(102)));
+
+        let without_capability = body
+            .split(|byte| *byte == b'\\n')
+            .filter(|line| !line.starts_with(b"#EXT-X-SERVER-CONTROL:"))
+            .collect::<Vec<_>>()
+            .join(&b'\\n');
+        let rejected = plan_hls_media_playlist(BASE, &without_capability);
+        assert!(rejected.is_err());
+    }
+
+    #[test]
+    fn date_range_requires_a_valid_quoted_id_and_start_date() {
+        for tag in [
+            r#"#EXT-X-DATERANGE:CLASS="chapter",START-DATE="2026-12-03T10:00:00Z""#,
+            r#"#EXT-X-DATERANGE:ID="chapter-1",START-DATE="not-a-date""#,
+            r#"#EXT-X-DATERANGE:ID="chapter-1",START-DATE="2026-12-03T10:00:00Z",END-DATE="2026-12-02T10:00:00Z""#,
+        ] {
+            let body = format!(
+                "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n{tag}\\n#EXTINF:2,\\n102.ts\\n"
+            );
+            assert!(plan_hls_media_playlist(BASE, body.as_bytes()).is_err(), "{tag}");
+        }
     }
 
     #[test]

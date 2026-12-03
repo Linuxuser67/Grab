@@ -96,6 +96,26 @@ pub(crate) enum ManifestError {
     LiveSequenceGap,
 }
 
+/// Whether a KEYFORMATVERSIONS list is valid and includes identity version 1.
+fn hls_key_format_versions_include_v1(versions: Option<&str>) -> bool {
+    let Some(versions) = versions else {
+        // RFC 8216 defaults an omitted KEYFORMATVERSIONS attribute to "1".
+        return true;
+    };
+
+    let mut includes_v1 = false;
+    for version in versions.split('/') {
+        if version.is_empty()
+            || !version.bytes().all(|byte| byte.is_ascii_digit())
+            || version.bytes().all(|byte| byte == b'0')
+        {
+            return false;
+        }
+        includes_v1 |= version.trim_start_matches('0') == "1";
+    }
+    includes_v1
+}
+
 /// Accept only identity AES-128 session keys; media-playlist keys remain authoritative.
 fn reject_unsupported_hls_session_keys(
     session_keys: &[m3u8_rs::SessionKey],
@@ -109,6 +129,7 @@ fn reject_unsupported_hls_session_keys(
             .keyformat
             .as_deref()
             .is_some_and(|keyformat| keyformat != "identity")
+            || !hls_key_format_versions_include_v1(key.keyformatversions.as_deref())
         {
             return Err(ManifestError::UnsupportedSessionKeyFormat);
         }
@@ -739,10 +760,7 @@ impl HlsPlan {
                         .keyformat
                         .as_deref()
                         .is_some_and(|format| format != "identity")
-                        || key
-                            .keyformatversions
-                            .as_deref()
-                            .is_some_and(|versions| versions != "1")
+                        || !hls_key_format_versions_include_v1(key.keyformatversions.as_deref())
                     {
                         return false;
                     }
@@ -1152,10 +1170,7 @@ impl HlsLiveAccumulator {
                             .keyformat
                             .as_deref()
                             .is_some_and(|format| format != "identity")
-                        || key
-                            .keyformatversions
-                            .as_deref()
-                            .is_some_and(|versions| versions != "1")
+                        || !hls_key_format_versions_include_v1(key.keyformatversions.as_deref())
                     {
                         return Err(ManifestError::UnsupportedEncryption);
                     }
@@ -2458,10 +2473,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                     .keyformat
                     .as_deref()
                     .is_some_and(|format| format != "identity")
-                    || key
-                        .keyformatversions
-                        .as_deref()
-                        .is_some_and(|versions| versions != "1")
+                    || !hls_key_format_versions_include_v1(key.keyformatversions.as_deref())
                 {
                     return Err(ManifestError::UnsupportedEncryption);
                 }
@@ -4598,6 +4610,59 @@ one.ts
             plan_hls_media_playlist(BASE_URL, understated).err(),
             Some(ManifestError::InvalidDuration)
         );
+    }
+
+    #[test]
+    fn identity_keyformatversions_lists_must_include_version_one() {
+        for versions in [None, Some("1"), Some("1/2"), Some("2/1"), Some("0001/2")] {
+            assert!(hls_key_format_versions_include_v1(versions));
+        }
+        for versions in [
+            Some(""),
+            Some("2"),
+            Some("1/0"),
+            Some("1/"),
+            Some("/1"),
+            Some("1/a"),
+            Some("0"),
+        ] {
+            assert!(!hls_key_format_versions_include_v1(versions));
+        }
+    }
+
+    #[test]
+    fn accepts_identity_aes128_keyformatversions_list_containing_one() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:5
+#EXT-X-TARGETDURATION:2
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",KEYFORMAT="identity",KEYFORMATVERSIONS="1/2"
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("identity AES-128 must accept a list that includes key format version 1");
+        assert!(plan.is_incremental_aes128_mpegts_vod_candidate());
+
+        let local_playlist = plan
+            .local_playlist_bytes()
+            .expect("serialize identity AES-128 local playlist");
+        HlsLiveAccumulator::from_local_playlist_bytes(&local_playlist)
+            .expect("persisted identity AES-128 playlist accepts version list containing 1");
+    }
+
+    #[test]
+    fn rejects_identity_aes128_keyformatversions_without_supported_version_one() {
+        for versions in ["2", "1/0", "1/", ""] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-VERSION:5\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"{versions}\"\n#EXTINF:2,\none.ts\n#EXT-X-ENDLIST\n"
+            );
+            assert_eq!(
+                plan_hls_media_playlist(BASE_URL, body.as_bytes()).err(),
+                Some(ManifestError::UnsupportedEncryption),
+                "unsupported KEYFORMATVERSIONS list must be rejected: {versions:?}"
+            );
+        }
     }
 
     #[test]

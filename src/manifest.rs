@@ -1353,10 +1353,8 @@ impl HlsLiveAccumulator {
             resources.push((*resource).clone());
         }
 
-        let date_range_tags = collect_new_hls_daterange_tags(
-            &snapshot.local_playlist,
-            self.local_playlist.as_ref(),
-        )?;
+        let date_range_tags =
+            collect_new_hls_daterange_tags(&snapshot.local_playlist, self.local_playlist.as_ref())?;
         let new_resource_names = resources
             .iter()
             .map(|resource| resource.filename.clone())
@@ -1453,8 +1451,8 @@ impl HlsLiveAccumulator {
                 let segment_offset = media_sequence
                     .checked_sub(playlist.media_sequence)
                     .ok_or(ManifestError::LiveSequenceGap)?;
-                let segment_index = usize::try_from(segment_offset)
-                    .map_err(|_| ManifestError::DurationOverflow)?;
+                let segment_index =
+                    usize::try_from(segment_offset).map_err(|_| ManifestError::DurationOverflow)?;
                 let segment = playlist
                     .segments
                     .get_mut(segment_index)
@@ -1659,8 +1657,7 @@ fn collect_hls_daterange_tags(
         .collect::<Vec<_>>();
 
     for (index, segment) in playlist.segments.iter().enumerate() {
-        let segment_offset =
-            u64::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
+        let segment_offset = u64::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
         let media_sequence = playlist
             .media_sequence
             .checked_add(segment_offset)
@@ -2788,16 +2785,12 @@ fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
                     .iter()
                     .any(|tag| tag.tag == "X-DATERANGE")
         });
-    let has_date_range_cue = playlist
-        .unknown_tags
-        .iter()
-        .any(|tag| {
-            tag.tag == "X-DATERANGE"
-                && tag.rest.as_deref().is_some_and(|attributes| {
-                    hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
-                })
-        })
-        || playlist.segments.iter().any(|segment| {
+    let has_date_range_cue = playlist.unknown_tags.iter().any(|tag| {
+        tag.tag == "X-DATERANGE"
+            && tag.rest.as_deref().is_some_and(|attributes| {
+                hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
+            })
+    }) || playlist.segments.iter().any(|segment| {
             segment
                 .daterange
                 .as_ref()

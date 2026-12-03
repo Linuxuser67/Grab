@@ -60,11 +60,11 @@ fn page_source_for_manifest_fallback(
     }
 }
 
-/// Apply a terminal backend failure unless the user already paused or cancelled.
+/// Apply a terminal attempt failure unless the user already paused or cancelled.
 ///
-/// yt-dlp errors arrive as EngineMsg::Failed; after the one-shot manifest
-/// fallback the row is a page source, so this transition must not re-enter the
-/// native manifest fallback state machine.
+/// This is shared by page-backend and torrent failures. The native manifest
+/// retryable branch is handled earlier and only switches backend when its
+/// persisted opt-in flag is true.
 fn mark_attempt_failed(item: &DownloadItem, error: &str) -> bool {
     if matches!(
         item.status(),
@@ -2757,7 +2757,7 @@ mod manifest_fallback_terminal_tests {
     use super::*;
 
     #[test]
-    fn yt_dlp_failure_after_manifest_fallback_is_terminal() {
+    fn page_source_backend_failure_is_terminal() {
         let source = page_source_for_manifest_fallback(
             "https://cdn.example.test/playback?id=opaque".to_string(),
             "best".to_string(),
@@ -2775,11 +2775,94 @@ mod manifest_fallback_terminal_tests {
         );
         item.set_status(DownloadStatus::Downloading);
 
-        // The fallback stores this Page source before launching yt-dlp. Its
-        // EngineMsg::Failed path is terminal, not another manifest retry.
-        assert!(mark_attempt_failed(&item, "yt-dlp transfer failed"));
+        // A failed page-source attempt is terminal; it cannot re-enter native
+        // manifest retry handling because its source is now VideoSource::Page.
+        assert!(mark_attempt_failed(&item, "page backend transfer failed"));
         assert_eq!(item.status(), DownloadStatus::Failed);
-        assert_eq!(item.detail(), "yt-dlp transfer failed");
+        assert_eq!(item.detail(), "page backend transfer failed");
+    }
+
+    #[test]
+    fn retryable_manifest_engine_message_obeys_the_source_fallback_flag() {
+        // The engine pump is a GLib-local task. CI runs this suite serially and
+        // services the default context here, as the download integration tests do.
+        unsafe {
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_BACKEND", "memory");
+        }
+
+        let settings = crate::settings::AppSettings::new();
+        let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+        // Keep this focused engine test from starting scheduler workers or
+        // writing a real queue file when persist_queue() is reached.
+        manager.restore_state.set(RestoreState::Pending);
+
+        let destination =
+            std::env::temp_dir().join(format!("grab-manifest-retry-pump-{}", std::process::id()));
+        std::fs::create_dir_all(&destination).expect("create manifest retry destination");
+        let destination = destination.to_string_lossy().into_owned();
+
+        for (id, fallback_allowed) in [(901, true), (902, false)] {
+            let url = format!("https://cdn.example.test/api/playback?id={id}");
+            let item = DownloadItem::new(id, &url, "opaque.mkv", &destination);
+            item.set_status(DownloadStatus::Downloading);
+            manager.store().append(&item);
+            manager.epoch.borrow_mut().insert(id, 1);
+            manager.video_sources.borrow_mut().insert(
+                id,
+                crate::media_types::VideoSource::Manifest {
+                    source: crate::media_types::ManifestSource {
+                        url: url.clone(),
+                        kind: crate::media_types::ManifestKind::Hls,
+                        fallback_on_retryable_failure: fallback_allowed,
+                        representation_key: "hls-media".into(),
+                        output_container: None,
+                        audio_key: None,
+                        subtitle_key: None,
+                        subtitle_language: None,
+                    },
+                },
+            );
+
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            manager.pump(item.clone(), id, 1, rx);
+            tx.send(EngineMsg::ManifestRetryable(
+                "temporary HTTP 503".to_string(),
+            ))
+            .expect("send retryable manifest event");
+            drop(tx);
+
+            let context = glib::MainContext::default();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while manager.pump_handles.borrow().contains_key(&id) && Instant::now() < deadline {
+                context.iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                !manager.pump_handles.borrow().contains_key(&id),
+                "manifest message pump {id} should finish",
+            );
+
+            if fallback_allowed {
+                assert_eq!(item.status(), DownloadStatus::Queued);
+                assert!(item.detail().contains("trying yt-dlp"));
+                assert!(matches!(
+                    manager.video_source(id),
+                    Some(crate::media_types::VideoSource::Page { .. })
+                ));
+            } else {
+                assert_eq!(item.status(), DownloadStatus::Failed);
+                assert!(item.detail().contains("Retry to resume"));
+                assert!(matches!(
+                    manager.video_source(id),
+                    Some(crate::media_types::VideoSource::Manifest { ref source })
+                        if !source.fallback_on_retryable_failure
+                ));
+            }
+        }
+
+        drop(manager);
+        let _ = std::fs::remove_dir_all(destination);
     }
 
     #[test]

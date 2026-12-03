@@ -4,7 +4,7 @@
 //! body into validated remote resources and a local playlist description.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use m3u8_rs::{AlternativeMediaType, KeyMethod, MediaPlaylist, MediaPlaylistType, Playlist};
 use sha2::{Digest, Sha256};
@@ -377,6 +377,9 @@ pub(crate) struct HlsPlan {
     pub(crate) is_live: bool,
     pub(crate) end_list: bool,
     pub(crate) source_target_duration: u64,
+    /// Monotonic time when the HTTP response containing this playlist was received.
+    /// Parsed-only and restored plans leave this unset.
+    pub(crate) playlist_received_at: Option<Instant>,
     pub(crate) low_latency: Option<HlsLowLatencyPlan>,
     /// Parent multivariant variables available to subsequent live playlist reloads.
     pub(crate) inherited_variables: Box<[(String, String)]>,
@@ -428,6 +431,7 @@ impl HlsPlan {
             is_live: false,
             end_list: true,
             source_target_duration: local_playlist.target_duration,
+            playlist_received_at: None,
             low_latency: None,
             inherited_variables: Vec::new().into_boxed_slice(),
             local_playlist,
@@ -2280,6 +2284,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         is_live,
         end_list,
         source_target_duration,
+        playlist_received_at: None,
         low_latency: None,
         inherited_variables: Vec::new().into_boxed_slice(),
         local_playlist: playlist,

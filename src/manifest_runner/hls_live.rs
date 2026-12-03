@@ -1899,7 +1899,7 @@ mod destination_part_tests {
     fn video_and_audio_share_the_configured_preload_connection_budget() {
         let budget = super::HlsPreloadBudget::new(3);
         let video_part = budget.try_acquire().expect("first preload slot");
-        let audio_map = budget.try_acquire().expect("second preload slot");
+        let _audio_map = budget.try_acquire().expect("second preload slot");
 
         assert!(budget.try_acquire().is_none());
         assert_eq!(budget.confirmed_connections(3), 1);
@@ -2464,6 +2464,37 @@ mod destination_part_tests {
             preload_budget: Arc::new(super::HlsPreloadBudget::new(0)),
             destination_part: None,
         }
+    }
+
+    #[tokio::test]
+    async fn video_and_audio_preloads_share_one_capture_budget() {
+        let video_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"4.1.m4s\"\n#EXT-X-PRELOAD-HINT:TYPE=MAP,URI=\"init-next.mp4\"\n",
+        )
+        .expect("video LL-HLS playlist");
+        let audio_plan = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/live/audio.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-MAP:URI=\"audio-init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"4.1.m4s\"\n#EXT-X-PRELOAD-HINT:TYPE=MAP,URI=\"audio-init-next.mp4\"\n",
+        )
+        .expect("audio LL-HLS playlist");
+        let budget = Arc::new(super::HlsPreloadBudget::new(3));
+        let mut video = live_track_from_plan(&video_plan, HlsLiveAccumulator::new());
+        let mut audio = live_track_from_plan(&audio_plan, HlsLiveAccumulator::new());
+        video.preload_budget = Arc::clone(&budget);
+        audio.preload_budget = Arc::clone(&budget);
+        let client = reqwest::Client::new();
+
+        update_pending_preloads(&client, &video_plan, &mut video);
+        update_pending_preloads(&client, &audio_plan, &mut audio);
+
+        assert_eq!(video.pending_preloads.len() + audio.pending_preloads.len(), 2);
+        assert_eq!(budget.active(), 2);
+        assert_eq!(budget.confirmed_connections(3), 1);
+
+        drop(video);
+        drop(audio);
+        assert_eq!(budget.active(), 0);
     }
 
     fn committed_part_accumulator(plan: &HlsPlan) -> HlsLiveAccumulator {

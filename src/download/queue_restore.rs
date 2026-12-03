@@ -714,15 +714,23 @@ mod referrer_restore_tests {
             subtitle_key: None,
             subtitle_language: None,
         };
+        let mut legacy_source = serde_json::to_value(
+            crate::media_types::VideoSource::Manifest { source }
+        )
+        .expect("serialize legacy native source");
+        legacy_source
+            .get_mut("Manifest")
+            .and_then(|value| value.get_mut("source"))
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("manifest source object")
+            .remove("authenticated_manifest_hint");
         let item: StoredItem = serde_json::from_value(serde_json::json!({
             "id": 19,
             "url": url,
             "dest_dir": "/tmp/grab-legacy-opaque",
             "filename": "Legacy stream.mkv",
             "status": "queued",
-            "video_source": serde_json::to_value(
-                crate::media_types::VideoSource::Manifest { source }
-            ).expect("serialize legacy native source")
+            "video_source": legacy_source
         }))
         .expect("deserialize legacy opaque queue row");
 

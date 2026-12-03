@@ -698,29 +698,27 @@ async fn promote_preloaded_resource(
     hint: &crate::manifest::HlsPreloadHint,
     resource: &HlsResource,
     response: &HlsPreloadResponse,
-) -> Result<bool, ManifestRunError> {
+) -> Result<Option<u64>, ManifestRunError> {
     if !super::safe_resource_filename(&resource.filename) {
         return Err(ManifestRunError::Failed(
             "The live HLS playlist contains an unsafe resource name".to_string(),
         ));
     }
     let Some(bytes) = preloaded_resource_bytes(hint, resource, response) else {
-        return Ok(false);
+        return Ok(None);
     };
     let size = u64::try_from(bytes.len()).map_err(|_| {
         ManifestRunError::Unsupported("A preloaded HLS resource is too large".to_string())
     })?;
     if !super::staged_resource_size_ok(size, resource.range, false) {
-        return Err(ManifestRunError::Unsupported(
-            "A confirmed HLS resource does not match its preload-hint byte range".to_string(),
-        ));
+        return Ok(None);
     }
 
     match super::inspect_staged_regular_file(&directory.join(&resource.filename)).await {
         Ok(Some(metadata))
             if super::staged_resource_size_ok(metadata.len(), resource.range, false) =>
         {
-            return Ok(true);
+            return Ok(None);
         }
         Ok(Some(_)) => {
             tokio::fs::remove_file(directory.join(&resource.filename))
@@ -752,13 +750,15 @@ async fn promote_preloaded_resource(
     )
     .await
     .map_err(ManifestRunError::Failed)?;
-    Ok(true)
+    Ok(Some(size))
 }
 
 async fn reconcile_pending_preloads(
     plan: &HlsPlan,
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    downloaded: &AtomicU64,
+    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
     let pending_preloads = std::mem::take(&mut track.pending_preloads);
     let mut retained = Vec::with_capacity(pending_preloads.len());
@@ -771,22 +771,29 @@ async fn reconcile_pending_preloads(
                 }
                 result = &mut pending.task => result,
             };
-            let response = match result {
-                Ok(Ok(response)) => response,
-                Ok(Err(ManifestRunError::Retryable(error))) => {
-                    return Err(ManifestRunError::Unsupported(format!(
-                        "A confirmed HLS preload request failed without retry: {error}"
-                    )));
-                }
-                Ok(Err(error)) => return Err(error),
-                Err(error) => {
-                    return Err(ManifestRunError::Unsupported(format!(
-                        "The confirmed HLS preload request did not complete: {error}"
-                    )));
-                }
-            };
-            let _ = promote_preloaded_resource(&track.directory, &pending.hint, resource, &response)
-                .await?;
+            if let Ok(Ok(response)) = result
+                && let Some(size) = promote_preloaded_resource(
+                    &track.directory,
+                    &pending.hint,
+                    resource,
+                    &response,
+                )
+                .await?
+            {
+                let previous = downloaded
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |total| {
+                        total.checked_add(size)
+                    })
+                    .map_err(|_| {
+                        ManifestRunError::Failed(
+                            "The downloaded byte total overflowed".to_string(),
+                        )
+                    })?;
+                let total = previous.checked_add(size).ok_or_else(|| {
+                    ManifestRunError::Failed("The downloaded byte total overflowed".to_string())
+                })?;
+                tx.send(super::progress_message(total)).ok();
+            }
         } else {
             let still_advertised = !plan.end_list
                 && plan
@@ -911,7 +918,7 @@ pub(super) async fn apply_live_hls_snapshot(
         }
         Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
     };
-    match reconcile_pending_preloads(plan, track, abort).await {
+    match reconcile_pending_preloads(plan, track, abort, downloaded, tx).await {
         Ok(Some(intent)) => return Ok(LiveHlsSnapshotOutcome::Stopped(intent)),
         Ok(None) => {}
         Err(error) => {

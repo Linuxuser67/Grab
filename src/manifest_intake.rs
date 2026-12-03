@@ -2023,6 +2023,7 @@ video.m3u8
     #[test]
     fn preferred_source_selects_the_configured_hls_representation() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720,STABLE-VARIANT-ID="fixture-variant-1"
 low.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1920x1080,STABLE-VARIANT-ID="fixture-variant-2"

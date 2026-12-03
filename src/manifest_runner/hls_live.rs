@@ -1914,6 +1914,103 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn confirmed_part_promotes_matching_preload_bytes_into_staging() {
+        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:4\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXT-X-PART-INF:PART-TARGET=0.5\\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\\n";
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+            .expect("confirmed PART playlist")
+            .expect("LL-HLS detected");
+        let resource = plan
+            .resources
+            .iter()
+            .find(|resource| {
+                resource.kind == HlsResourceKind::Segment
+                    && crate::manifest::hls_ll::HlsLiveUnitId::from_staged_name(
+                        &resource.filename,
+                    )
+                    .is_some_and(|unit| matches!(unit, crate::manifest::hls_ll::HlsLiveUnitId::Part { .. }))
+            })
+            .expect("one confirmed partial segment")
+            .clone();
+        let hint = crate::manifest::HlsPreloadHint {
+            url: resource.url.clone(),
+            kind: HlsResourceKind::Segment,
+            range_start: 0,
+            range_length: None,
+        };
+        let staging = tempfile::tempdir().expect("create preload staging");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = staging.path().to_path_buf();
+        let bytes = transport_stream(17);
+        let response = HlsPreloadResponse {
+            first_byte: 0,
+            bytes: bytes.clone(),
+        };
+        let task = tokio::spawn(async move { Ok(response) });
+        track.pending_preloads.push(PendingHlsPreload { hint, task });
+
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        assert_eq!(
+            reconcile_pending_preloads(&plan, &mut track, &mut abort)
+                .await
+                .expect("reconcile confirmed preload"),
+            None
+        );
+        assert!(track.pending_preloads.is_empty());
+        assert_eq!(
+            tokio::fs::read(staging.path().join(&resource.filename))
+                .await
+                .expect("read promoted PART"),
+            bytes
+        );
+    }
+
+    #[tokio::test]
+    async fn preload_request_is_cancelled_when_the_hint_disappears() {
+        struct CancelFlag(Arc<AtomicBool>);
+        impl Drop for CancelFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:4\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXTINF:2,\\n4.ts\\n",
+        )
+        .expect("ordinary live playlist without a preload hint");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        let old_hint = crate::manifest::HlsPreloadHint {
+            url: Url::parse("https://cdn.example.test/live/old-part.m4s")
+                .expect("valid old preload URL"),
+            kind: HlsResourceKind::Segment,
+            range_start: 0,
+            range_length: None,
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let task_cancelled = Arc::clone(&cancelled);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _cancel_flag = CancelFlag(task_cancelled);
+            started_tx.send(()).ok();
+            std::future::pending::<Result<HlsPreloadResponse, ManifestRunError>>().await
+        });
+        started_rx.await.expect("preload task started");
+        track.pending_preloads.push(PendingHlsPreload {
+            hint: old_hint,
+            task,
+        });
+
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        reconcile_pending_preloads(&plan, &mut track, &mut abort)
+            .await
+            .expect("cancel stale preload request");
+        tokio::task::yield_now().await;
+
+        assert!(track.pending_preloads.is_empty());
+        assert!(cancelled.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
     async fn delta_missing_captured_history_requests_a_complete_playlist() {
         let first = crate::manifest::plan_hls_media_playlist(
             BASE_URL,

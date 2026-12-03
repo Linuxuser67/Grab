@@ -3801,8 +3801,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             let mut preferred_source = manifest
                                 .preferred_source(&preferred_quality, Some(&subtitle_language));
                             if let Some(source) = preferred_source.as_mut() {
-                                source.authenticated_manifest_hint =
-                                    authenticated_manifest_hint;
+                                source.authenticated_manifest_hint = authenticated_manifest_hint;
                             }
                             show_manifest_ready(
                                 &step_b,

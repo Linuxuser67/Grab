@@ -1475,6 +1475,7 @@ pub(super) fn prepare_live_update(
         new_segments: delta.new_segments,
         referenced_resources: delta.referenced_resources,
         new_resource_names,
+        date_range_tags: Vec::new(),
         media_sequence: 0,
         target_duration: snapshot.source_target_duration,
         kind: HlsLiveUpdateKind::LowLatency {

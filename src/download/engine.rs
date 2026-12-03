@@ -1211,7 +1211,7 @@ impl DownloadManager {
                         let fallback_is_explicitly_allowed = matches!(
                             this.video_source(id),
                             Some(crate::media_types::VideoSource::Manifest { source })
-                                if source.fallback_on_retryable_failure
+                                if source.authenticated_manifest_hint
                         );
                         if fallback_is_explicitly_allowed {
                             drop(this);
@@ -2814,7 +2814,7 @@ mod manifest_fallback_terminal_tests {
                     source: crate::media_types::ManifestSource {
                         url: url.clone(),
                         kind: crate::media_types::ManifestKind::Hls,
-                        fallback_on_retryable_failure: fallback_allowed,
+                        authenticated_manifest_hint: fallback_allowed,
                         representation_key: "hls-media".into(),
                         output_container: None,
                         audio_key: None,
@@ -2850,7 +2850,7 @@ mod manifest_fallback_terminal_tests {
                 assert!(matches!(
                     manager.video_source(id),
                     Some(crate::media_types::VideoSource::Manifest { ref source })
-                        if !source.fallback_on_retryable_failure
+                        if !source.authenticated_manifest_hint
                 ));
             }
         }

@@ -797,7 +797,9 @@ async fn reconcile_pending_preloads(
                     let mut previous = downloaded.load(Ordering::Acquire);
                     let total = loop {
                         let next = previous.checked_add(size).ok_or_else(|| {
-                            ManifestRunError::Failed("The downloaded byte total overflowed".to_string())
+                            ManifestRunError::Failed(
+                                "The downloaded byte total overflowed".to_string(),
+                            )
                         })?;
                         match downloaded.compare_exchange_weak(
                             previous,
@@ -2165,7 +2167,9 @@ mod destination_part_tests {
         });
         started_rx.await.expect("preload task started");
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
-        track.pending_preloads.push(PendingHlsPreload { hint, task });
+        track
+            .pending_preloads
+            .push(PendingHlsPreload { hint, task });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);

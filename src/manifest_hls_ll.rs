@@ -3,6 +3,8 @@
 //! Grab owns fetching, staging, ad policy, and recovery. This module uses the
 //! broadcast-hls parser only for the typed RFC 8216bis playlist representation.
 
+use std::borrow::Cow;
+
 use super::*;
 use broadcast_hls::{MediaPlaylist as LlMediaPlaylist, PartSpec as LlPartSpec};
 use m3u8_rs::{Map as LocalMap, MediaSegment as LocalSegment};
@@ -212,7 +214,12 @@ fn has_required_unknown_attributes<T>(attributes: &[(String, T)]) -> bool {
     attributes.iter().any(|(name, _)| name.starts_with("REQ-"))
 }
 
-fn hls_key_method(attributes: &[u8]) -> Option<&[u8]> {
+enum HlsAttribute<'a> {
+    MissingValue,
+    Value(&'a [u8]),
+}
+
+fn hls_attribute<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<HlsAttribute<'a>> {
     let mut attribute_start = 0;
     let mut inside_quotes = false;
 
@@ -220,10 +227,15 @@ fn hls_key_method(attributes: &[u8]) -> Option<&[u8]> {
         let at_end = index == attributes.len();
         if at_end || (attributes[index] == b',' && !inside_quotes) {
             let attribute = trim_ascii_whitespace(&attributes[attribute_start..index]);
-            if let Some(separator) = attribute.iter().position(|byte| *byte == b'=')
-                && trim_ascii_whitespace(&attribute[..separator]).eq_ignore_ascii_case(b"METHOD")
-            {
-                return Some(trim_ascii_whitespace(&attribute[separator + 1..]));
+            let separator = attribute.iter().position(|byte| *byte == b'=');
+            let name_end = separator.unwrap_or(attribute.len());
+            if trim_ascii_whitespace(&attribute[..name_end]).eq_ignore_ascii_case(expected_name) {
+                return Some(match separator {
+                    Some(separator) => {
+                        HlsAttribute::Value(trim_ascii_whitespace(&attribute[separator + 1..]))
+                    }
+                    None => HlsAttribute::MissingValue,
+                });
             }
             attribute_start = index.saturating_add(1);
         } else if attributes[index] == b'"' {
@@ -234,6 +246,66 @@ fn hls_key_method(attributes: &[u8]) -> Option<&[u8]> {
     None
 }
 
+fn hls_attribute_value<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<&'a [u8]> {
+    match hls_attribute(attributes, expected_name) {
+        Some(HlsAttribute::Value(value)) => Some(value),
+        Some(HlsAttribute::MissingValue) | None => None,
+    }
+}
+
+fn rendition_report_omits_last_msn(line: &str) -> Option<bool> {
+    let line = line
+        .strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .unwrap_or(line);
+    let attributes = line.trim_ascii().strip_prefix("#EXT-X-RENDITION-REPORT:")?;
+    Some(hls_attribute(attributes.as_bytes(), b"LAST-MSN").is_none())
+}
+
+/// HLS 2nd Edition permits omitting even a mandatory attribute when its
+/// value matches the corresponding rendition report in the playlist receiving
+/// the tag. The parser requires LAST-MSN, so add a parse-only placeholder and
+/// retain the omission separately; it must never drive a peer reload.
+fn normalize_missing_rendition_report_last_msn<'a>(text: &'a str) -> (Cow<'a, str>, Vec<bool>) {
+    let omitted_last_msn = text
+        .split_inclusive('\n')
+        .filter_map(rendition_report_omits_last_msn)
+        .collect::<Vec<_>>();
+    if !omitted_last_msn.iter().any(|omitted| *omitted) {
+        return (Cow::Borrowed(text), omitted_last_msn);
+    }
+
+    let mut normalized = String::with_capacity(text.len() + omitted_last_msn.len() * 12);
+    for line in text.split_inclusive('\n') {
+        if rendition_report_omits_last_msn(line) == Some(true) {
+            let (body, line_ending) = if let Some(body) = line.strip_suffix("\r\n") {
+                (body, "\r\n")
+            } else if let Some(body) = line.strip_suffix('\n') {
+                (body, "\n")
+            } else {
+                (line, "")
+            };
+            let trimmed_body = body.trim_ascii_end();
+            let attributes = trimmed_body
+                .trim_ascii()
+                .strip_prefix("#EXT-X-RENDITION-REPORT:")
+                .unwrap_or_default();
+
+            normalized.push_str(trimmed_body);
+            if !attributes.trim_ascii().is_empty() {
+                normalized.push(',');
+            }
+            normalized.push_str("LAST-MSN=0");
+            normalized.push_str(&body[trimmed_body.len()..]);
+            normalized.push_str(line_ending);
+        } else {
+            normalized.push_str(line);
+        }
+    }
+
+    (Cow::Owned(normalized), omitted_last_msn)
+}
+
 fn is_hls_method_none_key_tag(tag: &str) -> bool {
     let Some(attributes) = tag.as_bytes().strip_prefix(b"#EXT-X-KEY:") else {
         return false;
@@ -242,7 +314,8 @@ fn is_hls_method_none_key_tag(tag: &str) -> bool {
     // NONE. Reject malformed or extended forms instead of silently ignoring
     // an unexpected key declaration.
     !attributes.contains(&b',')
-        && hls_key_method(attributes).is_some_and(|method| method.eq_ignore_ascii_case(b"NONE"))
+        && hls_attribute_value(attributes, b"METHOD")
+            .is_some_and(|method| method.eq_ignore_ascii_case(b"NONE"))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -291,7 +364,7 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             // Missing or malformed METHOD values fail closed. METHOD=NONE
             // only disables encryption and must not divert unencrypted
             // LL-HLS away from the low-latency planner.
-            flags.encrypted_media_key |= hls_key_method(attributes)
+            flags.encrypted_media_key |= hls_attribute_value(attributes, b"METHOD")
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
         }
 
@@ -314,6 +387,21 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
 #[cfg(test)]
 mod ll_hls_tag_flag_tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_missing_rendition_report_attribute_from_malformed_attribute() {
+        let missing = r#"#EXT-X-RENDITION-REPORT:URI="audio.m3u8""#;
+        let malformed = r#"#EXT-X-RENDITION-REPORT:URI="audio.m3u8",LAST-MSN"#;
+        let quoted_value = r#"#EXT-X-RENDITION-REPORT:URI="audio.m3u8?token=LAST-MSN=31""#;
+
+        assert_eq!(rendition_report_omits_last_msn(missing), Some(true));
+        assert_eq!(rendition_report_omits_last_msn(malformed), Some(false));
+        assert_eq!(rendition_report_omits_last_msn(quoted_value), Some(true));
+
+        let (normalized, omitted) = normalize_missing_rendition_report_last_msn(malformed);
+        assert_eq!(omitted.as_slice(), &[false]);
+        assert_eq!(normalized.as_ref(), malformed);
+    }
 
     #[test]
     fn scans_all_ll_hls_dispatch_flags_together() {
@@ -395,10 +483,11 @@ pub(crate) fn plan_hls_media_playlist(
     }
     let text = std::str::from_utf8(body)
         .map_err(|error| ManifestError::Parse(format!("LL-HLS playlist is not UTF-8: {error}")))?;
-    let playlist = LlMediaPlaylist::parse(text).map_err(|error| {
+    let (parse_text, omitted_report_last_msn) = normalize_missing_rendition_report_last_msn(text);
+    let playlist = LlMediaPlaylist::parse(parse_text.as_ref()).map_err(|error| {
         ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
     })?;
-    build_plan(manifest_url, playlist, tag_flags).map(Some)
+    build_plan(manifest_url, playlist, tag_flags, &omitted_report_last_msn).map(Some)
 }
 
 /// Convert broadcast-hls's typed UTC timestamp to m3u8-rs's output date-time type.
@@ -755,6 +844,7 @@ impl LlHlsPlanBuilder {
         self,
         playlist: &LlMediaPlaylist,
         validated: ValidatedLlHlsPlaylist,
+        omitted_report_last_msn: &[bool],
     ) -> Result<HlsPlan, ManifestError> {
         if self.plan.local_segments.is_empty()
             || self.plan.local_segments.len() > MAX_HLS_LIVE_UNITS
@@ -808,8 +898,11 @@ impl LlHlsPlanBuilder {
         };
         local_playlist.version = Some(minimum_hls_playlist_version(&local_playlist));
 
-        let rendition_reports =
-            parse_rendition_reports(&self.base_url, &playlist.rendition_reports)?;
+        let rendition_reports = parse_rendition_reports(
+            &self.base_url,
+            &playlist.rendition_reports,
+            omitted_report_last_msn,
+        )?;
         Ok(HlsPlan {
             resources: resources.into_boxed_slice(),
             requested_playlist_url: self.base_url.clone(),
@@ -835,18 +928,19 @@ fn build_plan(
     manifest_url: &str,
     playlist: LlMediaPlaylist,
     tag_flags: LlHlsTagFlags,
+    omitted_report_last_msn: &[bool],
 ) -> Result<HlsPlan, ManifestError> {
     let validated = validate_ll_hls_playlist(manifest_url, &playlist, &tag_flags)?;
     let mut builder = LlHlsPlanBuilder::new(&validated);
     builder.append_closed_segments(&playlist)?;
     builder.append_open_segment(&playlist, tag_flags.trailing_open_discontinuity)?;
-    builder.finish(&playlist, validated)
+    builder.finish(&playlist, validated, omitted_report_last_msn)
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct HlsRenditionReport {
     pub(crate) playlist_url: Url,
-    pub(crate) last_msn: u64,
+    pub(crate) last_msn: Option<u64>,
     pub(crate) last_part: Option<u64>,
 }
 
@@ -855,9 +949,10 @@ impl HlsRenditionReport {
     /// LAST-PART identifies the last available partial segment, so request its
     /// successor; otherwise request the next media sequence.
     pub(crate) fn next_reload(&self) -> Option<(u64, Option<u64>)> {
+        let last_msn = self.last_msn?;
         match self.last_part {
-            Some(part) => Some((self.last_msn, Some(part.checked_add(1)?))),
-            None => Some((self.last_msn.checked_add(1)?, None)),
+            Some(part) => Some((last_msn, Some(part.checked_add(1)?))),
+            None => Some((last_msn.checked_add(1)?, None)),
         }
     }
 }
@@ -923,16 +1018,22 @@ impl PlanAcc {
 fn parse_rendition_reports(
     base_url: &Url,
     reports: &[broadcast_hls::RenditionReport],
+    omitted_last_msn: &[bool],
 ) -> Result<Box<[HlsRenditionReport]>, ManifestError> {
+    if reports.len() != omitted_last_msn.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+
     reports
         .iter()
-        .map(|report| {
+        .zip(omitted_last_msn)
+        .map(|(report, last_msn_omitted)| {
             if has_required_unknown_attributes(&report.extra_attrs) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
             Ok(HlsRenditionReport {
                 playlist_url: resolve_hls_media_resource_url(base_url, &report.uri)?,
-                last_msn: report.last_msn.value(),
+                last_msn: (!*last_msn_omitted).then(|| report.last_msn.value()),
                 last_part: report.last_part.map(|part| u64::from(part.value())),
             })
         })
@@ -2420,6 +2521,7 @@ segment.ts
             report.playlist_url.as_str(),
             "https://cdn.example.test/live/audio/track.m3u8"
         );
+        assert_eq!(report.last_msn, Some(31));
         assert_eq!(report.next_reload(), Some((31, Some(3))));
 
         let without_part = br#"#EXTM3U
@@ -2441,6 +2543,47 @@ segment.ts
                 .next_reload(),
             Some((32, None))
         );
+    }
+
+    #[test]
+    fn omitted_rendition_report_last_msn_does_not_reject_parts_or_schedule_peer_reload() {
+        for (report_attributes, expected_last_part) in [
+            (r#"URI="audio/track.m3u8""#, None),
+            (
+                r#"URI="audio/track.m3u8?token=LAST-MSN=31",LAST-PART=2"#,
+                Some(2_u64),
+            ),
+        ] {
+            let body = format!(
+                "#EXTM3U\n\
+                 #EXT-X-TARGETDURATION:2\n\
+                 #EXT-X-MEDIA-SEQUENCE:7\n\
+                 #EXT-X-MAP:URI=\"init.mp4\"\n\
+                 #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0\n\
+                 #EXT-X-PART-INF:PART-TARGET=0.5\n\
+                 #EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\",INDEPENDENT=YES\n\
+                 #EXT-X-RENDITION-REPORT:{report_attributes}\n"
+            );
+            let plan = plan_hls_media_playlist(BASE, body.as_bytes())
+                .expect("rendition report with omitted LAST-MSN")
+                .expect("LL-HLS detected");
+            let report = plan
+                .low_latency
+                .as_ref()
+                .expect("LL metadata")
+                .rendition_reports
+                .first()
+                .expect("one rendition report");
+
+            assert_eq!(report.last_msn, None);
+            assert_eq!(report.last_part, expected_last_part);
+            assert_eq!(report.next_reload(), None);
+            assert!(
+                plan.resources
+                    .iter()
+                    .any(|resource| { resource.url.path().ends_with("/7.0.m4s") })
+            );
+        }
     }
 
     #[test]

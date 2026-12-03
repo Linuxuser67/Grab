@@ -818,9 +818,6 @@ async fn reconcile_pending_preloads(
             if still_advertised {
                 // A finished response can stay buffered until the next playlist
                 // confirms it, but it no longer occupies a network connection.
-                if pending.task.is_finished() {
-                    drop(pending._permit.take());
-                }
                 retained.push(pending);
             }
         }
@@ -860,11 +857,13 @@ fn update_pending_preloads(client: &reqwest::Client, plan: &HlsPlan, track: &mut
         };
         let task_hint = hint.clone();
         let client = client.clone();
-        let task = tokio::spawn(async move { fetch_preload_hint(client, task_hint).await });
+        let task = tokio::spawn(async move {
+            let _permit = permit;
+            fetch_preload_hint(client, task_hint).await
+        });
         retained.push(PendingHlsPreload {
             hint: hint.clone(),
             task,
-            _permit: Some(permit),
         });
     }
     track.pending_preloads = retained;
@@ -1927,7 +1926,10 @@ mod destination_part_tests {
             complete_entity: true,
             bytes: b"speculative-part".to_vec(),
         };
-        let task = tokio::spawn(async move { Ok(response) });
+        let task = tokio::spawn(async move {
+            let _permit = permit;
+            Ok(response)
+        });
         while !task.is_finished() {
             tokio::task::yield_now().await;
         }
@@ -1936,7 +1938,6 @@ mod destination_part_tests {
         track.pending_preloads.push(PendingHlsPreload {
             hint,
             task,
-            _permit: Some(permit),
         });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
@@ -1995,6 +1996,7 @@ mod destination_part_tests {
         let task_cancelled = Arc::clone(&cancelled);
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
+            let _permit = permit;
             let _cancel_flag = CancelFlag(task_cancelled);
             started_tx.send(()).ok();
             std::future::pending::<Result<HlsPreloadResponse, ManifestRunError>>().await
@@ -2003,7 +2005,6 @@ mod destination_part_tests {
         track.pending_preloads.push(PendingHlsPreload {
             hint,
             task,
-            _permit: Some(permit),
         });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
@@ -2012,7 +2013,13 @@ mod destination_part_tests {
         reconcile_pending_preloads(&plan, &mut track, &mut abort, &downloaded, &tx)
             .await
             .expect("cancel the hint when the PART is confirmed");
-        tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while budget.active() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled preload futures release their permits");
 
         assert!(track.pending_preloads.is_empty());
         assert!(cancelled.load(Ordering::SeqCst));
@@ -2187,7 +2194,6 @@ mod destination_part_tests {
         track.pending_preloads.push(PendingHlsPreload {
             hint,
             task,
-            _permit: None,
         });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
@@ -2294,7 +2300,6 @@ mod destination_part_tests {
         track.pending_preloads.push(PendingHlsPreload {
             hint,
             task,
-            _permit: None,
         });
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
@@ -2351,7 +2356,6 @@ mod destination_part_tests {
         track.pending_preloads.push(PendingHlsPreload {
             hint,
             task,
-            _permit: None,
         });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
@@ -2408,7 +2412,6 @@ mod destination_part_tests {
         track.pending_preloads.push(PendingHlsPreload {
             hint: old_hint,
             task,
-            _permit: None,
         });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
@@ -2614,6 +2617,13 @@ mod destination_part_tests {
 
         drop(video);
         drop(audio);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while budget.active() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled preload futures release their permits");
         assert_eq!(budget.active(), 0);
     }
 

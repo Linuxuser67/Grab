@@ -624,15 +624,15 @@ async fn fetch_preload_hint(
                 error.without_url()
             ))
         })?;
-        let next_size = bytes
+        if bytes
             .len()
             .checked_add(chunk.len())
-            .filter(|size| *size <= MAX_HLS_PRELOAD_BYTES as usize)
-            .ok_or_else(|| {
-                ManifestRunError::Unsupported(
-                    "The HLS preload hint exceeded the speculative download limit".to_string(),
-                )
-            })?;
+            .is_none_or(|size| size > MAX_HLS_PRELOAD_BYTES as usize)
+        {
+            return Err(ManifestRunError::Unsupported(
+                "The HLS preload hint exceeded the speculative download limit".to_string(),
+            ));
+        }
         if bytes.len() < prefix.len() {
             let count = chunk.len().min(prefix.len() - bytes.len());
             prefix[bytes.len()..bytes.len() + count].copy_from_slice(&chunk[..count]);
@@ -645,7 +645,6 @@ async fn fetch_preload_hint(
             chunk.len(),
         )
         .await;
-        debug_assert_eq!(bytes.len(), next_size);
     }
 
     let received = u64::try_from(bytes.len()).map_err(|_| {

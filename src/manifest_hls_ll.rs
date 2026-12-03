@@ -2372,6 +2372,22 @@ segment.ts
     }
 
     #[test]
+    fn rejects_preload_hints_after_endlist() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES
+#EXTINF:4.0,
+segment.ts
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="future.part"
+#EXT-X-ENDLIST
+"#;
+        assert!(
+            super::plan_hls_media_playlist(BASE, body).is_err(),
+            "ENDLIST playlists must not advertise speculative resources"
+        );
+    }
+
+    #[test]
     fn rejects_delta_gap_and_encrypted_part_playlists() {
         let prefix = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n";
         let delta = format!(

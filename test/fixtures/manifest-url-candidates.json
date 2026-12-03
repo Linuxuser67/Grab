@@ -38,6 +38,20 @@
       "extension_page_candidate": true
     },
     {
+      "name": "opaque HTTPS auto body candidate",
+      "url": "https://cdn.example.test/api/playback?id=auto",
+      "hint": "auto",
+      "grab_native": true,
+      "extension_page_candidate": true
+    },
+    {
+      "name": "named text HLS endpoint with DASH hint",
+      "url": "https://cdn.example.test/hls/playlist.txt?token=x",
+      "hint": "dash",
+      "grab_native": true,
+      "extension_page_candidate": false
+    },
+    {
       "name": "ordinary text resource without a hint",
       "url": "https://cdn.example.test/notes.txt",
       "hint": null,

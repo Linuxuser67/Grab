@@ -270,7 +270,7 @@ fn validate_date_range_tag(tag: &str) -> Result<(), ManifestError> {
         .strip_prefix(PREFIX)
         .ok_or(ManifestError::UnsupportedPlaylist)?;
     let attributes = attributes.as_bytes();
-    let id = hls_quoted_attribute_value(attributes, b"ID")
+    let _id = hls_quoted_attribute_value(attributes, b"ID")
         .filter(|id| !id.is_empty() && id.len() <= MAX_DATERANGE_ID_BYTES)
         .filter(|id| !id.chars().any(char::is_control))
         .ok_or(ManifestError::UnsupportedPlaylist)?;
@@ -299,7 +299,6 @@ fn validate_date_range_tag(tag: &str) -> Result<(), ManifestError> {
             return Err(ManifestError::UnsupportedPlaylist);
         }
     }
-    let _ = id;
     Ok(())
 }
 
@@ -2422,12 +2421,10 @@ segment.ts
         );
         assert_eq!(state.unit_ids.first(), Some(&HlsLiveUnitId::Segment(102)));
 
-        let without_capability = body
-            .split(|byte| *byte == b'\\n')
-            .filter(|line| !line.starts_with(b"#EXT-X-SERVER-CONTROL:"))
-            .collect::<Vec<_>>()
-            .join(&b'\\n');
-        let rejected = plan_hls_media_playlist(BASE, &without_capability);
+        let without_capability = std::str::from_utf8(body)
+            .expect("valid UTF-8 date-range playlist")
+            .replace(",CAN-SKIP-DATERANGES=YES", "");
+        let rejected = plan_hls_media_playlist(BASE, without_capability.as_bytes());
         assert!(rejected.is_err());
     }
 

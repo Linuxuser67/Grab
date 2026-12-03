@@ -1076,14 +1076,15 @@ enum HlsLiveUpdateKind {
     },
 }
 
-/// A validated playlist update whose media is committed only after its resources finish fetching.
-#[derive(Debug)]
+/// An opaque DATERANGE tag and the source segment it accompanies, when applicable.
 #[derive(Clone, Debug)]
 pub(crate) struct HlsDateRangeTag {
     pub(crate) media_sequence: Option<u64>,
     pub(crate) tag: m3u8_rs::ExtTag,
 }
 
+/// A validated playlist update whose media is committed only after its resources finish fetching.
+#[derive(Debug)]
 pub(crate) struct HlsLiveUpdate {
     pub(crate) resources: Vec<HlsResource>,
     pub(crate) changed: bool,
@@ -1431,9 +1432,8 @@ impl HlsLiveAccumulator {
         {
             return Err(ManifestError::LiveCaptureLimit);
         }
-        let next_sequence = self
-            .next_sequence
-            .unwrap_or(update.media_sequence)
+        let first_new_sequence = self.next_sequence.unwrap_or(update.media_sequence);
+        let next_sequence = first_new_sequence
             .checked_add(
                 u64::try_from(update.new_segments.len())
                     .map_err(|_| ManifestError::DurationOverflow)?,
@@ -1444,6 +1444,12 @@ impl HlsLiveAccumulator {
             .extend(update.new_segments.iter().cloned());
         for date_range in update.date_range_tags {
             if let Some(media_sequence) = date_range.media_sequence {
+                // Newly appended segments already carry the DATERANGE metadata
+                // cloned from this snapshot. Only apply metadata updates to
+                // segments that were part of an earlier committed snapshot.
+                if media_sequence >= first_new_sequence {
+                    continue;
+                }
                 let segment_offset = media_sequence
                     .checked_sub(playlist.media_sequence)
                     .ok_or(ManifestError::LiveSequenceGap)?;
@@ -2688,6 +2694,10 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         }
     }
     playlist.segments = retained_segments;
+    // A DATERANGE immediately before a trailing run of omitted GAP segments
+    // has no following retained media URI. Keep the record at playlist scope
+    // rather than silently dropping it.
+    playlist.unknown_tags.append(&mut pending_date_range_tags);
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
@@ -4908,7 +4918,7 @@ second.ts
         ));
         let first_segment = serialized.find("first.ts").expect("first segment URI");
         let second_date_range = serialized
-            .find("ID=\\"marker-b\\"")
+            .find(r#"ID="marker-b""#)
             .expect("second DATERANGE tag");
         let second_segment = serialized.find("second.ts").expect("second segment URI");
         assert!(first_segment < second_date_range && second_date_range < second_segment);
@@ -5012,6 +5022,17 @@ available.ts
         accumulator
             .commit_update_with_budget(initial_update, 0, 0)
             .expect("commit initial live update");
+        let initial_output = accumulator
+            .local_playlist_bytes()
+            .expect("serialize initial live playlist");
+        assert_eq!(
+            String::from_utf8(initial_output)
+                .expect("UTF-8 initial live playlist")
+                .matches("#EXT-X-DATERANGE:")
+                .count(),
+            1,
+            "newly committed segment metadata is not duplicated"
+        );
 
         let updated_body = br#"#EXTM3U
 #EXT-X-VERSION:7

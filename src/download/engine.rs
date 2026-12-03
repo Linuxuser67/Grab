@@ -47,6 +47,23 @@ fn update_output_dir_after_finished_rename(item: &DownloadItem, old_path: &std::
 /// yt-dlp errors arrive as EngineMsg::Failed; after the one-shot manifest
 /// fallback the row is a page source, so this transition must not re-enter the
 /// native manifest fallback state machine.
+fn page_source_for_manifest_fallback(
+    page_url: String,
+    quality: String,
+) -> crate::media_types::VideoSource {
+    crate::media_types::VideoSource::Page {
+        page_url,
+        media_url: None,
+        expires_at: None,
+        quality,
+        audio_only: false,
+        is_live: false,
+        video_format_id: None,
+        playlist_item_id: None,
+        backend: None,
+    }
+}
+
 fn mark_attempt_failed(item: &DownloadItem, error: &str) -> bool {
     if matches!(
         item.status(),
@@ -629,17 +646,7 @@ impl DownloadManager {
 
         this.video_sources.borrow_mut().insert(
             id,
-            crate::media_types::VideoSource::Page {
-                page_url: url,
-                media_url: None,
-                expires_at: None,
-                quality: this.settings.video_quality(),
-                audio_only: false,
-                is_live: false,
-                video_format_id: None,
-                playlist_item_id: None,
-                backend: None,
-            },
+            page_source_for_manifest_fallback(url, this.settings.video_quality()),
         );
         item.set_detail(
             gettext("Native stream failed ({error}); trying yt-dlp…").replace("{error}", &error),
@@ -2747,6 +2754,15 @@ mod manifest_fallback_terminal_tests {
 
     #[test]
     fn yt_dlp_failure_after_manifest_fallback_is_terminal() {
+        let source = page_source_for_manifest_fallback(
+            "https://cdn.example.test/playback?id=opaque".to_string(),
+            "best".to_string(),
+        );
+        assert!(matches!(
+            source,
+            crate::media_types::VideoSource::Page { .. }
+        ));
+
         let item = DownloadItem::new(
             1,
             "https://cdn.example.test/playback?id=opaque",
@@ -2755,6 +2771,8 @@ mod manifest_fallback_terminal_tests {
         );
         item.set_status(DownloadStatus::Downloading);
 
+        // The fallback stores this Page source before launching yt-dlp. Its
+        // EngineMsg::Failed path is terminal, not another manifest retry.
         assert!(mark_attempt_failed(&item, "yt-dlp transfer failed"));
         assert_eq!(item.status(), DownloadStatus::Failed);
         assert_eq!(item.detail(), "yt-dlp transfer failed");

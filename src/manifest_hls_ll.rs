@@ -1922,6 +1922,40 @@ mod tests {
     }
 
     #[test]
+    fn retains_first_part_and_map_preload_hints_from_one_playlist() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:4
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0
+#EXT-X-PART-INF:PART-TARGET=0.333
+#EXT-X-PART:DURATION=0.333,URI="4.0.m4s",INDEPENDENT=YES
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="4.1.m4s"
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="4.2.m4s"
+#EXT-X-PRELOAD-HINT:TYPE=MAP,URI="init-next.mp4",BYTERANGE-START=32,BYTERANGE-LENGTH=64
+#EXT-X-PRELOAD-HINT:TYPE=MAP,URI="init-later.mp4"
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("playlist with PART and MAP hints should parse")
+            .expect("LL-HLS detected");
+        let hints = plan
+            .low_latency
+            .as_ref()
+            .expect("LL-HLS metadata")
+            .preload_hints
+            .as_ref();
+        assert_eq!(hints.len(), 2, "only the first hint of each type is retained");
+        assert_eq!(
+            hints.iter().map(|hint| hint.kind).collect::<Vec<_>>(),
+            [HlsResourceKind::Segment, HlsResourceKind::InitMap]
+        );
+        assert!(hints[0].url.path().ends_with("/4.1.m4s"));
+        assert!(hints[1].url.path().ends_with("/init-next.mp4"));
+        assert_eq!(hints[1].range_start, 32);
+        assert_eq!(hints[1].range_length, Some(64));
+    }
+
+    #[test]
     fn preserves_program_date_time_on_complete_ll_hls_segments() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2

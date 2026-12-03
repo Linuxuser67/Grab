@@ -2309,8 +2309,11 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    #[tokio::test]
     async fn unfinished_confirmed_preload_does_not_delay_resource_fetch() {
         use std::sync::atomic::AtomicBool;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
 
         struct CancelFlag(Arc<AtomicBool>);
         impl Drop for CancelFlag {
@@ -2319,8 +2322,38 @@ mod destination_part_tests {
             }
         }
 
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind confirmed-resource test server");
+        let address = listener
+            .local_addr()
+            .expect("read confirmed-resource test server address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .expect("accept confirmed-resource request");
+            let mut request = [0_u8; 2048];
+            let length = socket
+                .read(&mut request)
+                .await
+                .expect("read confirmed-resource request");
+            let request = String::from_utf8_lossy(&request[..length]);
+            assert!(
+                request.starts_with("GET /4.0.m4s HTTP/1.1"),
+                "unexpected confirmed-resource request: {request}"
+            );
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nsegment",
+                )
+                .await
+                .expect("write confirmed-resource response");
+        });
+
+        let base_url = format!("http://{address}/live.m3u8");
         let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\n";
-        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+        let plan = crate::manifest::plan_hls_media_playlist(&base_url, body)
             .expect("confirmed PART playlist");
         let resource = plan
             .resources
@@ -2339,36 +2372,82 @@ mod destination_part_tests {
             range_start: 0,
             range_length: None,
         };
+
+        let budget = Arc::new(super::HlsPreloadBudget::new(2));
+        let permit = budget
+            .try_acquire()
+            .expect("reserve the speculative connection");
         let cancelled = Arc::new(AtomicBool::new(false));
         let task_cancelled = Arc::clone(&cancelled);
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
+            let _permit = permit;
             let _cancel_flag = CancelFlag(task_cancelled);
             started_tx.send(()).ok();
             std::future::pending::<Result<HlsPreloadResponse, ManifestRunError>>().await
         });
         started_rx.await.expect("preload task started");
+
+        let staging = tempfile::tempdir().expect("create confirmed-resource staging");
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = staging.path().to_path_buf();
+        track.preload_budget = Arc::clone(&budget);
         track
             .pending_preloads
             .push(PendingHlsPreload { hint, task });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-        let downloaded = AtomicU64::new(0);
+        let downloaded = Arc::new(AtomicU64::new(0));
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::time::timeout(
             Duration::from_millis(100),
-            reconcile_pending_preloads(&plan, &mut track, &mut abort, &downloaded, &tx),
+            reconcile_pending_preloads(
+                &plan,
+                &mut track,
+                &mut abort,
+                downloaded.as_ref(),
+                &tx,
+            ),
         )
         .await
-        .expect("reconciliation must not wait for an unfinished hint")
-        .expect("reconciliation should leave confirmed-resource fetching available");
+        .expect("reconciliation must not wait for an unfinished confirmed hint")
+        .expect("confirmed preload should be cancelled without failing the capture");
 
-        assert_eq!(track.pending_preloads.len(), 1);
-        update_pending_preloads(&reqwest::Client::new(), &plan, &mut track);
-        tokio::task::yield_now().await;
         assert!(track.pending_preloads.is_empty());
-        assert!(cancelled.load(Ordering::SeqCst));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while budget.active() != 0 || !cancelled.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelling the hint must release its speculative connection");
+
+        let connections = track.preload_budget.confirmed_connections(2);
+        assert_eq!(connections, 2, "confirmed fetching regains the reserved slot");
+        let resources = super::super::hls_resources_from(std::slice::from_ref(resource));
+        assert!(matches!(
+            super::super::fetch_resources_with_stop(
+                &reqwest::Client::new(),
+                resources,
+                staging.path(),
+                connections,
+                &tx,
+                &downloaded,
+                &mut abort,
+            )
+            .await
+            .expect("fetch the confirmed PART while the hint is unfinished"),
+            super::super::ResourceFetchOutcome::Complete
+        ));
+
+        server.await.expect("confirmed-resource test server");
+        assert_eq!(downloaded.load(Ordering::Relaxed), 7);
+        assert_eq!(
+            tokio::fs::read(staging.path().join(&resource.filename))
+                .await
+                .expect("read fetched confirmed PART"),
+            b"segment"
+        );
     }
 
     #[tokio::test]

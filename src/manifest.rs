@@ -251,9 +251,9 @@ fn hls_attribute_list_has_attribute(attributes: &[u8], attribute_name: &[u8]) ->
 }
 
 fn hls_tag_has_attribute(body: &[u8], tag_prefix: &[u8], attribute_name: &[u8]) -> bool {
-    body.split(|byte| *byte == b'\\n')
+    body.split(|byte| *byte == b'\n')
         .map(|line| {
-            line.strip_suffix(b"\\r")
+            line.strip_suffix(b"\r")
                 .unwrap_or(line)
                 .trim_ascii_start()
         })

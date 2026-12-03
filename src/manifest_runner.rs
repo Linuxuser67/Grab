@@ -7486,6 +7486,7 @@ segment-2.ts
             source: crate::media_types::ManifestSource {
                 url: "https://cdn.example.test/playlist.m3u8".to_string(),
                 kind: ManifestKind::Hls,
+                fallback_on_retryable_failure: false,
                 representation_key: "hls-media".into(),
                 output_container: None,
                 audio_key: None,
@@ -8064,6 +8065,7 @@ segment-2.ts
             source: crate::media_types::ManifestSource {
                 url: "https://cdn.example.test/playlist.m3u8".to_string(),
                 kind: ManifestKind::Hls,
+                fallback_on_retryable_failure: false,
                 representation_key: "hls-media".into(),
                 output_container: Some(ManifestContainer::Mp4),
                 audio_key: None,
@@ -8474,6 +8476,7 @@ segment-2.ts
             source: crate::media_types::ManifestSource {
                 url: "https://cdn.example.test/master.m3u8".to_string(),
                 kind: ManifestKind::Hls,
+                fallback_on_retryable_failure: false,
                 representation_key: "hls-variant".into(),
                 output_container: Some(ManifestContainer::Mp4),
                 audio_key: Some("hls-audio".into()),
@@ -9173,6 +9176,7 @@ segment-2.m4s
         let selected_source = ManifestSource {
             url: manifest_url.to_string(),
             kind: ManifestKind::Dash,
+            fallback_on_retryable_failure: false,
             representation_key: video_key.clone().into(),
             output_container: None,
             audio_key: Some(alternate_audio_key.into()),
@@ -9271,6 +9275,7 @@ segment-2.m4s
         let source = ManifestSource {
             url: manifest_url.to_string(),
             kind: ManifestKind::Dash,
+            fallback_on_retryable_failure: false,
             representation_key: representation_key.clone().into(),
             output_container: None,
             audio_key: None,
@@ -9371,6 +9376,7 @@ segment-2.m4s
             source: ManifestSource {
                 url: "https://cdn.example.test/master.m3u8".to_string(),
                 kind: ManifestKind::Hls,
+                fallback_on_retryable_failure: false,
                 representation_key: "hls-media".into(),
                 output_container: None,
                 audio_key: None,

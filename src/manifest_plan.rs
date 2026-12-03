@@ -521,6 +521,7 @@ impl ManifestLookup {
         Some(ManifestSource {
             url: self.source_url.clone(),
             kind,
+            fallback_on_retryable_failure: false,
             representation_key: representation_key.clone(),
             output_container,
             audio_key: audio_key.cloned(),
@@ -1673,6 +1674,7 @@ video/720.m3u8
         let source = ManifestSource {
             url: lookup.source_url.clone(),
             kind: ManifestKind::Hls,
+            fallback_on_retryable_failure: false,
             representation_key: "hls-variant-00000000000000000000000000000000".into(),
             output_container: None,
             audio_key: None,

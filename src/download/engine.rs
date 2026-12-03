@@ -1208,9 +1208,12 @@ impl DownloadManager {
                         break;
                     }
                     EngineMsg::ManifestRetryable(error) => {
-                        if crate::manifest_intake::is_text_hls_endpoint_url(&url)
-                            || crate::manifest_intake::is_opaque_manifest_url(&url)
-                        {
+                        let fallback_is_explicitly_allowed = matches!(
+                            this.video_source(id),
+                            Some(crate::media_types::VideoSource::Manifest { source })
+                                if source.fallback_on_retryable_failure
+                        );
+                        if fallback_is_explicitly_allowed {
                             drop(this);
                             Self::fallback_manifest_to_ytdlp(
                                 weak.clone(),

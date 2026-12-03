@@ -1517,6 +1517,7 @@ video.m3u8
         let source = ManifestSource {
             url: "https://cdn.example.test/hls/playlist.txt?token=x".to_string(),
             kind: ManifestKind::Hls,
+            fallback_on_retryable_failure: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -1524,6 +1525,24 @@ video.m3u8
             subtitle_language: None,
         };
         assert!(valid_source(&source));
+
+        // Old queue payloads predate the explicit retry-fallback permission and
+        // must default to native resume rather than backend switching.
+        let mut legacy = serde_json::to_value(&source).expect("serialize manifest source");
+        legacy
+            .as_object_mut()
+            .expect("manifest source object")
+            .remove("fallback_on_retryable_failure");
+        let restored: ManifestSource =
+            serde_json::from_value(legacy).expect("restore legacy manifest source");
+        assert!(!restored.fallback_on_retryable_failure);
+
+        let mut opted_in = source.clone();
+        opted_in.fallback_on_retryable_failure = true;
+        let encoded = serde_json::to_value(&opted_in).expect("serialize opted-in source");
+        let restored: ManifestSource =
+            serde_json::from_value(encoded).expect("restore opted-in source");
+        assert!(restored.fallback_on_retryable_failure);
 
         // An ordinary text URL is not an unhinted native candidate. A persisted
         // source retains its previously verified protocol hint, but the response
@@ -1541,6 +1560,7 @@ video.m3u8
         let mut source = ManifestSource {
             url: "https://cdn.example.test/api/live?id=opaque-hls".to_string(),
             kind: ManifestKind::Hls,
+            fallback_on_retryable_failure: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -2347,6 +2367,7 @@ video/es.m3u8
         let mut source = crate::media_types::ManifestSource {
             url: "https://cdn.example.test/master.m3u8".to_string(),
             kind: crate::media_types::ManifestKind::Hls,
+            fallback_on_retryable_failure: false,
             representation_key: "hls-variant-0123456789abcdef0123456789abcdef".into(),
             output_container: None,
             audio_key: Some("hls-audio-0123456789abcdef0123456789abcdef".into()),

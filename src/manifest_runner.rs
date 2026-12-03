@@ -610,6 +610,7 @@ mod pre_muxed_hls_ts_tests {
 struct PendingHlsPreload {
     hint: crate::manifest::HlsPreloadHint,
     task: tokio::task::JoinHandle<Result<HlsPreloadResponse, ManifestRunError>>,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl Drop for PendingHlsPreload {
@@ -623,6 +624,35 @@ struct HlsPreloadResponse {
     first_byte: u64,
     complete_entity: bool,
     bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct HlsPreloadBudget {
+    capacity: usize,
+    semaphore: Arc<tokio::sync::Semaphore>,
+}
+
+impl HlsPreloadBudget {
+    fn new(connections: usize) -> Self {
+        let capacity = connections.saturating_sub(1).min(2);
+        Self {
+            capacity,
+            semaphore: Arc::new(tokio::sync::Semaphore::new(capacity)),
+        }
+    }
+
+    fn try_acquire(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.semaphore).try_acquire_owned().ok()
+    }
+
+    fn active(&self) -> usize {
+        self.capacity
+            .saturating_sub(self.semaphore.available_permits())
+    }
+
+    fn confirmed_connections(&self, configured: usize) -> usize {
+        configured.saturating_sub(self.active()).max(1)
+    }
 }
 
 #[derive(Debug)]
@@ -640,6 +670,7 @@ struct LiveHlsTrack {
     target_duration: u64,
     low_latency: Option<crate::manifest::HlsLowLatencyPlan>,
     pending_preloads: Vec<PendingHlsPreload>,
+    preload_budget: Arc<HlsPreloadBudget>,
     destination_part: Option<LiveHlsDestination>,
 }
 

@@ -1606,8 +1606,12 @@ video.m3u8
         // signature is checked again before the body is parsed during download.
         let mut ordinary_text = source;
         ordinary_text.url = "https://cdn.example.test/notes.txt".to_string();
+        ordinary_text.fallback_on_retryable_failure = true;
         assert!(!supports(&ordinary_text.url));
-        assert!(valid_source(&ordinary_text));
+        assert!(
+            valid_source(&ordinary_text),
+            "a previously verified opaque response keeps its typed handoff hint on restore"
+        );
     }
 
     #[test]
@@ -1617,7 +1621,7 @@ video.m3u8
         let mut source = ManifestSource {
             url: "https://cdn.example.test/api/live?id=opaque-hls".to_string(),
             kind: ManifestKind::Hls,
-            fallback_on_retryable_failure: false,
+            fallback_on_retryable_failure: true,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,

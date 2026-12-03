@@ -225,7 +225,7 @@ impl From<String> for ManifestIntakeError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ManifestTransportPolicy {
+pub(crate) enum ManifestTransportPolicy {
     HttpsOnly,
     #[cfg(test)]
     HttpFixture,
@@ -1025,15 +1025,35 @@ pub(crate) async fn lookup_hls_live_media(
     can_skip_until: Option<Duration>,
     inherited_variables: &[(String, String)],
 ) -> Result<HlsPlan, ManifestIntakeError> {
+    lookup_hls_live_media_with_policy(
+        client,
+        raw_url,
+        blocking_reload,
+        can_skip_until,
+        inherited_variables,
+        ManifestTransportPolicy::HttpsOnly,
+    )
+    .await
+}
+
+pub(crate) async fn lookup_hls_live_media_with_policy(
+    client: &reqwest::Client,
+    raw_url: &str,
+    blocking_reload: Option<(u64, Option<u64>)>,
+    can_skip_until: Option<Duration>,
+    inherited_variables: &[(String, String)],
+    transport_policy: ManifestTransportPolicy,
+) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url = hls_live_reload_url(raw_url, blocking_reload, can_skip_until)?;
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
         &requested_url,
-        ManifestFetchOptions::download(ManifestTransportPolicy::HttpsOnly),
+        ManifestFetchOptions::download(transport_policy),
     )
     .await?;
-    let mut final_url = strip_hls_blocking_reload_query(&final_url);
+    let mut final_url =
+        transport_policy.planning_url(strip_hls_blocking_reload_query(&final_url))?;
     crate::manifest::inherit_query_parameters_same_origin_on_redirect(
         &authorization_url,
         &mut final_url,

@@ -4783,6 +4783,7 @@ one.ts
     #[test]
     fn preserves_all_daterange_records_and_restores_them() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:4
 #EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
 #EXT-X-DATERANGE:ID="program-a",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z",END-DATE="2026-12-03T12:04:00Z"
@@ -4817,6 +4818,7 @@ segment.ts
     #[test]
     fn rejects_daterange_playlist_without_program_date_time() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:4
 #EXT-X-DATERANGE:ID="program-a",CLASS="com.example.program",START-DATE="2026-12-03T12:00:00Z"
 #EXTINF:4,
@@ -4834,6 +4836,7 @@ segment.ts
     #[test]
     fn daterange_metadata_survives_gap_segment_omission() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:8
 #EXT-X-TARGETDURATION:4
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
@@ -4862,6 +4865,7 @@ available.ts
     #[test]
     fn rejects_daterange_when_gap_omits_the_only_program_date_time() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:8
 #EXT-X-TARGETDURATION:4
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
@@ -4884,6 +4888,7 @@ available.ts
     #[test]
     fn live_daterange_updates_merge_without_changing_media_identity() {
         let initial_body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:4
 #EXT-X-MEDIA-SEQUENCE:100
 #EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
@@ -4902,6 +4907,7 @@ available.ts
             .expect("commit initial live update");
 
         let updated_body = br#"#EXTM3U
+#EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:4
 #EXT-X-MEDIA-SEQUENCE:100
 #EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
@@ -5243,6 +5249,7 @@ video.m3u8
         let version_six = br#"#EXTM3U
 #EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
 #EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z"
 #EXTINF:4,
 one.ts
@@ -5257,6 +5264,7 @@ one.ts
         let version_seven = br#"#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
 #EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z"
 #EXTINF:4,
 one.ts
@@ -5274,6 +5282,7 @@ one.ts
         let version_nine = br#"#EXTM3U
 #EXT-X-VERSION:9
 #EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
 #EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z",CUE="YES"
 #EXTINF:4,
 one.ts
@@ -5288,6 +5297,7 @@ one.ts
         let version_ten = br#"#EXTM3U
 #EXT-X-VERSION:10
 #EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
 #EXT-X-DATERANGE:ID="event-1",START-DATE="2026-01-01T00:00:00Z",CUE="YES"
 #EXTINF:4,
 one.ts

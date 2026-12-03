@@ -1677,6 +1677,14 @@ fn source_referer_for(step: &VideoStep, submitted_url: &str) -> Option<String> {
         .map(|(_, referer)| referer.clone())
 }
 
+/// Permit the transfer-time backend switch only for an opaque URL whose exact
+/// browser handoff carried an authenticated HLS/DASH protocol hint.
+fn should_fallback_to_ytdlp_on_retryable_failure(url: &str, authenticated_hint: bool) -> bool {
+    authenticated_hint
+        && (crate::manifest_intake::is_text_hls_endpoint_url(url)
+            || crate::manifest_intake::is_opaque_manifest_url(url))
+}
+
 fn selected_audio_only(step: &VideoStep) -> bool {
     let selected = step.format.selected() as usize;
     step.options
@@ -3710,6 +3718,11 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 let lookup_url = url.clone();
                 let source_referer = source_referer_for(&step_b, &lookup_url);
                 let manifest_hint = handoff_manifest_hint_for_url(&step_b, &lookup_url);
+                let fallback_on_retryable_failure =
+                    should_fallback_to_ytdlp_on_retryable_failure(
+                        &lookup_url,
+                        manifest_hint.is_some(),
+                    );
                 // Keep the browser-handoff DNS policy alive until the detached
                 // Tokio lookup has actually stopped, even when card close
                 // aborts the outer GLib future.
@@ -3786,8 +3799,12 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             let manifest = *manifest;
                             let preferred_quality = settings_b.video_quality();
                             let subtitle_language = settings_b.subtitle_language();
-                            let preferred_source = manifest
+                            let mut preferred_source = manifest
                                 .preferred_source(&preferred_quality, Some(&subtitle_language));
+                            if let Some(source) = preferred_source.as_mut() {
+                                source.fallback_on_retryable_failure =
+                                    fallback_on_retryable_failure;
+                            }
                             show_manifest_ready(
                                 &step_b,
                                 &lookup_add_b,
@@ -4292,7 +4309,12 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                 return;
             }
             if crate::manifest_intake::supports(&url) {
-                let selected_source = {
+                let fallback_on_retryable_failure =
+                    should_fallback_to_ytdlp_on_retryable_failure(
+                        &url,
+                        handoff_manifest_hint_for_url(&step2, &url).is_some(),
+                    );
+                let mut selected_source = {
                     let manifest = step2.manifest.borrow();
                     let selected = step2.manifest_selection.borrow();
                     let selected_audio = step2.manifest_audio_selection.borrow();
@@ -4312,6 +4334,9 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                             })
                         })
                 };
+                if let Some(source) = selected_source.as_mut() {
+                    source.fallback_on_retryable_failure = fallback_on_retryable_failure;
+                }
                 if let Some(source) = selected_source {
                     let filename = step2.name.text().trim().to_string();
                     let captions = handoff_captions_for_url(&step2, &url);
@@ -5577,6 +5602,24 @@ fn refresh_gallery_info(v: &VideoStep, title: &str, count_label: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transient_ytdlp_fallback_requires_an_authenticated_opaque_manifest_hint() {
+        let opaque = "https://cdn.example.test/api/playback?id=opaque";
+        assert!(should_fallback_to_ytdlp_on_retryable_failure(opaque, true));
+        assert!(!should_fallback_to_ytdlp_on_retryable_failure(opaque, false));
+
+        let text_hls = "https://cdn.example.test/hls/playlist.txt?token=x";
+        assert!(should_fallback_to_ytdlp_on_retryable_failure(text_hls, true));
+        assert!(!should_fallback_to_ytdlp_on_retryable_failure(text_hls, false));
+
+        let ordinary_manifest = "https://cdn.example.test/master.m3u8";
+        assert!(!should_fallback_to_ytdlp_on_retryable_failure(ordinary_manifest, true));
+        assert!(!should_fallback_to_ytdlp_on_retryable_failure(
+            "http://cdn.example.test/api/playback?id=opaque",
+            true,
+        ));
+    }
 
     #[test]
     fn playlist_queue_all_is_reserved_for_the_primary_button() {

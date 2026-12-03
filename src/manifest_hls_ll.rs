@@ -325,10 +325,7 @@ fn parse_preload_hint_descriptors(
     let mut hints = Vec::with_capacity(2);
 
     for line in text.lines() {
-        let Some(attributes) = line
-            .trim_ascii()
-            .strip_prefix("#EXT-X-PRELOAD-HINT:")
-        else {
+        let Some(attributes) = line.trim_ascii().strip_prefix("#EXT-X-PRELOAD-HINT:") else {
             continue;
         };
         let attributes = attributes.as_bytes();
@@ -355,9 +352,9 @@ fn parse_preload_hint_descriptors(
         let range_length = hls_attribute_value(attributes, b"BYTERANGE-LENGTH")
             .map(parse_preload_hint_integer)
             .transpose()?;
-        if range_length.is_some_and(|length| {
-            length == 0 || range_start.checked_add(length).is_none()
-        }) {
+        if range_length
+            .is_some_and(|length| length == 0 || range_start.checked_add(length).is_none())
+        {
             return Err(ManifestError::InvalidByteRange);
         }
         hints.push(crate::manifest::HlsPreloadHint {
@@ -1100,8 +1097,7 @@ fn build_plan(
     omitted_report_last_msn: &[bool],
     preload_hints: &[crate::manifest::HlsPreloadHint],
 ) -> Result<HlsPlan, ManifestError> {
-    let validated =
-        validate_ll_hls_playlist(manifest_url, &playlist, &tag_flags, preload_hints)?;
+    let validated = validate_ll_hls_playlist(manifest_url, &playlist, &tag_flags, preload_hints)?;
     let mut builder = LlHlsPlanBuilder::new(&validated);
     builder.append_closed_segments(&playlist)?;
     builder.append_open_segment(&playlist, tag_flags.trailing_open_discontinuity)?;
@@ -1865,10 +1861,7 @@ mod tests {
             })
             .expect("PART preload hint should be retained as metadata");
         assert_eq!(hint.kind, HlsResourceKind::Segment);
-        assert_eq!(
-            hint.url.as_str(),
-            "https://cdn.example.test/live/101.1.m4s"
-        );
+        assert_eq!(hint.url.as_str(), "https://cdn.example.test/live/101.1.m4s");
         assert_eq!(hint.range_start, 0);
         assert_eq!(hint.range_length, None);
         assert!(
@@ -1949,7 +1942,11 @@ mod tests {
             .expect("LL-HLS metadata")
             .preload_hints
             .as_ref();
-        assert_eq!(hints.len(), 2, "only the first hint of each type is retained");
+        assert_eq!(
+            hints.len(),
+            2,
+            "only the first hint of each type is retained"
+        );
         assert_eq!(
             hints.iter().map(|hint| hint.kind).collect::<Vec<_>>(),
             [HlsResourceKind::Segment, HlsResourceKind::InitMap]

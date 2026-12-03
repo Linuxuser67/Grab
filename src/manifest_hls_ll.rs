@@ -287,7 +287,7 @@ fn validate_date_range_tag(tag: &str) -> Result<(), ManifestError> {
     }
     for name in [b"DURATION".as_slice(), b"PLANNED-DURATION".as_slice()] {
         if let Some(value) = hls_attribute_value(attributes, name) {
-            let value = std::str::from_utf8(value)
+            std::str::from_utf8(value)
                 .ok()
                 .and_then(|value| value.parse::<f64>().ok())
                 .filter(|value| value.is_finite() && *value >= 0.0)
@@ -295,7 +295,11 @@ fn validate_date_range_tag(tag: &str) -> Result<(), ManifestError> {
         }
     }
     if let Some(value) = hls_attribute_value(attributes, b"END-ON-NEXT") {
-        if !value.eq_ignore_ascii_case(b"YES") && !value.eq_ignore_ascii_case(b"NO") {
+        if !value.eq_ignore_ascii_case(b"YES")
+            || hls_quoted_attribute_value(attributes, b"CLASS").is_none()
+            || hls_attribute_value(attributes, b"END-DATE").is_some()
+            || hls_attribute_value(attributes, b"DURATION").is_some()
+        {
             return Err(ManifestError::UnsupportedPlaylist);
         }
     }
@@ -572,7 +576,6 @@ struct ValidatedLlHlsPlaylist {
     part_target: Option<Duration>,
     can_skip_until: Option<Duration>,
     can_skip_dateranges: bool,
-    recently_removed_daterange_ids: Box<[String]>,
     can_block_reload: bool,
 }
 
@@ -736,11 +739,6 @@ fn validate_ll_hls_playlist(
         part_target,
         can_skip_until,
         can_skip_dateranges: low_latency.can_skip_dateranges,
-        recently_removed_daterange_ids: recently_removed_daterange_ids
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
         can_block_reload: low_latency.can_block_reload,
     })
 }
@@ -1001,7 +999,6 @@ impl LlHlsPlanBuilder {
                 can_skip_until: validated.can_skip_until,
                 skipped_segments: playlist.skip.as_ref().map(|skip| skip.skipped_segments),
                 can_skip_dateranges: validated.can_skip_dateranges,
-                recently_removed_daterange_ids: validated.recently_removed_daterange_ids,
                 blocking_reload,
                 first_part_independent,
                 rendition_reports,
@@ -2415,10 +2412,6 @@ segment.ts
             .expect("valid v2 date-range delta should be accepted");
         let state = plan.low_latency.as_ref().expect("LL-HLS state");
         assert!(state.can_skip_dateranges);
-        assert_eq!(
-            state.recently_removed_daterange_ids.as_ref(),
-            ["old-ad-1", "old-ad-2"]
-        );
         assert_eq!(state.unit_ids.first(), Some(&HlsLiveUnitId::Segment(102)));
 
         let without_capability = std::str::from_utf8(body)

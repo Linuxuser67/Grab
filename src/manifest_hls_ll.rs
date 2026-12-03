@@ -2398,12 +2398,12 @@ segment.ts
     }
 
     #[test]
-    fn date_range_delta_requires_server_capability_and_retains_removed_ids() {
+    fn date_range_delta_accepts_recently_removed_ids_only_with_server_capability() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2
 #EXT-X-MEDIA-SEQUENCE:100
 #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=24.0,CAN-SKIP-DATERANGES=YES
-#EXT-X-SKIP:SKIPPED-SEGMENTS=2,RECENTLY-REMOVED-DATERANGES="old-ad-1\told-ad-2"
+#EXT-X-SKIP:SKIPPED-SEGMENTS=2,RECENTLY-REMOVED-DATERANGES="old-ad-1	old-ad-2"
 #EXT-X-DATERANGE:ID="chapter-1",CLASS="chapter",START-DATE="2026-12-03T10:00:00Z",DURATION=30.0
 #EXTINF:2.0,
 102.ts

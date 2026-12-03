@@ -777,36 +777,45 @@ async fn reconcile_pending_preloads(
     let mut retained = Vec::with_capacity(pending_preloads.len());
     for mut pending in pending_preloads {
         if let Some(resource) = preload_hint_resource(plan, &pending.hint) {
-            let result = tokio::select! {
-                biased;
-                stop = &mut *abort => {
-                    return Ok(Some(crate::video::stop_intent_or_pause(stop)));
-                }
-                result = &mut pending.task => result,
-            };
-            if let Ok(Ok(response)) = result
-                && let Some(size) =
-                    promote_preloaded_resource(&track.directory, &pending.hint, resource, &response)
-                        .await?
-            {
-                let mut previous = downloaded.load(Ordering::Acquire);
-                let total = loop {
-                    let next = previous.checked_add(size).ok_or_else(|| {
-                        ManifestRunError::Failed(
-                            "The downloaded byte total overflowed".to_string(),
-                        )
-                    })?;
-                    match downloaded.compare_exchange_weak(
-                        previous,
-                        next,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    ) {
-                        Ok(_) => break next,
-                        Err(observed) => previous = observed,
+            if pending.task.is_finished() {
+                let result = tokio::select! {
+                    biased;
+                    stop = &mut *abort => {
+                        return Ok(Some(crate::video::stop_intent_or_pause(stop)));
                     }
+                    result = &mut pending.task => result,
                 };
-                tx.send(super::progress_message(total)).ok();
+                if let Ok(Ok(response)) = result
+                    && let Some(size) = promote_preloaded_resource(
+                        &track.directory,
+                        &pending.hint,
+                        resource,
+                        &response,
+                    )
+                    .await?
+                {
+                    let mut previous = downloaded.load(Ordering::Acquire);
+                    let total = loop {
+                        let next = previous.checked_add(size).ok_or_else(|| {
+                            ManifestRunError::Failed("The downloaded byte total overflowed".to_string())
+                        })?;
+                        match downloaded.compare_exchange_weak(
+                            previous,
+                            next,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        ) {
+                            Ok(_) => break next,
+                            Err(observed) => previous = observed,
+                        }
+                    };
+                    tx.send(super::progress_message(total)).ok();
+                }
+            } else {
+                // Do not let an unfinished speculative request delay the confirmed
+                // resource fetch later in this snapshot. It is cancelled when the
+                // updated plan retires this hint.
+                retained.push(pending);
             }
         } else {
             let still_advertised = !plan.end_list
@@ -2045,6 +2054,7 @@ mod destination_part_tests {
             bytes: bytes.clone(),
         };
         let task = tokio::spawn(async move { Ok(response) });
+        tokio::task::yield_now().await;
         track
             .pending_preloads
             .push(PendingHlsPreload { hint, task });
@@ -2098,6 +2108,7 @@ mod destination_part_tests {
                 "the speculative response is unavailable".to_string(),
             ))
         });
+        tokio::task::yield_now().await;
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
         track
             .pending_preloads
@@ -2111,6 +2122,67 @@ mod destination_part_tests {
             .expect("a speculative failure must not interrupt confirmed-resource fetching");
         assert!(track.pending_preloads.is_empty());
         assert_eq!(downloaded.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn unfinished_confirmed_preload_does_not_delay_resource_fetch() {
+        use std::sync::atomic::AtomicBool;
+
+        struct CancelFlag(Arc<AtomicBool>);
+        impl Drop for CancelFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\n";
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+            .expect("confirmed PART playlist");
+        let resource = plan
+            .resources
+            .iter()
+            .find(|resource| {
+                resource.kind == HlsResourceKind::Segment
+                    && crate::manifest::hls_ll::HlsLiveUnitId::from_staged_name(&resource.filename)
+                        .is_some_and(|unit| {
+                            matches!(unit, crate::manifest::hls_ll::HlsLiveUnitId::Part { .. })
+                        })
+            })
+            .expect("confirmed PART resource");
+        let hint = crate::manifest::HlsPreloadHint {
+            url: resource.url.clone(),
+            kind: HlsResourceKind::Segment,
+            range_start: 0,
+            range_length: None,
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let task_cancelled = Arc::clone(&cancelled);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _cancel_flag = CancelFlag(task_cancelled);
+            started_tx.send(()).ok();
+            std::future::pending::<Result<HlsPreloadResponse, ManifestRunError>>().await
+        });
+        started_rx.await.expect("preload task started");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.pending_preloads.push(PendingHlsPreload { hint, task });
+
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let downloaded = AtomicU64::new(0);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            reconcile_pending_preloads(&plan, &mut track, &mut abort, &downloaded, &tx),
+        )
+        .await
+        .expect("reconciliation must not wait for an unfinished hint")
+        .expect("reconciliation should leave confirmed-resource fetching available");
+
+        assert_eq!(track.pending_preloads.len(), 1);
+        update_pending_preloads(&reqwest::Client::new(), &plan, &mut track, 2);
+        tokio::task::yield_now().await;
+        assert!(track.pending_preloads.is_empty());
+        assert!(cancelled.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

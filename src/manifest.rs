@@ -2561,13 +2561,23 @@ fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
             .as_ref()
             .is_some_and(|key| key.keyformat.is_some() || key.keyformatversions.is_some())
     });
-    if has_initialization_map {
-        6
-    } else if has_key_format_attributes {
-        5
-    } else {
-        3
-    }
+    let has_date_ranges = playlist
+        .segments
+        .iter()
+        .any(|segment| segment.daterange.is_some());
+    let has_date_range_cue = playlist.segments.iter().any(|segment| {
+        segment
+            .daterange
+            .as_ref()
+            .and_then(|date_range| date_range.other_attributes.as_ref())
+            .is_some_and(|attributes| attributes.contains_key("CUE"))
+    });
+
+    3usize
+        .max(if has_initialization_map { 6 } else { 1 })
+        .max(if has_key_format_attributes { 5 } else { 1 })
+        .max(if has_date_ranges { 7 } else { 1 })
+        .max(if has_date_range_cue { 10 } else { 1 })
 }
 
 fn is_valid_https_resource_url(url: &Url) -> bool {
@@ -4914,7 +4924,11 @@ one.ts
 one.ts
 #EXT-X-ENDLIST
 "#;
-        assert!(plan_hls_media_playlist(BASE_URL, version_seven).is_ok());
+        let plan = plan_hls_media_playlist(BASE_URL, version_seven)
+            .expect("valid version-7 date range is accepted");
+        let output = String::from_utf8(plan.local_playlist_bytes().expect("local playlist"))
+            .expect("local playlist is UTF-8");
+        assert!(output.starts_with("#EXTM3U\n#EXT-X-VERSION:7\n"));
     }
 
     #[test]
@@ -4941,7 +4955,11 @@ one.ts
 one.ts
 #EXT-X-ENDLIST
 "#;
-        assert!(plan_hls_media_playlist(BASE_URL, version_ten).is_ok());
+        let plan = plan_hls_media_playlist(BASE_URL, version_ten)
+            .expect("valid version-10 date range with CUE is accepted");
+        let output = String::from_utf8(plan.local_playlist_bytes().expect("local playlist"))
+            .expect("local playlist is UTF-8");
+        assert!(output.starts_with("#EXTM3U\n#EXT-X-VERSION:10\n"));
     }
 
     #[test]

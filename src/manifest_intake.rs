@@ -1611,7 +1611,9 @@ video.m3u8
 
         // Old queues serialized the evidence under the fallback behavior name.
         let mut legacy_alias = serde_json::to_value(&source).expect("serialize manifest source");
-        let object = legacy_alias.as_object_mut().expect("manifest source object");
+        let object = legacy_alias
+            .as_object_mut()
+            .expect("manifest source object");
         object.remove("authenticated_manifest_hint");
         object.insert(
             "fallback_on_retryable_failure".to_string(),

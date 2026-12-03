@@ -131,6 +131,11 @@ fn validate_hls_playlist_version(
 
     // The compatibility version defaults to 1 when EXT-X-VERSION is absent.
     let declared_version = declared_version.unwrap_or(1);
+    if declared_version == 0 || declared_version > 7 {
+        return Err(ManifestError::UnsupportedPlaylistFeature(format!(
+            "#EXT-X-VERSION:{declared_version} is outside the RFC 8216 version range 1..=7"
+        )));
+    }
     if declared_version < required_version {
         return Err(ManifestError::UnsupportedPlaylistFeature(format!(
             "#EXT-X-VERSION:{declared_version} is below the required version {required_version}"
@@ -4479,6 +4484,23 @@ one.ts
             Err(ManifestError::UnsupportedPlaylistFeature(message))
                 if message.contains("#EXT-X-VERSION")
         ));
+    }
+
+    #[test]
+    fn rejects_protocol_versions_outside_rfc8216_range() {
+        for version in [0, 8, 99] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\none.ts\n#EXT-X-ENDLIST\n"
+            );
+            assert!(
+                matches!(
+                    plan_hls_media_playlist(BASE_URL, body.as_bytes()),
+                    Err(ManifestError::UnsupportedPlaylistFeature(message))
+                        if message.contains("outside the RFC 8216 version range")
+                ),
+                "unsupported protocol version must be rejected: {version}"
+            );
+        }
     }
 
     #[test]

@@ -1935,10 +1935,9 @@ mod destination_part_tests {
         }
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
         track.preload_budget = Arc::clone(&budget);
-        track.pending_preloads.push(PendingHlsPreload {
-            hint,
-            task,
-        });
+        track
+            .pending_preloads
+            .push(PendingHlsPreload { hint, task });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
@@ -2002,10 +2001,9 @@ mod destination_part_tests {
             std::future::pending::<Result<HlsPreloadResponse, ManifestRunError>>().await
         });
         started_rx.await.expect("preload task started");
-        track.pending_preloads.push(PendingHlsPreload {
-            hint,
-            task,
-        });
+        track
+            .pending_preloads
+            .push(PendingHlsPreload { hint, task });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
@@ -2191,10 +2189,9 @@ mod destination_part_tests {
         };
         let task = tokio::spawn(async move { Ok(response) });
         tokio::task::yield_now().await;
-        track.pending_preloads.push(PendingHlsPreload {
-            hint,
-            task,
-        });
+        track
+            .pending_preloads
+            .push(PendingHlsPreload { hint, task });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
@@ -2297,10 +2294,9 @@ mod destination_part_tests {
         });
         tokio::task::yield_now().await;
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
-        track.pending_preloads.push(PendingHlsPreload {
-            hint,
-            task,
-        });
+        track
+            .pending_preloads
+            .push(PendingHlsPreload { hint, task });
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2353,10 +2349,9 @@ mod destination_part_tests {
         });
         started_rx.await.expect("preload task started");
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
-        track.pending_preloads.push(PendingHlsPreload {
-            hint,
-            task,
-        });
+        track
+            .pending_preloads
+            .push(PendingHlsPreload { hint, task });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);

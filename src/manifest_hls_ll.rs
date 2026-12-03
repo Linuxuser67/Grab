@@ -573,6 +573,7 @@ struct ValidatedLlHlsPlaylist {
     part_target: Option<Duration>,
     can_skip_until: Option<Duration>,
     can_skip_dateranges: bool,
+    preload_hint: Option<crate::manifest::HlsPreloadHint>,
     can_block_reload: bool,
 }
 
@@ -650,6 +651,32 @@ fn validate_ll_hls_playlist(
     {
         return Err(ManifestError::UnsupportedPlaylist);
     }
+    let preload_hint = if let Some(raw_uri) = low_latency.preload_hint_part.as_deref() {
+        let (kind, uri) = match low_latency.preload_hint_type {
+            broadcast_hls::PreloadHintType::Part => (HlsResourceKind::Segment, raw_uri),
+            broadcast_hls::PreloadHintType::Map => (HlsResourceKind::InitMap, raw_uri),
+            _ => (HlsResourceKind::Key, ""),
+        };
+        if uri.is_empty() {
+            None
+        } else {
+            let range_start = low_latency.preload_hint_byte_range_start.unwrap_or(0);
+            let range_length = low_latency.preload_hint_byte_range_length;
+            if range_length.is_some_and(|length| {
+                length == 0 || range_start.checked_add(length).is_none()
+            }) {
+                return Err(ManifestError::InvalidByteRange);
+            }
+            Some(crate::manifest::HlsPreloadHint {
+                url: resolve_hls_media_resource_url(&base_url, uri)?,
+                kind,
+                range_start,
+                range_length,
+            })
+        }
+    } else {
+        None
+    };
     let part_target = low_latency
         .part_target
         .map(|target| {
@@ -739,6 +766,7 @@ fn validate_ll_hls_playlist(
         part_target,
         can_skip_until,
         can_skip_dateranges: low_latency.can_skip_dateranges,
+        preload_hint,
         can_block_reload: low_latency.can_block_reload,
     })
 }
@@ -999,6 +1027,7 @@ impl LlHlsPlanBuilder {
                 can_skip_until: validated.can_skip_until,
                 skipped_segments: playlist.skip.as_ref().map(|skip| skip.skipped_segments),
                 can_skip_dateranges: validated.can_skip_dateranges,
+                preload_hint: validated.preload_hint,
                 blocking_reload,
                 first_part_independent,
                 rendition_reports,

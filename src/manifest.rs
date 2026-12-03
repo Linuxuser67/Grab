@@ -1688,13 +1688,13 @@ fn collect_new_hls_daterange_tags(
     snapshot: &MediaPlaylist,
     committed: Option<&MediaPlaylist>,
 ) -> Result<Vec<HlsDateRangeTag>, ManifestError> {
-    let mut committed_tag_counts = HashMap::<&str, usize>::new();
+    let mut committed_tag_counts = HashMap::<String, usize>::new();
     if let Some(committed) = committed {
         for date_range in collect_hls_daterange_tags(committed)? {
             let rest = date_range
                 .tag
                 .rest
-                .as_deref()
+                .clone()
                 .ok_or(ManifestError::UnsupportedPlaylist)?;
             *committed_tag_counts.entry(rest).or_default() += 1;
         }
@@ -1705,9 +1705,9 @@ fn collect_new_hls_daterange_tags(
         let rest = date_range
             .tag
             .rest
-            .as_deref()
+            .clone()
             .ok_or(ManifestError::UnsupportedPlaylist)?;
-        match committed_tag_counts.get_mut(rest) {
+        match committed_tag_counts.get_mut(&rest) {
             Some(count) if *count > 0 => *count -= 1,
             _ => new_date_range_tags.push(date_range),
         }

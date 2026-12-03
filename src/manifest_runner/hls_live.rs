@@ -708,7 +708,7 @@ async fn apply_live_hls_snapshot_step(
     Ok(LiveHlsApplyStepOutcome::Committed)
 }
 
-pub(super) async fn apply_live_hls_snapshot(
+async fn apply_live_hls_snapshot_with_recovery(
     transfer: &LiveManifestTransfer<'_>,
     plan: &HlsPlan,
     track: &mut LiveHlsTrack,
@@ -732,7 +732,7 @@ pub(super) async fn apply_live_hls_snapshot(
     }
 }
 
-async fn apply_initial_live_hls_snapshot(
+pub(super) async fn apply_live_hls_snapshot(
     transfer: &LiveManifestTransfer<'_>,
     plan: &HlsPlan,
     track: &mut LiveHlsTrack,
@@ -970,7 +970,7 @@ async fn poll_live_hls_track(
                     crate::video::stop_intent_or_pause(stop),
                 ));
             }
-            result = crate::manifest_intake::lookup_hls_live_media_with_policy(
+            result = crate::manifest_intake::lookup_hls_live_media(
                 client,
                 track.playlist_url.as_str(),
                 track.blocking_reload(),
@@ -1032,7 +1032,7 @@ async fn poll_live_hls_track(
             );
         }
 
-        match apply_live_hls_snapshot(transfer, &plan, track, abort, other_rendition_bytes).await? {
+        match apply_live_hls_snapshot_with_recovery(transfer, &plan, track, abort, other_rendition_bytes).await? {
             LiveHlsApplyOutcome::NeedsFullPlaylist if attempt == 0 => {
                 tracing::debug!(
                     playlist = %diagnostic_url(&plan.playlist_url),
@@ -1529,7 +1529,7 @@ mod destination_part_tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = Arc::new(AtomicU64::new(0));
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-        let outcome = apply_live_hls_snapshot(
+        let outcome = apply_live_hls_snapshot_with_recovery(
             &LiveManifestTransfer {
                 client: &client,
                 concurrency: 1,

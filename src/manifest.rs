@@ -268,24 +268,24 @@ fn required_hls_master_playlist_version(
             .is_some_and(|attributes| attributes.contains_key("VIDEO-RANGE"))
     });
     let video_range_version = if has_video_range { 8 } else { 1 };
-    let has_v10_attributes = master.alternatives.iter().any(|alternative| {
+    let has_v10_attributes = playlist.alternatives.iter().any(|alternative| {
         alternative
             .other_attributes
             .as_ref()
             .is_some_and(|attributes| attributes.contains_key("STABLE-RENDITION-ID"))
-    }) || master.variants.iter().any(|variant| {
+    }) || playlist.variants.iter().any(|variant| {
         variant.other_attributes.as_ref().is_some_and(|attributes| {
             ["SCORE", "STABLE-VARIANT-ID", "SUPPLEMENTAL-CODECS"]
                 .iter()
                 .any(|name| attributes.contains_key(*name))
         })
     });
-    let has_v7_attributes = master.alternatives.iter().any(|alternative| {
+    let has_v7_attributes = playlist.alternatives.iter().any(|alternative| {
         alternative
             .other_attributes
             .as_ref()
             .is_some_and(|attributes| attributes.contains_key("CHANNELS"))
-    }) || master.variants.iter().any(|variant| {
+    }) || playlist.variants.iter().any(|variant| {
         variant.average_bandwidth.is_some()
             || variant.frame_rate.is_some()
             || variant

@@ -376,6 +376,15 @@ pub(crate) struct HlsMasterPlan {
     pub(crate) inherited_variables: Box<[(String, String)]>,
 }
 
+/// A bounded, speculative low-latency HLS resource hint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HlsPreloadHint {
+    pub(crate) url: Url,
+    pub(crate) kind: HlsResourceKind,
+    pub(crate) range_start: u64,
+    pub(crate) range_length: Option<u64>,
+}
+
 /// Validated low-latency metadata for an HLS media playlist.
 #[derive(Clone, Debug)]
 pub(crate) struct HlsLowLatencyPlan {
@@ -386,6 +395,7 @@ pub(crate) struct HlsLowLatencyPlan {
     pub(crate) skipped_segments: Option<u64>,
     /// Whether the server permits delta responses to omit older EXT-X-DATERANGE tags.
     pub(crate) can_skip_dateranges: bool,
+    pub(crate) preload_hints: Box<[HlsPreloadHint]>,
     pub(crate) blocking_reload: Option<(u64, Option<u64>)>,
     pub(crate) first_part_independent: Option<bool>,
     pub(crate) rendition_reports: Box<[hls_ll::HlsRenditionReport]>,

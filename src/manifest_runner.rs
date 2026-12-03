@@ -607,6 +607,54 @@ mod pre_muxed_hls_ts_tests {
 }
 
 #[derive(Debug)]
+struct PendingHlsPreload {
+    hint: crate::manifest::HlsPreloadHint,
+    task: tokio::task::JoinHandle<Result<HlsPreloadResponse, ManifestRunError>>,
+}
+
+impl Drop for PendingHlsPreload {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[derive(Debug)]
+struct HlsPreloadResponse {
+    first_byte: u64,
+    complete_entity: bool,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct HlsPreloadBudget {
+    capacity: usize,
+    semaphore: Arc<tokio::sync::Semaphore>,
+}
+
+impl HlsPreloadBudget {
+    fn new(connections: usize) -> Self {
+        let capacity = connections.saturating_sub(1).min(2);
+        Self {
+            capacity,
+            semaphore: Arc::new(tokio::sync::Semaphore::new(capacity)),
+        }
+    }
+
+    fn try_acquire(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.semaphore).try_acquire_owned().ok()
+    }
+
+    fn active(&self) -> usize {
+        self.capacity
+            .saturating_sub(self.semaphore.available_permits())
+    }
+
+    fn confirmed_connections(&self, configured: usize) -> usize {
+        configured.saturating_sub(self.active()).max(1)
+    }
+}
+
+#[derive(Debug)]
 struct LiveHlsTrack {
     /// Effective post-redirect playlist URL used for resource resolution and polling.
     playlist_url: Url,
@@ -620,6 +668,8 @@ struct LiveHlsTrack {
     next_poll_at: Option<Instant>,
     target_duration: u64,
     low_latency: Option<crate::manifest::HlsLowLatencyPlan>,
+    pending_preloads: Vec<PendingHlsPreload>,
+    preload_budget: Arc<HlsPreloadBudget>,
     destination_part: Option<LiveHlsDestination>,
 }
 
@@ -4310,6 +4360,11 @@ fn guard_hls_resources(
 ) -> Result<(), ManifestChildUrlError> {
     for resource in plan.resources.iter() {
         guard_manifest_child_url(parent_url, &resource.url, seen_hosts)?;
+    }
+    if let Some(state) = plan.low_latency.as_ref() {
+        for hint in state.preload_hints.iter() {
+            guard_manifest_child_url(parent_url, &hint.url, seen_hosts)?;
+        }
     }
     Ok(())
 }

@@ -708,6 +708,7 @@ async fn promote_preloaded_resource(
     hint: &crate::manifest::HlsPreloadHint,
     resource: &HlsResource,
     response: &HlsPreloadResponse,
+    downloaded: &AtomicU64,
 ) -> Result<Option<u64>, ManifestRunError> {
     if !super::safe_resource_filename(&resource.filename) {
         return Err(ManifestRunError::Failed(
@@ -754,6 +755,12 @@ async fn promote_preloaded_resource(
         }
     }
 
+    // Reserve against the shared manifest budget before publishing. Drop rolls
+    // the reservation back if the atomic staging write fails.
+    let mut reservation = super::ResourceByteReservation::new(downloaded);
+    let total = reservation
+        .reserve(size)
+        .map_err(ManifestRunError::Failed)?;
     crate::staged_file::write_staged_file_atomic(
         directory,
         "preload-hint.part",
@@ -763,7 +770,8 @@ async fn promote_preloaded_resource(
     )
     .await
     .map_err(ManifestRunError::Failed)?;
-    Ok(Some(size))
+    reservation.commit();
+    Ok(Some(total))
 }
 
 async fn reconcile_pending_preloads(
@@ -786,31 +794,15 @@ async fn reconcile_pending_preloads(
                     result = &mut pending.task => result,
                 };
                 if let Ok(Ok(response)) = result
-                    && let Some(size) = promote_preloaded_resource(
+                    && let Some(total) = promote_preloaded_resource(
                         &track.directory,
                         &pending.hint,
                         resource,
                         &response,
+                        downloaded,
                     )
                     .await?
                 {
-                    let mut previous = downloaded.load(Ordering::Acquire);
-                    let total = loop {
-                        let next = previous.checked_add(size).ok_or_else(|| {
-                            ManifestRunError::Failed(
-                                "The downloaded byte total overflowed".to_string(),
-                            )
-                        })?;
-                        match downloaded.compare_exchange_weak(
-                            previous,
-                            next,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        ) {
-                            Ok(_) => break next,
-                            Err(observed) => previous = observed,
-                        }
-                    };
                     tx.send(super::progress_message(total)).ok();
                 }
             } else {

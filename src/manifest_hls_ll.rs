@@ -462,7 +462,7 @@ mod ll_hls_tag_flag_tests {
     #[test]
     fn indented_ll_hls_tags_are_still_dispatched() {
         let flags = scan_ll_hls_tag_flags(
-            b"  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\r\\n  #EXT-X-PART-INF:PART-TARGET=0.5\\r\\n  #EXT-X-PART:DURATION=0.5,URI=part.m4s\\r\\n  #EXT-X-PRELOAD-HINT:TYPE=PART,URI=next.m4s\\r\\n  #EXT-X-RENDITION-REPORT:URI=peer.m3u8,LAST-MSN=8\\r\\n  #EXT-X-SKIP:SKIPPED-SEGMENTS=1\\r\\n",
+            b"  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\r\n  #EXT-X-PART-INF:PART-TARGET=0.5\r\n  #EXT-X-PART:DURATION=0.5,URI=part.m4s\r\n  #EXT-X-PRELOAD-HINT:TYPE=PART,URI=next.m4s\r\n  #EXT-X-RENDITION-REPORT:URI=peer.m3u8,LAST-MSN=8\r\n  #EXT-X-SKIP:SKIPPED-SEGMENTS=1\r\n",
         );
 
         assert!(flags.partial_segments);

@@ -131,10 +131,10 @@ fn validate_hls_playlist_version(
 
     // The compatibility version defaults to 1 when EXT-X-VERSION is absent.
     let declared_version = declared_version.unwrap_or(1);
-    if declared_version == 0 || declared_version > 7 {
-        return Err(ManifestError::UnsupportedPlaylistFeature(format!(
-            "#EXT-X-VERSION:{declared_version} is outside the RFC 8216 version range 1..=7"
-        )));
+    if declared_version == 0 {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "#EXT-X-VERSION must be a positive integer".to_string(),
+        ));
     }
     if declared_version < required_version {
         return Err(ManifestError::UnsupportedPlaylistFeature(format!(
@@ -4104,7 +4104,7 @@ three.m4s
 
     #[test]
     fn implicit_byte_range_requires_the_immediately_previous_segment_on_same_resource() {
-        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nmedia.mp4\n#EXTINF:1,\n#EXT-X-BYTERANGE:4@0\nmedia.mp4\n#EXTINF:1,\n#EXT-X-BYTERANGE:4\nmedia.mp4\n#EXT-X-ENDLIST\n";
+        let body = b"#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nmedia.mp4\n#EXTINF:1,\n#EXT-X-BYTERANGE:4@0\nmedia.mp4\n#EXTINF:1,\n#EXT-X-BYTERANGE:4\nmedia.mp4\n#EXT-X-ENDLIST\n";
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("consecutive byte ranges of one resource should continue");
         assert_eq!(
@@ -4487,20 +4487,19 @@ one.ts
     }
 
     #[test]
-    fn rejects_protocol_versions_outside_rfc8216_range() {
-        for version in [0, 8, 99] {
-            let body = format!(
-                "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\none.ts\n#EXT-X-ENDLIST\n"
-            );
-            assert!(
-                matches!(
-                    plan_hls_media_playlist(BASE_URL, body.as_bytes()),
-                    Err(ManifestError::UnsupportedPlaylistFeature(message))
-                        if message.contains("outside the RFC 8216 version range")
-                ),
-                "unsupported protocol version must be rejected: {version}"
-            );
-        }
+    fn rejects_zero_protocol_version() {
+        let body = b"#EXTM3U\n#EXT-X-VERSION:0\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\none.ts\n#EXT-X-ENDLIST\n";
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("positive integer")
+        ));
+    }
+
+    #[test]
+    fn accepts_higher_compatibility_version_when_known_features_are_supported() {
+        let body = b"#EXTM3U\n#EXT-X-VERSION:8\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\none.ts\n#EXT-X-ENDLIST\n";
+        assert!(plan_hls_media_playlist(BASE_URL, body).is_ok());
     }
 
     #[test]

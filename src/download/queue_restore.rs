@@ -67,13 +67,43 @@ impl DownloadManager {
                 return None;
             }
         };
-        if let Some(crate::media_types::VideoSource::Manifest { source }) =
-            item.video_source.as_ref()
-            && (!crate::manifest_intake::valid_source(source)
-                || !normalize_url(&source.url).is_ok_and(|url| url == item_url))
-        {
-            tracing::warn!("skipping queue entry with invalid native manifest source");
-            return None;
+        let invalid_manifest_source =
+            if let Some(crate::media_types::VideoSource::Manifest { source }) =
+                item.video_source.as_ref()
+            {
+                (!crate::manifest_intake::valid_source(source)
+                    || !normalize_url(&source.url).is_ok_and(|url| url == item_url))
+                    .then(|| (source.url.clone(), source.authenticated_manifest_hint))
+            } else {
+                None
+            };
+        if let Some((source_url, authenticated_hint)) = invalid_manifest_source {
+            // Older queues may contain an opaque native-manifest row created
+            // before authenticated protocol evidence was persisted. Preserve
+            // the user's queue intent, but do not trust its stale native source:
+            // restore it through the ordinary page extractor instead.
+            if !authenticated_hint
+                && crate::manifest_intake::is_opaque_manifest_url(&source_url)
+                && normalize_url(&source_url).is_ok_and(|url| url == item_url)
+            {
+                tracing::info!(
+                    "restoring an unverified legacy opaque manifest row through the page extractor"
+                );
+                item.video_source = Some(crate::media_types::VideoSource::Page {
+                    page_url: item.url.clone(),
+                    media_url: None,
+                    expires_at: None,
+                    quality: "best".to_string(),
+                    audio_only: false,
+                    is_live: false,
+                    video_format_id: None,
+                    playlist_item_id: None,
+                    backend: None,
+                });
+            } else {
+                tracing::warn!("skipping queue entry with invalid native manifest source");
+                return None;
+            }
         }
         if !sane_filename(&item.filename) {
             tracing::warn!(

@@ -3572,6 +3572,7 @@ one.ts
     #[test]
     fn alternate_video_renditions_become_independent_video_choices() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="angles",NAME="Main",STABLE-RENDITION-ID="main"
 #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="angles",NAME="Camera B",URI="angles/camera-b.m3u8",STABLE-RENDITION-ID="camera-b"
 #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,VIDEO="angles",STABLE-VARIANT-ID="variant-1080"
@@ -3886,7 +3887,7 @@ video.m3u8
     #[test]
     fn encrypted_complete_segments_with_ll_control_tags_use_standard_hls_planner() {
         let body = br#"#EXTM3U
-#EXT-X-VERSION:3
+#EXT-X-VERSION:10
 #EXT-X-TARGETDURATION:4
 #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES
 #EXT-X-PART-INF:PART-TARGET=0.5
@@ -5104,6 +5105,7 @@ video.m3u8
         assert_eq!(duplicate_master.variants.len(), 1);
 
         let media = br#"#EXTM3U
+#EXT-X-VERSION:8
 #EXT-X-TARGETDURATION:2
 #EXT-X-DEFINE:NAME="path",VALUE="video"
 #EXTINF:2,
@@ -5396,6 +5398,7 @@ segment.ts?quality=1080&t=child-token
     #[test]
     fn parses_apple_stable_variant_and_rendition_ids() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",STABLE-RENDITION-ID="rendition-en",URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,AUDIO="audio",STABLE-VARIANT-ID="variant-720"
 video/720.m3u8

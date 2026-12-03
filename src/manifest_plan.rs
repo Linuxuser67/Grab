@@ -1389,6 +1389,7 @@ video/1080p.m3u8
     #[test]
     fn hls_video_rendition_selection_resolves_the_selected_angle() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="angles",NAME="Main",URI="video/main.m3u8",STABLE-RENDITION-ID="main"
 #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="angles",NAME="Camera B",URI="video/camera-b.m3u8",STABLE-RENDITION-ID="camera-b"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
@@ -1446,6 +1447,7 @@ video/combined.m3u8
     #[test]
     fn hls_subtitle_selection_uses_stable_rendition_ids_and_language_preference() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="subs/en.m3u8",STABLE-RENDITION-ID="subtitle-en"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,SUBTITLES="subs",STABLE-VARIANT-ID="variant-720"
 video/720.m3u8
@@ -1608,6 +1610,7 @@ segment.ts
     #[test]
     fn hls_download_plan_uses_the_selected_stable_video_and_audio_ids() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",STABLE-RENDITION-ID="rendition-en",URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,AUDIO="audio",STABLE-VARIANT-ID="variant-720"
 video/720.m3u8
@@ -1659,6 +1662,7 @@ video/720.m3u8
     #[test]
     fn download_plan_rejects_a_stale_hls_track_selection() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:10
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,STABLE-VARIANT-ID="variant-720"
 video/720.m3u8
 "#;

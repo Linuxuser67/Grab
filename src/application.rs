@@ -1401,8 +1401,8 @@ mod tests {
 
     #[test]
     fn authenticated_manifest_hints_open_the_card_without_a_second_confirmation() {
-        let opaque = url::Url::parse("https://cdn.example.test/media.mp4?id=1")
-            .expect("opaque media URL");
+        let opaque =
+            url::Url::parse("https://cdn.example.test/media.mp4?id=1").expect("opaque media URL");
         assert!(
             handoff_goes_to_card_with_hint(
                 &opaque,

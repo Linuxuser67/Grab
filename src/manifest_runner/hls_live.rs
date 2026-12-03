@@ -1961,6 +1961,7 @@ mod destination_part_tests {
 
     #[tokio::test]
     async fn confirmed_part_promotes_matching_preload_bytes_into_staging() {
+        use std::sync::atomic::AtomicBool;
         let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\n";
         let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
             .expect("confirmed PART playlist")
@@ -1995,13 +1996,16 @@ mod destination_part_tests {
         track.pending_preloads.push(PendingHlsPreload { hint, task });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let downloaded = AtomicU64::new(0);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         assert_eq!(
-            reconcile_pending_preloads(&plan, &mut track, &mut abort)
+            reconcile_pending_preloads(&plan, &mut track, &mut abort, &downloaded, &tx)
                 .await
                 .expect("reconcile confirmed preload"),
             None
         );
         assert!(track.pending_preloads.is_empty());
+        assert_eq!(downloaded.load(Ordering::Relaxed), bytes.len() as u64);
         assert_eq!(
             tokio::fs::read(staging.path().join(&resource.filename))
                 .await
@@ -2012,6 +2016,8 @@ mod destination_part_tests {
 
     #[tokio::test]
     async fn preload_request_is_cancelled_when_the_hint_disappears() {
+        use std::sync::atomic::AtomicBool;
+
         struct CancelFlag(Arc<AtomicBool>);
         impl Drop for CancelFlag {
             fn drop(&mut self) {
@@ -2021,7 +2027,7 @@ mod destination_part_tests {
 
         let plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:4\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXTINF:2,\\n4.ts\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXTINF:2,\n4.ts\n",
         )
         .expect("ordinary live playlist without a preload hint");
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
@@ -2047,7 +2053,9 @@ mod destination_part_tests {
         });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-        reconcile_pending_preloads(&plan, &mut track, &mut abort)
+        let downloaded = AtomicU64::new(0);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        reconcile_pending_preloads(&plan, &mut track, &mut abort, &downloaded, &tx)
             .await
             .expect("cancel stale preload request");
         tokio::task::yield_now().await;

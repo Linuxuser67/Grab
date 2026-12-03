@@ -1946,6 +1946,30 @@ mod destination_part_tests {
     }
 
     #[test]
+    fn incomplete_open_ended_hint_is_not_promoted_as_a_whole_resource() {
+        let url = Url::parse("https://cdn.example.test/live/parts.bin")
+            .expect("valid preload URL");
+        let hint = crate::manifest::HlsPreloadHint {
+            url: url.clone(),
+            kind: HlsResourceKind::Segment,
+            range_start: 0,
+            range_length: None,
+        };
+        let resource = HlsResource {
+            url,
+            range: None,
+            filename: "confirmed-part.m4s".to_string(),
+            kind: HlsResourceKind::Segment,
+        };
+        let response = HlsPreloadResponse {
+            first_byte: 0,
+            complete_entity: false,
+            bytes: b"partial-prefix".to_vec(),
+        };
+        assert_eq!(preloaded_resource_bytes(&hint, &resource, &response), None);
+    }
+
+    #[test]
     fn preload_hint_is_not_promoted_when_the_confirmed_resource_is_outside_its_range() {
         let url = Url::parse("https://cdn.example.test/live/parts.bin")
             .expect("valid preload URL");

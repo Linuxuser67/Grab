@@ -1915,7 +1915,7 @@ mod destination_part_tests {
 
     #[tokio::test]
     async fn confirmed_part_promotes_matching_preload_bytes_into_staging() {
-        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:4\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXT-X-PART-INF:PART-TARGET=0.5\\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\\n";
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\n";
         let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
             .expect("confirmed PART playlist")
             .expect("LL-HLS detected");

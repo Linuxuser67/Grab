@@ -806,12 +806,9 @@ async fn reconcile_pending_preloads(
                 {
                     tx.send(super::progress_message(total)).ok();
                 }
-            } else {
-                // Do not let an unfinished speculative request delay the confirmed
-                // resource fetch later in this snapshot. It is cancelled when the
-                // updated plan retires this hint.
-                retained.push(pending);
             }
+            // An unfinished hint is obsolete once its resource is confirmed.
+            // Dropping it cancels the task and releases its connection permit.
         } else {
             let still_advertised = !plan.end_list
                 && plan
@@ -819,6 +816,11 @@ async fn reconcile_pending_preloads(
                     .as_ref()
                     .is_some_and(|state| state.preload_hints.contains(&pending.hint));
             if still_advertised {
+                // A finished response can stay buffered until the next playlist
+                // confirms it, but it no longer occupies a network connection.
+                if pending.task.is_finished() {
+                    drop(pending._permit.take());
+                }
                 retained.push(pending);
             }
         }
@@ -827,11 +829,7 @@ async fn reconcile_pending_preloads(
     Ok(None)
 }
 
-fn update_pending_preloads(
-    client: &reqwest::Client,
-    plan: &HlsPlan,
-    track: &mut LiveHlsTrack,
-) {
+fn update_pending_preloads(client: &reqwest::Client, plan: &HlsPlan, track: &mut LiveHlsTrack) {
     let desired_hints = if !plan.end_list {
         plan.low_latency
             .as_ref()
@@ -880,9 +878,6 @@ pub(super) async fn apply_live_hls_snapshot(
     other_rendition_bytes: u64,
 ) -> Result<LiveHlsSnapshotOutcome, ManifestRunError> {
     let client = transfer.client;
-    let connections = track
-        .preload_budget
-        .confirmed_connections(transfer.concurrency);
     let tx = transfer.tx;
     let downloaded = transfer.downloaded;
     if plan.is_live == plan.end_list {
@@ -954,6 +949,11 @@ pub(super) async fn apply_live_hls_snapshot(
             );
         }
     }
+    // Reconciliation releases permits for confirmed or completed speculative work
+    // before calculating the slots available to confirmed media requests.
+    let connections = track
+        .preload_budget
+        .confirmed_connections(transfer.concurrency);
     let changed = update.changed;
     let end_list = update.end_list;
     let reload_delay = if plan
@@ -1907,6 +1907,115 @@ mod destination_part_tests {
         drop(video_part);
         assert_eq!(budget.confirmed_connections(3), 2);
         assert!(budget.try_acquire().is_some());
+    }
+
+    #[tokio::test]
+    async fn completed_preload_releases_connection_while_waiting_for_confirmation() {
+        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:4\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXT-X-PART-INF:PART-TARGET=0.5\\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"4.1.m4s\"\\n";
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+            .expect("LL-HLS playlist with an unconfirmed preload hint");
+        let hint = plan
+            .low_latency
+            .as_ref()
+            .and_then(|state| state.preload_hints.first())
+            .expect("preload hint advertised")
+            .clone();
+        let budget = Arc::new(super::HlsPreloadBudget::new(2));
+        let permit = budget.try_acquire().expect("reserve speculative slot");
+        let response = HlsPreloadResponse {
+            first_byte: 0,
+            complete_entity: true,
+            bytes: b"speculative-part".to_vec(),
+        };
+        let task = tokio::spawn(async move { Ok(response) });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.preload_budget = Arc::clone(&budget);
+        track.pending_preloads.push(PendingHlsPreload {
+            hint,
+            task,
+            _permit: Some(permit),
+        });
+
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let downloaded = AtomicU64::new(0);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        reconcile_pending_preloads(&plan, &mut track, &mut abort, &downloaded, &tx)
+            .await
+            .expect("retain completed speculative response");
+
+        assert_eq!(track.pending_preloads.len(), 1);
+        assert_eq!(budget.active(), 0);
+        assert_eq!(budget.confirmed_connections(2), 2);
+    }
+
+    #[tokio::test]
+    async fn unfinished_preload_is_cancelled_when_its_part_is_confirmed() {
+        use std::sync::atomic::AtomicBool;
+
+        struct CancelFlag(Arc<AtomicBool>);
+        impl Drop for CancelFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:4\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXT-X-PART-INF:PART-TARGET=0.5\\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\\n";
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+            .expect("confirmed PART playlist");
+        let resource = plan
+            .resources
+            .iter()
+            .find(|resource| {
+                resource.kind == HlsResourceKind::Segment
+                    && crate::manifest::hls_ll::HlsLiveUnitId::from_staged_name(&resource.filename)
+                        .is_some_and(|unit| {
+                            matches!(unit, crate::manifest::hls_ll::HlsLiveUnitId::Part { .. })
+                        })
+            })
+            .expect("confirmed PART resource");
+        let hint = crate::manifest::HlsPreloadHint {
+            url: resource.url.clone(),
+            kind: HlsResourceKind::Segment,
+            range_start: 0,
+            range_length: None,
+        };
+        let staging = tempfile::tempdir().expect("create preload staging");
+        let budget = Arc::new(super::HlsPreloadBudget::new(2));
+        let permit = budget.try_acquire().expect("reserve speculative connection");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = staging.path().to_path_buf();
+        track.preload_budget = Arc::clone(&budget);
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let task_cancelled = Arc::clone(&cancelled);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _cancel_flag = CancelFlag(task_cancelled);
+            started_tx.send(()).ok();
+            std::future::pending::<Result<HlsPreloadResponse, ManifestRunError>>().await
+        });
+        started_rx.await.expect("preload task started");
+        track.pending_preloads.push(PendingHlsPreload {
+            hint,
+            task,
+            _permit: Some(permit),
+        });
+
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let downloaded = AtomicU64::new(0);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        reconcile_pending_preloads(&plan, &mut track, &mut abort, &downloaded, &tx)
+            .await
+            .expect("cancel the hint when the PART is confirmed");
+        tokio::task::yield_now().await;
+
+        assert!(track.pending_preloads.is_empty());
+        assert!(cancelled.load(Ordering::SeqCst));
+        assert_eq!(budget.active(), 0);
+        assert_eq!(budget.confirmed_connections(2), 2);
     }
 
     #[tokio::test]

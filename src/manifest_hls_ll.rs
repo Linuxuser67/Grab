@@ -460,6 +460,23 @@ mod ll_hls_tag_flag_tests {
     }
 
     #[test]
+    fn indented_ll_hls_tags_are_accepted_by_the_full_playlist_planner() {
+        let body = br#"#EXTM3U
+  #EXT-X-TARGETDURATION:2
+  #EXT-X-MEDIA-SEQUENCE:10
+  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+  #EXT-X-PART-INF:PART-TARGET=0.5
+  #EXT-X-PART:DURATION=0.5,URI="10.0.m4s",INDEPENDENT=YES
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("indented LL-HLS playlist should parse")
+            .expect("indented LL-HLS tags should route to the LL-HLS planner");
+
+        assert!(plan.is_live);
+        assert!(!plan.resources.is_empty());
+    }
+
+    #[test]
     fn indented_ll_hls_tags_are_still_dispatched() {
         let flags = scan_ll_hls_tag_flags(
             b"  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\r\n  #EXT-X-PART-INF:PART-TARGET=0.5\r\n  #EXT-X-PART:DURATION=0.5,URI=part.m4s\r\n  #EXT-X-PRELOAD-HINT:TYPE=PART,URI=next.m4s\r\n  #EXT-X-RENDITION-REPORT:URI=peer.m3u8,LAST-MSN=8\r\n  #EXT-X-SKIP:SKIPPED-SEGMENTS=1\r\n",

@@ -410,20 +410,29 @@ async fn verify_live_hls_resource_files<'a>(
     Ok(())
 }
 
-pub(super) async fn apply_live_hls_snapshot(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveHlsApplyStepOutcome {
+    Committed,
+    RetryScheduled,
+    NeedsFullPlaylist,
+    Stopped(crate::video::StopIntent),
+    ContinuityLost,
+}
+
+async fn apply_live_hls_snapshot_step(
     transfer: &LiveManifestTransfer<'_>,
     plan: &HlsPlan,
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     other_rendition_bytes: u64,
-) -> Result<LiveHlsSnapshotOutcome, ManifestRunError> {
+) -> Result<LiveHlsApplyStepOutcome, ManifestRunError> {
     let client = transfer.client;
     let connections = transfer.concurrency;
     let tx = transfer.tx;
     let downloaded = transfer.downloaded;
     if plan.is_live == plan.end_list {
         if track.accumulator.segment_count() > 0 {
-            return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+            return Ok(LiveHlsApplyStepOutcome::ContinuityLost);
         }
         return Err(ManifestRunError::Unsupported(
             "The live HLS playlist state is inconsistent".to_string(),
@@ -431,7 +440,7 @@ pub(super) async fn apply_live_hls_snapshot(
     }
     if track.destination_part.is_some() && !plan.is_plain_mpegts_presentation() {
         if track.accumulator.segment_count() > 0 {
-            return Ok(LiveHlsSnapshotOutcome::Stopped(
+            return Ok(LiveHlsApplyStepOutcome::Stopped(
                 crate::video::StopIntent::Finish,
             ));
         }
@@ -452,21 +461,21 @@ pub(super) async fn apply_live_hls_snapshot(
                 playlist = %diagnostic_url(&playlist_url),
                 "LL-HLS delta omitted media not present in the local capture; requesting a complete playlist"
             );
-            return Ok(LiveHlsSnapshotOutcome::NeedsFullPlaylist);
+            return Ok(LiveHlsApplyStepOutcome::NeedsFullPlaylist);
         }
         Err(crate::manifest::ManifestError::LiveSequenceGap) => {
             tracing::warn!(
                 playlist = %diagnostic_url(&playlist_url),
                 "live HLS playlist continuity was lost; preserving captured media"
             );
-            return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+            return Ok(LiveHlsApplyStepOutcome::ContinuityLost);
         }
         Err(crate::manifest::ManifestError::LiveCaptureLimit) => {
             tracing::warn!(
                 playlist = %diagnostic_url(&playlist_url),
                 "live HLS capture reached a configured resource limit; preserving captured media"
             );
-            return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+            return Ok(LiveHlsApplyStepOutcome::ContinuityLost);
         }
         Err(error) if track.accumulator.segment_count() > 0 => {
             tracing::warn!(
@@ -474,7 +483,7 @@ pub(super) async fn apply_live_hls_snapshot(
                 error = %error,
                 "live HLS update is no longer supported; preserving captured media"
             );
-            return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+            return Ok(LiveHlsApplyStepOutcome::ContinuityLost);
         }
         Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
     };
@@ -507,7 +516,7 @@ pub(super) async fn apply_live_hls_snapshot(
                     playlist = %diagnostic_url(&playlist_url),
                     "live HLS reload deadline is out of range; preserving captured media"
                 );
-                return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+                return Ok(LiveHlsApplyStepOutcome::ContinuityLost);
             }
             None => {
                 return Err(ManifestRunError::Unsupported(
@@ -527,7 +536,7 @@ pub(super) async fn apply_live_hls_snapshot(
                 error = %error,
                 "a staged live HLS resource became unsafe; preserving captured media"
             );
-            return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+            return Ok(LiveHlsApplyStepOutcome::ContinuityLost);
         }
         Err(error) => return Err(error),
     };
@@ -561,7 +570,7 @@ pub(super) async fn apply_live_hls_snapshot(
     match fetch_outcome {
         ResourceFetchOutcome::Complete => {}
         ResourceFetchOutcome::Stopped(intent) => {
-            return Ok(LiveHlsSnapshotOutcome::Stopped(intent));
+            return Ok(LiveHlsApplyStepOutcome::Stopped(intent));
         }
     }
 
@@ -611,7 +620,7 @@ pub(super) async fn apply_live_hls_snapshot(
             error = %error,
             "a staged live HLS resource became unavailable; preserving captured media"
         );
-        return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+        return Ok(LiveHlsApplyStepOutcome::ContinuityLost);
     }
     verification?;
     if full_resource_verification_due {
@@ -621,7 +630,7 @@ pub(super) async fn apply_live_hls_snapshot(
         for resource in &newly_accounted_resources {
             if resource.kind != HlsResourceKind::Segment || resource.range.is_some() {
                 if track.accumulator.segment_count() > 0 {
-                    return Ok(LiveHlsSnapshotOutcome::Stopped(
+                    return Ok(LiveHlsApplyStepOutcome::Stopped(
                         crate::video::StopIntent::Finish,
                     ));
                 }
@@ -659,7 +668,7 @@ pub(super) async fn apply_live_hls_snapshot(
                 playlist = %diagnostic_url(&playlist_url),
                 "live HLS capture reached a configured resource limit; preserving captured media"
             );
-            return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+            return Ok(LiveHlsApplyStepOutcome::ContinuityLost);
         }
         Err(error) if track.accumulator.segment_count() > 0 => {
             tracing::warn!(
@@ -667,7 +676,7 @@ pub(super) async fn apply_live_hls_snapshot(
                 error = %error,
                 "live HLS commit is no longer supported; preserving captured media"
             );
-            return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+            return Ok(LiveHlsApplyStepOutcome::ContinuityLost);
         }
         Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
     }
@@ -675,15 +684,55 @@ pub(super) async fn apply_live_hls_snapshot(
         .await
         .map_err(ManifestRunError::Failed)?;
     if let Some(intent) = append_live_hls_destination_part(track, abort).await? {
-        return Ok(LiveHlsSnapshotOutcome::Stopped(intent));
+        return Ok(LiveHlsApplyStepOutcome::Stopped(intent));
     }
     track.playlist_url = playlist_url;
     track.ended = end_list;
     track.next_poll_at = next_poll_at;
     track.target_duration = plan.source_target_duration;
     track.low_latency = plan.low_latency.clone();
-    Ok(LiveHlsSnapshotOutcome::Committed)
+    Ok(LiveHlsApplyStepOutcome::Committed)
 }
+
+pub(super) async fn apply_live_hls_snapshot(
+    transfer: &LiveManifestTransfer<'_>,
+    plan: &HlsPlan,
+    track: &mut LiveHlsTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    other_rendition_bytes: u64,
+) -> Result<LiveHlsApplyOutcome, ManifestRunError> {
+    match apply_live_hls_snapshot_step(transfer, plan, track, abort, other_rendition_bytes).await? {
+        LiveHlsApplyStepOutcome::NeedsFullPlaylist => Ok(LiveHlsApplyOutcome::NeedsFullPlaylist),
+        LiveHlsApplyStepOutcome::Committed => {
+            Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Committed))
+        }
+        LiveHlsApplyStepOutcome::RetryScheduled => {
+            Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::RetryScheduled))
+        }
+        LiveHlsApplyStepOutcome::Stopped(intent) => {
+            Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(intent)))
+        }
+        LiveHlsApplyStepOutcome::ContinuityLost => {
+            Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::ContinuityLost))
+        }
+    }
+}
+
+async fn apply_initial_live_hls_snapshot(
+    transfer: &LiveManifestTransfer<'_>,
+    plan: &HlsPlan,
+    track: &mut LiveHlsTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    other_rendition_bytes: u64,
+) -> Result<LiveHlsSnapshotOutcome, ManifestRunError> {
+    match apply_live_hls_snapshot(transfer, plan, track, abort, other_rendition_bytes).await? {
+        LiveHlsApplyOutcome::Snapshot(outcome) => Ok(outcome),
+        LiveHlsApplyOutcome::NeedsFullPlaylist => Err(ManifestRunError::Unsupported(
+            "The initial live HLS playlist was a delta and cannot be reconstructed".to_string(),
+        )),
+    }
+}
+
 
 fn reload_target_is_ahead(candidate: (u64, Option<u64>), current: (u64, Option<u64>)) -> bool {
     if candidate.0 != current.0 {

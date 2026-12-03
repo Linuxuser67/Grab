@@ -651,15 +651,16 @@ fn validate_ll_hls_playlist(
     {
         return Err(ManifestError::UnsupportedPlaylist);
     }
-    let preload_hint = if let Some(raw_uri) = low_latency.preload_hint_part.as_deref() {
-        let (kind, uri) = match low_latency.preload_hint_type {
-            broadcast_hls::PreloadHintType::Part => (HlsResourceKind::Segment, raw_uri),
-            broadcast_hls::PreloadHintType::Map => (HlsResourceKind::InitMap, raw_uri),
-            _ => (HlsResourceKind::Key, ""),
-        };
+    let preload_hint = if let Some(uri) = low_latency.preload_hint_part.as_deref() {
         if uri.is_empty() {
-            None
-        } else {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+        let kind = match low_latency.preload_hint_type {
+            broadcast_hls::PreloadHintType::Part => Some(HlsResourceKind::Segment),
+            broadcast_hls::PreloadHintType::Map => Some(HlsResourceKind::InitMap),
+            _ => None,
+        };
+        if let Some(kind) = kind {
             let range_start = low_latency.preload_hint_byte_range_start.unwrap_or(0);
             let range_length = low_latency.preload_hint_byte_range_length;
             if range_length.is_some_and(|length| {
@@ -673,6 +674,8 @@ fn validate_ll_hls_playlist(
                 range_start,
                 range_length,
             })
+        } else {
+            None
         }
     } else {
         None

@@ -3516,18 +3516,26 @@ mod hls_live_reload_url_tests {
             )
             .expect("build date-range aware delta URL");
             let query = url.query_pairs().collect::<Vec<_>>();
-            assert!(query.iter().any(|(name, value)| {
-                name == "_HLS_skip" && value == expected
-            }));
-            assert!(query
-                .iter()
-                .any(|(name, value)| name == "_HLS_msn" && value == "315"));
-            assert!(query
-                .iter()
-                .any(|(name, value)| name == "_HLS_part" && value == "2"));
-            assert!(query
-                .iter()
-                .any(|(name, value)| name == "token" && value == "secret"));
+            assert!(
+                query
+                    .iter()
+                    .any(|(name, value)| { name == "_HLS_skip" && value == expected })
+            );
+            assert!(
+                query
+                    .iter()
+                    .any(|(name, value)| name == "_HLS_msn" && value == "315")
+            );
+            assert!(
+                query
+                    .iter()
+                    .any(|(name, value)| name == "_HLS_part" && value == "2")
+            );
+            assert!(
+                query
+                    .iter()
+                    .any(|(name, value)| name == "token" && value == "secret")
+            );
         }
 
         let no_delta = hls_live_reload_url(

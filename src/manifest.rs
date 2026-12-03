@@ -2623,14 +2623,15 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     // GAP omission can remove the only PROGRAM-DATE-TIME tag. Do not serialize
     // DATERANGE metadata into a local playlist that no longer has its required
     // timeline anchor.
-    if playlist
+    if playlist.segments.iter().any(|segment| {
+        segment
+            .unknown_tags
+            .iter()
+            .any(|tag| tag.tag == "X-DATERANGE")
+    }) && !playlist
         .segments
         .iter()
-        .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-DATERANGE"))
-        && !playlist
-            .segments
-            .iter()
-            .any(|segment| segment.program_date_time.is_some())
+        .any(|segment| segment.program_date_time.is_some())
     {
         return Err(ManifestError::UnsupportedPlaylistFeature(
             "#EXT-X-DATERANGE requires #EXT-X-PROGRAM-DATE-TIME".to_string(),
@@ -4847,7 +4848,9 @@ available.ts
 "#;
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("DATERANGE metadata survives omission of its unavailable segment");
-        let bytes = plan.local_playlist_bytes().expect("serialize local playlist");
+        let bytes = plan
+            .local_playlist_bytes()
+            .expect("serialize local playlist");
         let serialized = String::from_utf8(bytes).expect("UTF-8 playlist");
 
         assert!(!serialized.contains("unavailable.ts"));

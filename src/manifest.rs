@@ -4450,11 +4450,11 @@ one.ts
     #[test]
     fn standard_planner_rejects_ll_tags_if_dispatch_does_not_consume_them() {
         for tag in [
-            "#EXT-X-PART:DURATION=0.5,URI=\\"part.m4s\\"",
+            "#EXT-X-PART:DURATION=0.5,URI=\"part.m4s\"",
             "#EXT-X-SKIP:SKIPPED-SEGMENTS=1",
         ] {
             let body = format!(
-                "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n{tag}\\n#EXTINF:2,\\none.ts\\n#EXT-X-ENDLIST\\n"
+                "#EXTM3U\n#EXT-X-TARGETDURATION:2\n{tag}\n#EXTINF:2,\none.ts\n#EXT-X-ENDLIST\n"
             );
             let parsed = parse_hls_media_playlist(body.as_bytes())
                 .expect("the standard parser should retain an unhandled extension tag");

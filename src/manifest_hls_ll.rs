@@ -2559,7 +2559,7 @@ segment.ts
                  #EXT-X-TARGETDURATION:2\n\
                  #EXT-X-MEDIA-SEQUENCE:7\n\
                  #EXT-X-MAP:URI=\"init.mp4\"\n\
-                 #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n\
+                 #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0\n\
                  #EXT-X-PART-INF:PART-TARGET=0.5\n\
                  #EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\",INDEPENDENT=YES\n\
                  #EXT-X-RENDITION-REPORT:{report_attributes}\n"

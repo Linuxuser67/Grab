@@ -2791,18 +2791,18 @@ fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
                 hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
             })
     }) || playlist.segments.iter().any(|segment| {
-            segment
-                .daterange
-                .as_ref()
-                .and_then(|date_range| date_range.other_attributes.as_ref())
-                .is_some_and(|attributes| attributes.contains_key("CUE"))
-                || segment.unknown_tags.iter().any(|tag| {
-                    tag.tag == "X-DATERANGE"
-                        && tag.rest.as_deref().is_some_and(|attributes| {
-                            hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
-                        })
-                })
-        });
+        segment
+            .daterange
+            .as_ref()
+            .and_then(|date_range| date_range.other_attributes.as_ref())
+            .is_some_and(|attributes| attributes.contains_key("CUE"))
+            || segment.unknown_tags.iter().any(|tag| {
+                tag.tag == "X-DATERANGE"
+                    && tag.rest.as_deref().is_some_and(|attributes| {
+                        hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
+                    })
+            })
+    });
 
     3usize
         .max(if has_initialization_map { 6 } else { 1 })

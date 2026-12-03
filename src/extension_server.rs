@@ -1930,7 +1930,7 @@ async fn inspect_hls_master_children_with_client(
             variant
                 .resolution
                 .as_ref()
-                .and_then(|resolution| u64::try_from(resolution.height).ok())
+                .map(|resolution| resolution.height)
         })
         .filter(|height| *height > 0)
         .max();

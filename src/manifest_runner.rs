@@ -610,7 +610,6 @@ mod pre_muxed_hls_ts_tests {
 struct PendingHlsPreload {
     hint: crate::manifest::HlsPreloadHint,
     task: tokio::task::JoinHandle<Result<HlsPreloadResponse, ManifestRunError>>,
-    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl Drop for PendingHlsPreload {

@@ -1799,6 +1799,18 @@ mod tests {
                 .and_then(|state| state.blocking_reload),
             Some((101, Some(1)))
         );
+        let hint = plan
+            .low_latency
+            .as_ref()
+            .and_then(|state| state.preload_hint.as_ref())
+            .expect("PART preload hint should be retained as metadata");
+        assert_eq!(hint.kind, HlsResourceKind::Segment);
+        assert_eq!(
+            hint.url.as_str(),
+            "https://cdn.example.test/live/101.1.m4s"
+        );
+        assert_eq!(hint.range_start, 0);
+        assert_eq!(hint.range_length, None);
         assert!(
             !plan
                 .resources
@@ -1810,6 +1822,41 @@ mod tests {
                 .resources
                 .iter()
                 .any(|resource| resource.url.path().ends_with("101.1.m4s"))
+        );
+    }
+
+    #[test]
+    fn plans_map_preload_hint_with_its_advertised_byte_range() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:3
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0
+#EXT-X-PART-INF:PART-TARGET=0.333
+#EXT-X-PART:DURATION=0.333,URI="3.0.m4s",INDEPENDENT=YES
+#EXT-X-PRELOAD-HINT:TYPE=MAP,URI="init-next.mp4",BYTERANGE-START=10,BYTERANGE-LENGTH=20
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("MAP preload hint should be accepted")
+            .expect("LL-HLS detected");
+        let hint = plan
+            .low_latency
+            .as_ref()
+            .and_then(|state| state.preload_hint.as_ref())
+            .expect("MAP preload hint should be retained");
+        assert_eq!(hint.kind, HlsResourceKind::InitMap);
+        assert_eq!(
+            hint.url.as_str(),
+            "https://cdn.example.test/live/init-next.mp4"
+        );
+        assert_eq!(hint.range_start, 10);
+        assert_eq!(hint.range_length, Some(20));
+        assert!(
+            !plan
+                .resources
+                .iter()
+                .any(|resource| resource.url == hint.url),
+            "a preload hint is not a committed resource before it is confirmed"
         );
     }
 

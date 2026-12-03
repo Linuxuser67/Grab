@@ -3521,6 +3521,7 @@ mod shared_manifest_url_fixture_tests {
         url: String,
         hint: Option<String>,
         grab_native: bool,
+        extension_page_candidate: bool,
     }
 
     #[test]
@@ -3531,8 +3532,12 @@ mod shared_manifest_url_fixture_tests {
         .expect("shared URL fixture parses");
         assert_eq!(fixture.version, 1);
 
+        let mut extension_only_candidate = false;
+        let mut native_only_candidate = false;
+
         for case in fixture.cases {
             let hint = case.hint.as_deref().map(|value| match value {
+                "auto" => crate::extension_server::ManifestHint::Auto,
                 "hls" => crate::extension_server::ManifestHint::Hls,
                 "dash" => crate::extension_server::ManifestHint::Dash,
                 other => panic!("unknown manifest hint in fixture: {other}"),
@@ -3544,6 +3549,17 @@ mod shared_manifest_url_fixture_tests {
                 case.name,
                 case.url,
             );
+            extension_only_candidate |= case.extension_page_candidate && !case.grab_native;
+            native_only_candidate |= case.grab_native && !case.extension_page_candidate;
         }
+
+        assert!(
+            extension_only_candidate,
+            "the fixture must retain an extension-only candidate"
+        );
+        assert!(
+            native_only_candidate,
+            "the fixture must retain a native-only candidate"
+        );
     }
 }

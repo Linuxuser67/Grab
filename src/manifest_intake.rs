@@ -1299,7 +1299,7 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
     // that the browser supplied an authenticated protocol hint and the
     // response was already accepted as a manifest during preview.
     let expected_hint = source
-        .fallback_on_retryable_failure
+        .authenticated_manifest_hint
         .then_some(match source.kind {
             crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
             crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
@@ -1421,7 +1421,7 @@ video.m3u8
         let mut source = crate::media_types::ManifestSource {
             url: "https://cdn.example.test/api/playback?id=opaque".to_string(),
             kind: crate::media_types::ManifestKind::Hls,
-            fallback_on_retryable_failure: false,
+            authenticated_manifest_hint: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -1434,13 +1434,13 @@ video.m3u8
             "an arbitrary HTTPS path must not be accepted as a durable manifest source"
         );
 
-        source.fallback_on_retryable_failure = true;
+        source.authenticated_manifest_hint = true;
         assert!(
             valid_source(&source),
             "an opaque URL is retained only when preview recorded the authenticated hint"
         );
 
-        source.fallback_on_retryable_failure = false;
+        source.authenticated_manifest_hint = false;
         source.url = "https://cdn.example.test/hls/playlist.txt?token=x".to_string();
         assert!(
             valid_source(&source),
@@ -1582,7 +1582,7 @@ video.m3u8
         let source = ManifestSource {
             url: "https://cdn.example.test/hls/playlist.txt?token=x".to_string(),
             kind: ManifestKind::Hls,
-            fallback_on_retryable_failure: false,
+            authenticated_manifest_hint: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -1597,24 +1597,35 @@ video.m3u8
         legacy
             .as_object_mut()
             .expect("manifest source object")
-            .remove("fallback_on_retryable_failure");
+            .remove("authenticated_manifest_hint");
         let restored: ManifestSource =
             serde_json::from_value(legacy).expect("restore legacy manifest source");
-        assert!(!restored.fallback_on_retryable_failure);
+        assert!(!restored.authenticated_manifest_hint);
 
         let mut opted_in = source.clone();
-        opted_in.fallback_on_retryable_failure = true;
+        opted_in.authenticated_manifest_hint = true;
         let encoded = serde_json::to_value(&opted_in).expect("serialize opted-in source");
         let restored: ManifestSource =
             serde_json::from_value(encoded).expect("restore opted-in source");
-        assert!(restored.fallback_on_retryable_failure);
+        assert!(restored.authenticated_manifest_hint);
+
+        // Old queues serialized the evidence under the fallback behavior name.
+        let mut legacy_alias = serde_json::to_value(&source).expect("serialize manifest source");
+        let object = legacy_alias.as_object_mut().expect("manifest source object");
+        object.insert(
+            "fallback_on_retryable_failure".to_string(),
+            serde_json::Value::Bool(true),
+        );
+        let restored_alias: ManifestSource =
+            serde_json::from_value(legacy_alias).expect("read legacy evidence field alias");
+        assert!(restored_alias.authenticated_manifest_hint);
 
         // An ordinary text URL is not an unhinted native candidate. A persisted
         // source retains its previously verified protocol hint, but the response
         // signature is checked again before the body is parsed during download.
         let mut ordinary_text = source;
         ordinary_text.url = "https://cdn.example.test/notes.txt".to_string();
-        ordinary_text.fallback_on_retryable_failure = true;
+        ordinary_text.authenticated_manifest_hint = true;
         assert!(!supports(&ordinary_text.url));
         assert!(
             valid_source(&ordinary_text),
@@ -1629,7 +1640,7 @@ video.m3u8
         let mut source = ManifestSource {
             url: "https://cdn.example.test/api/live?id=opaque-hls".to_string(),
             kind: ManifestKind::Hls,
-            fallback_on_retryable_failure: true,
+            authenticated_manifest_hint: true,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -2440,7 +2451,7 @@ video/es.m3u8
         let mut source = crate::media_types::ManifestSource {
             url: "https://cdn.example.test/master.m3u8".to_string(),
             kind: crate::media_types::ManifestKind::Hls,
-            fallback_on_retryable_failure: false,
+            authenticated_manifest_hint: false,
             representation_key: "hls-variant-0123456789abcdef0123456789abcdef".into(),
             output_container: None,
             audio_key: Some("hls-audio-0123456789abcdef0123456789abcdef".into()),

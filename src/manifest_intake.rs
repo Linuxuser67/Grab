@@ -1447,6 +1447,20 @@ video.m3u8
     }
 
     #[test]
+    fn named_txt_hls_endpoint_rejects_url_userinfo_without_a_hint() {
+        let credentialed = "https://u:p@cdn.example.test/hls/playlist.txt?token=x";
+
+        assert!(
+            !supports(credentialed),
+            "the implicit named-text endpoint path must reject URL credentials"
+        );
+        assert!(
+            !is_text_hls_endpoint_url(credentialed),
+            "the durable text-HLS endpoint predicate must reject URL credentials"
+        );
+    }
+
+    #[test]
     fn named_txt_endpoint_keeps_hls_expectation_without_transient_hint() {
         let playlist =
             Url::parse("https://cdn.example.test/hls/playlist.txt?token=x").expect("playlist URL");

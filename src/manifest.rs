@@ -4186,6 +4186,7 @@ one.ts
     #[test]
     fn incremental_aes_128_playlist_snapshots_publish_only_the_committed_prefix() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:2
 #EXT-X-TARGETDURATION:4
 #EXT-X-MEDIA-SEQUENCE:17
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001

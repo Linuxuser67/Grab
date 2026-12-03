@@ -1077,10 +1077,10 @@ enum HlsLiveUpdateKind {
 }
 
 /// An opaque DATERANGE tag and the source segment it accompanies, when applicable.
-#[derive(Clone, Debug)]
-pub(crate) struct HlsDateRangeTag {
-    pub(crate) media_sequence: Option<u64>,
-    pub(crate) tag: m3u8_rs::ExtTag,
+#[derive(Debug)]
+struct HlsDateRangeTag {
+    media_sequence: Option<u64>,
+    tag: m3u8_rs::ExtTag,
 }
 
 /// A validated playlist update whose media is committed only after its resources finish fetching.
@@ -1694,7 +1694,6 @@ fn collect_new_hls_daterange_tags(
             let rest = date_range
                 .tag
                 .rest
-                .clone()
                 .ok_or(ManifestError::UnsupportedPlaylist)?;
             *committed_tag_counts.entry(rest).or_default() += 1;
         }
@@ -1705,9 +1704,9 @@ fn collect_new_hls_daterange_tags(
         let rest = date_range
             .tag
             .rest
-            .clone()
+            .as_deref()
             .ok_or(ManifestError::UnsupportedPlaylist)?;
-        match committed_tag_counts.get_mut(&rest) {
+        match committed_tag_counts.get_mut(rest) {
             Some(count) if *count > 0 => *count -= 1,
             _ => new_date_range_tags.push(date_range),
         }
@@ -2271,21 +2270,11 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
 
     // m3u8-rs stores only the last EXT-X-DATERANGE in its typed segment field.
     // Preserve every source attribute-list verbatim as inert metadata instead.
-    let mut date_range_tags = Vec::new();
-    for line in body.split(|byte| *byte == b'\n') {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let Some(attributes) = line.strip_prefix(b"#EXT-X-DATERANGE:") else {
-            continue;
-        };
-        let rest = std::str::from_utf8(attributes).map_err(|error| {
-            ManifestError::Parse(format!("invalid EXT-X-DATERANGE tag: {error}"))
-        })?;
-        date_range_tags.push(m3u8_rs::ExtTag {
-            tag: "X-DATERANGE".to_string(),
-            rest: Some(rest.to_string()),
-        });
-    }
-    if !date_range_tags.is_empty()
+    let has_date_range_tags = body
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .any(|line| line.starts_with(b"#EXT-X-DATERANGE:"));
+    if has_date_range_tags
         && !playlist
             .segments
             .iter()
@@ -2691,13 +2680,10 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         }
     }
     playlist.segments = retained_segments;
-    // DATERANGE attached to a final omitted GAP segment has no retained
-    // media sequence to carry it forward to. Do not silently discard it.
-    if !pending_date_range_tags.is_empty() {
-        return Err(ManifestError::UnsupportedPlaylistFeature(
-            "#EXT-X-DATERANGE belongs to a final omitted #EXT-X-GAP segment".to_string(),
-        ));
-    }
+    // A trailing omitted GAP has no surviving segment to carry its pending
+    // DATERANGE tags. Preserve those records at playlist scope instead of
+    // dropping metadata or changing the media selection.
+    playlist.unknown_tags.append(&mut pending_date_range_tags);
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
@@ -5014,7 +5000,7 @@ available.ts
     }
 
     #[test]
-    fn rejects_daterange_attached_only_to_a_final_gap_segment() {
+    fn preserves_daterange_attached_only_to_a_final_gap_segment() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:8
 #EXT-X-TARGETDURATION:4
@@ -5028,12 +5014,24 @@ available.ts
 unavailable.ts
 #EXT-X-ENDLIST
 "#;
-        assert!(matches!(
-            plan_hls_media_playlist(BASE_URL, body),
-            Err(ManifestError::UnsupportedPlaylistFeature(message))
-                if message.contains("#EXT-X-DATERANGE")
-                    && message.contains("#EXT-X-GAP")
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("final-gap DATERANGE remains inert local metadata");
+        let bytes = plan
+            .local_playlist_bytes()
+            .expect("serialize local playlist");
+        let serialized = String::from_utf8(bytes).expect("UTF-8 local playlist");
+
+        assert_eq!(plan.local_playlist.segments.len(), 1);
+        assert_eq!(plan.resources.len(), 1);
+        assert!(
+            plan.resources[0].url.path().ends_with("/available.ts"),
+            "the omitted GAP resource must not be staged"
+        );
+        assert!(!serialized.contains("unavailable.ts"));
+        assert!(serialized.contains(
+            r#"#EXT-X-DATERANGE:ID="final-gap",CLASS="com.example.program",START-DATE="2026-12-03T12:04:00Z""#
         ));
+        assert!(serialized.contains("#EXT-X-PROGRAM-DATE-TIME:"));
     }
 
     #[test]

@@ -253,10 +253,7 @@ fn hls_attribute_value<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option
     }
 }
 
-fn hls_quoted_attribute_value<'a>(
-    attributes: &'a [u8],
-    expected_name: &[u8],
-) -> Option<&'a str> {
+fn hls_quoted_attribute_value<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<&'a str> {
     let value = hls_attribute_value(attributes, expected_name)?;
     let value = value.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
     std::str::from_utf8(value).ok()
@@ -617,12 +614,15 @@ fn validate_ll_hls_playlist(
         .map(|skip| skip.recently_removed_daterange_ids.as_slice())
         .unwrap_or_default();
     if recently_removed_daterange_ids.len() > MAX_RECENTLY_REMOVED_DATERANGES
-        || recently_removed_daterange_ids.iter().enumerate().any(|(index, id)| {
-            id.is_empty()
-                || id.len() > MAX_DATERANGE_ID_BYTES
-                || id.chars().any(char::is_control)
-                || recently_removed_daterange_ids[..index].contains(id)
-        })
+        || recently_removed_daterange_ids
+            .iter()
+            .enumerate()
+            .any(|(index, id)| {
+                id.is_empty()
+                    || id.len() > MAX_DATERANGE_ID_BYTES
+                    || id.chars().any(char::is_control)
+                    || recently_removed_daterange_ids[..index].contains(id)
+            })
     {
         return Err(ManifestError::UnsupportedPlaylistFeature(
             "RECENTLY-REMOVED-DATERANGES contains an invalid or excessive ID list".to_string(),
@@ -2431,7 +2431,10 @@ segment.ts
             let body = format!(
                 "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n{tag}\n#EXTINF:2,\n102.ts\n"
             );
-            assert!(plan_hls_media_playlist(BASE, body.as_bytes()).is_err(), "{tag}");
+            assert!(
+                plan_hls_media_playlist(BASE, body.as_bytes()).is_err(),
+                "{tag}"
+            );
         }
     }
 

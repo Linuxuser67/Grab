@@ -1518,7 +1518,7 @@ video.m3u8
     }
 
     #[test]
-    fn persisted_native_hls_source_accepts_named_txt_endpoint_on_restore() {
+    fn persisted_native_hls_source_restores_with_its_verified_protocol_hint() {
         use crate::media_types::{ManifestKind, ManifestSource};
 
         let source = ManifestSource {
@@ -1532,9 +1532,13 @@ video.m3u8
         };
         assert!(valid_source(&source));
 
+        // An ordinary text URL is not an unhinted native candidate. A persisted
+        // source retains its previously verified protocol hint, but the response
+        // signature is checked again before the body is parsed during download.
         let mut ordinary_text = source;
         ordinary_text.url = "https://cdn.example.test/notes.txt".to_string();
-        assert!(!valid_source(&ordinary_text));
+        assert!(!supports(&ordinary_text.url));
+        assert!(valid_source(&ordinary_text));
     }
 
     #[test]

@@ -1595,6 +1595,68 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn live_poll_retries_delta_with_full_playlist_without_skip_parameter() {
+        let initial_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n";
+        let delta_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:2,\n703.ts\n";
+        let full_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n#EXTINF:2,\n702.ts\n#EXTINF:2,\n703.ts\n";
+        let initial = crate::manifest::plan_hls_media_playlist(BASE_URL, initial_body)
+            .expect("initial live snapshot");
+        let full = crate::manifest::plan_hls_media_playlist(BASE_URL, full_body)
+            .expect("complete recovery snapshot");
+        let directory = tempfile::tempdir().expect("create live HLS recovery directory");
+        let mut track = live_track_from_plan(&initial, committed_part_accumulator(&initial));
+        track.directory = directory.path().to_path_buf();
+        stage_update_resources(&full.resources, directory.path(), 40).await;
+
+        let (request_url, server, requests, server_address) =
+            spawn_live_playlist_sequence_server(vec![delta_body.to_vec(), full_body.to_vec()])
+                .await;
+        track.playlist_url = request_url.to_string();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", server_address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let outcome = poll_live_hls_track(
+            &LiveManifestTransfer {
+                client: &client,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            "https://cdn.example.test/master.m3u8",
+            &mut track,
+            &mut abort,
+            &mut guarded_child_hosts,
+            0,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+        )
+        .await
+        .expect("poller should recover after one complete-playlist request");
+
+        server.await.expect("playlist fixture server completes");
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::Committed);
+        assert_eq!(track.accumulator.segment_count(), 4);
+        let requests = requests.lock().expect("read recorded requests");
+        assert_eq!(requests.len(), 2, "recovery must use exactly two requests");
+        assert!(
+            requests[0].contains("_HLS_skip=YES"),
+            "first request should use the allowed delta update: {}",
+            requests[0]
+        );
+        assert!(
+            !requests[1].contains("_HLS_skip"),
+            "recovery request must ask for a complete playlist: {}",
+            requests[1]
+        );
+    }
+
+    #[tokio::test]
     async fn destination_part_rejects_a_text_error_body_before_commit() {
         let staging = tempfile::tempdir().expect("create live HLS staging");
         let video_dir = staging.path().join("video");
@@ -1647,6 +1709,65 @@ mod destination_part_tests {
             !video_dir.join("local.m3u8").exists(),
             "the rejected response must not enter the local playlist"
         );
+    }
+
+    async fn spawn_live_playlist_sequence_server(
+        bodies: Vec<Vec<u8>>,
+    ) -> (
+        Url,
+        tokio::task::JoinHandle<()>,
+        Arc<std::sync::Mutex<Vec<String>>>,
+        std::net::SocketAddr,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind live playlist fixture");
+        let address = listener.local_addr().expect("read fixture address");
+        let request_targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_targets = Arc::clone(&request_targets);
+        let task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            for body in bodies {
+                let (mut socket, _) = listener.accept().await.expect("accept playlist request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let read = socket.read(&mut chunk).await.expect("read request headers");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request_line = String::from_utf8_lossy(&request);
+                let target = request_line
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("HTTP request target")
+                    .to_string();
+                captured_targets
+                    .lock()
+                    .expect("lock captured request targets")
+                    .push(target);
+
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/vnd.apple.mpegurl\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(headers.as_bytes()).await.expect("write response headers");
+                socket.write_all(&body).await.expect("write playlist response");
+            }
+        });
+        let url = Url::parse(&format!(
+            "http://cdn.example.test:{}/live.m3u8",
+            address.port()
+        ))
+        .expect("build fixture playlist URL");
+        (url, task, request_targets, address)
     }
 
     async fn spawn_live_playlist_sequence_server(

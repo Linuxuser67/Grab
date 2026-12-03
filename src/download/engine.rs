@@ -42,6 +42,24 @@ fn update_output_dir_after_finished_rename(item: &DownloadItem, old_path: &std::
     }
 }
 
+/// Apply a terminal backend failure unless the user already paused or cancelled.
+///
+/// yt-dlp errors arrive as EngineMsg::Failed; after the one-shot manifest
+/// fallback the row is a page source, so this transition must not re-enter the
+/// native manifest fallback state machine.
+fn mark_attempt_failed(item: &DownloadItem, error: &str) -> bool {
+    if matches!(
+        item.status(),
+        DownloadStatus::Cancelled | DownloadStatus::Paused
+    ) {
+        return false;
+    }
+
+    item.set_detail(error.to_string());
+    item.set_status(DownloadStatus::Failed);
+    true
+}
+
 impl DownloadManager {
     /// Revoke this process's resume ownership when prefix recovery did not complete.
     ///
@@ -1259,13 +1277,9 @@ impl DownloadManager {
                         // DEST_EXISTS (a foreign file at our path) fails the row:
                         // Parabolic-style, duplicates surface instead of
                         // requeueing under a fresh name.
-                        if item.status() != DownloadStatus::Cancelled
-                            && item.status() != DownloadStatus::Paused
-                        {
-                            // Set detail BEFORE status: the status notify
-                            // pops the failure dialog, which reads detail.
-                            item.set_detail(e.clone());
-                            item.set_status(DownloadStatus::Failed);
+                        // Set detail BEFORE status inside the helper: the status notify
+                        // pops the failure dialog, which reads detail.
+                        if mark_attempt_failed(&item, &e) {
                             this.torrent_pieces.borrow_mut().remove(&id);
                             this.notify_finished(&item, Err(e));
                         }
@@ -2724,5 +2738,41 @@ mod playlist_file_event_tests {
             !can_apply_playlist_file_event(false, DownloadStatus::Downloading, true),
             "non-owner rows must not accept playlist file events"
         );
+    }
+}
+
+#[cfg(test)]
+mod manifest_fallback_terminal_tests {
+    use super::*;
+
+    #[test]
+    fn yt_dlp_failure_after_manifest_fallback_is_terminal() {
+        let item = DownloadItem::new(
+            1,
+            "https://cdn.example.test/playback?id=opaque",
+            "fallback.mp4",
+            "/tmp",
+        );
+        item.set_status(DownloadStatus::Downloading);
+
+        assert!(mark_attempt_failed(&item, "yt-dlp transfer failed"));
+        assert_eq!(item.status(), DownloadStatus::Failed);
+        assert_eq!(item.detail(), "yt-dlp transfer failed");
+    }
+
+    #[test]
+    fn terminal_backend_failure_does_not_override_pause_or_cancel() {
+        for status in [DownloadStatus::Paused, DownloadStatus::Cancelled] {
+            let item = DownloadItem::new(
+                2,
+                "https://cdn.example.test/playback?id=opaque",
+                "fallback.mp4",
+                "/tmp",
+            );
+            item.set_status(status);
+
+            assert!(!mark_attempt_failed(&item, "late yt-dlp failure"));
+            assert_eq!(item.status(), status);
+        }
     }
 }

@@ -1961,7 +1961,6 @@ mod destination_part_tests {
 
     #[tokio::test]
     async fn confirmed_part_promotes_matching_preload_bytes_into_staging() {
-        use std::sync::atomic::AtomicBool;
         let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"4.0.m4s\",INDEPENDENT=YES\n";
         let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
             .expect("confirmed PART playlist")
@@ -2005,7 +2004,10 @@ mod destination_part_tests {
             None
         );
         assert!(track.pending_preloads.is_empty());
-        assert_eq!(downloaded.load(Ordering::Relaxed), bytes.len() as u64);
+        assert_eq!(
+            downloaded.load(Ordering::Relaxed),
+            u64::try_from(bytes.len()).expect("test byte length fits u64")
+        );
         assert_eq!(
             tokio::fs::read(staging.path().join(&resource.filename))
                 .await
@@ -2029,7 +2031,8 @@ mod destination_part_tests {
             BASE_URL,
             b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXTINF:2,\n4.ts\n",
         )
-        .expect("ordinary live playlist without a preload hint");
+        .expect("ordinary live playlist without a preload hint")
+        .expect("LL-HLS detected");
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
         let old_hint = crate::manifest::HlsPreloadHint {
             url: Url::parse("https://cdn.example.test/live/old-part.m4s")

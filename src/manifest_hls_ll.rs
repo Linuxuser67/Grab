@@ -915,6 +915,7 @@ impl LlHlsPlanBuilder {
                 unit_ids: unit_ids.into_boxed_slice(),
                 part_target: validated.part_target,
                 can_skip_until: validated.can_skip_until,
+                skipped_segments: playlist.skip.as_ref().map(|skip| skip.skipped_segments),
                 blocking_reload,
                 first_part_independent,
                 rendition_reports,

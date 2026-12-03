@@ -382,6 +382,8 @@ pub(crate) struct HlsLowLatencyPlan {
     pub(crate) unit_ids: Box<[hls_ll::HlsLiveUnitId]>,
     pub(crate) part_target: Option<Duration>,
     pub(crate) can_skip_until: Option<Duration>,
+    /// Number of leading media segments omitted by this delta playlist, if any.
+    pub(crate) skipped_segments: Option<u64>,
     pub(crate) blocking_reload: Option<(u64, Option<u64>)>,
     pub(crate) first_part_independent: Option<bool>,
     pub(crate) rendition_reports: Box<[hls_ll::HlsRenditionReport]>,

@@ -614,6 +614,7 @@ struct LiveHlsTrack {
     directory: PathBuf,
     accumulator: HlsLiveAccumulator,
     snapshot_at: Instant,
+    last_successful_playlist_at: Instant,
     last_full_resource_verification: Instant,
     ended: bool,
     next_poll_at: Option<Instant>,
@@ -632,7 +633,10 @@ impl LiveHlsTrack {
     }
 
     fn can_skip_until(&self) -> Option<Duration> {
-        self.low_latency.as_ref()?.can_skip_until
+        let skip_boundary = self.low_latency.as_ref()?.can_skip_until?;
+        let maximum_snapshot_age = skip_boundary.div_f32(2.0);
+        (self.last_successful_playlist_at.elapsed() <= maximum_snapshot_age)
+            .then_some(skip_boundary)
     }
 
     fn rendition_reports(&self) -> &[crate::manifest::hls_ll::HlsRenditionReport] {
@@ -695,6 +699,7 @@ enum ResourceFetchOutcome {
 enum LiveHlsSnapshotOutcome {
     Committed,
     RetryScheduled,
+    NeedsFullPlaylist,
     Stopped(crate::video::StopIntent),
     ContinuityLost,
 }

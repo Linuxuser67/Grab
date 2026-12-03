@@ -607,6 +607,18 @@ mod pre_muxed_hls_ts_tests {
 }
 
 #[derive(Debug)]
+struct PendingHlsPreload {
+    hint: crate::manifest::HlsPreloadHint,
+    task: tokio::task::JoinHandle<Result<HlsPreloadResponse, ManifestRunError>>,
+}
+
+#[derive(Debug)]
+struct HlsPreloadResponse {
+    first_byte: u64,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
 struct LiveHlsTrack {
     /// Effective post-redirect playlist URL used for resource resolution and polling.
     playlist_url: Url,
@@ -620,6 +632,7 @@ struct LiveHlsTrack {
     next_poll_at: Option<Instant>,
     target_duration: u64,
     low_latency: Option<crate::manifest::HlsLowLatencyPlan>,
+    pending_preload: Option<PendingHlsPreload>,
     destination_part: Option<LiveHlsDestination>,
 }
 

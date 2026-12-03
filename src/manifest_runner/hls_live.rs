@@ -434,40 +434,127 @@ fn preload_hint_resource<'a>(
     })
 }
 
+const PRELOAD_HINT_LAST_BYTE_POS: u64 = 9_007_199_254_740_991;
+
+fn validate_open_ended_preload_response(
+    status: reqwest::StatusCode,
+    content_range: Option<&str>,
+    content_length: Option<u64>,
+    requested_range: ManifestByteRange,
+) -> Result<(u64, Option<u64>), ManifestRunError> {
+    if super::is_retryable_resource_status(status) {
+        return Err(ManifestRunError::Retryable(format!(
+            "The stream server returned HTTP {} for an HLS preload hint",
+            status.as_u16()
+        )));
+    }
+
+    if status == reqwest::StatusCode::OK
+        && requested_range.offset == 0
+        && content_range.is_none()
+    {
+        if content_length.is_some_and(|length| length > MAX_HLS_PRELOAD_BYTES) {
+            return Err(ManifestRunError::Unsupported(
+                "The HLS preload hint exceeds the speculative download limit".to_string(),
+            ));
+        }
+        return Ok((0, content_length));
+    }
+
+    if status != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(ManifestRunError::Unsupported(format!(
+            "The stream server returned HTTP {} for an HLS preload hint; expected HTTP 206",
+            status.as_u16()
+        )));
+    }
+
+    let requested_end = requested_range.inclusive_end().ok_or_else(|| {
+        ManifestRunError::Unsupported("The HLS preload-hint range is invalid".to_string())
+    })?;
+    let Some(crate::content_range::ParsedContentRange::Satisfied {
+        first_byte,
+        last_byte,
+        complete_length: Some(total),
+    }) = content_range.and_then(crate::content_range::parse_content_range)
+    else {
+        return Err(ManifestRunError::Unsupported(
+            "The stream server returned an invalid Content-Range for an HLS preload hint"
+                .to_string(),
+        ));
+    };
+    if first_byte != requested_range.offset
+        || last_byte < first_byte
+        || last_byte > requested_end
+        || total <= last_byte
+    {
+        return Err(ManifestRunError::Unsupported(
+            "The stream server returned a mismatched Content-Range for an HLS preload hint"
+                .to_string(),
+        ));
+    }
+
+    let length = last_byte
+        .checked_sub(first_byte)
+        .and_then(|length| length.checked_add(1))
+        .ok_or_else(|| {
+            ManifestRunError::Unsupported("The HLS preload-hint range overflowed".to_string())
+        })?;
+    if length > MAX_HLS_PRELOAD_BYTES
+        || content_length.is_some_and(|declared| declared != length)
+    {
+        return Err(ManifestRunError::Unsupported(
+            "The HLS preload-hint response exceeds its accepted byte range".to_string(),
+        ));
+    }
+
+    Ok((first_byte, Some(length)))
+}
+
 async fn fetch_preload_hint(
     client: reqwest::Client,
     hint: crate::manifest::HlsPreloadHint,
 ) -> Result<HlsPreloadResponse, ManifestRunError> {
-    let fixed_range = hint.range_length.map(|length| ManifestByteRange {
-        offset: hint.range_start,
-        length,
-    });
-    if fixed_range.is_some_and(|range| range.length > MAX_HLS_PRELOAD_BYTES) {
-        return Err(ManifestRunError::Unsupported(
-            "The HLS preload hint exceeds the speculative download limit".to_string(),
-        ));
-    }
-
-    let mut request = client.get(hint.url.clone());
-    if let Some(range) = fixed_range {
-        let end = range.inclusive_end().ok_or_else(|| {
-            ManifestRunError::Unsupported("The HLS preload hint has an invalid byte range".to_string())
-        })?;
-        request = request.header(
+    let requested_range = if let Some(length) = hint.range_length {
+        if length == 0 || length > MAX_HLS_PRELOAD_BYTES {
+            return Err(ManifestRunError::Unsupported(
+                "The HLS preload hint exceeds the speculative download limit".to_string(),
+            ));
+        }
+        ManifestByteRange {
+            offset: hint.range_start,
+            length,
+        }
+    } else {
+        let length = PRELOAD_HINT_LAST_BYTE_POS
+            .checked_sub(hint.range_start)
+            .and_then(|length| length.checked_add(1))
+            .ok_or_else(|| {
+                ManifestRunError::Unsupported(
+                    "The HLS preload-hint byte range is invalid".to_string(),
+                )
+            })?;
+        ManifestByteRange {
+            offset: hint.range_start,
+            length,
+        }
+    };
+    let end = requested_range.inclusive_end().ok_or_else(|| {
+        ManifestRunError::Unsupported("The HLS preload-hint byte range is invalid".to_string())
+    })?;
+    let request = client
+        .get(hint.url.clone())
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .header(
             reqwest::header::RANGE,
-            format!("bytes={}-{end}", range.offset),
+            format!("bytes={}-{end}", requested_range.offset),
         );
-    } else if hint.range_start > 0 {
-        request = request.header(
-            reqwest::header::RANGE,
-            format!("bytes={}-", hint.range_start),
-        );
-    }
 
     let response = tokio::time::timeout(super::RESOURCE_IDLE_TIMEOUT, request.send())
         .await
         .map_err(|_| {
-            ManifestRunError::Retryable("Timed out while requesting an HLS preload hint".to_string())
+            ManifestRunError::Retryable(
+                "Timed out while requesting an HLS preload hint".to_string(),
+            )
         })?
         .map_err(|error| {
             ManifestRunError::Retryable(format!(
@@ -476,90 +563,40 @@ async fn fetch_preload_hint(
             ))
         })?;
     let status = response.status();
-    let content_range = response
-        .headers()
+    let headers = response.headers();
+    let content_range = headers
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|value| value.to_str().ok());
     let content_length = response.content_length();
+    if headers
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|encoding| !encoding.eq_ignore_ascii_case("identity"))
+    {
+        return Err(ManifestRunError::Unsupported(
+            "The stream server encoded an HLS preload-hint byte range".to_string(),
+        ));
+    }
 
-    let (first_byte, expected_length) = if let Some(range) = fixed_range {
+    let (first_byte, expected_length) = if hint.range_length.is_some() {
         super::validate_resource_response(
             status,
             content_range,
             content_length,
-            Some(range),
+            Some(requested_range),
             "HLS preload hint",
             "the HLS preload-hint byte range",
         )?;
-        (range.offset, Some(range.length))
-    } else if hint.range_start > 0 {
-        if super::is_retryable_resource_status(status) {
-            return Err(ManifestRunError::Retryable(format!(
-                "The stream server returned HTTP {} for an HLS preload hint",
-                status.as_u16()
-            )));
-        }
-        if status != reqwest::StatusCode::PARTIAL_CONTENT {
-            return Err(ManifestRunError::Unsupported(
-                "The stream server ignored an open-ended HLS preload-hint byte range".to_string(),
-            ));
-        }
-        let Some(crate::content_range::ParsedContentRange::Satisfied {
-            first_byte,
-            last_byte,
-            complete_length,
-        }) = content_range.and_then(crate::content_range::parse_content_range)
-        else {
-            return Err(ManifestRunError::Unsupported(
-                "The stream server returned an invalid Content-Range for an HLS preload hint"
-                    .to_string(),
-            ));
-        };
-        if first_byte != hint.range_start
-            || last_byte < first_byte
-            || complete_length.is_some_and(|length| length <= last_byte)
-        {
-            return Err(ManifestRunError::Unsupported(
-                "The stream server returned a mismatched Content-Range for an HLS preload hint"
-                    .to_string(),
-            ));
-        }
-        let length = last_byte
-            .checked_sub(first_byte)
-            .and_then(|length| length.checked_add(1))
-            .ok_or_else(|| {
-                ManifestRunError::Unsupported("The HLS preload-hint byte range overflowed".to_string())
-            })?;
-        if length > MAX_HLS_PRELOAD_BYTES
-            || content_length.is_some_and(|declared| declared != length)
-        {
-            return Err(ManifestRunError::Unsupported(
-                "The HLS preload-hint response exceeds its accepted byte range".to_string(),
-            ));
-        }
-        (first_byte, Some(length))
+        (requested_range.offset, Some(requested_range.length))
     } else {
-        super::validate_resource_response(
+        validate_open_ended_preload_response(
             status,
             content_range,
             content_length,
-            None,
-            "HLS preload hint",
-            "the HLS preload hint",
-        )?;
-        if content_length.is_some_and(|length| length > MAX_HLS_PRELOAD_BYTES) {
-            return Err(ManifestRunError::Unsupported(
-                "The HLS preload hint exceeds the speculative download limit".to_string(),
-            ));
-        }
-        (0, content_length)
+            requested_range,
+        )?
     };
 
-    if expected_length.is_some_and(|length| length > MAX_HLS_PRELOAD_BYTES) {
-        return Err(ManifestRunError::Unsupported(
-            "The HLS preload hint exceeds the speculative download limit".to_string(),
-        ));
-    }
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::with_capacity(
         expected_length
@@ -572,7 +609,9 @@ async fn fetch_preload_hint(
         let next = tokio::time::timeout(super::RESOURCE_IDLE_TIMEOUT, stream.next())
             .await
             .map_err(|_| {
-                ManifestRunError::Retryable("Timed out while receiving an HLS preload hint".to_string())
+                ManifestRunError::Retryable(
+                    "Timed out while receiving an HLS preload hint".to_string(),
+                )
             })?;
         let Some(chunk) = next else {
             break;

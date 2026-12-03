@@ -1287,7 +1287,10 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
     let Ok(url) = Url::parse(&source.url) else {
         return false;
     };
-    let expected_hint = Some(match source.kind {
+    // Opaque HTTPS endpoints are valid only when the queue row records
+    // that the browser supplied an authenticated protocol hint and the
+    // response was already accepted as a manifest during preview.
+    let expected_hint = source.fallback_on_retryable_failure.then_some(match source.kind {
         crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
         crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
     });
@@ -1401,6 +1404,44 @@ video.m3u8
                 .is_some_and(|url| { url.query().is_some_and(|query| query.contains("t=token")) })
         );
         assert_eq!(master.subtitle_renditions[0].url.query(), None);
+    }
+
+    #[test]
+    fn persisted_source_requires_endpoint_evidence_or_verified_opaque_handoff() {
+        let mut source = crate::media_types::ManifestSource {
+            url: "https://cdn.example.test/api/playback?id=opaque".to_string(),
+            kind: crate::media_types::ManifestKind::Hls,
+            fallback_on_retryable_failure: false,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        };
+
+        assert!(
+            !valid_source(&source),
+            "an arbitrary HTTPS path must not be accepted as a durable manifest source"
+        );
+
+        source.fallback_on_retryable_failure = true;
+        assert!(
+            valid_source(&source),
+            "an opaque URL is retained only when preview recorded the authenticated hint"
+        );
+
+        source.fallback_on_retryable_failure = false;
+        source.url = "https://cdn.example.test/hls/playlist.txt?token=x".to_string();
+        assert!(
+            valid_source(&source),
+            "a named text-HLS endpoint remains valid without a transient hint"
+        );
+
+        source.url = "https://cdn.example.test/media.m3u8?token=x".to_string();
+        assert!(
+            valid_source(&source),
+            "a conventional HLS endpoint remains valid without a transient hint"
+        );
     }
 
     #[test]

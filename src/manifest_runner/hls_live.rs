@@ -866,7 +866,7 @@ fn update_pending_preloads(
         retained.push(PendingHlsPreload {
             hint: hint.clone(),
             task,
-            permit: Some(permit),
+            _permit: Some(permit),
         });
     }
     track.pending_preloads = retained;
@@ -2075,7 +2075,7 @@ mod destination_part_tests {
         tokio::task::yield_now().await;
         track
             .pending_preloads
-            .push(PendingHlsPreload { hint, task, permit: None });
+            .push(PendingHlsPreload { hint, task, _permit: None });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
@@ -2180,7 +2180,7 @@ mod destination_part_tests {
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
         track
             .pending_preloads
-            .push(PendingHlsPreload { hint, task });
+            .push(PendingHlsPreload { hint, task, _permit: None });
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2235,7 +2235,7 @@ mod destination_part_tests {
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
         track
             .pending_preloads
-            .push(PendingHlsPreload { hint, task });
+            .push(PendingHlsPreload { hint, task, _permit: None });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
@@ -2291,7 +2291,7 @@ mod destination_part_tests {
         track.pending_preloads.push(PendingHlsPreload {
             hint: old_hint,
             task,
-            permit: None,
+            _permit: None,
         });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();

@@ -210,7 +210,7 @@ pub(super) async fn load_live_hls_track(
         next_poll_at: None,
         target_duration: plan.source_target_duration,
         low_latency: plan.low_latency.clone(),
-        pending_preload: None,
+        pending_preloads: Vec::new(),
         destination_part: None,
     })
 }
@@ -413,7 +413,7 @@ async fn verify_live_hls_resource_files<'a>(
     Ok(())
 }
 
-const MAX_HLS_PRELOAD_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_HLS_PRELOAD_BYTES: u64 = 32 * 1024 * 1024;
 
 fn preload_hint_resource<'a>(
     plan: &'a HlsPlan,
@@ -716,77 +716,93 @@ async fn promote_preloaded_resource(
     Ok(true)
 }
 
-async fn reconcile_pending_preload(
+async fn reconcile_pending_preloads(
     plan: &HlsPlan,
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
-    let Some(mut pending) = track.pending_preload.take() else {
-        return Ok(None);
-    };
-    if let Some(resource) = preload_hint_resource(plan, &pending.hint) {
-        let result = tokio::select! {
-            biased;
-            stop = &mut *abort => {
-                pending.task.abort();
-                return Ok(Some(crate::video::stop_intent_or_pause(stop)));
+    let pending_preloads = std::mem::take(&mut track.pending_preloads);
+    let mut retained = Vec::with_capacity(pending_preloads.len());
+    for mut pending in pending_preloads {
+        if let Some(resource) = preload_hint_resource(plan, &pending.hint) {
+            let result = tokio::select! {
+                biased;
+                stop = &mut *abort => {
+                    return Ok(Some(crate::video::stop_intent_or_pause(stop)));
+                }
+                result = &mut pending.task => result,
+            };
+            let response = match result {
+                Ok(Ok(response)) => response,
+                Ok(Err(ManifestRunError::Retryable(error))) => {
+                    return Err(ManifestRunError::Unsupported(format!(
+                        "A confirmed HLS preload request failed without retry: {error}"
+                    )));
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(error) => {
+                    return Err(ManifestRunError::Unsupported(format!(
+                        "The confirmed HLS preload request did not complete: {error}"
+                    )));
+                }
+            };
+            let _ = promote_preloaded_resource(&track.directory, &pending.hint, resource, &response)
+                .await?;
+        } else {
+            let still_advertised = !plan.end_list
+                && plan
+                    .low_latency
+                    .as_ref()
+                    .is_some_and(|state| state.preload_hints.contains(&pending.hint));
+            if still_advertised {
+                retained.push(pending);
             }
-            result = &mut pending.task => result,
-        };
-        let response = match result {
-            Ok(Ok(response)) => response,
-            Ok(Err(error)) => return Err(error),
-            Err(error) => {
-                return Err(ManifestRunError::Unsupported(format!(
-                    "The confirmed HLS preload request did not complete: {error}"
-                )));
-            }
-        };
-        let _ = promote_preloaded_resource(&track.directory, &pending.hint, resource, &response)
-            .await?;
-    } else {
-        let next_hint = plan
-            .low_latency
-            .as_ref()
-            .and_then(|state| state.preload_hint.as_ref());
-        if !plan.end_list && next_hint == Some(&pending.hint) {
-            track.pending_preload = Some(pending);
         }
     }
+    track.pending_preloads = retained;
     Ok(None)
 }
 
-fn update_pending_preload(
+fn update_pending_preloads(
     client: &reqwest::Client,
     plan: &HlsPlan,
     track: &mut LiveHlsTrack,
+    has_pipeline_capacity: bool,
 ) {
-    let next_hint = if plan.end_list {
-        None
-    } else {
+    let desired_hints = if has_pipeline_capacity && !plan.end_list {
         plan.low_latency
             .as_ref()
-            .and_then(|state| state.preload_hint.as_ref())
+            .map_or(&[][..], |state| state.preload_hints.as_ref())
+    } else {
+        &[]
     };
-    if track.pending_preload.as_ref().is_some_and(|pending| {
-        next_hint == Some(&pending.hint) && preload_hint_resource(plan, &pending.hint).is_none()
-    }) {
-        return;
+    let mut retained = Vec::with_capacity(desired_hints.len());
+    for pending in std::mem::take(&mut track.pending_preloads) {
+        let should_keep = desired_hints.contains(&pending.hint)
+            && preload_hint_resource(plan, &pending.hint).is_none()
+            && !retained.iter().any(|existing: &PendingHlsPreload| existing.hint == pending.hint);
+        if should_keep {
+            retained.push(pending);
+        }
     }
-    if let Some(pending) = track.pending_preload.take() {
-        pending.task.abort();
+
+    for hint in desired_hints {
+        if preload_hint_resource(plan, hint).is_some()
+            || retained.iter().any(|pending| pending.hint == *hint)
+        {
+            continue;
+        }
+        let task_hint = hint.clone();
+        let client = client.clone();
+        let task = tokio::spawn(async move { fetch_preload_hint(client, task_hint).await });
+        retained.push(PendingHlsPreload {
+            hint: hint.clone(),
+            task,
+        });
     }
-    let Some(hint) = next_hint.cloned() else {
-        return;
-    };
-    if preload_hint_resource(plan, &hint).is_some() {
-        return;
-    }
-    let task_hint = hint.clone();
-    let client = client.clone();
-    let task = tokio::spawn(async move { fetch_preload_hint(client, task_hint).await });
-    track.pending_preload = Some(PendingHlsPreload { hint, task });
+    track.pending_preloads = retained;
 }
+
 
 pub(super) async fn apply_live_hls_snapshot(
     transfer: &LiveManifestTransfer<'_>,
@@ -856,7 +872,7 @@ pub(super) async fn apply_live_hls_snapshot(
         }
         Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
     };
-    match reconcile_pending_preload(plan, track, abort).await {
+    match reconcile_pending_preloads(plan, track, abort).await {
         Ok(Some(intent)) => return Ok(LiveHlsSnapshotOutcome::Stopped(intent)),
         Ok(None) => {}
         Err(error) => {
@@ -1072,7 +1088,7 @@ pub(super) async fn apply_live_hls_snapshot(
     track.next_poll_at = next_poll_at;
     track.target_duration = plan.source_target_duration;
     track.low_latency = plan.low_latency.clone();
-    update_pending_preload(client, plan, track);
+    update_pending_preloads(client, plan, track, connections > 1);
     Ok(LiveHlsSnapshotOutcome::Committed)
 }
 

@@ -1508,12 +1508,7 @@ fn validate_hls_closed_caption_groups(
 fn reject_unsupported_hls_semantic_tags<'a>(
     tags: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), ManifestError> {
-    const UNSUPPORTED_TAGS: &[&str] = &[
-        "X-CONTENT-STEERING",
-        "X-DATERANGE",
-        "X-SKIP",
-        "X-PART",
-    ];
+    const UNSUPPORTED_TAGS: &[&str] = &["X-CONTENT-STEERING", "X-DATERANGE", "X-SKIP", "X-PART"];
 
     for tag in tags {
         if UNSUPPORTED_TAGS.contains(&tag) {
@@ -1568,9 +1563,7 @@ pub(crate) fn parse_hls_master_playlist(
         return Err(ManifestError::ExpectedMasterPlaylist);
     };
 
-    reject_unsupported_hls_semantic_tags(
-        master.unknown_tags.iter().map(|tag| tag.tag.as_str()),
-    )?;
+    reject_unsupported_hls_semantic_tags(master.unknown_tags.iter().map(|tag| tag.tag.as_str()))?;
 
     // Session keys are optional preloading hints, not media-key substitutes.
     // Never fetch them; the selected media playlist's EXT-X-KEY remains authoritative.
@@ -4460,7 +4453,10 @@ one.ts
                 .expect("the standard parser should retain an unhandled extension tag");
             assert!(
                 matches!(
-                    build_hls_plan(parse_manifest_url(BASE_URL).expect("base URL parses"), parsed),
+                    build_hls_plan(
+                        parse_manifest_url(BASE_URL).expect("base URL parses"),
+                        parsed
+                    ),
                     Err(ManifestError::UnsupportedPlaylistFeature(_))
                 ),
                 "standard planner must not silently discard {tag}"

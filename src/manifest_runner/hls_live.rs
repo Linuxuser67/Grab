@@ -441,9 +441,9 @@ async fn apply_live_hls_snapshot_step(
     }
     if track.destination_part.is_some() && !plan.is_plain_mpegts_presentation() {
         if track.accumulator.segment_count() > 0 {
-            return Ok(LiveHlsApplyStepOutcome::Stopped(
+            return Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
                 crate::video::StopIntent::Finish,
-            ));
+            )));
         }
         return Err(ManifestRunError::Unsupported(
             "The live HLS playlist is not a plain MPEG-TS presentation".to_string(),
@@ -631,9 +631,9 @@ async fn apply_live_hls_snapshot_step(
         for resource in &newly_accounted_resources {
             if resource.kind != HlsResourceKind::Segment || resource.range.is_some() {
                 if track.accumulator.segment_count() > 0 {
-                    return Ok(LiveHlsApplyStepOutcome::Stopped(
+                    return Ok(LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
                         crate::video::StopIntent::Finish,
-                    ));
+                    )));
                 }
                 return Err(ManifestRunError::Unsupported(
                     "A live HLS resource no longer matches the MPEG-TS destination-part layout"

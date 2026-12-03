@@ -219,10 +219,7 @@ enum HlsAttribute<'a> {
     Value(&'a [u8]),
 }
 
-fn hls_attribute<'a>(
-    attributes: &'a [u8],
-    expected_name: &[u8],
-) -> Option<HlsAttribute<'a>> {
+fn hls_attribute<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<HlsAttribute<'a>> {
     let mut attribute_start = 0;
     let mut inside_quotes = false;
 
@@ -232,9 +229,7 @@ fn hls_attribute<'a>(
             let attribute = trim_ascii_whitespace(&attributes[attribute_start..index]);
             let separator = attribute.iter().position(|byte| *byte == b'=');
             let name_end = separator.unwrap_or(attribute.len());
-            if trim_ascii_whitespace(&attribute[..name_end])
-                .eq_ignore_ascii_case(expected_name)
-            {
+            if trim_ascii_whitespace(&attribute[..name_end]).eq_ignore_ascii_case(expected_name) {
                 return Some(match separator {
                     Some(separator) => {
                         HlsAttribute::Value(trim_ascii_whitespace(&attribute[separator + 1..]))
@@ -263,9 +258,7 @@ fn rendition_report_omits_last_msn(line: &str) -> Option<bool> {
         .strip_suffix("\r\n")
         .or_else(|| line.strip_suffix('\n'))
         .unwrap_or(line);
-    let attributes = line
-        .trim_ascii()
-        .strip_prefix("#EXT-X-RENDITION-REPORT:")?;
+    let attributes = line.trim_ascii().strip_prefix("#EXT-X-RENDITION-REPORT:")?;
     Some(hls_attribute(attributes.as_bytes(), b"LAST-MSN").is_none())
 }
 
@@ -273,9 +266,7 @@ fn rendition_report_omits_last_msn(line: &str) -> Option<bool> {
 /// value matches the corresponding rendition report in the playlist receiving
 /// the tag. The parser requires LAST-MSN, so add a parse-only placeholder and
 /// retain the omission separately; it must never drive a peer reload.
-fn normalize_missing_rendition_report_last_msn<'a>(
-    text: &'a str,
-) -> (Cow<'a, str>, Vec<bool>) {
+fn normalize_missing_rendition_report_last_msn<'a>(text: &'a str) -> (Cow<'a, str>, Vec<bool>) {
     let omitted_last_msn = text
         .split_inclusive('\n')
         .filter_map(rendition_report_omits_last_msn)
@@ -401,8 +392,7 @@ mod ll_hls_tag_flag_tests {
     fn distinguishes_missing_rendition_report_attribute_from_malformed_attribute() {
         let missing = r#"#EXT-X-RENDITION-REPORT:URI="audio.m3u8""#;
         let malformed = r#"#EXT-X-RENDITION-REPORT:URI="audio.m3u8",LAST-MSN"#;
-        let quoted_value =
-            r#"#EXT-X-RENDITION-REPORT:URI="audio.m3u8?token=LAST-MSN=31""#;
+        let quoted_value = r#"#EXT-X-RENDITION-REPORT:URI="audio.m3u8?token=LAST-MSN=31""#;
 
         assert_eq!(rendition_report_omits_last_msn(missing), Some(true));
         assert_eq!(rendition_report_omits_last_msn(malformed), Some(false));
@@ -493,18 +483,11 @@ pub(crate) fn plan_hls_media_playlist(
     }
     let text = std::str::from_utf8(body)
         .map_err(|error| ManifestError::Parse(format!("LL-HLS playlist is not UTF-8: {error}")))?;
-    let (parse_text, omitted_report_last_msn) =
-        normalize_missing_rendition_report_last_msn(text);
+    let (parse_text, omitted_report_last_msn) = normalize_missing_rendition_report_last_msn(text);
     let playlist = LlMediaPlaylist::parse(parse_text.as_ref()).map_err(|error| {
         ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
     })?;
-    build_plan(
-        manifest_url,
-        playlist,
-        tag_flags,
-        &omitted_report_last_msn,
-    )
-    .map(Some)
+    build_plan(manifest_url, playlist, tag_flags, &omitted_report_last_msn).map(Some)
 }
 
 /// Convert broadcast-hls's typed UTC timestamp to m3u8-rs's output date-time type.
@@ -2595,9 +2578,11 @@ segment.ts
             assert_eq!(report.last_msn, None);
             assert_eq!(report.last_part, expected_last_part);
             assert_eq!(report.next_reload(), None);
-            assert!(plan.resources.iter().any(|resource| {
-                resource.url.path().ends_with("/7.0.m4s")
-            }));
+            assert!(
+                plan.resources
+                    .iter()
+                    .any(|resource| { resource.url.path().ends_with("/7.0.m4s") })
+            );
         }
     }
 

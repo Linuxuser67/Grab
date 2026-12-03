@@ -2694,10 +2694,13 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         }
     }
     playlist.segments = retained_segments;
-    // A DATERANGE immediately before a trailing run of omitted GAP segments
-    // has no following retained media URI. Keep the record at playlist scope
-    // rather than silently dropping it.
-    playlist.unknown_tags.append(&mut pending_date_range_tags);
+    // DATERANGE attached to a final omitted GAP segment has no retained
+    // media sequence to carry it forward to. Do not silently discard it.
+    if !pending_date_range_tags.is_empty() {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "#EXT-X-DATERANGE belongs to a final omitted #EXT-X-GAP segment".to_string(),
+        ));
+    }
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
@@ -4999,6 +5002,29 @@ available.ts
             Err(ManifestError::UnsupportedPlaylistFeature(message))
                 if message.contains("#EXT-X-DATERANGE")
                     && message.contains("#EXT-X-PROGRAM-DATE-TIME")
+        ));
+    }
+
+    #[test]
+    fn rejects_daterange_attached_only_to_a_final_gap_segment() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:8
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-PROGRAM-DATE-TIME:2026-12-03T12:00:00Z
+#EXTINF:4,
+available.ts
+#EXT-X-DATERANGE:ID="final-gap",CLASS="com.example.program",START-DATE="2026-12-03T12:04:00Z"
+#EXT-X-GAP
+#EXTINF:4,
+unavailable.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(message))
+                if message.contains("#EXT-X-DATERANGE")
+                    && message.contains("#EXT-X-GAP")
         ));
     }
 

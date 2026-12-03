@@ -291,14 +291,13 @@ fn validate_date_range_tag(tag: &str) -> Result<(), ManifestError> {
                 .ok_or(ManifestError::UnsupportedPlaylist)?;
         }
     }
-    if let Some(value) = hls_attribute_value(attributes, b"END-ON-NEXT") {
-        if !value.eq_ignore_ascii_case(b"YES")
+    if let Some(value) = hls_attribute_value(attributes, b"END-ON-NEXT")
+        && (!value.eq_ignore_ascii_case(b"YES")
             || hls_quoted_attribute_value(attributes, b"CLASS").is_none()
             || hls_attribute_value(attributes, b"END-DATE").is_some()
-            || hls_attribute_value(attributes, b"DURATION").is_some()
-        {
-            return Err(ManifestError::UnsupportedPlaylist);
-        }
+            || hls_attribute_value(attributes, b"DURATION").is_some())
+    {
+        return Err(ManifestError::UnsupportedPlaylist);
     }
     Ok(())
 }
@@ -2589,7 +2588,8 @@ segment.ts
 102.ts
 "#;
         let plan = plan_hls_media_playlist(BASE, body)
-            .expect("valid v2 date-range delta should be accepted");
+            .expect("valid v2 date-range delta should be accepted")
+            .expect("LL-HLS detected");
         let state = plan.low_latency.as_ref().expect("LL-HLS state");
         assert!(state.can_skip_dateranges);
         assert_eq!(state.unit_ids.first(), Some(&HlsLiveUnitId::Segment(102)));

@@ -573,7 +573,7 @@ struct ValidatedLlHlsPlaylist {
     part_target: Option<Duration>,
     can_skip_until: Option<Duration>,
     can_skip_dateranges: bool,
-    preload_hint: Option<crate::manifest::HlsPreloadHint>,
+    preload_hints: Box<[crate::manifest::HlsPreloadHint]>,
     can_block_reload: bool,
 }
 

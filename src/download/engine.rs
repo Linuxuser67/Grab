@@ -42,11 +42,7 @@ fn update_output_dir_after_finished_rename(item: &DownloadItem, old_path: &std::
     }
 }
 
-/// Apply a terminal backend failure unless the user already paused or cancelled.
-///
-/// yt-dlp errors arrive as EngineMsg::Failed; after the one-shot manifest
-/// fallback the row is a page source, so this transition must not re-enter the
-/// native manifest fallback state machine.
+/// Construct the page source used by the one-shot native-to-yt-dlp fallback.
 fn page_source_for_manifest_fallback(
     page_url: String,
     quality: String,
@@ -64,6 +60,11 @@ fn page_source_for_manifest_fallback(
     }
 }
 
+/// Apply a terminal backend failure unless the user already paused or cancelled.
+///
+/// yt-dlp errors arrive as EngineMsg::Failed; after the one-shot manifest
+/// fallback the row is a page source, so this transition must not re-enter the
+/// native manifest fallback state machine.
 fn mark_attempt_failed(item: &DownloadItem, error: &str) -> bool {
     if matches!(
         item.status(),

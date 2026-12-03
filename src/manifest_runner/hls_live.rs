@@ -441,7 +441,7 @@ fn validate_open_ended_preload_response(
     content_range: Option<&str>,
     content_length: Option<u64>,
     requested_range: ManifestByteRange,
-) -> Result<(u64, Option<u64>), ManifestRunError> {
+) -> Result<(u64, Option<u64>, bool), ManifestRunError> {
     if super::is_retryable_resource_status(status) {
         return Err(ManifestRunError::Retryable(format!(
             "The stream server returned HTTP {} for an HLS preload hint",
@@ -458,7 +458,7 @@ fn validate_open_ended_preload_response(
                 "The HLS preload hint exceeds the speculative download limit".to_string(),
             ));
         }
-        return Ok((0, content_length));
+        return Ok((0, content_length, true));
     }
 
     if status != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -507,7 +507,7 @@ fn validate_open_ended_preload_response(
         ));
     }
 
-    Ok((first_byte, Some(length)))
+    Ok((first_byte, Some(length), last_byte.checked_add(1) == Some(total)))
 }
 
 async fn fetch_preload_hint(
@@ -578,7 +578,7 @@ async fn fetch_preload_hint(
         ));
     }
 
-    let (first_byte, expected_length) = if hint.range_length.is_some() {
+    let (first_byte, expected_length, complete_entity) = if hint.range_length.is_some() {
         super::validate_resource_response(
             status,
             content_range,
@@ -587,7 +587,7 @@ async fn fetch_preload_hint(
             "HLS preload hint",
             "the HLS preload-hint byte range",
         )?;
-        (requested_range.offset, Some(requested_range.length))
+        (requested_range.offset, Some(requested_range.length), false)
     } else {
         validate_open_ended_preload_response(
             status,
@@ -662,7 +662,7 @@ async fn fetch_preload_hint(
         ));
     }
 
-    Ok(HlsPreloadResponse { first_byte, bytes })
+    Ok(HlsPreloadResponse { first_byte, complete_entity, bytes })
 }
 
 fn preloaded_resource_bytes<'a>(
@@ -693,7 +693,8 @@ fn preloaded_resource_bytes<'a>(
         }
         None if hint.range_start == 0
             && hint.range_length.is_none()
-            && response.first_byte == 0 =>
+            && response.first_byte == 0
+            && response.complete_entity =>
         {
             Some(response.bytes.as_slice())
         }
@@ -1935,6 +1936,7 @@ mod destination_part_tests {
         };
         let response = HlsPreloadResponse {
             first_byte: 0,
+            complete_entity: true,
             bytes: b"abcdefgh".to_vec(),
         };
         assert_eq!(
@@ -1964,6 +1966,7 @@ mod destination_part_tests {
         };
         let response = HlsPreloadResponse {
             first_byte: 0,
+            complete_entity: true,
             bytes: b"abcdefgh".to_vec(),
         };
         assert_eq!(preloaded_resource_bytes(&hint, &resource, &response), None);
@@ -1999,6 +2002,7 @@ mod destination_part_tests {
         let bytes = transport_stream(17);
         let response = HlsPreloadResponse {
             first_byte: 0,
+            complete_entity: true,
             bytes: bytes.clone(),
         };
         let task = tokio::spawn(async move { Ok(response) });

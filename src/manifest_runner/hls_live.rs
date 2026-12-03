@@ -1017,26 +1017,26 @@ async fn poll_live_hls_track(
             );
         }
 
-        let outcome =
-            apply_live_hls_snapshot(transfer, &plan, track, abort, other_rendition_bytes).await?;
-        if outcome == LiveHlsSnapshotOutcome::Committed {
-            track.last_successful_playlist_at = snapshot_received_at;
-        }
-        match outcome {
-            LiveHlsSnapshotOutcome::NeedsFullPlaylist if attempt == 0 => {
+        match apply_live_hls_snapshot(transfer, &plan, track, abort, other_rendition_bytes).await? {
+            LiveHlsApplyOutcome::NeedsFullPlaylist if attempt == 0 => {
                 tracing::debug!(
                     playlist = %diagnostic_url(&plan.playlist_url),
                     "requesting a complete HLS playlist after an unreconstructable delta"
                 );
             }
-            LiveHlsSnapshotOutcome::NeedsFullPlaylist => {
+            LiveHlsApplyOutcome::NeedsFullPlaylist => {
                 tracing::warn!(
                     playlist = %diagnostic_url(&plan.playlist_url),
                     "a complete HLS playlist still has a continuity gap; preserving captured media"
                 );
                 return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
             }
-            outcome => return Ok(outcome),
+            LiveHlsApplyOutcome::Snapshot(outcome) => {
+                if outcome == LiveHlsSnapshotOutcome::Committed {
+                    track.last_successful_playlist_at = snapshot_received_at;
+                }
+                return Ok(outcome);
+            }
         }
     }
 
@@ -1213,7 +1213,7 @@ pub(super) async fn run_live_hls_tracks(
         }
     }
 
-    match apply_live_hls_snapshot(
+    match apply_initial_live_hls_snapshot(
         &transfer,
         video_plan,
         &mut video,
@@ -1236,7 +1236,7 @@ pub(super) async fn run_live_hls_tracks(
                 output,
             ));
         }
-        LiveHlsSnapshotOutcome::NeedsFullPlaylist | LiveHlsSnapshotOutcome::ContinuityLost => {
+        LiveHlsSnapshotOutcome::ContinuityLost => {
             return finish_after_live_hls_continuity_loss(
                 &video,
                 staging_dir,
@@ -1248,7 +1248,7 @@ pub(super) async fn run_live_hls_tracks(
         }
     }
     if let (Some(plan), Some(track)) = (audio_plan, audio.as_mut()) {
-        let audio_outcome = apply_live_hls_snapshot(
+        let audio_outcome = apply_initial_live_hls_snapshot(
             &transfer,
             plan,
             track,
@@ -1364,8 +1364,7 @@ pub(super) async fn run_live_hls_tracks(
                         output,
                     ));
                 }
-                LiveHlsSnapshotOutcome::NeedsFullPlaylist
-                | LiveHlsSnapshotOutcome::ContinuityLost => {
+                LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
                         &video,
                         staging_dir,
@@ -1509,7 +1508,7 @@ mod destination_part_tests {
         .await
         .expect("an unreconstructable delta requests a complete snapshot");
 
-        assert_eq!(outcome, LiveHlsSnapshotOutcome::NeedsFullPlaylist);
+        assert_eq!(outcome, LiveHlsApplyOutcome::NeedsFullPlaylist);
         assert_eq!(track.accumulator.segment_count(), 2);
     }
 

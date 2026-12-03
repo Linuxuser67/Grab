@@ -567,7 +567,7 @@ async fn fetch_preload_hint(
             .unwrap_or(8192)
             .min(MAX_HLS_PRELOAD_BYTES as usize),
     );
-    let mut prefix = [0_u8; super::LIVE_HLS_RESPONSE_PREFIX_BYTES];
+    let mut prefix = [0_u8; LIVE_HLS_RESPONSE_PREFIX_BYTES];
     loop {
         let next = tokio::time::timeout(super::RESOURCE_IDLE_TIMEOUT, stream.next())
             .await
@@ -783,7 +783,8 @@ fn update_pending_preload(
         return;
     }
     let task_hint = hint.clone();
-    let task = tokio::spawn(async move { fetch_preload_hint(client.clone(), task_hint).await });
+    let client = client.clone();
+    let task = tokio::spawn(async move { fetch_preload_hint(client, task_hint).await });
     track.pending_preload = Some(PendingHlsPreload { hint, task });
 }
 

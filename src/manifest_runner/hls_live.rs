@@ -1984,7 +1984,9 @@ mod destination_part_tests {
         };
         let staging = tempfile::tempdir().expect("create preload staging");
         let budget = Arc::new(super::HlsPreloadBudget::new(2));
-        let permit = budget.try_acquire().expect("reserve speculative connection");
+        let permit = budget
+            .try_acquire()
+            .expect("reserve speculative connection");
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
         track.directory = staging.path().to_path_buf();
         track.preload_budget = Arc::clone(&budget);
@@ -2182,9 +2184,11 @@ mod destination_part_tests {
         };
         let task = tokio::spawn(async move { Ok(response) });
         tokio::task::yield_now().await;
-        track
-            .pending_preloads
-            .push(PendingHlsPreload { hint, task, _permit: None });
+        track.pending_preloads.push(PendingHlsPreload {
+            hint,
+            task,
+            _permit: None,
+        });
 
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         let downloaded = AtomicU64::new(0);
@@ -2597,7 +2601,10 @@ mod destination_part_tests {
         update_pending_preloads(&client, &video_plan, &mut video);
         update_pending_preloads(&client, &audio_plan, &mut audio);
 
-        assert_eq!(video.pending_preloads.len() + audio.pending_preloads.len(), 2);
+        assert_eq!(
+            video.pending_preloads.len() + audio.pending_preloads.len(),
+            2
+        );
         assert_eq!(budget.active(), 2);
         assert_eq!(budget.confirmed_connections(3), 1);
 

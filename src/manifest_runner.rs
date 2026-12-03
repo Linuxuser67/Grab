@@ -607,6 +607,24 @@ mod pre_muxed_hls_ts_tests {
 }
 
 #[derive(Debug)]
+struct PendingHlsPreload {
+    hint: crate::manifest::HlsPreloadHint,
+    task: tokio::task::JoinHandle<Result<HlsPreloadResponse, ManifestRunError>>,
+}
+
+impl Drop for PendingHlsPreload {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[derive(Debug)]
+struct HlsPreloadResponse {
+    first_byte: u64,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
 struct LiveHlsTrack {
     /// Effective post-redirect playlist URL used for resource resolution and polling.
     playlist_url: Url,
@@ -620,6 +638,7 @@ struct LiveHlsTrack {
     next_poll_at: Option<Instant>,
     target_duration: u64,
     low_latency: Option<crate::manifest::HlsLowLatencyPlan>,
+    pending_preloads: Vec<PendingHlsPreload>,
     destination_part: Option<LiveHlsDestination>,
 }
 
@@ -4310,6 +4329,11 @@ fn guard_hls_resources(
 ) -> Result<(), ManifestChildUrlError> {
     for resource in plan.resources.iter() {
         guard_manifest_child_url(parent_url, &resource.url, seen_hosts)?;
+    }
+    if let Some(state) = plan.low_latency.as_ref() {
+        for hint in state.preload_hints.iter() {
+            guard_manifest_child_url(parent_url, &hint.url, seen_hosts)?;
+        }
     }
     Ok(())
 }

@@ -172,7 +172,6 @@ segment-001.m4s
 
         let live_subtitle = plan(
             br#"#EXTM3U
-#EXT-X-VERSION:3
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-TARGETDURATION:4
 #EXTINF:4.0,

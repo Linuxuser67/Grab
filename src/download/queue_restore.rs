@@ -702,6 +702,74 @@ mod referrer_restore_tests {
     use crate::gallery_argv::{GalleryFilter, GalleryJob};
 
     #[test]
+    fn unverified_legacy_opaque_manifest_queue_rows_restore_through_the_page_extractor() {
+        let url = "https://cdn.example.test/api/playback?id=opaque";
+        let source = crate::media_types::ManifestSource {
+            url: url.to_string(),
+            kind: crate::media_types::ManifestKind::Hls,
+            authenticated_manifest_hint: false,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        };
+        let item: StoredItem = serde_json::from_value(serde_json::json!({
+            "id": 19,
+            "url": url,
+            "dest_dir": "/tmp/grab-legacy-opaque",
+            "filename": "Legacy stream.mkv",
+            "status": "queued",
+            "video_source": serde_json::to_value(
+                crate::media_types::VideoSource::Manifest { source }
+            ).expect("serialize legacy native source")
+        }))
+        .expect("deserialize legacy opaque queue row");
+
+        let restored = DownloadManager::validate_stored_item(item)
+            .expect("legacy queue intent must survive restore");
+        assert!(matches!(
+            restored.item.video_source,
+            Some(crate::media_types::VideoSource::Page { ref page_url, .. })
+                if page_url == url
+        ));
+    }
+
+    #[test]
+    fn authenticated_opaque_manifest_queue_rows_keep_native_selection_on_restore() {
+        let url = "https://cdn.example.test/api/playback?id=opaque";
+        let source = crate::media_types::ManifestSource {
+            url: url.to_string(),
+            kind: crate::media_types::ManifestKind::Hls,
+            authenticated_manifest_hint: true,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        };
+        let item: StoredItem = serde_json::from_value(serde_json::json!({
+            "id": 20,
+            "url": url,
+            "dest_dir": "/tmp/grab-legacy-opaque",
+            "filename": "Verified stream.mkv",
+            "status": "queued",
+            "video_source": serde_json::to_value(
+                crate::media_types::VideoSource::Manifest { source }
+            ).expect("serialize verified native source")
+        }))
+        .expect("deserialize verified opaque queue row");
+
+        let restored = DownloadManager::validate_stored_item(item)
+            .expect("verified native queue row must restore");
+        assert!(matches!(
+            restored.item.video_source,
+            Some(crate::media_types::VideoSource::Manifest { ref source })
+                if source.authenticated_manifest_hint
+        ));
+    }
+
+    #[test]
     fn restore_sanitizes_row_and_gallery_referers_from_legacy_queue_data() {
         let gallery = GalleryJob {
             item_id: 7,

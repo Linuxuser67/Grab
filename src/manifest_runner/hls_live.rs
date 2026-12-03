@@ -1032,7 +1032,15 @@ async fn poll_live_hls_track(
             );
         }
 
-        match apply_live_hls_snapshot_with_recovery(transfer, &plan, track, abort, other_rendition_bytes).await? {
+        match apply_live_hls_snapshot_with_recovery(
+            transfer,
+            &plan,
+            track,
+            abort,
+            other_rendition_bytes,
+        )
+        .await?
+        {
             LiveHlsApplyOutcome::NeedsFullPlaylist if attempt == 0 => {
                 tracing::debug!(
                     playlist = %diagnostic_url(&plan.playlist_url),

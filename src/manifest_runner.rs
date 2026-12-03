@@ -621,6 +621,7 @@ impl Drop for PendingHlsPreload {
 #[derive(Debug)]
 struct HlsPreloadResponse {
     first_byte: u64,
+    complete_entity: bool,
     bytes: Vec<u8>,
 }
 

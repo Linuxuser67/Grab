@@ -924,6 +924,7 @@ async fn lookup_with_client_policy(
             fetch_bounded_manifest_with_policy(client, requested_url, transport_policy).await?
         }
     };
+    let playlist_received_at = Instant::now();
     let mut final_url = transport_policy.planning_url(final_url)?;
     let kind = manifest_kind_for_response(manifest_kind_hint, &body, manifest_hint)?;
     let manifest = match kind {
@@ -947,6 +948,7 @@ async fn lookup_with_client_policy(
                                 ))
                             })?;
                     plan.requested_playlist_url = original_request_url;
+                    plan.playlist_received_at = Some(playlist_received_at);
                     NativeManifest::HlsMedia(Box::new(plan))
                 }
                 Err(error) => {
@@ -1712,6 +1714,10 @@ video.m3u8
             panic!("text/plain HLS body should produce a native media playlist");
         };
         assert_eq!(lookup.source_url, url);
+        assert!(
+            plan.playlist_received_at.is_some(),
+            "the direct HLS media response receive time must be retained"
+        );
         assert_eq!(plan.resources.len(), 1);
         assert_eq!(
             plan.resources[0].url.as_str(),

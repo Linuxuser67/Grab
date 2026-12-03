@@ -2835,10 +2835,10 @@ mod manifest_fallback_terminal_tests {
             let context = glib::MainContext::default();
             let deadline_elapsed = std::rc::Rc::new(std::cell::Cell::new(false));
             let deadline_flag = std::rc::Rc::clone(&deadline_elapsed);
-            let deadline = glib::timeout_add_local_once(
-                std::time::Duration::from_secs(5),
-                move || deadline_flag.set(true),
-            );
+            let deadline =
+                glib::timeout_add_local_once(std::time::Duration::from_secs(5), move || {
+                    deadline_flag.set(true)
+                });
             while manager.pump_handles.borrow().contains_key(&id) && !deadline_elapsed.get() {
                 // The source wakes this context when the pump completes. The
                 // timeout source bounds regressions that leave the handle alive.

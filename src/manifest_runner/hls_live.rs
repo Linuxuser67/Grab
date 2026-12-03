@@ -215,8 +215,24 @@ pub(super) async fn load_live_hls_track(
 const MAX_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
-    let target = Duration::from_secs(target_duration).min(MAX_LIVE_HLS_POLL_INTERVAL);
+    let target = Duration::from_secs(target_duration);
     if changed { target } else { target.div_f32(2.0) }
+}
+
+fn low_latency_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
+    live_hls_poll_interval(target_duration, changed).min(MAX_LIVE_HLS_POLL_INTERVAL)
+}
+
+fn live_hls_failure_poll_interval(
+    target_duration: u64,
+    low_latency: bool,
+    part_target: Option<Duration>,
+) -> Duration {
+    match (low_latency, part_target) {
+        (_, Some(part_target)) => part_target.min(MAX_LIVE_HLS_POLL_INTERVAL),
+        (true, None) => low_latency_hls_poll_interval(target_duration, false),
+        (false, None) => live_hls_poll_interval(target_duration, false),
+    }
 }
 
 pub(super) async fn write_live_playlist(
@@ -494,6 +510,8 @@ pub(super) async fn apply_live_hls_snapshot(
         .and_then(|state| state.part_target)
     {
         part_target.min(MAX_LIVE_HLS_POLL_INTERVAL)
+    } else if plan.low_latency.is_some() {
+        low_latency_hls_poll_interval(plan.source_target_duration, changed)
     } else {
         live_hls_poll_interval(plan.source_target_duration, changed)
     };
@@ -920,10 +938,11 @@ async fn poll_live_hls_track(
             Err(crate::manifest_intake::ManifestIntakeError::Retryable(error)) => {
                 // Failed reloads are not retried in-place. Preserve the latest
                 // committed snapshot and schedule the next normal live poll.
-                let delay = track
-                    .part_target()
-                    .unwrap_or_else(|| live_hls_poll_interval(track.target_duration, false))
-                    .min(MAX_LIVE_HLS_POLL_INTERVAL);
+                let delay = live_hls_failure_poll_interval(
+                    track.target_duration,
+                    track.low_latency.is_some(),
+                    track.part_target(),
+                );
                 track.snapshot_at = Instant::now();
                 let Some(next_poll_at) = track.snapshot_at.checked_add(delay) else {
                     return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
@@ -1728,13 +1747,49 @@ mod destination_part_tests {
     }
 
     #[test]
-    fn live_hls_poll_interval_is_bounded() {
-        assert_eq!(live_hls_poll_interval(3_600, true), Duration::from_secs(60));
+    fn ordinary_live_hls_poll_interval_respects_target_duration() {
+        assert_eq!(
+            live_hls_poll_interval(3_600, true),
+            Duration::from_secs(3_600)
+        );
         assert_eq!(
             live_hls_poll_interval(3_600, false),
+            Duration::from_secs(1_800)
+        );
+        assert_eq!(live_hls_poll_interval(4, true), Duration::from_secs(4));
+        assert_eq!(live_hls_poll_interval(4, false), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn low_latency_hls_poll_interval_retains_its_existing_ceiling() {
+        assert_eq!(
+            low_latency_hls_poll_interval(3_600, true),
+            MAX_LIVE_HLS_POLL_INTERVAL
+        );
+        assert_eq!(
+            low_latency_hls_poll_interval(3_600, false),
+            MAX_LIVE_HLS_POLL_INTERVAL
+        );
+    }
+
+    #[test]
+    fn live_hls_failure_poll_interval_preserves_standard_and_ll_schedules() {
+        assert_eq!(
+            live_hls_failure_poll_interval(3_600, false, None),
+            Duration::from_secs(1_800)
+        );
+        assert_eq!(
+            live_hls_failure_poll_interval(3_600, true, None),
+            MAX_LIVE_HLS_POLL_INTERVAL
+        );
+        assert_eq!(
+            live_hls_failure_poll_interval(3_600, true, Some(Duration::from_secs(30))),
             Duration::from_secs(30)
         );
-        assert_eq!(live_hls_poll_interval(4, false), Duration::from_secs(2));
+        assert_eq!(
+            live_hls_failure_poll_interval(3_600, true, Some(Duration::from_secs(120))),
+            MAX_LIVE_HLS_POLL_INTERVAL
+        );
     }
 
     #[tokio::test]

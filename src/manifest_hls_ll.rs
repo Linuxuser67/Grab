@@ -511,6 +511,9 @@ fn validate_program_date_time_tag(tag: &str) -> Result<(), ManifestError> {
         .map_err(|_| ManifestError::UnsupportedPlaylist)
 }
 
+const MAX_RECENTLY_REMOVED_DATERANGES: usize = 64;
+const MAX_DATERANGE_ID_BYTES: usize = 256;
+
 /// Validated inputs shared by the LL-HLS planning stages.
 struct ValidatedLlHlsPlaylist {
     base_url: Url,
@@ -519,6 +522,8 @@ struct ValidatedLlHlsPlaylist {
     first_visible_sequence: u64,
     part_target: Option<Duration>,
     can_skip_until: Option<Duration>,
+    can_skip_dateranges: bool,
+    recently_removed_daterange_ids: Box<[String]>,
     can_block_reload: bool,
 }
 
@@ -544,9 +549,37 @@ fn validate_ll_hls_playlist(
         .skip
         .as_ref()
         .map_or(0, |skip| skip.skipped_segments);
+    let low_latency = playlist
+        .low_latency
+        .as_ref()
+        .ok_or(ManifestError::UnsupportedPlaylist)?;
+    let can_skip_until = low_latency_can_skip_until(playlist);
+    if low_latency.can_skip_dateranges && can_skip_until.is_none() {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "CAN-SKIP-DATERANGES requires CAN-SKIP-UNTIL".to_string(),
+        ));
+    }
+    let recently_removed_daterange_ids = playlist
+        .skip
+        .as_ref()
+        .map(|skip| skip.recently_removed_daterange_ids.as_slice())
+        .unwrap_or_default();
+    if recently_removed_daterange_ids.len() > MAX_RECENTLY_REMOVED_DATERANGES
+        || recently_removed_daterange_ids.iter().enumerate().any(|(index, id)| {
+            id.is_empty()
+                || id.len() > MAX_DATERANGE_ID_BYTES
+                || id.chars().any(char::is_control)
+                || recently_removed_daterange_ids[..index].contains(id)
+        })
+    {
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "RECENTLY-REMOVED-DATERANGES contains an invalid or excessive ID list".to_string(),
+        ));
+    }
     if let Some(skip) = playlist.skip.as_ref()
-        && (low_latency_can_skip_until(playlist).is_none()
-            || !skip.recently_removed_daterange_ids.is_empty()
+        && (can_skip_until.is_none()
+            || (!skip.recently_removed_daterange_ids.is_empty()
+                && !low_latency.can_skip_dateranges)
             || has_required_unknown_attributes(&skip.extra_attrs))
     {
         return Err(ManifestError::UnsupportedPlaylistFeature(
@@ -559,10 +592,6 @@ fn validate_ll_hls_playlist(
         ));
     }
 
-    let low_latency = playlist
-        .low_latency
-        .as_ref()
-        .ok_or(ManifestError::UnsupportedPlaylist)?;
     if has_required_unknown_attributes(&low_latency.sc_extra_attrs)
         || has_required_unknown_attributes(&low_latency.pi_extra_attrs)
         || has_required_unknown_attributes(&low_latency.ph_extra_attrs)
@@ -657,6 +686,12 @@ fn validate_ll_hls_playlist(
         first_visible_sequence,
         part_target,
         can_skip_until,
+        can_skip_dateranges: low_latency.can_skip_dateranges,
+        recently_removed_daterange_ids: recently_removed_daterange_ids
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
         can_block_reload: low_latency.can_block_reload,
     })
 }
@@ -916,6 +951,8 @@ impl LlHlsPlanBuilder {
                 part_target: validated.part_target,
                 can_skip_until: validated.can_skip_until,
                 skipped_segments: playlist.skip.as_ref().map(|skip| skip.skipped_segments),
+                can_skip_dateranges: validated.can_skip_dateranges,
+                recently_removed_daterange_ids: validated.recently_removed_daterange_ids,
                 blocking_reload,
                 first_part_independent,
                 rendition_reports,

@@ -1563,9 +1563,22 @@ mod destination_part_tests {
         let initial_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n";
         let delta_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:2,\n703.ts\n";
         let full_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n#EXTINF:2,\n702.ts\n#EXTINF:2,\n703.ts\n";
-        let initial = crate::manifest::plan_hls_media_playlist(BASE_URL, initial_body)
-            .expect("initial live snapshot");
-        let full = crate::manifest::plan_hls_media_playlist(BASE_URL, full_body)
+        let (request_url, server, requests, server_address) =
+            spawn_live_playlist_sequence_server(vec![delta_body.to_vec(), full_body.to_vec()])
+                .await;
+        // The intake transport is HTTP-only for this fixture, then normalizes
+        // the parsed plan back to HTTPS. Include the fixture port in every plan
+        // so staged resource identities match the poller's parsed resources.
+        let mut fixture_plan_url = request_url.clone();
+        fixture_plan_url
+            .set_scheme("https")
+            .expect("convert fixture URL to its planning scheme");
+        let initial = crate::manifest::plan_hls_media_playlist(
+            fixture_plan_url.as_str(),
+            initial_body,
+        )
+        .expect("initial live snapshot");
+        let full = crate::manifest::plan_hls_media_playlist(fixture_plan_url.as_str(), full_body)
             .expect("complete recovery snapshot");
         let directory = tempfile::tempdir().expect("create live HLS recovery directory");
         let mut track = live_track_from_plan(&initial, committed_part_accumulator(&initial));
@@ -1574,10 +1587,6 @@ mod destination_part_tests {
         // All segment files are already staged so the test isolates playlist
         // reconciliation rather than exercising media-resource networking.
         stage_update_resources(&full.resources, directory.path(), 40).await;
-
-        let (request_url, server, requests, server_address) =
-            spawn_live_playlist_sequence_server(vec![delta_body.to_vec(), full_body.to_vec()])
-                .await;
         track.playlist_url = request_url;
         let client = reqwest::Client::builder()
             .no_proxy()

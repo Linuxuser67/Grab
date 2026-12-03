@@ -638,7 +638,7 @@ struct LiveHlsTrack {
     next_poll_at: Option<Instant>,
     target_duration: u64,
     low_latency: Option<crate::manifest::HlsLowLatencyPlan>,
-    pending_preload: Option<PendingHlsPreload>,
+    pending_preloads: Vec<PendingHlsPreload>,
     destination_part: Option<LiveHlsDestination>,
 }
 
@@ -4330,8 +4330,10 @@ fn guard_hls_resources(
     for resource in plan.resources.iter() {
         guard_manifest_child_url(parent_url, &resource.url, seen_hosts)?;
     }
-    if let Some(hint) = plan.low_latency.as_ref().and_then(|state| state.preload_hint.as_ref()) {
-        guard_manifest_child_url(parent_url, &hint.url, seen_hosts)?;
+    if let Some(state) = plan.low_latency.as_ref() {
+        for hint in state.preload_hints.iter() {
+            guard_manifest_child_url(parent_url, &hint.url, seen_hosts)?;
+        }
     }
     Ok(())
 }

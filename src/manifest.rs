@@ -252,11 +252,7 @@ fn hls_attribute_list_has_attribute(attributes: &[u8], attribute_name: &[u8]) ->
 
 fn hls_tag_has_attribute(body: &[u8], tag_prefix: &[u8], attribute_name: &[u8]) -> bool {
     body.split(|byte| *byte == b'\n')
-        .map(|line| {
-            line.strip_suffix(b"\r")
-                .unwrap_or(line)
-                .trim_ascii_start()
-        })
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line).trim_ascii_start())
         .filter_map(|line| line.strip_prefix(tag_prefix))
         .any(|attributes| hls_attribute_list_has_attribute(attributes, attribute_name))
 }
@@ -2701,12 +2697,9 @@ fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
             .is_some_and(|attributes| attributes.contains_key("CUE"))
             || segment.unknown_tags.iter().any(|tag| {
                 tag.tag == "X-DATERANGE"
-                    && tag
-                        .rest
-                        .as_deref()
-                        .is_some_and(|attributes| {
-                            hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
-                        })
+                    && tag.rest.as_deref().is_some_and(|attributes| {
+                        hls_attribute_list_has_attribute(attributes.as_bytes(), b"CUE")
+                    })
             })
     });
 

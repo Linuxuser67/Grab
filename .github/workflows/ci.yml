@@ -184,6 +184,13 @@ jobs:
         run: ./build-aux/check-release-consistency.py
       - run: python3 build-aux/test-gen-cargo-sources.py
       - run: ./build-aux/gen-cargo-sources.py --check
+      # The extension and app intentionally share one URL-candidate fixture.
+      # Keep both copies byte-identical so either side's tests exercise the
+      # same cases when one repository changes the contract.
+      - name: Check extension URL fixture matches
+        run: |
+          curl --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 20 --max-time 60 -fsSL https://raw.githubusercontent.com/Linuxuser67/Grab-browser-extension/main/test/fixtures/manifest-url-candidates.json -o "$RUNNER_TEMP/extension-manifest-url-candidates.json"
+          cmp test/fixtures/manifest-url-candidates.json "$RUNNER_TEMP/extension-manifest-url-candidates.json"
   # Read-only secret and supply-chain scanning: gitleaks over the full
   # history, cargo-audit against the RustSec advisory DB, and cargo-deny
   # checks for duplicate versions, licenses, and dependency sources. Scanner

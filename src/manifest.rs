@@ -203,7 +203,11 @@ fn required_hls_master_playlist_version(
     source_body: &[u8],
 ) -> usize {
     // EXT-X-SESSION-KEY was introduced in HLS protocol version 9.
-    let session_key_version = if playlist.session_key.is_empty() { 1 } else { 9 };
+    let session_key_version = if playlist.session_key.is_empty() {
+        1
+    } else {
+        9
+    };
     let has_service_caption_rendition = playlist.alternatives.iter().any(|alternative| {
         matches!(
             alternative.instream_id.as_ref(),
@@ -2073,8 +2077,11 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         ));
     }
     let source_body = body;
-    let expanded_body =
-        hls_variables::expand_media_playlist_with_imports(manifest_url, source_body, inherited_variables)?;
+    let expanded_body = hls_variables::expand_media_playlist_with_imports(
+        manifest_url,
+        source_body,
+        inherited_variables,
+    )?;
     let body = expanded_body.as_deref().unwrap_or(source_body);
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url

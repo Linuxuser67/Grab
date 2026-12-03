@@ -1028,24 +1028,6 @@ pub(crate) async fn lookup_hls_live_media(
     blocking_reload: Option<(u64, Option<u64>)>,
     can_skip_until: Option<Duration>,
     inherited_variables: &[(String, String)],
-) -> Result<HlsPlan, ManifestIntakeError> {
-    lookup_hls_live_media_with_policy(
-        client,
-        raw_url,
-        blocking_reload,
-        can_skip_until,
-        inherited_variables,
-        ManifestTransportPolicy::HttpsOnly,
-    )
-    .await
-}
-
-pub(crate) async fn lookup_hls_live_media_with_policy(
-    client: &reqwest::Client,
-    raw_url: &str,
-    blocking_reload: Option<(u64, Option<u64>)>,
-    can_skip_until: Option<Duration>,
-    inherited_variables: &[(String, String)],
     transport_policy: ManifestTransportPolicy,
 ) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url = hls_live_reload_url(raw_url, blocking_reload, can_skip_until)?;

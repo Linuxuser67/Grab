@@ -2747,10 +2747,15 @@ mod tests {
         assert!(second.authenticated, "a challenge is not a one-use Add nonce");
 
         let replay_port = srv.port;
-        let replay = tokio::spawn(async move {
-            request_to(replay_port, "POST", "/add", &headers, &body).await
-        });
-        let mut fallback = srv.rx.recv().await.expect("replayed Add requires confirmation");
+        let replay =
+            tokio::spawn(
+                async move { request_to(replay_port, "POST", "/add", &headers, &body).await },
+            );
+        let mut fallback = srv
+            .rx
+            .recv()
+            .await
+            .expect("replayed Add requires confirmation");
         assert!(!fallback.authenticated);
         drop(fallback.decision.take());
         let replay_response = replay.await.expect("replay request task");
@@ -2790,7 +2795,9 @@ mod tests {
         let response = task.await.expect("request task");
         assert_eq!(status(&response), "409");
         assert!(
-            !response.to_ascii_lowercase().contains("x-grab-pairing: stale"),
+            !response
+                .to_ascii_lowercase()
+                .contains("x-grab-pairing: stale"),
             "missing Hello challenge is not evidence of stale pairing: {response}"
         );
     }
@@ -4324,18 +4331,21 @@ mod tests {
         let host = format!("127.0.0.1:{}", srv.port);
         let response = request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
         assert_eq!(status(&response), "200", "{response}");
-        let legacy_query =
-            request_to(srv.port, "GET", "/hello?n=caller-controlled", &[("Host", &host)], "")
-                .await;
+        let legacy_query = request_to(
+            srv.port,
+            "GET",
+            "/hello?n=caller-controlled",
+            &[("Host", &host)],
+            "",
+        )
+        .await;
         assert_eq!(status(&legacy_query), "200", "{legacy_query}");
-        let bad_host =
-            request_to(srv.port, "GET", "/hello", &[("Host", "evil.example")], "").await;
+        let bad_host = request_to(srv.port, "GET", "/hello", &[("Host", "evil.example")], "").await;
         assert_eq!(status(&bad_host), "403", "{bad_host}");
 
         let unpaired = start_with(4, None, Duration::from_secs(5)).await;
         let host = format!("127.0.0.1:{}", unpaired.port);
-        let response =
-            request_to(unpaired.port, "GET", "/hello", &[("Host", &host)], "").await;
+        let response = request_to(unpaired.port, "GET", "/hello", &[("Host", &host)], "").await;
         assert_eq!(status(&response), "503", "{response}");
     }
 

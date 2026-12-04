@@ -132,7 +132,6 @@ const MAX_RECENT_HELLO_NONCES: usize = MAX_RECENT_HANDOFF_NONCES;
 const HELLO_NONCE_RATE_PER_SECOND: f64 = 16.0;
 const HELLO_NONCE_RATE_BURST: u32 = 64;
 
-#[derive(Default)]
 struct HelloNonceRateLimiter {
     tokens: f64,
     updated_at: Instant,

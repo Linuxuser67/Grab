@@ -126,6 +126,29 @@ static HANDOFF_REPLAY_CACHE: LazyLock<Mutex<HandoffReplayCache>> =
 /// /add request. The timestamp freshness window bounds abandoned challenges.
 const HELLO_NONCE_TTL: Duration = Duration::from_millis(HANDOFF_CLOCK_SKEW_MS);
 const MAX_RECENT_HELLO_NONCES: usize = MAX_RECENT_HANDOFF_NONCES;
+/// Keep unauthenticated loopback callers from filling the challenge cache.
+/// A 64-request burst plus 16 requests/second stays below half the cache budget
+/// across the 120-second challenge lifetime.
+const HELLO_NONCE_RATE_PER_SECOND: f64 = 16.0;
+const HELLO_NONCE_RATE_BURST: f64 = 64.0;
+
+#[derive(Default)]
+struct HelloNonceRateLimiter {
+    tokens: f64,
+    updated_at: Instant,
+}
+
+impl Default for HelloNonceRateLimiter {
+    fn default() -> Self {
+        Self {
+            tokens: HELLO_NONCE_RATE_BURST,
+            updated_at: Instant::now(),
+        }
+    }
+}
+
+static HELLO_NONCE_RATE_LIMITER: LazyLock<Mutex<HelloNonceRateLimiter>> =
+    LazyLock::new(|| Mutex::new(HelloNonceRateLimiter::default()));
 
 #[derive(Default)]
 struct HelloNonceCache {
@@ -170,9 +193,41 @@ fn valid_hello_nonce(nonce: &str) -> bool {
 }
 
 /// Reserve a /hello challenge until one authenticated /add consumes it.
-/// Unexpired entries are never evicted to make room for new challenges.
+/// Rate limiting bounds the unauthenticated loopback cache-fill surface.
 fn reserve_hello_nonce(nonce: &str) -> Result<(), StatusCode> {
+    reserve_hello_nonce_rate_token()?;
     reserve_hello_nonce_at(nonce, Instant::now())
+}
+
+fn reserve_hello_nonce_rate_token() -> Result<(), StatusCode> {
+    reserve_hello_nonce_rate_token_at(Instant::now())
+}
+
+fn reserve_hello_nonce_rate_token_at(now: Instant) -> Result<(), StatusCode> {
+    let mut limiter = match HELLO_NONCE_RATE_LIMITER.lock() {
+        Ok(limiter) => limiter,
+        Err(poisoned) => {
+            tracing::error!("hello nonce rate limiter mutex poisoned; resetting fail-closed");
+            let mut limiter = poisoned.into_inner();
+            *limiter = HelloNonceRateLimiter {
+                tokens: 0.0,
+                updated_at: now,
+            };
+            HELLO_NONCE_RATE_LIMITER.clear_poison();
+            limiter
+        }
+    };
+    let elapsed = now
+        .saturating_duration_since(limiter.updated_at)
+        .as_secs_f64();
+    limiter.tokens = (limiter.tokens + elapsed * HELLO_NONCE_RATE_PER_SECOND)
+        .min(HELLO_NONCE_RATE_BURST);
+    limiter.updated_at = now;
+    if limiter.tokens < 1.0 {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    limiter.tokens -= 1.0;
+    Ok(())
 }
 
 fn reserve_hello_nonce_at(nonce: &str, now: Instant) -> Result<(), StatusCode> {
@@ -940,6 +995,9 @@ fn reset_extension_server_test_state() {
     }
     if let Ok(mut cache) = HELLO_NONCE_CACHE.lock() {
         cache.expires_at.clear();
+    }
+    if let Ok(mut limiter) = HELLO_NONCE_RATE_LIMITER.lock() {
+        *limiter = HelloNonceRateLimiter::default();
     }
     if let Ok(mut cache) = HLS_INSPECTION_REPLAY_CACHE.lock() {
         cache.expires_at_ms.clear();
@@ -2730,6 +2788,27 @@ mod tests {
             ),
             Err(StatusCode::FORBIDDEN),
         );
+    }
+
+    #[test]
+    fn hello_nonce_issuance_rate_limit_bounds_cache_filling() {
+        let _guard = exclusive_blocking();
+        let now = Instant::now();
+        for _ in 0..HELLO_NONCE_RATE_BURST as usize {
+            reserve_hello_nonce_rate_token_at(now).expect("burst challenge token");
+        }
+        assert_eq!(
+            reserve_hello_nonce_rate_token_at(now),
+            Err(StatusCode::TOO_MANY_REQUESTS),
+        );
+        assert_eq!(
+            reserve_hello_nonce_rate_token_at(
+                now + Duration::from_millis(63),
+            ),
+            Err(StatusCode::TOO_MANY_REQUESTS),
+        );
+        reserve_hello_nonce_rate_token_at(now + Duration::from_millis(64))
+            .expect("one challenge token refills after 1/16 second");
     }
 
     #[tokio::test]

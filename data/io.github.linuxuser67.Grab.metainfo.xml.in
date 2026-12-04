@@ -58,6 +58,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.8~beta.1" type="development" date="2026-12-04">
+      <description>
+        <ul>
+          <li>Manifests: handle opaque HLS and DASH streams natively, without needing a probeable playlist, and fail closed on unsupported playlist semantics.</li>
+          <li>Manifests: recover incomplete low-latency HLS delta updates, accept omitted rendition-report MSNs, and prefer poll-based delta recovery.</li>
+          <li>HLS: report the highest declared rendition height from the guarded inspection, and ignore invalid declared resolution metadata.</li>
+          <li>Handoffs: bind browser handoffs to fresh, client-bound hello challenges so a replayed POST is rejected.</li>
+          <li>Queue: preserve legacy opaque-manifest rows with their public-only fetch policy.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.7" date="2026-12-01">
       <description>
         <ul>

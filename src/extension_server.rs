@@ -2005,6 +2005,8 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
 }
 
 const MAX_HLS_INSPECTION_BODY_BYTES: usize = 256 * 1024;
+/// Heights above this are invalid metadata, not a rendition to clamp down to.
+const MAX_HLS_VARIANT_HEIGHT: u64 = 8_640;
 
 /// Inspect a public HLS master with the caller's guarded DNS resolver.
 /// Only URI path identities are returned: query strings may contain signed
@@ -2054,9 +2056,8 @@ async fn inspect_hls_master_children_with_client(
                 .as_ref()
                 .map(|resolution| resolution.height)
         })
-        .filter(|height| *height > 0)
-        .max()
-        .map(|height| height.min(8_640));
+        .filter(|height| (1..=MAX_HLS_VARIANT_HEIGHT).contains(height))
+        .max();
     let base = url::Url::parse(raw_url).ok()?;
     let mut child_keys = HashSet::new();
 

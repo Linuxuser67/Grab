@@ -2627,25 +2627,17 @@ mod tests {
         {
             let mut json: serde_json::Value = serde_json::from_str(body).expect("test JSON");
             let object = json.as_object_mut().expect("JSON object");
-            let hello_nonce = if target.starts_with("/add") {
-                let nonce = format!(
-                    "{:032x}",
-                    TEST_NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
-                );
+            if target.starts_with("/add") && !object.contains_key("hello_challenge") {
                 let host = headers
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case("host"))
                     .map(|(_, value)| *value)
                     .unwrap_or("127.0.0.1");
-                let path = format!("/hello?n={nonce}");
-                let response = request_to(port, "GET", &path, &[("Host", host)], "").await;
-                assert_eq!(status(&response), "200", "{response}");
-                Some(nonce)
-            } else {
-                None
-            };
-            if let Some(nonce) = hello_nonce {
-                object.insert("hello_nonce".to_string(), serde_json::json!(nonce));
+                let challenge = fresh_hello_challenge(port, host).await;
+                object.insert(
+                    "hello_challenge".to_string(),
+                    serde_json::json!(challenge),
+                );
             }
             object
                 .entry("timestamp_ms")
@@ -2679,32 +2671,49 @@ mod tests {
         resp.split_whitespace().nth(1).unwrap_or("")
     }
 
-    async fn fresh_hello_nonce(port: u16, host: &str) -> String {
-        let nonce = format!("{:032x}", fresh_test_nonce());
-        let path = format!("/hello?n={nonce}");
-        let response = request_to(port, "GET", &path, &[("Host", host)], "").await;
+    fn response_body(response: &str) -> &str {
+        response.split_once("\r\n\r\n").map_or("", |(_, body)| body)
+    }
+
+    async fn fresh_hello_challenge(port: u16, host: &str) -> String {
+        let response = request_to(port, "GET", "/hello", &[("Host", host)], "").await;
         assert_eq!(status(&response), "200", "{response}");
-        nonce
+        let json: serde_json::Value =
+            serde_json::from_str(response_body(&response)).expect("Hello JSON response");
+        json["challenge"]
+            .as_str()
+            .expect("server-issued Hello challenge")
+            .to_string()
     }
 
     const JSON: (&str, &str) = ("Content-Type", "application/json");
     const BODY: &str = r#"{"url":"https://example.com/file.zip"}"#;
 
     #[tokio::test]
-    async fn hello_nonce_is_single_use_and_required_for_authenticated_handoffs() {
+    async fn stateless_hello_challenge_is_valid_and_reusable_with_distinct_add_nonces() {
         let _guard = exclusive().await;
         let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let hello_nonce = format!("{:032x}", fresh_test_nonce());
-        let hello_path = format!("/hello?n={hello_nonce}");
-        let hello = request_to(srv.port, "GET", &hello_path, &[("Host", host.as_str())], "").await;
+        let hello = request_to(srv.port, "GET", "/hello", &[("Host", host.as_str())], "").await;
         assert_eq!(status(&hello), "200", "{hello}");
+        let hello_json: serde_json::Value =
+            serde_json::from_str(response_body(&hello)).expect("Hello response JSON");
+        let challenge = hello_json["challenge"].as_str().expect("challenge");
+        let proof = hello_json["proof"].as_str().expect("proof");
+        assert_eq!(proof, Pairing::from_secret(TEST_SECRET).proof(challenge));
+        let fields: Vec<_> = challenge.split('.').collect();
+        assert_eq!(fields.len(), 3, "challenge has timestamp, nonce and MAC");
+        assert!(fields[0].bytes().all(|byte| byte.is_ascii_digit()));
+        assert_eq!(fields[1].len(), 32);
+        assert!(fields[1].bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(fields[2].len(), 64);
+        assert!(fields[2].bytes().all(|byte| byte.is_ascii_hexdigit()));
 
         let body = serde_json::json!({
             "url": "https://example.test/first",
             "timestamp_ms": unix_time_ms().expect("system clock"),
             "nonce": format!("{:032x}", fresh_test_nonce()),
-            "hello_nonce": hello_nonce
+            "hello_challenge": challenge
         })
         .to_string();
         let token_value = token(&body);
@@ -2715,42 +2724,46 @@ mod tests {
         ];
         let response = request_to(srv.port, "POST", "/add", &headers, &body).await;
         assert_eq!(status(&response), "200", "{response}");
-        let accepted = srv.rx.recv().await.expect("authenticated handoff");
+        let accepted = srv.rx.recv().await.expect("first authenticated handoff");
         assert!(accepted.authenticated);
 
-        let replay_body = serde_json::json!({
+        let second_body = serde_json::json!({
             "url": "https://example.test/second",
             "timestamp_ms": unix_time_ms().expect("system clock"),
             "nonce": format!("{:032x}", fresh_test_nonce()),
-            "hello_nonce": hello_nonce
+            "hello_challenge": challenge
         })
         .to_string();
-        let replay_token = token(&replay_body);
-        let replay_host = host.clone();
-        let replay_port = srv.port;
+        let second_token = token(&second_body);
+        let second_headers = [
+            ("Host", host.as_str()),
+            JSON,
+            ("X-Grab-Token", second_token.as_str()),
+        ];
+        let second_response =
+            request_to(srv.port, "POST", "/add", &second_headers, &second_body).await;
+        assert_eq!(status(&second_response), "200", "{second_response}");
+        let second = srv.rx.recv().await.expect("second authenticated handoff");
+        assert!(second.authenticated, "a challenge is not a one-use Add nonce");
+
         let replay = tokio::spawn(async move {
-            let headers = [
-                ("Host", replay_host.as_str()),
-                JSON,
-                ("X-Grab-Token", replay_token.as_str()),
-            ];
-            request_to(replay_port, "POST", "/add", &headers, &replay_body).await
+            request_to(srv.port, "POST", "/add", &headers, &body).await
         });
-        let mut fallback = srv.rx.recv().await.expect("confirmation-only fallback");
+        let mut fallback = srv.rx.recv().await.expect("replayed Add requires confirmation");
         assert!(!fallback.authenticated);
         drop(fallback.decision.take());
-        let response = replay.await.expect("replay request task");
-        assert_eq!(status(&response), "409", "{response}");
+        let replay_response = replay.await.expect("replay request task");
+        assert_eq!(status(&replay_response), "409", "{replay_response}");
         assert!(
-            !response
+            !replay_response
                 .to_ascii_lowercase()
                 .contains("x-grab-pairing: stale"),
-            "a reused Hello challenge is not evidence of stale pairing: {response}"
+            "Add nonce replay is not evidence of stale pairing: {replay_response}"
         );
     }
 
     #[tokio::test]
-    async fn add_without_hello_nonce_requires_confirmation() {
+    async fn add_without_hello_challenge_requires_confirmation() {
         let _guard = exclusive().await;
         let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
         let host = format!("127.0.0.1:{}", srv.port);
@@ -2776,24 +2789,21 @@ mod tests {
         let response = task.await.expect("request task");
         assert_eq!(status(&response), "409");
         assert!(
-            !response
-                .to_ascii_lowercase()
-                .contains("x-grab-pairing: stale"),
+            !response.to_ascii_lowercase().contains("x-grab-pairing: stale"),
             "missing Hello challenge is not evidence of stale pairing: {response}"
         );
     }
 
     #[tokio::test]
-    async fn add_with_unknown_hello_nonce_requires_confirmation() {
+    async fn add_with_invalid_hello_challenge_requires_confirmation() {
         let _guard = exclusive().await;
         let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let unknown_nonce = format!("{:032x}", fresh_test_nonce());
         let body = serde_json::json!({
-            "url": "https://example.test/unknown-hello",
+            "url": "https://example.test/invalid-hello",
             "timestamp_ms": unix_time_ms().expect("system clock"),
             "nonce": format!("{:032x}", fresh_test_nonce()),
-            "hello_nonce": unknown_nonce
+            "hello_challenge": "not-a-valid-challenge"
         })
         .to_string();
         let token_value = token(&body);
@@ -2812,72 +2822,12 @@ mod tests {
         let response = task.await.expect("request task");
         assert_eq!(status(&response), "409");
         assert!(
-            !response
-                .to_ascii_lowercase()
-                .contains("x-grab-pairing: stale"),
-            "unknown Hello challenge is not evidence of stale pairing: {response}"
+            !response.to_ascii_lowercase().contains("x-grab-pairing: stale"),
+            "invalid Hello challenge is not evidence of stale pairing: {response}"
         );
     }
 
-    #[test]
-    fn hello_nonce_expiry_is_enforced() {
-        let _guard = exclusive_blocking();
-        let nonce = format!("{:032x}", fresh_test_nonce());
-        let issued_at = Instant::now();
-        reserve_hello_nonce_at(&nonce, issued_at).expect("reserve fresh challenge");
-        assert_eq!(
-            consume_hello_nonce_at(
-                Some(&nonce),
-                issued_at + HELLO_NONCE_TTL + Duration::from_millis(1),
-            ),
-            Err(StatusCode::FORBIDDEN),
-        );
-    }
-
-    #[test]
-    fn invalid_hello_nonce_does_not_consume_rate_limit_budget() {
-        let _guard = exclusive_blocking();
-        assert_eq!(
-            reserve_hello_nonce("not-a-valid-nonce"),
-            Err(StatusCode::BAD_REQUEST)
-        );
-        let limiter = HELLO_NONCE_RATE_LIMITER.lock().expect("rate limiter mutex");
-        assert_eq!(limiter.tokens, f64::from(HELLO_NONCE_RATE_BURST));
-    }
-    #[test]
-    fn hello_nonce_issuance_rate_limit_bounds_cache_filling() {
-        let _guard = exclusive_blocking();
-        for value in 0..HELLO_NONCE_RATE_BURST {
-            let nonce = format!("{value:032x}");
-            reserve_hello_nonce(&nonce).expect("challenge within configured burst");
-        }
-        let next_nonce = format!("{:032x}", HELLO_NONCE_RATE_BURST);
-        assert_eq!(
-            reserve_hello_nonce(&next_nonce),
-            Err(StatusCode::TOO_MANY_REQUESTS),
-        );
-        let cache = HELLO_NONCE_CACHE.lock().expect("challenge cache mutex");
-        assert_eq!(cache.expires_at.len(), 64);
-    }
-
-    #[test]
-    fn hello_nonce_rate_limiter_refills_at_sixteen_requests_per_second() {
-        let _guard = exclusive_blocking();
-        let now = Instant::now();
-        for _ in 0..HELLO_NONCE_RATE_BURST {
-            reserve_hello_nonce_rate_token_at(now).expect("burst challenge token");
-        }
-        assert_eq!(
-            reserve_hello_nonce_rate_token_at(now),
-            Err(StatusCode::TOO_MANY_REQUESTS),
-        );
-        assert_eq!(
-            reserve_hello_nonce_rate_token_at(now + Duration::from_millis(62)),
-            Err(StatusCode::TOO_MANY_REQUESTS),
-        );
-        reserve_hello_nonce_rate_token_at(now + Duration::from_millis(63))
-            .expect("one challenge token refills after 1/16 second");
-    }
+    // Stateless Hello challenges do not use process-global cache or rate-limiter state.
 
     #[tokio::test]
     async fn hls_inspection_refuses_requests_over_the_concurrency_limit() {
@@ -4337,25 +4287,23 @@ mod tests {
     // --- pairing -----------------------------------------------------------
 
     #[tokio::test]
-    async fn hello_proves_knowledge_of_the_secret() {
+    async fn hello_proves_knowledge_of_the_secret_with_a_server_issued_challenge() {
         let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let nonce = "00112233445566778899aabbccddeeff";
-        let r = request_to(
-            srv.port,
-            "GET",
-            &format!("/hello?n={nonce}"),
-            &[("Host", &host)],
-            "",
-        )
-        .await;
-        assert_eq!(status(&r), "200", "{r}");
-        let expected = Pairing::from_secret(TEST_SECRET).proof(nonce);
-        assert!(r.contains(&expected), "{r}");
-        // A different secret yields a different proof: an impostor cannot fake it.
-        let other = Pairing::from_secret([9; SECRET_LEN]).proof(nonce);
-        assert!(!r.contains(&other));
+        let response = request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
+        assert_eq!(status(&response), "200", "{response}");
+        let json: serde_json::Value =
+            serde_json::from_str(response_body(&response)).expect("Hello JSON");
+        let challenge = json["challenge"].as_str().expect("challenge");
+        let proof = json["proof"].as_str().expect("proof");
+        let pairing = Pairing::from_secret(TEST_SECRET);
+        assert_eq!(proof, pairing.proof(challenge));
+        assert_ne!(
+            proof,
+            Pairing::from_secret([9; SECRET_LEN]).proof(challenge),
+            "a different secret cannot prove the listener identity"
+        );
     }
 
     #[test]
@@ -4369,40 +4317,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hello_rejects_bad_nonce_unpaired_server_and_bad_host() {
+    async fn hello_issues_challenge_without_caller_nonce_and_rejects_bad_host() {
         let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        for target in [
-            "/hello",
-            "/hello?n=zz",
-            "/hello?n=abcd",
-            "/hello?n=xyzxyzxyzxyzxyzxyz",
-        ] {
-            let r = request_to(srv.port, "GET", target, &[("Host", &host)], "").await;
-            assert_eq!(status(&r), "400", "{target}: {r}");
-        }
-        let r = request_to(
-            srv.port,
-            "GET",
-            "/hello?n=00112233445566778899aabbccddeeff",
-            &[("Host", "evil.example")],
-            "",
-        )
-        .await;
-        assert_eq!(status(&r), "403", "{r}");
+        let response = request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
+        assert_eq!(status(&response), "200", "{response}");
+        let legacy_query =
+            request_to(srv.port, "GET", "/hello?n=caller-controlled", &[("Host", &host)], "")
+                .await;
+        assert_eq!(status(&legacy_query), "200", "{legacy_query}");
+        let bad_host =
+            request_to(srv.port, "GET", "/hello", &[("Host", "evil.example")], "").await;
+        assert_eq!(status(&bad_host), "403", "{bad_host}");
 
         let unpaired = start_with(4, None, Duration::from_secs(5)).await;
         let host = format!("127.0.0.1:{}", unpaired.port);
-        let r = request_to(
-            unpaired.port,
-            "GET",
-            "/hello?n=00112233445566778899aabbccddeeff",
-            &[("Host", &host)],
-            "",
-        )
-        .await;
-        assert_eq!(status(&r), "503", "{r}");
+        let response =
+            request_to(unpaired.port, "GET", "/hello", &[("Host", &host)], "").await;
+        assert_eq!(status(&response), "503", "{response}");
     }
 
     #[tokio::test]
@@ -4640,9 +4573,9 @@ mod tests {
         getrandom::fill(&mut nonce_bytes).expect("operating-system random source");
         let nonce = hex_encode(&nonce_bytes);
         let timestamp_ms = unix_time_ms().expect("system clock");
-        let hello_nonce = fresh_hello_nonce(srv.port, &host).await;
+        let hello_challenge = fresh_hello_challenge(srv.port, &host).await;
         let body = format!(
-            r#"{{"url":"https://replay.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_nonce":"{hello_nonce}","cookies":[]}}"#
+            r#"{{"url":"https://replay.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_challenge":"{hello_challenge}","cookies":[]}}"#
         );
         let signed = token(&body);
         let first = request_to(
@@ -4698,9 +4631,9 @@ mod tests {
         getrandom::fill(&mut fill_nonce_bytes).expect("operating-system random source");
         let fill_nonce = hex_encode(&fill_nonce_bytes);
         let fill_timestamp_ms = unix_time_ms().expect("system clock");
-        let fill_hello_nonce = fresh_hello_nonce(srv.port, &host).await;
+        let fill_hello_challenge = fresh_hello_challenge(srv.port, &host).await;
         let fill_body = format!(
-            r#"{{"url":"https://queue-fill.example/first","timestamp_ms":{fill_timestamp_ms},"nonce":"{fill_nonce}","hello_nonce":"{fill_hello_nonce}","cookies":[]}}"#
+            r#"{{"url":"https://queue-fill.example/first","timestamp_ms":{fill_timestamp_ms},"nonce":"{fill_nonce}","hello_challenge":"{fill_hello_challenge}","cookies":[]}}"#
         );
         let fill_token = token(&fill_body);
         let fill_headers = [
@@ -4715,9 +4648,9 @@ mod tests {
         getrandom::fill(&mut nonce_bytes).expect("operating-system random source");
         let nonce = hex_encode(&nonce_bytes);
         let timestamp_ms = unix_time_ms().expect("system clock");
-        let hello_nonce = fresh_hello_nonce(srv.port, &host).await;
+        let hello_challenge = fresh_hello_challenge(srv.port, &host).await;
         let body = format!(
-            r#"{{"url":"https://queue-retry.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_nonce":"{hello_nonce}","cookies":[]}}"#
+            r#"{{"url":"https://queue-retry.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_challenge":"{hello_challenge}","cookies":[]}}"#
         );
         let signed = token(&body);
         let headers = [

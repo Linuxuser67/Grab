@@ -4382,8 +4382,7 @@ mod tests {
             ("X-Grab-Client-Nonce", client_nonce.as_str()),
             ("X-Grab-Client-Nonce", client_nonce.as_str()),
         ];
-        let duplicate =
-            request_to(srv.port, "GET", "/hello", &duplicate_headers, "").await;
+        let duplicate = request_to(srv.port, "GET", "/hello", &duplicate_headers, "").await;
         assert_eq!(status(&duplicate), "400", "{duplicate}");
         let valid_headers = [
             ("Host", host.as_str()),

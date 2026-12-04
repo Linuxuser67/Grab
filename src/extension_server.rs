@@ -4355,7 +4355,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hello_issues_challenge_without_caller_nonce_and_rejects_bad_host() {
+    async fn hello_requires_one_client_nonce_and_rejects_bad_host() {
         let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
@@ -4370,6 +4370,14 @@ mod tests {
         assert_eq!(status(&malformed), "400", "{malformed}");
 
         let client_nonce = format!("{:032x}", fresh_test_nonce());
+        let duplicate_headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let duplicate =
+            request_to(srv.port, "GET", "/hello", &duplicate_headers, "").await;
+        assert_eq!(status(&duplicate), "400", "{duplicate}");
         let valid_headers = [
             ("Host", host.as_str()),
             ("X-Grab-Client-Nonce", client_nonce.as_str()),

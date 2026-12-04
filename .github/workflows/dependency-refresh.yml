@@ -161,7 +161,6 @@ jobs:
           replacements = [
               ('PINNED_VERSION = "v1.32.17"', 'PINNED_VERSION = "v1.32.21"'),
               ('ccf4d304408a0d57ef78d4ad9221aaad964e36b57466109b48595a52377dcdcc', 'a0adde5c659a621218ab3d5e41e7b8c5d1578827cc2765436aa2767488a8b180'),
-              ('gallery_dl-1.32.17-py3-none-any.whl', 'gallery_dl-1.32.21-py3-none-any.whl'),
               ('f88ddeb788506f33385e541dbbfba57376ed04bbf6f3f635249a9dd3a78930ed', 'f3f3e62bf3863cae6e1635045748c50fc51d52c111ca64b068d618e9334e8811'),
           ]
           for old, new in replacements:

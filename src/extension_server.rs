@@ -2294,7 +2294,7 @@ async fn handle_add(
     // A pairing token is trusted only when freshness and single-use replay
     // checks pass. Otherwise process this as an unpaired URL handoff, requiring
     // explicit confirmation and discarding all browser-supplied metadata.
-    let authenticated = token_authenticated
+    let add_authenticated = token_authenticated
         && match reserve_handoff_nonce(req.timestamp_ms, req.nonce.as_deref()) {
             Ok(()) => true,
             Err(status) => {
@@ -2304,7 +2304,10 @@ async fn handle_add(
                 );
                 false
             }
-        }
+        };
+    // A missing/reused/expired challenge downgrades only this handoff. It
+    // does not mean the stored pairing secret or Add replay metadata is stale.
+    let authenticated = add_authenticated
         && match consume_hello_nonce(req.hello_nonce.as_deref()) {
             Ok(()) => true,
             Err(status) => {
@@ -2322,7 +2325,7 @@ async fn handle_add(
     let manifest_hint = authenticated.then_some(req.manifest_hint).flatten();
     // An absent token is an ordinary unpaired handoff. Only a supplied token
     // that failed its MAC, freshness, or replay check means saved pairing is stale.
-    let pairing_stale = headers.contains_key("x-grab-token") && !authenticated;
+    let pairing_stale = headers.contains_key("x-grab-token") && !add_authenticated;
     // Register as soon as the authenticated request is validated. Later
     // cookieless handoffs must see this older request before its async write.
     let cookie_stage_registration = if authenticated && !req.cookies.is_empty() {
@@ -2745,6 +2748,10 @@ mod tests {
         drop(fallback.decision.take());
         let response = replay.await.expect("replay request task");
         assert_eq!(status(&response), "409", "{response}");
+        assert!(
+            !response.to_ascii_lowercase().contains("x-grab-pairing: stale"),
+            "a reused Hello challenge is not evidence of stale pairing: {response}"
+        );
     }
 
     #[tokio::test]
@@ -2771,7 +2778,12 @@ mod tests {
         let mut fallback = srv.rx.recv().await.expect("confirmation-only handoff");
         assert!(!fallback.authenticated);
         drop(fallback.decision.take());
-        assert_eq!(status(&task.await.expect("request task")), "409");
+        let response = task.await.expect("request task");
+        assert_eq!(status(&response), "409");
+        assert!(
+            !response.to_ascii_lowercase().contains("x-grab-pairing: stale"),
+            "missing Hello challenge is not evidence of stale pairing: {response}"
+        );
     }
 
     #[tokio::test]
@@ -2800,7 +2812,12 @@ mod tests {
         let mut fallback = srv.rx.recv().await.expect("confirmation-only handoff");
         assert!(!fallback.authenticated);
         drop(fallback.decision.take());
-        assert_eq!(status(&task.await.expect("request task")), "409");
+        let response = task.await.expect("request task");
+        assert_eq!(status(&response), "409");
+        assert!(
+            !response.to_ascii_lowercase().contains("x-grab-pairing: stale"),
+            "unknown Hello challenge is not evidence of stale pairing: {response}"
+        );
     }
 
     #[test]

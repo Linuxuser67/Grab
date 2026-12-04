@@ -735,6 +735,7 @@ mod referrer_restore_tests {
 
         let restored = DownloadManager::validate_stored_item(item)
             .expect("legacy queue intent must survive restore");
+        assert_eq!(restored.item.public_only, Some(true));
         assert!(matches!(
             restored.item.video_source,
             Some(crate::media_types::VideoSource::Page { ref page_url, .. })

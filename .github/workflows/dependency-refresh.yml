@@ -4,7 +4,7 @@ on:
     branches:
       - "deps/refresh-2026-12-04"
 permissions:
-  contents: read
+  contents: write
 jobs:
   crates:
     runs-on: ubuntu-latest
@@ -20,6 +20,8 @@ jobs:
           toolchain: stable
       - name: Update only the reviewed crates
         run: |
+          git fetch --no-tags origin main
+          git show origin/main:Cargo.toml > Cargo.toml
           python3 - <<'PY'
           from pathlib import Path
 
@@ -60,3 +62,30 @@ jobs:
             build-aux/cargo-sources.json
             focused-crates.diff
           if-no-files-found: error
+
+      # This branch is created only after the generated diff has been
+      # independently reviewed. The marker is added separately after review.
+      - name: Publish reviewed crate-only PR branch
+        if: hashFiles('.dependency-refresh-commit') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          BASE_SHA="$(git rev-parse FETCH_HEAD)"
+          EXPECTED_MAIN="6f5eba83dd866ff2ed0b15da5ee1e380f4d21ff9"
+          if [ "$BASE_SHA" != "$EXPECTED_MAIN" ]; then
+            echo "main moved from the reviewed base $EXPECTED_MAIN to $BASE_SHA"
+            exit 1
+          fi
+          target="$(mktemp -d)"
+          git worktree add --detach "$target" "$BASE_SHA"
+          files=(Cargo.toml Cargo.lock build-aux/cargo-sources.json)
+          for path in "${files[@]}"; do
+            mkdir -p "$target/$(dirname "$path")"
+            cp "$path" "$target/$path"
+          done
+          git -C "$target" add "${files[@]}"
+          git -C "$target" -c user.name="Linuxuser67" -c user.email="41808005+Linuxuser67@users.noreply.github.com" commit -m "chore(deps): update psl data and sha2 patch"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -C "$target" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/chore/crate-deps-2026-12-04

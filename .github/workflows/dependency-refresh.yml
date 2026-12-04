@@ -146,6 +146,37 @@ jobs:
 
           # Keep the direct SHA-2 minimum aligned with the newly resolved patch.
           replace_once("Cargo.toml", 'sha2 = "0.11.2"', 'sha2 = "0.11.3"')
+          # The latest dtolnay action requires an explicit toolchain input.
+          ci_path = Path(".github/workflows/ci.yml")
+          ci = ci_path.read_text(encoding="utf-8")
+          old_action = "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable"
+          new_action = "dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable"
+          if ci.count(old_action) != 5:
+              raise SystemExit(f"ci.yml: expected 5 old toolchain action pins, got {ci.count(old_action)}")
+          ci = ci.replace(old_action, new_action)
+          for old, new in [
+              (
+                  "with:\\n          components: rustfmt",
+                  "with:\\n          toolchain: stable\\n          components: rustfmt",
+              ),
+              (
+                  "with:\\n          components: clippy",
+                  "with:\\n          toolchain: stable\\n          components: clippy",
+              ),
+              (
+                  "      - uses: " + new_action + "\\n      # --locked fails",
+                  "      - uses: " + new_action + "\\n        with:\\n          toolchain: stable\\n      # --locked fails",
+              ),
+              (
+                  "      - uses: " + new_action + "\\n      - name: Install cargo-audit",
+                  "      - uses: " + new_action + "\\n        with:\\n          toolchain: stable\\n      - name: Install cargo-audit",
+              ),
+          ]:
+              count = ci.count(old)
+              if count != 1:
+                  raise SystemExit(f"ci.yml: expected one toolchain input insertion, got {count}")
+              ci = ci.replace(old, new)
+          ci_path.write_text(ci, encoding="utf-8")
           # cargo-deny is deliberately pinned; update only after reviewing
           # the 0.22.3 changelog and keeping --locked installation.
           replace_once(

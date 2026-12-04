@@ -59,7 +59,8 @@ tower = { version = "0.5", features = ["util"] }
 sha2 = "0.11.2"
 # HMAC-SHA256 for the browser-extension pairing handshake (extension_server).
 hmac = "0.13"
-tokio = { version = "~1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "fs", "io-util", "macros", "net", "process"] }
+# Use the normal compatible range; Cargo.lock fixes releases and CI checks the Rust 1.98 MSRV.
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "fs", "io-util", "macros", "net", "process"] }
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "socks", "cookies", "gzip", "brotli", "deflate"] }

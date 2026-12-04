@@ -1890,7 +1890,7 @@ const MAX_HLS_INSPECTION_BODY_BYTES: usize = 256 * 1024;
 async fn inspect_hls_master_children_with_client(
     client: &reqwest::Client,
     raw_url: &str,
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, Option<u64>)> {
     use futures_util::StreamExt as _;
 
     let response = client
@@ -1923,6 +1923,17 @@ async fn inspect_hls_master_children_with_client(
     let m3u8_rs::Playlist::MasterPlaylist(master) = m3u8_rs::parse_playlist_res(&body).ok()? else {
         return None;
     };
+    let max_variant_height = master
+        .variants
+        .iter()
+        .filter_map(|variant| {
+            variant
+                .resolution
+                .as_ref()
+                .map(|resolution| resolution.height)
+        })
+        .filter(|height| *height > 0)
+        .max();
     let base = url::Url::parse(raw_url).ok()?;
     let mut child_keys = HashSet::new();
 
@@ -1938,7 +1949,7 @@ async fn inspect_hls_master_children_with_client(
     let mut child_keys: Vec<_> = child_keys.into_iter().collect();
     child_keys.sort_unstable();
     child_keys.truncate(256);
-    Some(child_keys)
+    Some((child_keys, max_variant_height))
 }
 
 fn add_hls_inspection_child_key(base: &url::Url, reference: &str, output: &mut HashSet<String>) {
@@ -1974,6 +1985,9 @@ struct InspectHlsRequest {
 struct InspectHlsResponse {
     is_master: bool,
     child_keys: Vec<String>,
+    /// Highest declared video rendition height, used only for the browser menu label.
+    #[serde(default)]
+    max_variant_height: Option<u64>,
 }
 
 impl InspectHlsResponse {
@@ -1981,6 +1995,7 @@ impl InspectHlsResponse {
         Self {
             is_master: false,
             child_keys: Vec::new(),
+            max_variant_height: None,
         }
     }
 }
@@ -2071,11 +2086,14 @@ async fn handle_inspect_hls(
     )
     .await;
     match lookup {
-        Ok(Some(child_keys)) if !child_keys.is_empty() => Json(InspectHlsResponse {
-            is_master: true,
-            child_keys,
-        })
-        .into_response(),
+        Ok(Some((child_keys, max_variant_height))) if !child_keys.is_empty() => {
+            Json(InspectHlsResponse {
+                is_master: true,
+                child_keys,
+                max_variant_height,
+            })
+            .into_response()
+        }
         _ => Json(InspectHlsResponse::unknown()).into_response(),
     }
 }
@@ -2725,7 +2743,7 @@ mod tests {
             "#EXTM3U\n",
             "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",URI=\"audio.m3u8?sig=audio\"\n",
             "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",URI=\"https://subtitles.example.test/subs.m3u8?sig=subtitle\"\n",
-            "#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"aud\",SUBTITLES=\"subs\"\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080,AUDIO=\"aud\",SUBTITLES=\"subs\"\n",
             "video.m3u8?sig=video\n"
         );
         let response_body = body.to_string();
@@ -2765,12 +2783,13 @@ mod tests {
             .no_proxy()
             .build()
             .expect("build local inspector client");
-        let children = inspect_hls_master_children_with_client(&client, &url)
+        let (children, max_variant_height) = inspect_hls_master_children_with_client(&client, &url)
             .await
             .expect("response should be an HLS master");
         server.await.expect("fixture server task");
 
         let prefix = format!("http://127.0.0.1:{}/", address.port());
+        assert_eq!(max_variant_height, Some(1080));
         assert!(children.contains(&format!("{prefix}audio.m3u8")));
         assert!(children.contains(&format!("{prefix}video.m3u8")));
         assert!(children.contains(&"https://subtitles.example.test/subs.m3u8".to_string()));

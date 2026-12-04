@@ -434,8 +434,8 @@ async fn apply_live_hls_snapshot_step(
     if plan.is_live == plan.end_list {
         if track.accumulator.segment_count() > 0 {
             return Ok(LiveHlsApplyOutcome::Snapshot(
-                LiveHlsSnapshotOutcome::ContinuityLost,
-            ));
+            LiveHlsSnapshotOutcome::ContinuityLost,
+        ));
         }
         return Err(ManifestRunError::Unsupported(
             "The live HLS playlist state is inconsistent".to_string(),
@@ -526,8 +526,8 @@ async fn apply_live_hls_snapshot_step(
                     "live HLS reload deadline is out of range; preserving captured media"
                 );
                 return Ok(LiveHlsApplyOutcome::Snapshot(
-                LiveHlsSnapshotOutcome::ContinuityLost,
-            ));
+                    LiveHlsSnapshotOutcome::ContinuityLost,
+                ));
             }
             None => {
                 return Err(ManifestRunError::Unsupported(
@@ -584,8 +584,8 @@ async fn apply_live_hls_snapshot_step(
         ResourceFetchOutcome::Complete => {}
         ResourceFetchOutcome::Stopped(intent) => {
             return Ok(LiveHlsApplyOutcome::Snapshot(
-                    LiveHlsSnapshotOutcome::Stopped(intent),
-                ));
+                LiveHlsSnapshotOutcome::Stopped(intent),
+            ));
         }
     }
 
@@ -706,8 +706,8 @@ async fn apply_live_hls_snapshot_step(
         .map_err(ManifestRunError::Failed)?;
     if let Some(intent) = append_live_hls_destination_part(track, abort).await? {
         return Ok(LiveHlsApplyOutcome::Snapshot(
-                    LiveHlsSnapshotOutcome::Stopped(intent),
-                ));
+            LiveHlsSnapshotOutcome::Stopped(intent),
+        ));
     }
     track.playlist_url = playlist_url;
     track.ended = end_list;

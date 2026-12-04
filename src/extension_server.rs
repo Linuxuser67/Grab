@@ -122,6 +122,19 @@ struct HandoffReplayCache {
 static HANDOFF_REPLAY_CACHE: LazyLock<Mutex<HandoffReplayCache>> =
     LazyLock::new(|| Mutex::new(HandoffReplayCache::default()));
 
+/// A successful /hello proof grants one immediately-following authenticated
+/// /add request. The timestamp freshness window bounds abandoned challenges.
+const HELLO_NONCE_TTL: Duration = Duration::from_millis(HANDOFF_CLOCK_SKEW_MS);
+const MAX_RECENT_HELLO_NONCES: usize = MAX_RECENT_HANDOFF_NONCES;
+
+#[derive(Default)]
+struct HelloNonceCache {
+    expires_at: HashMap<String, Instant>,
+}
+
+static HELLO_NONCE_CACHE: LazyLock<Mutex<HelloNonceCache>> =
+    LazyLock::new(|| Mutex::new(HelloNonceCache::default()));
+
 /// Read-only playlist inspection has its own replay cache. A page that causes
 /// many unique playlist lookups must never consume the nonce budget used by
 /// user-initiated /add handoffs.
@@ -150,6 +163,56 @@ fn unix_time_ms() -> Option<u64> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|duration| duration.as_millis().try_into().ok())
+}
+
+fn valid_hello_nonce(nonce: &str) -> bool {
+    (16..=64).contains(&nonce.len()) && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Reserve a /hello challenge until one authenticated /add consumes it.
+/// Unexpired entries are never evicted to make room for new challenges.
+fn reserve_hello_nonce(nonce: &str) -> Result<(), StatusCode> {
+    reserve_hello_nonce_at(nonce, Instant::now())
+}
+
+fn reserve_hello_nonce_at(nonce: &str, now: Instant) -> Result<(), StatusCode> {
+    if !valid_hello_nonce(nonce) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut cache = HELLO_NONCE_CACHE
+        .lock()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    cache.expires_at.retain(|_, expires_at| *expires_at > now);
+    let nonce = nonce.to_ascii_lowercase();
+    if cache.expires_at.contains_key(&nonce) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if cache.expires_at.len() >= MAX_RECENT_HELLO_NONCES {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    cache.expires_at.insert(nonce, now + HELLO_NONCE_TTL);
+    Ok(())
+}
+
+/// Atomically consume a challenge issued by this process.
+/// Missing, unknown, expired and reused values fail closed.
+fn consume_hello_nonce(nonce: Option<&str>) -> Result<(), StatusCode> {
+    consume_hello_nonce_at(nonce, Instant::now())
+}
+
+fn consume_hello_nonce_at(nonce: Option<&str>, now: Instant) -> Result<(), StatusCode> {
+    let Some(nonce) = nonce.filter(|nonce| valid_hello_nonce(nonce)) else {
+        return Err(StatusCode::FORBIDDEN);
+    };
+    let mut cache = HELLO_NONCE_CACHE
+        .lock()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    cache.expires_at.retain(|_, expires_at| *expires_at > now);
+    cache
+        .expires_at
+        .remove(&nonce.to_ascii_lowercase())
+        .map(|_| ())
+        .ok_or(StatusCode::FORBIDDEN)
 }
 
 /// Atomically reserve a single-use nonce for an authenticated body.
@@ -874,6 +937,9 @@ fn reset_extension_server_test_state() {
     purge_handoff_cookies();
     if let Ok(mut cache) = HANDOFF_REPLAY_CACHE.lock() {
         cache.expires_at_ms.clear();
+    }
+    if let Ok(mut cache) = HELLO_NONCE_CACHE.lock() {
+        cache.expires_at.clear();
     }
     if let Ok(mut cache) = HLS_INSPECTION_REPLAY_CACHE.lock() {
         cache.expires_at_ms.clear();
@@ -1604,6 +1670,9 @@ struct AddRequest {
     timestamp_ms: Option<u64>,
     #[serde(default)]
     nonce: Option<String>,
+    /// Challenge from the immediately preceding, server-verified /hello.
+    #[serde(default)]
+    hello_nonce: Option<String>,
     #[serde(default)]
     cookies: Vec<Cookie>,
     /// Browser UA; `cf_clearance` is UA-bound, so it travels with the cookies.
@@ -1871,6 +1940,9 @@ async fn handle_hello(
     let Some(nonce) = nonce else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    if let Err(status) = reserve_hello_nonce(nonce) {
+        return status.into_response();
+    }
     Json(serde_json::json!({ "proof": pairing.proof(nonce) })).into_response()
 }
 
@@ -2172,6 +2244,15 @@ async fn handle_add(
                 tracing::warn!(
                     status = %status,
                     "extension handoff replay metadata invalid; requiring confirmation"
+                );
+                false
+            }
+        } && match consume_hello_nonce(req.hello_nonce.as_deref()) {
+            Ok(()) => true,
+            Err(status) => {
+                tracing::warn!(
+                    status = %status,
+                    "extension handoff has no fresh, unused /hello challenge; requiring confirmation"
                 );
                 false
             }
@@ -2625,6 +2706,21 @@ mod tests {
         assert!(!fallback.authenticated);
         drop(fallback.decision.take());
         assert_eq!(status(&task.await.expect("request task")), "409");
+    }
+
+    #[test]
+    fn hello_nonce_expiry_is_enforced() {
+        let _guard = exclusive_blocking();
+        let nonce = format!("{:032x}", fresh_test_nonce());
+        let issued_at = Instant::now();
+        reserve_hello_nonce_at(&nonce, issued_at).expect("reserve fresh challenge");
+        assert_eq!(
+            consume_hello_nonce_at(
+                Some(&nonce),
+                issued_at + HELLO_NONCE_TTL + Duration::from_millis(1),
+            ),
+            Err(StatusCode::FORBIDDEN),
+        );
     }
 
     #[tokio::test]

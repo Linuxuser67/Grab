@@ -1515,6 +1515,11 @@ fn reject_unsupported_hls_semantic_tags<'a>(
     const UNSUPPORTED_TAGS: &[&str] = &["X-CONTENT-STEERING", "X-DATERANGE", "X-SKIP", "X-PART"];
 
     for tag in tags {
+        if tag == "X-CONTENT-STEERING" {
+            tracing::warn!(
+                "native HLS cannot preserve Content Steering pathway selection; rejecting the playlist"
+            );
+        }
         if UNSUPPORTED_TAGS.contains(&tag) {
             return Err(ManifestError::UnsupportedPlaylistFeature(format!(
                 "#EXT-{tag}"
@@ -1923,7 +1928,6 @@ pub(crate) fn plan_hls_media_playlist(
     plan_hls_media_playlist_with_variables(manifest_url, body, &[])
 }
 
-/// Plan a child media playlist with the variable scope of its parent multivariant playlist.
 fn reject_unpreserved_hls_semantic_tags(body: &[u8]) -> Result<(), ManifestError> {
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
@@ -1937,6 +1941,7 @@ fn reject_unpreserved_hls_semantic_tags(body: &[u8]) -> Result<(), ManifestError
     Ok(())
 }
 
+/// Plan a child media playlist with the variable scope of its parent multivariant playlist.
 pub(crate) fn plan_hls_media_playlist_with_variables(
     manifest_url: &str,
     body: &[u8],

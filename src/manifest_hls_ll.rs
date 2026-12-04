@@ -443,10 +443,7 @@ mod ll_hls_tag_flag_tests {
             b"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.0\n",
         );
 
-        assert_eq!(
-            flags.raw_part_hold_back_bits.map(f64::from_bits),
-            Some(1.0)
-        );
+        assert_eq!(flags.raw_part_hold_back_bits.map(f64::from_bits), Some(1.0));
         assert!(!flags.duplicate_part_hold_back);
         assert!(!flags.invalid_part_hold_back);
     }
@@ -456,9 +453,7 @@ mod ll_hls_tag_flag_tests {
         let duplicate = scan_ll_hls_tag_flags(
             b"#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=1.0\n#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=1.5\n",
         );
-        let invalid = scan_ll_hls_tag_flags(
-            b"#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=invalid\n",
-        );
+        let invalid = scan_ll_hls_tag_flags(b"#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=invalid\n");
 
         assert!(duplicate.duplicate_part_hold_back);
         assert!(invalid.invalid_part_hold_back);

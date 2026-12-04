@@ -156,20 +156,20 @@ jobs:
           ci = ci.replace(old_action, new_action)
           for old, new in [
               (
-                  "with:\\n          components: rustfmt",
-                  "with:\\n          toolchain: stable\\n          components: rustfmt",
+                  "with:\n          components: rustfmt",
+                  "with:\n          toolchain: stable\n          components: rustfmt",
               ),
               (
-                  "with:\\n          components: clippy",
-                  "with:\\n          toolchain: stable\\n          components: clippy",
+                  "with:\n          components: clippy",
+                  "with:\n          toolchain: stable\n          components: clippy",
               ),
               (
-                  "      - uses: " + new_action + "\\n      # --locked fails",
-                  "      - uses: " + new_action + "\\n        with:\\n          toolchain: stable\\n      # --locked fails",
+                  "      - uses: " + new_action + "\n      # --locked fails",
+                  "      - uses: " + new_action + "\n        with:\n          toolchain: stable\n      # --locked fails",
               ),
               (
-                  "      - uses: " + new_action + "\\n      - name: Install cargo-audit",
-                  "      - uses: " + new_action + "\\n        with:\\n          toolchain: stable\\n      - name: Install cargo-audit",
+                  "      - uses: " + new_action + "\n      - name: Install cargo-audit",
+                  "      - uses: " + new_action + "\n        with:\n          toolchain: stable\n      - name: Install cargo-audit",
               ),
           ]:
               count = ci.count(old)

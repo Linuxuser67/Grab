@@ -130,7 +130,7 @@ const MAX_RECENT_HELLO_NONCES: usize = MAX_RECENT_HANDOFF_NONCES;
 /// A 64-request burst plus 16 requests/second stays below half the cache budget
 /// across the 120-second challenge lifetime.
 const HELLO_NONCE_RATE_PER_SECOND: f64 = 16.0;
-const HELLO_NONCE_RATE_BURST: f64 = 64.0;
+const HELLO_NONCE_RATE_BURST: u32 = 64;
 
 #[derive(Default)]
 struct HelloNonceRateLimiter {
@@ -141,7 +141,7 @@ struct HelloNonceRateLimiter {
 impl Default for HelloNonceRateLimiter {
     fn default() -> Self {
         Self {
-            tokens: HELLO_NONCE_RATE_BURST,
+            tokens: f64::from(HELLO_NONCE_RATE_BURST),
             updated_at: Instant::now(),
         }
     }
@@ -221,7 +221,7 @@ fn reserve_hello_nonce_rate_token_at(now: Instant) -> Result<(), StatusCode> {
         .saturating_duration_since(limiter.updated_at)
         .as_secs_f64();
     limiter.tokens = (limiter.tokens + elapsed * HELLO_NONCE_RATE_PER_SECOND)
-        .min(HELLO_NONCE_RATE_BURST);
+        .min(f64::from(HELLO_NONCE_RATE_BURST));
     limiter.updated_at = now;
     if limiter.tokens < 1.0 {
         return Err(StatusCode::TOO_MANY_REQUESTS);
@@ -2793,8 +2793,24 @@ mod tests {
     #[test]
     fn hello_nonce_issuance_rate_limit_bounds_cache_filling() {
         let _guard = exclusive_blocking();
+        for value in 0..HELLO_NONCE_RATE_BURST {
+            let nonce = format!("{value:032x}");
+            reserve_hello_nonce(&nonce).expect("challenge within configured burst");
+        }
+        let next_nonce = format!("{:032x}", HELLO_NONCE_RATE_BURST);
+        assert_eq!(
+            reserve_hello_nonce(&next_nonce),
+            Err(StatusCode::TOO_MANY_REQUESTS),
+        );
+        let cache = HELLO_NONCE_CACHE.lock().expect("challenge cache mutex");
+        assert_eq!(cache.expires_at.len(), 64);
+    }
+
+    #[test]
+    fn hello_nonce_rate_limiter_refills_at_sixteen_requests_per_second() {
+        let _guard = exclusive_blocking();
         let now = Instant::now();
-        for _ in 0..HELLO_NONCE_RATE_BURST as usize {
+        for _ in 0..HELLO_NONCE_RATE_BURST {
             reserve_hello_nonce_rate_token_at(now).expect("burst challenge token");
         }
         assert_eq!(
@@ -2802,9 +2818,7 @@ mod tests {
             Err(StatusCode::TOO_MANY_REQUESTS),
         );
         assert_eq!(
-            reserve_hello_nonce_rate_token_at(
-                now + Duration::from_millis(62),
-            ),
+            reserve_hello_nonce_rate_token_at(now + Duration::from_millis(62)),
             Err(StatusCode::TOO_MANY_REQUESTS),
         );
         reserve_hello_nonce_rate_token_at(now + Duration::from_millis(63))

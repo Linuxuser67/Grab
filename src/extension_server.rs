@@ -194,6 +194,9 @@ fn valid_hello_nonce(nonce: &str) -> bool {
 /// Reserve a /hello challenge until one authenticated /add consumes it.
 /// Rate limiting bounds the unauthenticated loopback cache-fill surface.
 fn reserve_hello_nonce(nonce: &str) -> Result<(), StatusCode> {
+    if !valid_hello_nonce(nonce) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     reserve_hello_nonce_rate_token()?;
     reserve_hello_nonce_at(nonce, Instant::now())
 }
@@ -203,19 +206,9 @@ fn reserve_hello_nonce_rate_token() -> Result<(), StatusCode> {
 }
 
 fn reserve_hello_nonce_rate_token_at(now: Instant) -> Result<(), StatusCode> {
-    let mut limiter = match HELLO_NONCE_RATE_LIMITER.lock() {
-        Ok(limiter) => limiter,
-        Err(poisoned) => {
-            tracing::error!("hello nonce rate limiter mutex poisoned; resetting fail-closed");
-            let mut limiter = poisoned.into_inner();
-            *limiter = HelloNonceRateLimiter {
-                tokens: 0.0,
-                updated_at: now,
-            };
-            HELLO_NONCE_RATE_LIMITER.clear_poison();
-            limiter
-        }
-    };
+    let mut limiter = HELLO_NONCE_RATE_LIMITER
+        .lock()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let elapsed = now
         .saturating_duration_since(limiter.updated_at)
         .as_secs_f64();
@@ -2841,6 +2834,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn invalid_hello_nonce_does_not_consume_rate_limit_budget() {
+        let _guard = exclusive_blocking();
+        assert_eq!(reserve_hello_nonce("not-a-valid-nonce"), Err(StatusCode::BAD_REQUEST));
+        let limiter = HELLO_NONCE_RATE_LIMITER.lock().expect("rate limiter mutex");
+        assert_eq!(limiter.tokens, f64::from(HELLO_NONCE_RATE_BURST));
+    }
     #[test]
     fn hello_nonce_issuance_rate_limit_bounds_cache_filling() {
         let _guard = exclusive_blocking();

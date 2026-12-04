@@ -4354,16 +4354,14 @@ mod tests {
         let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let missing_nonce =
-            request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
+        let missing_nonce = request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
         assert_eq!(status(&missing_nonce), "400", "{missing_nonce}");
 
         let malformed_headers = [
             ("Host", host.as_str()),
             ("X-Grab-Client-Nonce", "not-a-valid-client-nonce"),
         ];
-        let malformed =
-            request_to(srv.port, "GET", "/hello", &malformed_headers, "").await;
+        let malformed = request_to(srv.port, "GET", "/hello", &malformed_headers, "").await;
         assert_eq!(status(&malformed), "400", "{malformed}");
 
         let client_nonce = format!("{:032x}", fresh_test_nonce());
@@ -4374,7 +4372,9 @@ mod tests {
         let response = request_to(srv.port, "GET", "/hello", &valid_headers, "").await;
         assert_eq!(status(&response), "200", "{response}");
         assert!(
-            !response.lines().any(|line| line.to_ascii_lowercase().starts_with("cache-control:")),
+            !response
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("cache-control:")),
             "challenge responses must not be cached"
         );
 

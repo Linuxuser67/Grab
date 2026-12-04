@@ -2675,14 +2675,24 @@ mod tests {
     }
 
     async fn fresh_hello_challenge(port: u16, host: &str) -> String {
-        let response = request_to(port, "GET", "/hello", &[("Host", host)], "").await;
+        let client_nonce = format!("{:032x}", fresh_test_nonce());
+        let headers = [
+            ("Host", host),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let response = request_to(port, "GET", "/hello", &headers, "").await;
         assert_eq!(status(&response), "200", "{response}");
         let json: serde_json::Value =
             serde_json::from_str(response_body(&response)).expect("Hello JSON response");
-        json["challenge"]
+        let challenge = json["challenge"]
             .as_str()
-            .expect("server-issued Hello challenge")
-            .to_string()
+            .expect("server-issued Hello challenge");
+        assert_eq!(
+            challenge.split('.').nth(1),
+            Some(client_nonce.as_str()),
+            "server challenge must bind the request nonce"
+        );
+        challenge.to_string()
     }
 
     const JSON: (&str, &str) = ("Content-Type", "application/json");
@@ -2693,7 +2703,12 @@ mod tests {
         let _guard = exclusive().await;
         let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let hello = request_to(srv.port, "GET", "/hello", &[("Host", host.as_str())], "").await;
+        let client_nonce = format!("{:032x}", fresh_test_nonce());
+        let hello_headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let hello = request_to(srv.port, "GET", "/hello", &hello_headers, "").await;
         assert_eq!(status(&hello), "200", "{hello}");
         let hello_json: serde_json::Value =
             serde_json::from_str(response_body(&hello)).expect("Hello response JSON");
@@ -2703,6 +2718,7 @@ mod tests {
         let fields: Vec<_> = challenge.split('.').collect();
         assert_eq!(fields.len(), 3, "challenge has timestamp, nonce and MAC");
         assert!(fields[0].bytes().all(|byte| byte.is_ascii_digit()));
+        assert_eq!(fields[1], client_nonce);
         assert_eq!(fields[1].len(), 32);
         assert!(fields[1].bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_eq!(fields[2].len(), 64);
@@ -4303,7 +4319,12 @@ mod tests {
         let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let response = request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
+        let client_nonce = format!("{:032x}", fresh_test_nonce());
+        let headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let response = request_to(srv.port, "GET", "/hello", &headers, "").await;
         assert_eq!(status(&response), "200", "{response}");
         let json: serde_json::Value =
             serde_json::from_str(response_body(&response)).expect("Hello JSON");
@@ -4333,23 +4354,44 @@ mod tests {
         let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let response = request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
+        let missing_nonce =
+            request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
+        assert_eq!(status(&missing_nonce), "400", "{missing_nonce}");
+
+        let malformed_headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", "not-a-valid-client-nonce"),
+        ];
+        let malformed =
+            request_to(srv.port, "GET", "/hello", &malformed_headers, "").await;
+        assert_eq!(status(&malformed), "400", "{malformed}");
+
+        let client_nonce = format!("{:032x}", fresh_test_nonce());
+        let valid_headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let response = request_to(srv.port, "GET", "/hello", &valid_headers, "").await;
         assert_eq!(status(&response), "200", "{response}");
-        let legacy_query = request_to(
-            srv.port,
-            "GET",
-            "/hello?n=caller-controlled",
-            &[("Host", &host)],
-            "",
-        )
-        .await;
-        assert_eq!(status(&legacy_query), "200", "{legacy_query}");
-        let bad_host = request_to(srv.port, "GET", "/hello", &[("Host", "evil.example")], "").await;
+        assert!(
+            !response.lines().any(|line| line.to_ascii_lowercase().starts_with("cache-control:")),
+            "challenge responses must not be cached"
+        );
+
+        let bad_host_headers = [
+            ("Host", "evil.example"),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let bad_host = request_to(srv.port, "GET", "/hello", &bad_host_headers, "").await;
         assert_eq!(status(&bad_host), "403", "{bad_host}");
 
         let unpaired = start_with(4, None, Duration::from_secs(5)).await;
-        let host = format!("127.0.0.1:{}", unpaired.port);
-        let response = request_to(unpaired.port, "GET", "/hello", &[("Host", &host)], "").await;
+        let unpaired_host = format!("127.0.0.1:{}", unpaired.port);
+        let unpaired_headers = [
+            ("Host", unpaired_host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let response = request_to(unpaired.port, "GET", "/hello", &unpaired_headers, "").await;
         assert_eq!(status(&response), "503", "{response}");
     }
 

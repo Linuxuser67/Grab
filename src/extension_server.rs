@@ -328,10 +328,10 @@ impl Pairing {
     }
 
     /// Proof for `GET /hello`: only a holder of the secret can produce it.
-    fn proof(&self, nonce: &str) -> String {
+    fn proof(&self, challenge: &str) -> String {
         hex_encode(
             &self
-                .mac(SERVER_CONTEXT, nonce.as_bytes())
+                .mac(SERVER_CONTEXT, challenge.as_bytes())
                 .finalize()
                 .into_bytes(),
         )

@@ -74,8 +74,8 @@ gettext-rs = "0.8"
 # metadata cache; Grab scopes entries to the full extraction identity.
 yt-dlp = { version = "2.10.1", default-features = false, features = ["rustls", "cache-memory", "cache-redb"] }
 libc = "0.2"
-# Mozilla Public Suffix List for validating browser cookie domains.
-psl = "=2.1.262"
+# Keep the PSL snapshot explicit: its rules change cookie-domain validation.
+psl = "=2.1.271"
 # Safe wrappers for Linux no-replace renameat2 operations.
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 thiserror = "2"

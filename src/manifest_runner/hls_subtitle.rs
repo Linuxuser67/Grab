@@ -19,6 +19,19 @@ pub(super) fn supports_incremental_vod(plan: &HlsPlan) -> bool {
     !plan.is_live && plan.end_list && plan.low_latency.is_none() && !plan.resources.is_empty()
 }
 
+/// Whether a separate external HLS subtitle can be fetched alongside the media tracks.
+///
+/// Live and low-latency media use incremental reload semantics that the external
+/// subtitle staging path does not implement. Such subtitles are optional: skip
+/// them rather than making the video/audio capture unsupported.
+pub(super) fn supports_optional_external_subtitles_for_media(
+    video: &HlsPlan,
+    audio: Option<&HlsPlan>,
+) -> bool {
+    let has_live_reload = |plan: &HlsPlan| plan.is_live || plan.low_latency.is_some();
+    !has_live_reload(video) && audio.is_none_or(|plan| !has_live_reload(plan))
+}
+
 /// The local subtitle playlist consumed by FFmpeg after its resources are staged.
 pub(super) fn playlist_path(staging: &Path) -> PathBuf {
     staging.join("subtitles/local.m3u8")
@@ -57,7 +70,7 @@ pub(super) async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::super::{SubtitleFormat, Tracks};
-    use super::supports_incremental_vod;
+    use super::{supports_incremental_vod, supports_optional_external_subtitles_for_media};
     use crate::manifest::{HlsPlan, plan_hls_media_playlist};
 
     const SUBTITLE_URL: &str = "https://cdn.example.test/subtitles/index.m3u8";
@@ -75,6 +88,50 @@ caption.vtt
     #[test]
     fn accepts_finite_end_list_vod_with_resources() {
         assert!(supports_incremental_vod(&plan(FINITE_VOD)));
+    }
+
+    #[test]
+    fn optional_subtitles_are_skipped_for_ll_hls_media() {
+        let video = plan(
+            br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="10.0.m4s",INDEPENDENT=YES
+"#,
+        );
+        assert!(video.is_live);
+        assert!(video.low_latency.is_some());
+
+        assert!(
+            !supports_optional_external_subtitles_for_media(&video, None),
+            "a selected external subtitle must not make a live LL-HLS recording unsupported"
+        );
+    }
+
+    #[test]
+    fn optional_subtitles_are_skipped_when_separate_audio_is_live() {
+        let video = plan(FINITE_VOD);
+        let audio = plan(
+            br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+audio.ts
+"#,
+        );
+        assert!(audio.is_live);
+
+        assert!(
+            !supports_optional_external_subtitles_for_media(&video, Some(&audio)),
+            "a live audio rendition must not make optional external subtitles fatal"
+        );
+    }
+
+    #[test]
+    fn optional_subtitles_remain_available_for_finite_vod_media() {
+        let video = plan(FINITE_VOD);
+        assert!(supports_optional_external_subtitles_for_media(&video, None));
     }
 
     #[test]

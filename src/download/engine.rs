@@ -2833,20 +2833,42 @@ mod manifest_fallback_terminal_tests {
             drop(tx);
 
             let context = glib::MainContext::default();
-            while manager.pump_handles.borrow().contains_key(&id) {
-                // Sending above wakes the main-context source. Blocking iteration
-                // avoids the old wall-clock polling loop and lets the source own
-                // the completion event deterministically.
+            let deadline_elapsed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let deadline_flag = std::rc::Rc::clone(&deadline_elapsed);
+            let deadline =
+                glib::timeout_add_local_once(std::time::Duration::from_secs(5), move || {
+                    deadline_flag.set(true)
+                });
+            while manager.pump_handles.borrow().contains_key(&id) && !deadline_elapsed.get() {
+                // The source wakes this context when the pump completes. The
+                // timeout source bounds regressions that leave the handle alive.
                 context.iteration(true);
             }
+            if !deadline_elapsed.get() {
+                deadline.remove();
+            }
+            assert!(
+                !deadline_elapsed.get(),
+                "manifest retry pump did not finish before the GLib deadline"
+            );
             if fallback_allowed {
                 assert_eq!(item.status(), DownloadStatus::Queued);
+                assert!(
+                    item.detail().contains("trying yt-dlp"),
+                    "fallback detail should explain the backend switch: {}",
+                    item.detail()
+                );
                 assert!(matches!(
                     manager.video_source(id),
                     Some(crate::media_types::VideoSource::Page { .. })
                 ));
             } else {
                 assert_eq!(item.status(), DownloadStatus::Failed);
+                assert!(
+                    item.detail().contains("Retry to resume"),
+                    "native retry detail should remain visible: {}",
+                    item.detail()
+                );
                 assert!(matches!(
                     manager.video_source(id),
                     Some(crate::media_types::VideoSource::Manifest { ref source })

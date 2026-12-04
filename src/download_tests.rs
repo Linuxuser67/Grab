@@ -5748,42 +5748,26 @@ fn destination_mutation_stops_a_single_stream_download(
     let _qf = test_queue_file(suffix);
     let settings = test_settings();
 
-    let dir = std::env::temp_dir().join(format!("grab-{suffix}-{}", std::process::id()));
-    let srv = dir.join("srv");
-    let dl = dir.join("dl");
-    std::fs::create_dir_all(&srv).unwrap();
-    std::fs::create_dir_all(&dl).unwrap();
-    let payload: Vec<u8> = (0..4_000_000u32).map(|i| (i % 251) as u8).collect();
-    std::fs::write(srv.join("t.bin"), &payload).unwrap();
-
-    let port = test_port(61);
-    let ranges_log = dir.join("ranges.log");
-    let mut server_command = std::process::Command::new("python3");
-    server_command
-        .arg(format!(
-            "{}/tests/throttled_server.py",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .arg(port.to_string())
-        .arg(srv.join("t.bin"))
-        .arg(&ranges_log);
-    if stall_before_body {
-        server_command.args(["0.05", "", "normal", "\"test-etag-123\"", "5"]);
-    }
-    let server = server_command
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("python3 range server");
-    let mut ready = false;
-    for _ in 0..100 {
-        if std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
-            ready = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert!(ready, "test HTTP server did not listen on port {port}");
+    // Use the shared retrying launcher: CI can have transient loopback-port collisions.
+    let fixture = spawn_fixture(
+        suffix,
+        "t.bin",
+        4_000_000,
+        "0.05",
+        if stall_before_body {
+            &["", "normal", "\"test-etag-123\"", "5"]
+        } else {
+            &[]
+        },
+        61,
+    );
+    let Fixture {
+        dir,
+        dl,
+        port,
+        server,
+        ..
+    } = fixture;
 
     let store = gio::ListStore::new::<DownloadItem>();
     let manager = DownloadManager::new(store, settings);
@@ -5794,7 +5778,6 @@ fn destination_mutation_stops_a_single_stream_download(
 
     let main_loop = glib::MainLoop::new(None, false);
     let quit = main_loop.clone();
-    let server = Rc::new(RefCell::new(server));
     glib::MainContext::default().spawn_local(async move {
         let item = manager
             .enqueue(&url, Some(&dest), Some("t.bin"))

@@ -18,8 +18,8 @@
 //! may bind the port first). Grab therefore keeps a random 256-bit secret
 //! (`extension-pairing` in its config dir) that the user copies from
 //! Preferences into the extension. With it:
-//! - `GET /hello` issues a timestamped, server-MACed challenge and proves Grab
-//!   knows the secret (`HMAC(secret, "grab-server\\0" || challenge)`), so the
+//! - `GET /hello` binds a timestamped, server-MACed challenge to the extension's fresh nonce and proves Grab
+//!   knows the secret (`HMAC(secret, "grab-server\0" || challenge)`), so the
 //!   extension can refuse to talk to an impostor before sending anything sensitive;
 //! - `POST /add` carries `X-Grab-Token = HMAC(secret, "grab-client\0" || body)`.
 //! - Every paired `POST /add` includes a millisecond timestamp and 128-bit

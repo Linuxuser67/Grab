@@ -1933,7 +1933,8 @@ async fn inspect_hls_master_children_with_client(
                 .map(|resolution| resolution.height)
         })
         .filter(|height| *height > 0)
-        .max();
+        .max()
+        .map(|height| height.min(8_640));
     let base = url::Url::parse(raw_url).ok()?;
     let mut child_keys = HashSet::new();
 
@@ -2744,7 +2745,9 @@ mod tests {
             "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",URI=\"audio.m3u8?sig=audio\"\n",
             "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",URI=\"https://subtitles.example.test/subs.m3u8?sig=subtitle\"\n",
             "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080,AUDIO=\"aud\",SUBTITLES=\"subs\"\n",
-            "video.m3u8?sig=video\n"
+            "video.m3u8?sig=video\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=10000x9000\n",
+            "video-high.m3u8?sig=high\n"
         );
         let response_body = body.to_string();
         let server = tokio::spawn(async move {
@@ -2789,9 +2792,10 @@ mod tests {
         server.await.expect("fixture server task");
 
         let prefix = format!("http://127.0.0.1:{}/", address.port());
-        assert_eq!(max_variant_height, Some(1080));
+        assert_eq!(max_variant_height, Some(8_640));
         assert!(children.contains(&format!("{prefix}audio.m3u8")));
         assert!(children.contains(&format!("{prefix}video.m3u8")));
+        assert!(children.contains(&format!("{prefix}video-high.m3u8")));
         assert!(children.contains(&"https://subtitles.example.test/subs.m3u8".to_string()));
         assert!(children.iter().all(|key| !key.contains('?')));
         assert!(children.iter().all(|key| !key.contains("token=secret")));

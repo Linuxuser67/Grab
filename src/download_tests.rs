@@ -4868,6 +4868,7 @@ fn manager_pause_resume_cancel() {
 
     let main_loop = glib::MainLoop::new(None, false);
     let quit = main_loop.clone();
+    let server = Rc::new(RefCell::new(server));
     glib::MainContext::default().spawn_local(async move {
         let server_kill = Rc::clone(&server);
         let path = dl.join("t.bin");
@@ -5777,7 +5778,6 @@ fn destination_mutation_stops_a_single_stream_download(
 
     let main_loop = glib::MainLoop::new(None, false);
     let quit = main_loop.clone();
-    let server = Rc::new(RefCell::new(server));
     glib::MainContext::default().spawn_local(async move {
         let item = manager
             .enqueue(&url, Some(&dest), Some("t.bin"))

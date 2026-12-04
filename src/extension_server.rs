@@ -18,9 +18,10 @@
 //! may bind the port first). Grab therefore keeps a random 256-bit secret
 //! (`extension-pairing` in its config dir) that the user copies from
 //! Preferences into the extension. With it:
-//! - `GET /hello` binds a timestamped, server-MACed challenge to the extension's fresh nonce and proves Grab
-//!   knows the secret (`HMAC(secret, "grab-server\0" || challenge)`), so the
-//!   extension can refuse to talk to an impostor before sending anything sensitive;
+//! - `GET /hello` binds a timestamped, server-MACed challenge to the extension's
+//!   fresh nonce and proves Grab knows the secret with
+//!   `HMAC(secret, "grab-server\0" || challenge)`, so the extension can refuse to
+//!   talk to an impostor before sending anything sensitive;
 //! - `POST /add` carries `X-Grab-Token = HMAC(secret, "grab-client\0" || body)`.
 //! - Every paired `POST /add` includes a millisecond timestamp and 128-bit
 //!   nonce in its signed body. The timestamp has a two-minute clock-skew window
@@ -99,7 +100,7 @@ const CLIENT_CONTEXT: &[u8] = b"grab-client\0";
 const HELLO_CHALLENGE_CONTEXT: &[u8] = b"grab-hello-challenge\0";
 const HLS_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-hls\0";
 const HANDOFF_CLOCK_SKEW_MS: u64 = 120_000;
-/// A small future tolerance accommodates minor client/server clock skew.
+/// Tolerate a small backward adjustment to the server wall clock between Hello and Add.
 const HELLO_CHALLENGE_FUTURE_SKEW_MS: u64 = 5_000;
 const MAX_RECENT_HANDOFF_NONCES: usize = 4096;
 /// Bound read-only inspection independently from real handoff replay state.
@@ -327,7 +328,7 @@ impl Pairing {
         mac
     }
 
-    /// Proof for `GET /hello`: only a holder of the secret can produce it.
+    /// HMAC proof for `GET /hello` over the complete server-issued challenge.
     fn proof(&self, challenge: &str) -> String {
         hex_encode(
             &self

@@ -2634,10 +2634,7 @@ mod tests {
                     .map(|(_, value)| *value)
                     .unwrap_or("127.0.0.1");
                 let challenge = fresh_hello_challenge(port, host).await;
-                object.insert(
-                    "hello_challenge".to_string(),
-                    serde_json::json!(challenge),
-                );
+                object.insert("hello_challenge".to_string(), serde_json::json!(challenge));
             }
             object
                 .entry("timestamp_ms")
@@ -2744,7 +2741,10 @@ mod tests {
             request_to(srv.port, "POST", "/add", &second_headers, &second_body).await;
         assert_eq!(status(&second_response), "200", "{second_response}");
         let second = srv.rx.recv().await.expect("second authenticated handoff");
-        assert!(second.authenticated, "a challenge is not a one-use Add nonce");
+        assert!(
+            second.authenticated,
+            "a challenge is not a one-use Add nonce"
+        );
 
         let replay_port = srv.port;
         let replay =
@@ -2830,7 +2830,9 @@ mod tests {
         let response = task.await.expect("request task");
         assert_eq!(status(&response), "409");
         assert!(
-            !response.to_ascii_lowercase().contains("x-grab-pairing: stale"),
+            !response
+                .to_ascii_lowercase()
+                .contains("x-grab-pairing: stale"),
             "invalid Hello challenge is not evidence of stale pairing: {response}"
         );
     }

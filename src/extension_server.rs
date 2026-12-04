@@ -2837,7 +2837,10 @@ mod tests {
     #[test]
     fn invalid_hello_nonce_does_not_consume_rate_limit_budget() {
         let _guard = exclusive_blocking();
-        assert_eq!(reserve_hello_nonce("not-a-valid-nonce"), Err(StatusCode::BAD_REQUEST));
+        assert_eq!(
+            reserve_hello_nonce("not-a-valid-nonce"),
+            Err(StatusCode::BAD_REQUEST)
+        );
         let limiter = HELLO_NONCE_RATE_LIMITER.lock().expect("rate limiter mutex");
         assert_eq!(limiter.tokens, f64::from(HELLO_NONCE_RATE_BURST));
     }

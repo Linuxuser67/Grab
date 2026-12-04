@@ -2492,6 +2492,26 @@ mod tests {
         {
             let mut json: serde_json::Value = serde_json::from_str(body).expect("test JSON");
             let object = json.as_object_mut().expect("JSON object");
+            let hello_nonce = if target.starts_with("/add") {
+                let nonce = format!(
+                    "{:032x}",
+                    TEST_NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
+                );
+                let host = headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("host"))
+                    .map(|(_, value)| *value)
+                    .unwrap_or("127.0.0.1");
+                let path = format!("/hello?n={nonce}");
+                let response = request_to(port, "GET", &path, &[("Host", host)], "").await;
+                assert_eq!(status(&response), "200", "{response}");
+                Some(nonce)
+            } else {
+                None
+            };
+            if let Some(nonce) = hello_nonce {
+                object.insert("hello_nonce".to_string(), serde_json::json!(nonce));
+            }
             object
                 .entry("timestamp_ms")
                 .or_insert_with(|| serde_json::json!(unix_time_ms().expect("system clock")));
@@ -2526,6 +2546,93 @@ mod tests {
 
     const JSON: (&str, &str) = ("Content-Type", "application/json");
     const BODY: &str = r#"{"url":"https://example.com/file.zip"}"#;
+
+    #[tokio::test]
+    async fn hello_nonce_is_single_use_and_required_for_authenticated_handoffs() {
+        let _guard = exclusive().await;
+        let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
+        let host = format!("127.0.0.1:{}", srv.port);
+        let hello_nonce = format!("{:032x}", fresh_test_nonce());
+        let hello_path = format!("/hello?n={hello_nonce}");
+        let hello = request_to(
+            srv.port,
+            "GET",
+            &hello_path,
+            &[("Host", host.as_str())],
+            "",
+        )
+        .await;
+        assert_eq!(status(&hello), "200", "{hello}");
+
+        let body = serde_json::json!({
+            "url": "https://example.test/first",
+            "timestamp_ms": unix_time_ms().expect("system clock"),
+            "nonce": format!("{:032x}", fresh_test_nonce()),
+            "hello_nonce": hello_nonce
+        })
+        .to_string();
+        let token_value = token(&body);
+        let headers = [
+            ("Host", host.as_str()),
+            JSON,
+            ("X-Grab-Token", token_value.as_str()),
+        ];
+        let response = request_to(srv.port, "POST", "/add", &headers, &body).await;
+        assert_eq!(status(&response), "200", "{response}");
+        let accepted = srv.rx.recv().await.expect("authenticated handoff");
+        assert!(accepted.authenticated);
+
+        let replay_body = serde_json::json!({
+            "url": "https://example.test/second",
+            "timestamp_ms": unix_time_ms().expect("system clock"),
+            "nonce": format!("{:032x}", fresh_test_nonce()),
+            "hello_nonce": hello_nonce
+        })
+        .to_string();
+        let replay_token = token(&replay_body);
+        let replay_host = host.clone();
+        let replay_port = srv.port;
+        let replay = tokio::spawn(async move {
+            let headers = [
+                ("Host", replay_host.as_str()),
+                JSON,
+                ("X-Grab-Token", replay_token.as_str()),
+            ];
+            request_to(replay_port, "POST", "/add", &headers, &replay_body).await
+        });
+        let mut fallback = srv.rx.recv().await.expect("confirmation-only fallback");
+        assert!(!fallback.authenticated);
+        drop(fallback.decision.take());
+        let response = replay.await.expect("replay request task");
+        assert_eq!(status(&response), "409", "{response}");
+    }
+
+    #[tokio::test]
+    async fn add_without_hello_nonce_requires_confirmation() {
+        let _guard = exclusive().await;
+        let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
+        let host = format!("127.0.0.1:{}", srv.port);
+        let body = serde_json::json!({
+            "url": "https://example.test/missing-hello",
+            "timestamp_ms": unix_time_ms().expect("system clock"),
+            "nonce": format!("{:032x}", fresh_test_nonce())
+        })
+        .to_string();
+        let token_value = token(&body);
+        let port = srv.port;
+        let task = tokio::spawn(async move {
+            let headers = [
+                ("Host", host.as_str()),
+                JSON,
+                ("X-Grab-Token", token_value.as_str()),
+            ];
+            request_to(port, "POST", "/add", &headers, &body).await
+        });
+        let mut fallback = srv.rx.recv().await.expect("confirmation-only handoff");
+        assert!(!fallback.authenticated);
+        drop(fallback.decision.take());
+        assert_eq!(status(&task.await.expect("request task")), "409");
+    }
 
     #[tokio::test]
     async fn hls_inspection_refuses_requests_over_the_concurrency_limit() {

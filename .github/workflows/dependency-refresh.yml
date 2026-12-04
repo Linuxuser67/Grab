@@ -144,6 +144,8 @@ jobs:
                   raise SystemExit(f"{path}: expected one match, got {count}")
               p.write_text(source.replace(old, new), encoding="utf-8")
 
+          # Keep the direct SHA-2 minimum aligned with the newly resolved patch.
+          replace_once("Cargo.toml", 'sha2 = "0.11.2"', 'sha2 = "0.11.3"')
           # cargo-deny is deliberately pinned; update only after reviewing
           # the 0.22.3 changelog and keeping --locked installation.
           replace_once(

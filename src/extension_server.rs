@@ -2750,8 +2750,8 @@ mod tests {
         assert_eq!(status(&response), "409", "{response}");
         assert!(
             !response
-    .to_ascii_lowercase()
-    .contains("x-grab-pairing: stale"),
+                .to_ascii_lowercase()
+                .contains("x-grab-pairing: stale"),
             "a reused Hello challenge is not evidence of stale pairing: {response}"
         );
     }
@@ -2784,8 +2784,8 @@ mod tests {
         assert_eq!(status(&response), "409");
         assert!(
             !response
-    .to_ascii_lowercase()
-    .contains("x-grab-pairing: stale"),
+                .to_ascii_lowercase()
+                .contains("x-grab-pairing: stale"),
             "missing Hello challenge is not evidence of stale pairing: {response}"
         );
     }
@@ -2820,8 +2820,8 @@ mod tests {
         assert_eq!(status(&response), "409");
         assert!(
             !response
-    .to_ascii_lowercase()
-    .contains("x-grab-pairing: stale"),
+                .to_ascii_lowercase()
+                .contains("x-grab-pairing: stale"),
             "unknown Hello challenge is not evidence of stale pairing: {response}"
         );
     }

@@ -73,14 +73,15 @@ impl DownloadManager {
             {
                 let source_url_matches_item =
                     normalize_url(&source.url).is_ok_and(|url| url == item_url);
-                (!crate::manifest_intake::valid_source(source) || !source_url_matches_item)
-                    .then(|| {
+                (!crate::manifest_intake::valid_source(source) || !source_url_matches_item).then(
+                    || {
                         (
                             source.url.clone(),
                             source.authenticated_manifest_hint,
                             source_url_matches_item,
                         )
-                    })
+                    },
+                )
             } else {
                 None
             };

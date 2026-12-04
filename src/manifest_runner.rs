@@ -4166,25 +4166,6 @@ async fn resolve_tracks(
             )
             .await?;
             guard_hls_resources(&source.url, &video, guarded_child_hosts)?;
-            let subtitle = match subtitle_url {
-                Some(url) => {
-                    guard_manifest_child_url(&source.url, &url, guarded_child_hosts)?;
-                    let plan = crate::manifest_intake::lookup_hls_media_with_variables(
-                        client,
-                        url.as_str(),
-                        &inherited_variables,
-                    )
-                    .await?;
-                    if plan.is_live {
-                        return Err(ManifestRunError::Unsupported(
-                            "Native live HLS subtitle renditions are not supported yet".to_string(),
-                        ));
-                    }
-                    guard_hls_resources(&source.url, &plan, guarded_child_hosts)?;
-                    Some(Box::new(plan))
-                }
-                None => None,
-            };
             let audio = match audio_url {
                 Some(url) => {
                     let plan = crate::manifest_intake::lookup_hls_media_with_variables(
@@ -4198,17 +4179,48 @@ async fn resolve_tracks(
                 }
                 None => None,
             };
-            if subtitle.is_some()
-                && (video.is_live || audio.as_ref().is_some_and(|track| track.is_live))
-            {
-                return Err(ManifestRunError::Unsupported(
-                    "Native live HLS subtitle renditions are not supported yet".to_string(),
-                ));
-            }
+            let subtitle = match subtitle_url {
+                Some(url)
+                    if !hls_subtitle::supports_optional_external_subtitles_for_media(
+                        &video,
+                        audio.as_ref(),
+                    ) =>
+                {
+                    tracing::info!(
+                        "skipping selected external HLS subtitles for live or low-latency media"
+                    );
+                    None
+                }
+                Some(url) => {
+                    guard_manifest_child_url(&source.url, &url, guarded_child_hosts)?;
+                    let plan = crate::manifest_intake::lookup_hls_media_with_variables(
+                        client,
+                        url.as_str(),
+                        &inherited_variables,
+                    )
+                    .await?;
+                    if hls_subtitle::supports_incremental_vod(&plan) {
+                        guard_hls_resources(&source.url, &plan, guarded_child_hosts)?;
+                        Some(Box::new(plan))
+                    } else {
+                        tracing::info!(
+                            subtitle_url = %url,
+                            "skipping selected live or low-latency external HLS subtitle rendition"
+                        );
+                        None
+                    }
+                }
+                None => None,
+            };
             let subtitle_format = subtitle
                 .as_deref()
                 .map(hls_subtitle_format)
                 .unwrap_or(SubtitleFormat::Text);
+            let (subtitle_language, subtitle_metadata) = if subtitle.is_some() {
+                (subtitle_language, subtitle_metadata)
+            } else {
+                (None, None)
+            };
             Ok(Tracks::Hls {
                 video: Box::new(video),
                 audio: audio.map(Box::new),

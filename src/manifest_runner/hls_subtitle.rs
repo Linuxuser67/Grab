@@ -19,12 +19,17 @@ pub(super) fn supports_incremental_vod(plan: &HlsPlan) -> bool {
     !plan.is_live && plan.end_list && plan.low_latency.is_none() && !plan.resources.is_empty()
 }
 
-#[cfg(test)]
-fn supports_optional_external_subtitles_for_media(
-    _video: &HlsPlan,
-    _audio: Option<&HlsPlan>,
+/// Whether a separate external HLS subtitle can be fetched alongside the media tracks.
+///
+/// Live and low-latency media use incremental reload semantics that the external
+/// subtitle staging path does not implement. Such subtitles are optional: skip
+/// them rather than making the video/audio capture unsupported.
+pub(super) fn supports_optional_external_subtitles_for_media(
+    video: &HlsPlan,
+    audio: Option<&HlsPlan>,
 ) -> bool {
-    true
+    let has_live_reload = |plan: &HlsPlan| plan.is_live || plan.low_latency.is_some();
+    !has_live_reload(video) && audio.is_none_or(|plan| !has_live_reload(plan))
 }
 
 /// The local subtitle playlist consumed by FFmpeg after its resources are staged.
@@ -65,7 +70,7 @@ pub(super) async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::super::{SubtitleFormat, Tracks};
-    use super::supports_incremental_vod;
+    use super::{supports_incremental_vod, supports_optional_external_subtitles_for_media};
     use crate::manifest::{HlsPlan, plan_hls_media_playlist};
 
     const SUBTITLE_URL: &str = "https://cdn.example.test/subtitles/index.m3u8";

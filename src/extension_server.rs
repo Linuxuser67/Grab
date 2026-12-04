@@ -2247,7 +2247,8 @@ async fn handle_add(
                 );
                 false
             }
-        } && match consume_hello_nonce(req.hello_nonce.as_deref()) {
+        }
+        && match consume_hello_nonce(req.hello_nonce.as_deref()) {
             Ok(()) => true,
             Err(status) => {
                 tracing::warn!(

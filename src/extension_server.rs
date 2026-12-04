@@ -2746,8 +2746,9 @@ mod tests {
         let second = srv.rx.recv().await.expect("second authenticated handoff");
         assert!(second.authenticated, "a challenge is not a one-use Add nonce");
 
+        let replay_port = srv.port;
         let replay = tokio::spawn(async move {
-            request_to(srv.port, "POST", "/add", &headers, &body).await
+            request_to(replay_port, "POST", "/add", &headers, &body).await
         });
         let mut fallback = srv.rx.recv().await.expect("replayed Add requires confirmation");
         assert!(!fallback.authenticated);

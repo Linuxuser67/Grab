@@ -4204,7 +4204,6 @@ async fn resolve_tracks(
                         Some(Box::new(plan))
                     } else {
                         tracing::info!(
-                            subtitle_url = %url,
                             "skipping selected live or low-latency external HLS subtitle rendition"
                         );
                         None

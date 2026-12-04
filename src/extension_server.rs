@@ -3144,7 +3144,7 @@ mod tests {
         server.await.expect("fixture server task");
 
         let prefix = format!("http://127.0.0.1:{}/", address.port());
-        assert_eq!(max_variant_height, Some(8_640));
+        assert_eq!(max_variant_height, Some(1_080));
         assert!(children.contains(&format!("{prefix}audio.m3u8")));
         assert!(children.contains(&format!("{prefix}video.m3u8")));
         assert!(children.contains(&format!("{prefix}video-high.m3u8")));

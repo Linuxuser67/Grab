@@ -18,9 +18,9 @@
 //! may bind the port first). Grab therefore keeps a random 256-bit secret
 //! (`extension-pairing` in its config dir) that the user copies from
 //! Preferences into the extension. With it:
-//! - `GET /hello?n=<nonce>` proves Grab knows the secret
-//!   (`HMAC(secret, "grab-server\0" || nonce)`), so the extension can refuse to
-//!   talk to an impostor before sending anything sensitive;
+//! - `GET /hello` issues a timestamped, server-MACed challenge and proves Grab
+//!   knows the secret (`HMAC(secret, "grab-server\\0" || challenge)`), so the
+//!   extension can refuse to talk to an impostor before sending anything sensitive;
 //! - `POST /add` carries `X-Grab-Token = HMAC(secret, "grab-client\0" || body)`.
 //! - Every paired `POST /add` includes a millisecond timestamp and 128-bit
 //!   nonce in its signed body. The timestamp has a two-minute clock-skew window
@@ -96,6 +96,7 @@ const MAX_CAPTION_LANGUAGE_BYTES: usize = 35;
 const SECRET_LEN: usize = 32;
 const SERVER_CONTEXT: &[u8] = b"grab-server\0";
 const CLIENT_CONTEXT: &[u8] = b"grab-client\0";
+const HELLO_CHALLENGE_CONTEXT: &[u8] = b"grab-hello-challenge\0";
 const HLS_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-hls\0";
 const HANDOFF_CLOCK_SKEW_MS: u64 = 120_000;
 const MAX_RECENT_HANDOFF_NONCES: usize = 4096;

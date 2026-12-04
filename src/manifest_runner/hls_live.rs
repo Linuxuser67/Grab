@@ -434,8 +434,8 @@ async fn apply_live_hls_snapshot_step(
     if plan.is_live == plan.end_list {
         if track.accumulator.segment_count() > 0 {
             return Ok(LiveHlsApplyOutcome::Snapshot(
-            LiveHlsSnapshotOutcome::ContinuityLost,
-        ));
+                LiveHlsSnapshotOutcome::ContinuityLost,
+            ));
         }
         return Err(ManifestRunError::Unsupported(
             "The live HLS playlist state is inconsistent".to_string(),
@@ -636,8 +636,8 @@ async fn apply_live_hls_snapshot_step(
             "a staged live HLS resource became unavailable; preserving captured media"
         );
         return Ok(LiveHlsApplyOutcome::Snapshot(
-                LiveHlsSnapshotOutcome::ContinuityLost,
-            ));
+            LiveHlsSnapshotOutcome::ContinuityLost,
+        ));
     }
     verification?;
     if full_resource_verification_due {

@@ -2441,6 +2441,9 @@ mod validated_referer_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     #[test]
     fn stateless_hello_challenge_validates_mac_and_clock_window() {
         let pairing = Pairing::from_secret(TEST_SECRET);
@@ -2453,10 +2456,7 @@ mod tests {
 
         assert!(pairing.verify_hello_challenge(&make_challenge(now_ms), now_ms));
         assert!(
-            pairing.verify_hello_challenge(
-                &make_challenge(now_ms - HANDOFF_CLOCK_SKEW_MS),
-                now_ms
-            ),
+            pairing.verify_hello_challenge(&make_challenge(now_ms - HANDOFF_CLOCK_SKEW_MS), now_ms),
             "the past freshness boundary is inclusive"
         );
         assert!(
@@ -2480,8 +2480,7 @@ mod tests {
         let last = bad_mac.pop().expect("MAC character");
         bad_mac.push(if last == '0' { '1' } else { '0' });
         assert!(!pairing.verify_hello_challenge(&bad_mac, now_ms));
-        assert!(!Pairing::from_secret([9; SECRET_LEN])
-            .verify_hello_challenge(&valid, now_ms));
+        assert!(!Pairing::from_secret([9; SECRET_LEN]).verify_hello_challenge(&valid, now_ms));
 
         for malformed in [
             "",
@@ -2498,9 +2497,7 @@ mod tests {
         }
     }
 
-
-    use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    
     use tokio::sync::mpsc::{Receiver, channel};
 
     struct Server {

@@ -4,7 +4,7 @@ on:
     branches:
       - "deps/refresh-2026-12-04"
 permissions:
-  contents: read
+  contents: write
 jobs:
   refresh:
     runs-on: ubuntu-latest
@@ -131,13 +131,98 @@ jobs:
           )
           print(json.dumps(result, indent=2))
           PY
-      - name: Collect generated dependency artifacts
+      - name: Update pinned tools and prepare reviewed candidate diff
         run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              source = p.read_text(encoding="utf-8")
+              count = source.count(old)
+              if count != 1:
+                  raise SystemExit(f"{path}: expected one match, got {count}")
+              p.write_text(source.replace(old, new), encoding="utf-8")
+
+          # cargo-deny is deliberately pinned; update only after reviewing
+          # the 0.22.3 changelog and keeping --locked installation.
+          replace_once(
+              ".github/workflows/ci.yml",
+              "cargo install --locked --version 0.22.1 cargo-deny",
+              "cargo install --locked --version 0.22.3 cargo-deny",
+          )
+          upload_old = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1"
+          upload_new = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
+          replace_once(".github/workflows/flatpak-build.yml", upload_old, upload_new)
+          replace_once(".github/workflows/tarball.yml", upload_old, upload_new)
+
+          gallery_path = "build-aux/install-gallery-dl-ci.py"
+          gallery = Path(gallery_path).read_text(encoding="utf-8")
+          replacements = [
+              ('PINNED_VERSION = "v1.32.17"', 'PINNED_VERSION = "v1.32.21"'),
+              ('ccf4d304408a0d57ef78d4ad9221aaad964e36b57466109b48595a52377dcdcc', 'a0adde5c659a621218ab3d5e41e7b8c5d1578827cc2765436aa2767488a8b180'),
+              ('gallery_dl-1.32.17-py3-none-any.whl', 'gallery_dl-1.32.21-py3-none-any.whl'),
+              ('f88ddeb788506f33385e541dbbfba57376ed04bbf6f3f635249a9dd3a78930ed', 'f3f3e62bf3863cae6e1635045748c50fc51d52c111ca64b068d618e9334e8811'),
+          ]
+          for old, new in replacements:
+              count = gallery.count(old)
+              if count != 1:
+                  raise SystemExit(f"{gallery_path}: expected one occurrence of {old!r}, got {count}")
+              gallery = gallery.replace(old, new)
+          Path(gallery_path).write_text(gallery, encoding="utf-8")
+          PY
+          python3 build-aux/gen-cargo-sources.py --check
+          git fetch --no-tags origin main
+          BASE_SHA="$(git rev-parse FETCH_HEAD)"
           mkdir -p dependency-refresh
-          cp Cargo.lock build-aux/cargo-sources.json dependency-refresh/
+          git diff --no-ext-diff "$BASE_SHA" -- \
+            Cargo.toml Cargo.lock build-aux/cargo-sources.json \
+            .github/workflows/ci.yml .github/workflows/flatpak-build.yml \
+            .github/workflows/tarball.yml build-aux/install-gallery-dl-ci.py \
+            > dependency-refresh/final.diff
+          cp Cargo.toml Cargo.lock build-aux/cargo-sources.json dependency-refresh/
+          cp .github/workflows/ci.yml .github/workflows/flatpak-build.yml \
+            .github/workflows/tarball.yml build-aux/install-gallery-dl-ci.py \
+            dependency-refresh/
           cp dependency-duplicates.txt dependency-tree.txt dependency-refresh/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-refresh
           path: dependency-refresh/
           if-no-files-found: error
+
+      # This is deliberately gated by a separate trigger file that is created
+      # only after the generated diff and dependency graph have been reviewed.
+      - name: Publish the reviewed dependency PR branch
+        if: hashFiles('.dependency-refresh-commit') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          BASE_SHA="$(git rev-parse FETCH_HEAD)"
+          EXPECTED_MAIN="6f5eba83dd866ff2ed0b15da5ee1e380f4d21ff9"
+          if [ "$BASE_SHA" != "$EXPECTED_MAIN" ]; then
+            echo "main moved from the reviewed base $EXPECTED_MAIN to $BASE_SHA"
+            echo "Stop and rebase/review the candidate before publishing."
+            exit 1
+          fi
+          target="$(mktemp -d)"
+          git worktree add --detach "$target" "$BASE_SHA"
+          files=(
+            Cargo.toml
+            Cargo.lock
+            build-aux/cargo-sources.json
+            .github/workflows/ci.yml
+            .github/workflows/flatpak-build.yml
+            .github/workflows/tarball.yml
+            build-aux/install-gallery-dl-ci.py
+          )
+          for path in "${files[@]}"; do
+            mkdir -p "$target/$(dirname "$path")"
+            cp "$path" "$target/$path"
+          done
+          git -C "$target" add "${files[@]}"
+          git -C "$target" -c user.name="Linuxuser67" -c user.email="41808005+Linuxuser67@users.noreply.github.com" commit -m "chore(deps): refresh Rust graph and verified CI tools"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -C "$target" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/chore/deps-update-2026-12-04

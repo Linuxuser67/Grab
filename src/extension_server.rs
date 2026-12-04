@@ -2775,6 +2775,35 @@ mod tests {
         assert_eq!(status(&task.await.expect("request task")), "409");
     }
 
+    #[tokio::test]
+    async fn add_with_unknown_hello_nonce_requires_confirmation() {
+        let _guard = exclusive().await;
+        let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
+        let host = format!("127.0.0.1:{}", srv.port);
+        let unknown_nonce = format!("{:032x}", fresh_test_nonce());
+        let body = serde_json::json!({
+            "url": "https://example.test/unknown-hello",
+            "timestamp_ms": unix_time_ms().expect("system clock"),
+            "nonce": format!("{:032x}", fresh_test_nonce()),
+            "hello_nonce": unknown_nonce
+        })
+        .to_string();
+        let token_value = token(&body);
+        let port = srv.port;
+        let task = tokio::spawn(async move {
+            let headers = [
+                ("Host", host.as_str()),
+                JSON,
+                ("X-Grab-Token", token_value.as_str()),
+            ];
+            request_to(port, "POST", "/add", &headers, &body).await
+        });
+        let mut fallback = srv.rx.recv().await.expect("confirmation-only handoff");
+        assert!(!fallback.authenticated);
+        drop(fallback.decision.take());
+        assert_eq!(status(&task.await.expect("request task")), "409");
+    }
+
     #[test]
     fn hello_nonce_expiry_is_enforced() {
         let _guard = exclusive_blocking();

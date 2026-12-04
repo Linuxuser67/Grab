@@ -156,17 +156,47 @@ fn unix_time_ms() -> Option<u64> {
         .and_then(|duration| duration.as_millis().try_into().ok())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandoffNonceError {
+    InvalidMetadata,
+    StaleTimestamp,
+    Replay,
+    Capacity,
+    ClockUnavailable,
+}
+
+impl HandoffNonceError {
+    fn status_code(self) -> StatusCode {
+        match self {
+            Self::Capacity => StatusCode::TOO_MANY_REQUESTS,
+            Self::InvalidMetadata
+            | Self::StaleTimestamp
+            | Self::Replay
+            | Self::ClockUnavailable => StatusCode::FORBIDDEN,
+        }
+    }
+
+    /// Only malformed or expired signed metadata suggests an out-of-date
+    /// paired client. A duplicate nonce is rejected without invalidating pairing.
+    fn marks_pairing_stale(self) -> bool {
+        matches!(self, Self::InvalidMetadata | Self::StaleTimestamp)
+    }
+}
+
 /// Atomically reserve a single-use nonce for an authenticated body.
-fn reserve_handoff_nonce(timestamp_ms: Option<u64>, nonce: Option<&str>) -> Result<(), StatusCode> {
+fn reserve_handoff_nonce(
+    timestamp_ms: Option<u64>,
+    nonce: Option<&str>,
+) -> Result<(), HandoffNonceError> {
     let (Some(timestamp_ms), Some(nonce)) = (timestamp_ms, nonce) else {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(HandoffNonceError::InvalidMetadata);
     };
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(HandoffNonceError::InvalidMetadata);
     }
-    let now_ms = unix_time_ms().ok_or(StatusCode::FORBIDDEN)?;
+    let now_ms = unix_time_ms().ok_or(HandoffNonceError::ClockUnavailable)?;
     if now_ms.abs_diff(timestamp_ms) > HANDOFF_CLOCK_SKEW_MS {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(HandoffNonceError::StaleTimestamp);
     }
     let nonce = nonce.to_ascii_lowercase();
     let mut cache = match HANDOFF_REPLAY_CACHE.lock() {
@@ -182,10 +212,10 @@ fn reserve_handoff_nonce(timestamp_ms: Option<u64>, nonce: Option<&str>) -> Resu
     };
     cache.expires_at_ms.retain(|_, expiry| *expiry >= now_ms);
     if cache.expires_at_ms.contains_key(&nonce) {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(HandoffNonceError::Replay);
     }
     if cache.expires_at_ms.len() >= MAX_RECENT_HANDOFF_NONCES {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
+        return Err(HandoffNonceError::Capacity);
     }
     cache
         .expires_at_ms
@@ -2239,12 +2269,15 @@ async fn handle_add(
     // A pairing token is trusted only when freshness and single-use replay
     // checks pass. Otherwise process this as an unpaired URL handoff, requiring
     // explicit confirmation and discarding all browser-supplied metadata.
+    let mut pairing_stale = headers.contains_key("x-grab-token") && !token_authenticated;
     let add_authenticated = token_authenticated
         && match reserve_handoff_nonce(req.timestamp_ms, req.nonce.as_deref()) {
             Ok(()) => true,
-            Err(status) => {
+            Err(error) => {
+                pairing_stale |= error.marks_pairing_stale();
                 tracing::warn!(
-                    status = %status,
+                    status = %error.status_code(),
+                    reason = ?error,
                     "extension handoff replay metadata invalid; requiring confirmation"
                 );
                 false
@@ -2275,9 +2308,10 @@ async fn handle_add(
     }
     // Hints share the same trust boundary as cookies and captions.
     let manifest_hint = authenticated.then_some(req.manifest_hint).flatten();
-    // An absent token is an ordinary unpaired handoff. Only a supplied token
-    // that failed its MAC, freshness, or replay check means saved pairing is stale.
-    let pairing_stale = headers.contains_key("x-grab-token") && !add_authenticated;
+    // An invalid token MAC or malformed/expired replay metadata suggests the
+    // saved pairing is out of date. Reusing an Add nonce is only a duplicate
+    // request and must not make the extension re-pair.
+
     // Register as soon as the authenticated request is validated. Later
     // cookieless handoffs must see this older request before its async write.
     let cookie_stage_registration = if authenticated && !req.cookies.is_empty() {
@@ -2960,7 +2994,7 @@ mod tests {
         );
         assert_eq!(
             reserve_handoff_nonce(Some(now), Some(&first_inspection_nonce)),
-            Err(StatusCode::FORBIDDEN),
+            Err(HandoffNonceError::Replay),
             "the handoff cache still rejects a replay of its own nonce"
         );
         assert!(

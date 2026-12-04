@@ -27,9 +27,9 @@ url = "2"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # HLS playlist parsing and local media-playlist serialization.
 m3u8-rs = "6.0.1"
-# Exact-pin untrusted-input parsers; upgrades require fixture/security review.
-# The 0.9 API includes bounded parse limits and typed playlist diagnostics.
-broadcast-hls = "=0.9.0"
+# Exact-pin the untrusted-input HLS parser; upgrades require fixture/security review.
+# The 0.10 API requires caller-supplied manifest and segment-count limits.
+broadcast-hls = "=0.10.0"
 # Parse ISO BMFF box trees for structural validation of native fMP4 resources.
 mp4box = { version = "=0.14.0", default-features = false }
 # Parse HLS diagnostics without exposing playlist contents. m3u8-rs exposes nom 7 parser errors.

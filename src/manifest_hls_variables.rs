@@ -11,7 +11,7 @@ use broadcast_hls::{Define, MediaPlaylist};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
-use super::{MAX_MANIFEST_BYTES, ManifestError};
+use super::{BROADCAST_HLS_PARSE_LIMITS, MAX_MANIFEST_BYTES, ManifestError};
 
 const MAX_VARIABLES: usize = 128;
 
@@ -44,7 +44,7 @@ pub(super) fn expand_media_playlist_with_imports(
             Ok(None)
         };
     }
-    let parsed = MediaPlaylist::parse(text).map_err(|error| {
+    let parsed = MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| {
         ManifestError::Parse(format!(
             "could not parse HLS variable declarations: {error}"
         ))
@@ -337,11 +337,13 @@ pub(super) fn expand_master_playlist_with_variables(
         definition_playlist.push('\n');
     }
     definition_playlist.push_str("#EXTINF:1,\nplaceholder.ts\n#EXT-X-ENDLIST\n");
-    let parsed = MediaPlaylist::parse(&definition_playlist).map_err(|error| {
-        ManifestError::Parse(format!(
-            "could not parse HLS master-playlist variable declarations: {error}"
-        ))
-    })?;
+    let parsed = MediaPlaylist::parse(&definition_playlist, &BROADCAST_HLS_PARSE_LIMITS).map_err(
+        |error| {
+            ManifestError::Parse(format!(
+                "could not parse HLS master-playlist variable declarations: {error}"
+            ))
+        },
+    )?;
     if parsed.defines.len() != definitions.len() {
         return Err(unsupported(
             "master-playlist DEFINE declarations could not be represented exactly",

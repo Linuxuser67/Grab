@@ -326,6 +326,9 @@ struct LlHlsTagFlags {
     has_ll_hls_tags: bool,
     duplicate_program_date_time: bool,
     trailing_open_discontinuity: bool,
+    raw_part_hold_back_bits: Option<u64>,
+    duplicate_part_hold_back: bool,
+    invalid_part_hold_back: bool,
 }
 
 /// Read the untrusted playlist body once and collect the raw-tag facts used
@@ -371,6 +374,34 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
         }
 
+        if let Some(attributes) = line.strip_prefix(b"#EXT-X-SERVER-CONTROL:") {
+            // broadcast-hls 0.10 normalizes PART-HOLD-BACK to the three-Part-
+            // Target render floor. Keep the producer's numeric value as well:
+            // RFC 8216bis draft 22 requires two Part Targets, while three is
+            // a SHOULD (Apple's authoring profile requires three).
+            match hls_attribute(attributes, b"PART-HOLD-BACK") {
+                Some(HlsAttribute::Value(value)) => {
+                    let seconds = std::str::from_utf8(value)
+                        .ok()
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .filter(|seconds| seconds.is_finite());
+                    if let Some(seconds) = seconds {
+                        if flags
+                            .raw_part_hold_back_bits
+                            .replace(seconds.to_bits())
+                            .is_some()
+                        {
+                            flags.duplicate_part_hold_back = true;
+                        }
+                    } else {
+                        flags.invalid_part_hold_back = true;
+                    }
+                }
+                Some(HlsAttribute::MissingValue) => flags.invalid_part_hold_back = true,
+                None => {}
+            }
+        }
+
         // Preserve the old "from the last EXTINF onward" rule, including the
         // no-EXTINF case (where the whole body was inspected).
         if raw_line
@@ -407,6 +438,28 @@ mod ll_hls_tag_flag_tests {
     }
 
     #[test]
+    fn scanner_preserves_raw_part_hold_back_before_parser_normalization() {
+        let flags = scan_ll_hls_tag_flags(
+            b"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.0\n",
+        );
+
+        assert_eq!(flags.raw_part_hold_back_bits.map(f64::from_bits), Some(1.0));
+        assert!(!flags.duplicate_part_hold_back);
+        assert!(!flags.invalid_part_hold_back);
+    }
+
+    #[test]
+    fn scanner_rejects_ambiguous_or_invalid_part_hold_back_values() {
+        let duplicate = scan_ll_hls_tag_flags(
+            b"#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=1.0\n#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=1.5\n",
+        );
+        let invalid = scan_ll_hls_tag_flags(b"#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=invalid\n");
+
+        assert!(duplicate.duplicate_part_hold_back);
+        assert!(invalid.invalid_part_hold_back);
+    }
+
+    #[test]
     fn scans_all_ll_hls_dispatch_flags_together() {
         let flags = scan_ll_hls_tag_flags(
             b"#EXTM3U\r\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\r\n#EXT-X-PART:URI=part.m4s,DURATION=0.2\r\n#EXT-X-SKIP:SKIPPED-SEGMENTS=1\r\n#EXT-X-KEY:METHOD=AES-128,URI=key.bin\r\n#EXTINF:1,\r\n#EXT-X-DISCONTINUITY\r\n",
@@ -417,6 +470,29 @@ mod ll_hls_tag_flag_tests {
         assert!(flags.delta_update);
         assert!(flags.has_ll_hls_tags);
         assert!(flags.trailing_open_discontinuity);
+    }
+
+    #[test]
+    fn enforces_shared_closed_segment_limit_before_ll_hls_planning() {
+        let mut body = String::from(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO\n",
+        );
+        for _ in 0..=crate::manifest_types::MAX_MANIFEST_SEGMENTS {
+            body.push_str("#EXTINF:1,\nsegment.ts\n");
+        }
+
+        assert_eq!(
+            body.matches("#EXTINF:").count(),
+            crate::manifest_types::MAX_MANIFEST_SEGMENTS + 1
+        );
+        assert!(
+            body.len() <= MAX_MANIFEST_BYTES,
+            "fixture must exercise the segment-count limit, not the byte limit"
+        );
+        assert!(matches!(
+            plan_hls_media_playlist("https://cdn.example.test/live/index.m3u8", body.as_bytes()),
+            Err(ManifestError::Parse(_))
+        ));
     }
 
     #[test]
@@ -519,9 +595,10 @@ pub(crate) fn plan_hls_media_playlist(
     let text = std::str::from_utf8(body)
         .map_err(|error| ManifestError::Parse(format!("LL-HLS playlist is not UTF-8: {error}")))?;
     let (parse_text, omitted_report_last_msn) = normalize_missing_rendition_report_last_msn(text);
-    let playlist = LlMediaPlaylist::parse(parse_text.as_ref()).map_err(|error| {
-        ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
-    })?;
+    let playlist = LlMediaPlaylist::parse(parse_text.as_ref(), &BROADCAST_HLS_PARSE_LIMITS)
+        .map_err(|error| {
+            ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
+        })?;
     build_plan(manifest_url, playlist, tag_flags, &omitted_report_last_msn).map(Some)
 }
 
@@ -628,14 +705,23 @@ fn validate_ll_hls_playlist(
         })
         .transpose()?;
     if let Some(part_target) = part_target {
-        let part_hold_back = low_latency
-            .part_hold_back
-            .ok_or(ManifestError::InvalidDuration)?
-            .get();
-        // The HLS 2nd Edition draft sets a two-Part-Target minimum and
-        // recommends three; Apple's device authoring profile requires three.
-        // Grab accepts draft-compliant LL-HLS servers, not only Apple-profile
-        // streams.
+        if low_latency.part_hold_back.is_none()
+            || tag_flags.duplicate_part_hold_back
+            || tag_flags.invalid_part_hold_back
+        {
+            return Err(ManifestError::InvalidDuration);
+        }
+        // The parser may raise its typed value to the three-Part-Target
+        // rendering floor. Validate the original value captured by the raw
+        // tag scan so values below the RFC's two-Part-Target MUST floor do
+        // not become valid through that normalization.
+        let part_hold_back = tag_flags
+            .raw_part_hold_back_bits
+            .map(f64::from_bits)
+            .ok_or(ManifestError::InvalidDuration)?;
+        // RFC 8216bis draft 22 requires two Part Targets and recommends three;
+        // Apple's device authoring profile requires three. Grab accepts
+        // draft-compliant servers, not only Apple-profile streams.
         if !part_hold_back.is_finite() || part_hold_back < 2.0 * part_target.as_secs_f64() {
             return Err(ManifestError::InvalidDuration);
         }
@@ -1206,7 +1292,7 @@ fn ll_resource_filename(
 }
 
 fn plan_range(
-    byte_range: Option<&broadcast_hls::ByteRange>,
+    byte_range: Option<&broadcast_hls::SubRange>,
     url: &Url,
     previous_range: &mut Option<(String, u64)>,
 ) -> Result<Option<ManifestByteRange>, ManifestError> {

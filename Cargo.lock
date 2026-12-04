@@ -350,10 +350,11 @@ dependencies = [
 
 [[package]]
 name = "broadcast-common"
-version = "14.0.0"
+version = "15.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31202a938d0d1a4980db26635ed37be7b452c62453069974bc03f27d048d36e2"
+checksum = "881af0f61726285b43fd5ac6a69b3e9939717a5d00d7bafca9c0cbb474a2f91e"
 dependencies = [
+ "broadcast-core",
  "erased-serde",
  "hex",
  "jiff 1.0.3",
@@ -362,12 +363,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "broadcast-hls"
-version = "0.9.0"
+name = "broadcast-core"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd01c0bbba0f304b14aa3e8f9c226e389c8f37057b03ab6e0622c2e725c5f94"
+checksum = "1ab10c2fe0ba3ed2ac9d77fedeaa6ad6c430b6adc391e4c3d1439656d30dbb8c"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "broadcast-hls"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f938bb70e7a2b775721cb0b0cb2cee51f7ffed956b256c4bcd6f7e4a2126d2d8"
 dependencies = [
  "broadcast-common",
+ "broadcast-core",
  "jiff 1.0.3",
  "serde",
  "thiserror 2.0.21",

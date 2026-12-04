@@ -71,21 +71,33 @@ impl DownloadManager {
             if let Some(crate::media_types::VideoSource::Manifest { source }) =
                 item.video_source.as_ref()
             {
-                (!crate::manifest_intake::valid_source(source)
-                    || !normalize_url(&source.url).is_ok_and(|url| url == item_url))
-                .then(|| (source.url.clone(), source.authenticated_manifest_hint))
+                let source_url_matches_item =
+                    normalize_url(&source.url).is_ok_and(|url| url == item_url);
+                (!crate::manifest_intake::valid_source(source) || !source_url_matches_item)
+                    .then(|| {
+                        (
+                            source.url.clone(),
+                            source.authenticated_manifest_hint,
+                            source_url_matches_item,
+                        )
+                    })
             } else {
                 None
             };
-        if let Some((source_url, authenticated_hint)) = invalid_manifest_source {
+        if let Some((source_url, authenticated_hint, source_url_matches_item)) =
+            invalid_manifest_source
+        {
             // Older queues may contain an opaque native-manifest row created
             // before authenticated protocol evidence was persisted. Preserve
             // the user's queue intent, but do not trust its stale native source:
             // restore it through the ordinary page extractor instead.
             if !authenticated_hint
                 && crate::manifest_intake::is_opaque_manifest_url(&source_url)
-                && normalize_url(&source_url).is_ok_and(|url| url == item_url)
+                && source_url_matches_item
             {
+                // The in-memory untrusted-host registry is empty after restart.
+                // Persist the public-only policy before demoting the legacy row.
+                item.public_only = Some(true);
                 tracing::info!(
                     "restoring an unverified legacy opaque manifest row through the page extractor"
                 );

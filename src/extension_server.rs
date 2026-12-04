@@ -2777,10 +2777,24 @@ mod tests {
         );
 
         let replay_port = srv.port;
-        let replay =
-            tokio::spawn(
-                async move { request_to(replay_port, "POST", "/add", &headers, &body).await },
-            );
+        let replay_host = host.clone();
+        let replay_token = token_value.clone();
+        let replay_body = body.clone();
+        let replay = tokio::spawn(async move {
+            let replay_headers = [
+                ("Host", replay_host.as_str()),
+                JSON,
+                ("X-Grab-Token", replay_token.as_str()),
+            ];
+            request_to(
+                replay_port,
+                "POST",
+                "/add",
+                &replay_headers,
+                &replay_body,
+            )
+            .await
+        });
         let mut fallback = srv
             .rx
             .recv()

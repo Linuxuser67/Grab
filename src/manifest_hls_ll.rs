@@ -420,6 +420,25 @@ mod ll_hls_tag_flag_tests {
     }
 
     #[test]
+    fn enforces_shared_closed_segment_limit_before_ll_hls_planning() {
+        let mut body = String::from(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO\n",
+        );
+        for _ in 0..=crate::manifest_types::MAX_MANIFEST_SEGMENTS {
+            body.push_str("#EXTINF:1,\nsegment.ts\n");
+        }
+
+        assert!(
+            body.len() <= MAX_MANIFEST_BYTES,
+            "fixture must exercise the segment-count limit, not the byte limit"
+        );
+        assert!(matches!(
+            plan_hls_media_playlist("https://cdn.example.test/live/index.m3u8", body.as_bytes()),
+            Err(ManifestError::Parse(_))
+        ));
+    }
+
+    #[test]
     fn latest_extinf_resets_trailing_discontinuity_state() {
         let flags = scan_ll_hls_tag_flags(
             b"#EXTM3U\n#EXTINF:1,\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\n#EXT-X-PART:URI=part.m4s,DURATION=0.2\n",

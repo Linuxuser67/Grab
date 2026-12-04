@@ -1916,9 +1916,16 @@ async fn handle_hello(State(st): State<AppState>, headers: HeaderMap) -> Respons
     let Some(pairing) = &st.pairing else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Some(client_nonce) = headers
-        .get("x-grab-client-nonce")
-        .and_then(|value| value.to_str().ok())
+    let mut client_nonce_values = headers.get_all("x-grab-client-nonce").iter();
+    let Some(client_nonce_header) = client_nonce_values.next() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if client_nonce_values.next().is_some() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some(client_nonce) = client_nonce_header
+        .to_str()
+        .ok()
         .filter(|nonce| nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()))
     else {
         return StatusCode::BAD_REQUEST.into_response();

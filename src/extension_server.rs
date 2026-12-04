@@ -2786,14 +2786,7 @@ mod tests {
                 JSON,
                 ("X-Grab-Token", replay_token.as_str()),
             ];
-            request_to(
-                replay_port,
-                "POST",
-                "/add",
-                &replay_headers,
-                &replay_body,
-            )
-            .await
+            request_to(replay_port, "POST", "/add", &replay_headers, &replay_body).await
         });
         let mut fallback = srv
             .rx

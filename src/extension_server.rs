@@ -99,6 +99,8 @@ const CLIENT_CONTEXT: &[u8] = b"grab-client\0";
 const HELLO_CHALLENGE_CONTEXT: &[u8] = b"grab-hello-challenge\0";
 const HLS_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-hls\0";
 const HANDOFF_CLOCK_SKEW_MS: u64 = 120_000;
+/// A small future tolerance accommodates minor client/server clock skew.
+const HELLO_CHALLENGE_FUTURE_SKEW_MS: u64 = 5_000;
 const MAX_RECENT_HANDOFF_NONCES: usize = 4096;
 /// Bound read-only inspection independently from real handoff replay state.
 /// At four tokens/second and a 24-token burst, the maximum 240-second nonce
@@ -2466,10 +2468,12 @@ mod tests {
             ),
             "the documented future-skew boundary is inclusive"
         );
-        assert!(!pairing.verify_hello_challenge(
-            &make_challenge(now_ms - HANDOFF_CLOCK_SKEW_MS - 1),
-            now_ms
-        ));
+        assert!(
+            !pairing.verify_hello_challenge(
+                &make_challenge(now_ms - HANDOFF_CLOCK_SKEW_MS - 1),
+                now_ms
+            )
+        );
         assert!(!pairing.verify_hello_challenge(
             &make_challenge(now_ms + HELLO_CHALLENGE_FUTURE_SKEW_MS + 1),
             now_ms
@@ -2497,7 +2501,6 @@ mod tests {
         }
     }
 
-    
     use tokio::sync::mpsc::{Receiver, channel};
 
     struct Server {

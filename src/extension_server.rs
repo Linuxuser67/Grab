@@ -2554,14 +2554,7 @@ mod tests {
         let host = format!("127.0.0.1:{}", srv.port);
         let hello_nonce = format!("{:032x}", fresh_test_nonce());
         let hello_path = format!("/hello?n={hello_nonce}");
-        let hello = request_to(
-            srv.port,
-            "GET",
-            &hello_path,
-            &[("Host", host.as_str())],
-            "",
-        )
-        .await;
+        let hello = request_to(srv.port, "GET", &hello_path, &[("Host", host.as_str())], "").await;
         assert_eq!(status(&hello), "200", "{hello}");
 
         let body = serde_json::json!({

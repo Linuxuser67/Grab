@@ -67,13 +67,43 @@ impl DownloadManager {
                 return None;
             }
         };
-        if let Some(crate::media_types::VideoSource::Manifest { source }) =
-            item.video_source.as_ref()
-            && (!crate::manifest_intake::valid_source(source)
-                || !normalize_url(&source.url).is_ok_and(|url| url == item_url))
-        {
-            tracing::warn!("skipping queue entry with invalid native manifest source");
-            return None;
+        let invalid_manifest_source =
+            if let Some(crate::media_types::VideoSource::Manifest { source }) =
+                item.video_source.as_ref()
+            {
+                (!crate::manifest_intake::valid_source(source)
+                    || !normalize_url(&source.url).is_ok_and(|url| url == item_url))
+                .then(|| (source.url.clone(), source.authenticated_manifest_hint))
+            } else {
+                None
+            };
+        if let Some((source_url, authenticated_hint)) = invalid_manifest_source {
+            // Older queues may contain an opaque native-manifest row created
+            // before authenticated protocol evidence was persisted. Preserve
+            // the user's queue intent, but do not trust its stale native source:
+            // restore it through the ordinary page extractor instead.
+            if !authenticated_hint
+                && crate::manifest_intake::is_opaque_manifest_url(&source_url)
+                && normalize_url(&source_url).is_ok_and(|url| url == item_url)
+            {
+                tracing::info!(
+                    "restoring an unverified legacy opaque manifest row through the page extractor"
+                );
+                item.video_source = Some(crate::media_types::VideoSource::Page {
+                    page_url: item.url.clone(),
+                    media_url: None,
+                    expires_at: None,
+                    quality: "best".to_string(),
+                    audio_only: false,
+                    is_live: false,
+                    video_format_id: None,
+                    playlist_item_id: None,
+                    backend: None,
+                });
+            } else {
+                tracing::warn!("skipping queue entry with invalid native manifest source");
+                return None;
+            }
         }
         if !sane_filename(&item.filename) {
             tracing::warn!(
@@ -670,6 +700,81 @@ mod referrer_restore_tests {
     use super::DownloadManager;
     use crate::download_store::StoredItem;
     use crate::gallery_argv::{GalleryFilter, GalleryJob};
+
+    #[test]
+    fn unverified_legacy_opaque_manifest_queue_rows_restore_through_the_page_extractor() {
+        let url = "https://cdn.example.test/api/playback?id=opaque";
+        let source = crate::media_types::ManifestSource {
+            url: url.to_string(),
+            kind: crate::media_types::ManifestKind::Hls,
+            authenticated_manifest_hint: false,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        };
+        let mut legacy_source =
+            serde_json::to_value(crate::media_types::VideoSource::Manifest { source })
+                .expect("serialize legacy native source");
+        legacy_source
+            .get_mut("Manifest")
+            .and_then(|value| value.get_mut("source"))
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("manifest source object")
+            .remove("authenticated_manifest_hint");
+        let item: StoredItem = serde_json::from_value(serde_json::json!({
+            "id": 19,
+            "url": url,
+            "dest_dir": "/tmp/grab-legacy-opaque",
+            "filename": "Legacy stream.mkv",
+            "status": "queued",
+            "video_source": legacy_source
+        }))
+        .expect("deserialize legacy opaque queue row");
+
+        let restored = DownloadManager::validate_stored_item(item)
+            .expect("legacy queue intent must survive restore");
+        assert!(matches!(
+            restored.item.video_source,
+            Some(crate::media_types::VideoSource::Page { ref page_url, .. })
+                if page_url == url
+        ));
+    }
+
+    #[test]
+    fn authenticated_opaque_manifest_queue_rows_keep_native_selection_on_restore() {
+        let url = "https://cdn.example.test/api/playback?id=opaque";
+        let source = crate::media_types::ManifestSource {
+            url: url.to_string(),
+            kind: crate::media_types::ManifestKind::Hls,
+            authenticated_manifest_hint: true,
+            representation_key: "hls-media".into(),
+            output_container: None,
+            audio_key: None,
+            subtitle_key: None,
+            subtitle_language: None,
+        };
+        let item: StoredItem = serde_json::from_value(serde_json::json!({
+            "id": 20,
+            "url": url,
+            "dest_dir": "/tmp/grab-legacy-opaque",
+            "filename": "Verified stream.mkv",
+            "status": "queued",
+            "video_source": serde_json::to_value(
+                crate::media_types::VideoSource::Manifest { source }
+            ).expect("serialize verified native source")
+        }))
+        .expect("deserialize verified opaque queue row");
+
+        let restored = DownloadManager::validate_stored_item(item)
+            .expect("verified native queue row must restore");
+        assert!(matches!(
+            restored.item.video_source,
+            Some(crate::media_types::VideoSource::Manifest { ref source })
+                if source.authenticated_manifest_hint
+        ));
+    }
 
     #[test]
     fn restore_sanitizes_row_and_gallery_referers_from_legacy_queue_data() {

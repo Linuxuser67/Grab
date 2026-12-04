@@ -3718,7 +3718,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 let lookup_url = url.clone();
                 let source_referer = source_referer_for(&step_b, &lookup_url);
                 let manifest_hint = handoff_manifest_hint_for_url(&step_b, &lookup_url);
-                let fallback_on_retryable_failure = should_fallback_to_ytdlp_on_retryable_failure(
+                let authenticated_manifest_hint = should_fallback_to_ytdlp_on_retryable_failure(
                     &lookup_url,
                     manifest_hint.is_some(),
                 );
@@ -3801,8 +3801,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             let mut preferred_source = manifest
                                 .preferred_source(&preferred_quality, Some(&subtitle_language));
                             if let Some(source) = preferred_source.as_mut() {
-                                source.fallback_on_retryable_failure =
-                                    fallback_on_retryable_failure;
+                                source.authenticated_manifest_hint = authenticated_manifest_hint;
                             }
                             show_manifest_ready(
                                 &step_b,
@@ -4308,7 +4307,7 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                 return;
             }
             let manifest_hint = handoff_manifest_hint_for_url(&step2, &url);
-            let fallback_on_retryable_failure =
+            let authenticated_manifest_hint =
                 should_fallback_to_ytdlp_on_retryable_failure(&url, manifest_hint.is_some());
             if crate::manifest_intake::supports_with_hint(&url, manifest_hint) {
                 let mut selected_source = {
@@ -4332,7 +4331,7 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                         })
                 };
                 if let Some(source) = selected_source.as_mut() {
-                    source.fallback_on_retryable_failure = fallback_on_retryable_failure;
+                    source.authenticated_manifest_hint = authenticated_manifest_hint;
                 }
                 if let Some(source) = selected_source {
                     let filename = step2.name.text().trim().to_string();

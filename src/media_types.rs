@@ -133,10 +133,10 @@ manifest_key!(
 pub(crate) struct ManifestSource {
     pub(crate) url: String,
     pub(crate) kind: ManifestKind,
-    /// Permit a one-time yt-dlp switch after transient native failure when the
-    /// source was selected from an authenticated opaque-manifest handoff.
-    #[serde(default)]
-    pub(crate) fallback_on_retryable_failure: bool,
+    /// Records the authenticated protocol hint accepted during manifest preview.
+    /// This evidence authorizes opaque-source restoration and retry fallback.
+    #[serde(default, alias = "fallback_on_retryable_failure")]
+    pub(crate) authenticated_manifest_hint: bool,
     pub(crate) representation_key: ManifestRepresentationKey,
     /// Transient typed container hint from the Add-card preview; never persisted.
     #[serde(skip)]

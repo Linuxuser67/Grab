@@ -13,6 +13,15 @@ use url::Url;
 
 /// Maximum response body accepted by the native manifest intake.
 pub(crate) const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+/// Shared limits for every HLS syntax parse performed by broadcast-hls.
+pub(crate) const BROADCAST_HLS_PARSE_LIMITS: broadcast_hls::limits::Limits =
+    broadcast_hls::limits::Limits {
+        max_playlist_bytes: MAX_MANIFEST_BYTES,
+        max_segments: crate::manifest_types::MAX_MANIFEST_SEGMENTS,
+        // This parser reads playlist text, not the referenced media bodies.
+        // Resource-body limits are enforced by the transfer layer.
+        max_segment_bytes: usize::MAX,
+    };
 /// Maximum video variants retained from an HLS master.
 pub(crate) const MAX_HLS_MASTER_VARIANTS: usize = 4_096;
 /// Maximum combined audio, subtitle, and closed-caption renditions retained from an HLS master.
@@ -1556,10 +1565,18 @@ pub(crate) fn parse_hls_master_playlist(
     // Classify the original response before applying master-only variable
     // expansion. A media playlist can also carry EXT-X-DEFINE; it must reach
     // the media planner so its own NAME/VALUE/QUERYPARAM/IMPORT policy applies.
-    let original_playlist =
-        m3u8_rs::parse_playlist_res(body).map_err(|error| hls_parse_error(body, error))?;
-    if matches!(original_playlist, Playlist::MediaPlaylist(_)) {
-        return Err(ManifestError::ExpectedMasterPlaylist);
+    let has_unambiguous_master_signature = std::str::from_utf8(body).is_ok_and(|text| {
+        broadcast_hls::PlaylistSignature::of(text)
+            == broadcast_hls::PlaylistSignature::Multivariant
+    });
+    if !has_unambiguous_master_signature {
+        // Keep m3u8-rs as the compatibility path for media, mixed, and
+        // undetermined signatures, including media playlists with DEFINE.
+        let original_playlist =
+            m3u8_rs::parse_playlist_res(body).map_err(|error| hls_parse_error(body, error))?;
+        if matches!(original_playlist, Playlist::MediaPlaylist(_)) {
+            return Err(ManifestError::ExpectedMasterPlaylist);
+        }
     }
 
     let (expanded_body, inherited_variables) =

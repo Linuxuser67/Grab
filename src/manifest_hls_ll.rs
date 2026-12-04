@@ -474,6 +474,10 @@ mod ll_hls_tag_flag_tests {
 
         assert!(plan.is_live);
         assert!(!plan.resources.is_empty());
+        assert!(
+            plan.low_latency.is_some(),
+            "indented LL-HLS tags must route to the low-latency planner"
+        );
     }
 
     #[test]

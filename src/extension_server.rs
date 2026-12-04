@@ -1919,9 +1919,7 @@ async fn handle_hello(State(st): State<AppState>, headers: HeaderMap) -> Respons
     let Some(client_nonce) = headers
         .get("x-grab-client-nonce")
         .and_then(|value| value.to_str().ok())
-        .filter(|nonce| {
-            nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+        .filter(|nonce| nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()))
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };

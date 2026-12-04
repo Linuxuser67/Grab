@@ -2626,6 +2626,14 @@ mod tests {
         resp.split_whitespace().nth(1).unwrap_or("")
     }
 
+    async fn fresh_hello_nonce(port: u16, host: &str) -> String {
+        let nonce = format!("{:032x}", fresh_test_nonce());
+        let path = format!("/hello?n={nonce}");
+        let response = request_to(port, "GET", &path, &[("Host", host)], "").await;
+        assert_eq!(status(&response), "200", "{response}");
+        nonce
+    }
+
     const JSON: (&str, &str) = ("Content-Type", "application/json");
     const BODY: &str = r#"{"url":"https://example.com/file.zip"}"#;
 
@@ -4483,8 +4491,9 @@ mod tests {
         getrandom::fill(&mut nonce_bytes).expect("operating-system random source");
         let nonce = hex_encode(&nonce_bytes);
         let timestamp_ms = unix_time_ms().expect("system clock");
+        let hello_nonce = fresh_hello_nonce(srv.port, &host).await;
         let body = format!(
-            r#"{{"url":"https://replay.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","cookies":[]}}"#
+            r#"{{"url":"https://replay.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_nonce":"{hello_nonce}","cookies":[]}}"#
         );
         let signed = token(&body);
         let first = request_to(
@@ -4540,8 +4549,9 @@ mod tests {
         getrandom::fill(&mut fill_nonce_bytes).expect("operating-system random source");
         let fill_nonce = hex_encode(&fill_nonce_bytes);
         let fill_timestamp_ms = unix_time_ms().expect("system clock");
+        let fill_hello_nonce = fresh_hello_nonce(srv.port, &host).await;
         let fill_body = format!(
-            r#"{{"url":"https://queue-fill.example/first","timestamp_ms":{fill_timestamp_ms},"nonce":"{fill_nonce}","cookies":[]}}"#
+            r#"{{"url":"https://queue-fill.example/first","timestamp_ms":{fill_timestamp_ms},"nonce":"{fill_nonce}","hello_nonce":"{fill_hello_nonce}","cookies":[]}}"#
         );
         let fill_token = token(&fill_body);
         let fill_headers = [
@@ -4556,8 +4566,9 @@ mod tests {
         getrandom::fill(&mut nonce_bytes).expect("operating-system random source");
         let nonce = hex_encode(&nonce_bytes);
         let timestamp_ms = unix_time_ms().expect("system clock");
+        let hello_nonce = fresh_hello_nonce(srv.port, &host).await;
         let body = format!(
-            r#"{{"url":"https://queue-retry.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","cookies":[]}}"#
+            r#"{{"url":"https://queue-retry.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_nonce":"{hello_nonce}","cookies":[]}}"#
         );
         let signed = token(&body);
         let headers = [

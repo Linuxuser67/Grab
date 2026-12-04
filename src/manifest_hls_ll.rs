@@ -440,7 +440,7 @@ mod ll_hls_tag_flag_tests {
     #[test]
     fn scanner_preserves_raw_part_hold_back_before_parser_normalization() {
         let flags = scan_ll_hls_tag_flags(
-            b"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.0\\n",
+            b"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.0\n",
         );
 
         assert_eq!(
@@ -454,10 +454,10 @@ mod ll_hls_tag_flag_tests {
     #[test]
     fn scanner_rejects_ambiguous_or_invalid_part_hold_back_values() {
         let duplicate = scan_ll_hls_tag_flags(
-            b"#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=1.0\\n#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=1.5\\n",
+            b"#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=1.0\n#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=1.5\n",
         );
         let invalid = scan_ll_hls_tag_flags(
-            b"#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=invalid\\n",
+            b"#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=invalid\n",
         );
 
         assert!(duplicate.duplicate_part_hold_back);

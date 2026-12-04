@@ -337,15 +337,13 @@ pub(super) fn expand_master_playlist_with_variables(
         definition_playlist.push('\n');
     }
     definition_playlist.push_str("#EXTINF:1,\nplaceholder.ts\n#EXT-X-ENDLIST\n");
-    let parsed = MediaPlaylist::parse(
-        &definition_playlist,
-        &BROADCAST_HLS_PARSE_LIMITS,
-    )
-    .map_err(|error| {
-        ManifestError::Parse(format!(
-            "could not parse HLS master-playlist variable declarations: {error}"
-        ))
-    })?;
+    let parsed = MediaPlaylist::parse(&definition_playlist, &BROADCAST_HLS_PARSE_LIMITS).map_err(
+        |error| {
+            ManifestError::Parse(format!(
+                "could not parse HLS master-playlist variable declarations: {error}"
+            ))
+        },
+    )?;
     if parsed.defines.len() != definitions.len() {
         return Err(unsupported(
             "master-playlist DEFINE declarations could not be represented exactly",

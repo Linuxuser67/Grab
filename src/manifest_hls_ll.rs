@@ -542,13 +542,10 @@ pub(crate) fn plan_hls_media_playlist(
     let text = std::str::from_utf8(body)
         .map_err(|error| ManifestError::Parse(format!("LL-HLS playlist is not UTF-8: {error}")))?;
     let (parse_text, omitted_report_last_msn) = normalize_missing_rendition_report_last_msn(text);
-    let playlist = LlMediaPlaylist::parse(
-        parse_text.as_ref(),
-        &BROADCAST_HLS_PARSE_LIMITS,
-    )
-    .map_err(|error| {
-        ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
-    })?;
+    let playlist = LlMediaPlaylist::parse(parse_text.as_ref(), &BROADCAST_HLS_PARSE_LIMITS)
+        .map_err(|error| {
+            ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
+        })?;
     build_plan(manifest_url, playlist, tag_flags, &omitted_report_last_msn).map(Some)
 }
 

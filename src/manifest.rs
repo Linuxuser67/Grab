@@ -1566,8 +1566,7 @@ pub(crate) fn parse_hls_master_playlist(
     // expansion. A media playlist can also carry EXT-X-DEFINE; it must reach
     // the media planner so its own NAME/VALUE/QUERYPARAM/IMPORT policy applies.
     let has_unambiguous_master_signature = std::str::from_utf8(body).is_ok_and(|text| {
-        broadcast_hls::PlaylistSignature::of(text)
-            == broadcast_hls::PlaylistSignature::Multivariant
+        broadcast_hls::PlaylistSignature::of(text) == broadcast_hls::PlaylistSignature::Multivariant
     });
     if !has_unambiguous_master_signature {
         // Keep m3u8-rs as the compatibility path for media, mixed, and

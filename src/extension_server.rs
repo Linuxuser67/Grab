@@ -18,8 +18,9 @@
 //! may bind the port first). Grab therefore keeps a random 256-bit secret
 //! (`extension-pairing` in its config dir) that the user copies from
 //! Preferences into the extension. With it:
-//! - `GET /hello?n=<nonce>` proves Grab knows the secret
-//!   (`HMAC(secret, "grab-server\0" || nonce)`), so the extension can refuse to
+//! - `GET /hello` binds a timestamped, server-MACed challenge to the extension's
+//!   fresh nonce and proves Grab knows the secret with
+//!   `HMAC(secret, "grab-server\0" || challenge)`, so the extension can refuse to
 //!   talk to an impostor before sending anything sensitive;
 //! - `POST /add` carries `X-Grab-Token = HMAC(secret, "grab-client\0" || body)`.
 //! - Every paired `POST /add` includes a millisecond timestamp and 128-bit
@@ -96,8 +97,11 @@ const MAX_CAPTION_LANGUAGE_BYTES: usize = 35;
 const SECRET_LEN: usize = 32;
 const SERVER_CONTEXT: &[u8] = b"grab-server\0";
 const CLIENT_CONTEXT: &[u8] = b"grab-client\0";
+const HELLO_CHALLENGE_CONTEXT: &[u8] = b"grab-hello-challenge\0";
 const HLS_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-hls\0";
 const HANDOFF_CLOCK_SKEW_MS: u64 = 120_000;
+/// Tolerate a small backward adjustment to the server wall clock between Hello and Add.
+const HELLO_CHALLENGE_FUTURE_SKEW_MS: u64 = 5_000;
 const MAX_RECENT_HANDOFF_NONCES: usize = 4096;
 /// Bound read-only inspection independently from real handoff replay state.
 /// At four tokens/second and a 24-token burst, the maximum 240-second nonce
@@ -121,41 +125,6 @@ struct HandoffReplayCache {
 
 static HANDOFF_REPLAY_CACHE: LazyLock<Mutex<HandoffReplayCache>> =
     LazyLock::new(|| Mutex::new(HandoffReplayCache::default()));
-
-/// A successful /hello proof grants one immediately-following authenticated
-/// /add request. The timestamp freshness window bounds abandoned challenges.
-const HELLO_NONCE_TTL: Duration = Duration::from_millis(HANDOFF_CLOCK_SKEW_MS);
-const MAX_RECENT_HELLO_NONCES: usize = MAX_RECENT_HANDOFF_NONCES;
-/// Keep unauthenticated loopback callers from filling the challenge cache.
-/// A 64-request burst plus 16 requests/second stays below half the cache budget
-/// across the 120-second challenge lifetime.
-const HELLO_NONCE_RATE_PER_SECOND: f64 = 16.0;
-const HELLO_NONCE_RATE_BURST: u32 = 64;
-
-struct HelloNonceRateLimiter {
-    tokens: f64,
-    updated_at: Instant,
-}
-
-impl Default for HelloNonceRateLimiter {
-    fn default() -> Self {
-        Self {
-            tokens: f64::from(HELLO_NONCE_RATE_BURST),
-            updated_at: Instant::now(),
-        }
-    }
-}
-
-static HELLO_NONCE_RATE_LIMITER: LazyLock<Mutex<HelloNonceRateLimiter>> =
-    LazyLock::new(|| Mutex::new(HelloNonceRateLimiter::default()));
-
-#[derive(Default)]
-struct HelloNonceCache {
-    expires_at: HashMap<String, Instant>,
-}
-
-static HELLO_NONCE_CACHE: LazyLock<Mutex<HelloNonceCache>> =
-    LazyLock::new(|| Mutex::new(HelloNonceCache::default()));
 
 /// Read-only playlist inspection has its own replay cache. A page that causes
 /// many unique playlist lookups must never consume the nonce budget used by
@@ -187,92 +156,47 @@ fn unix_time_ms() -> Option<u64> {
         .and_then(|duration| duration.as_millis().try_into().ok())
 }
 
-fn valid_hello_nonce(nonce: &str) -> bool {
-    (16..=64).contains(&nonce.len()) && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandoffNonceError {
+    InvalidMetadata,
+    StaleTimestamp,
+    Replay,
+    Capacity,
+    ClockUnavailable,
 }
 
-/// Reserve a /hello challenge until one authenticated /add consumes it.
-/// Rate limiting bounds the unauthenticated loopback cache-fill surface.
-fn reserve_hello_nonce(nonce: &str) -> Result<(), StatusCode> {
-    if !valid_hello_nonce(nonce) {
-        return Err(StatusCode::BAD_REQUEST);
+impl HandoffNonceError {
+    fn status_code(self) -> StatusCode {
+        match self {
+            Self::Capacity => StatusCode::TOO_MANY_REQUESTS,
+            Self::InvalidMetadata
+            | Self::StaleTimestamp
+            | Self::Replay
+            | Self::ClockUnavailable => StatusCode::FORBIDDEN,
+        }
     }
-    reserve_hello_nonce_rate_token()?;
-    reserve_hello_nonce_at(nonce, Instant::now())
-}
 
-fn reserve_hello_nonce_rate_token() -> Result<(), StatusCode> {
-    reserve_hello_nonce_rate_token_at(Instant::now())
-}
-
-fn reserve_hello_nonce_rate_token_at(now: Instant) -> Result<(), StatusCode> {
-    let mut limiter = HELLO_NONCE_RATE_LIMITER
-        .lock()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let elapsed = now
-        .saturating_duration_since(limiter.updated_at)
-        .as_secs_f64();
-    limiter.tokens = (limiter.tokens + elapsed * HELLO_NONCE_RATE_PER_SECOND)
-        .min(f64::from(HELLO_NONCE_RATE_BURST));
-    limiter.updated_at = now;
-    if limiter.tokens < 1.0 {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
+    /// Only malformed or expired signed metadata suggests an out-of-date
+    /// paired client. A duplicate nonce is rejected without invalidating pairing.
+    fn marks_pairing_stale(self) -> bool {
+        matches!(self, Self::InvalidMetadata | Self::StaleTimestamp)
     }
-    limiter.tokens -= 1.0;
-    Ok(())
-}
-
-fn reserve_hello_nonce_at(nonce: &str, now: Instant) -> Result<(), StatusCode> {
-    if !valid_hello_nonce(nonce) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let mut cache = HELLO_NONCE_CACHE
-        .lock()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    cache.expires_at.retain(|_, expires_at| *expires_at > now);
-    let nonce = nonce.to_ascii_lowercase();
-    if cache.expires_at.contains_key(&nonce) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    if cache.expires_at.len() >= MAX_RECENT_HELLO_NONCES {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-    cache.expires_at.insert(nonce, now + HELLO_NONCE_TTL);
-    Ok(())
-}
-
-/// Atomically consume a challenge issued by this process.
-/// Missing, unknown, expired and reused values fail closed.
-fn consume_hello_nonce(nonce: Option<&str>) -> Result<(), StatusCode> {
-    consume_hello_nonce_at(nonce, Instant::now())
-}
-
-fn consume_hello_nonce_at(nonce: Option<&str>, now: Instant) -> Result<(), StatusCode> {
-    let Some(nonce) = nonce.filter(|nonce| valid_hello_nonce(nonce)) else {
-        return Err(StatusCode::FORBIDDEN);
-    };
-    let mut cache = HELLO_NONCE_CACHE
-        .lock()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    cache.expires_at.retain(|_, expires_at| *expires_at > now);
-    cache
-        .expires_at
-        .remove(&nonce.to_ascii_lowercase())
-        .map(|_| ())
-        .ok_or(StatusCode::FORBIDDEN)
 }
 
 /// Atomically reserve a single-use nonce for an authenticated body.
-fn reserve_handoff_nonce(timestamp_ms: Option<u64>, nonce: Option<&str>) -> Result<(), StatusCode> {
+fn reserve_handoff_nonce(
+    timestamp_ms: Option<u64>,
+    nonce: Option<&str>,
+) -> Result<(), HandoffNonceError> {
     let (Some(timestamp_ms), Some(nonce)) = (timestamp_ms, nonce) else {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(HandoffNonceError::InvalidMetadata);
     };
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(HandoffNonceError::InvalidMetadata);
     }
-    let now_ms = unix_time_ms().ok_or(StatusCode::FORBIDDEN)?;
+    let now_ms = unix_time_ms().ok_or(HandoffNonceError::ClockUnavailable)?;
     if now_ms.abs_diff(timestamp_ms) > HANDOFF_CLOCK_SKEW_MS {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(HandoffNonceError::StaleTimestamp);
     }
     let nonce = nonce.to_ascii_lowercase();
     let mut cache = match HANDOFF_REPLAY_CACHE.lock() {
@@ -288,10 +212,10 @@ fn reserve_handoff_nonce(timestamp_ms: Option<u64>, nonce: Option<&str>) -> Resu
     };
     cache.expires_at_ms.retain(|_, expiry| *expiry >= now_ms);
     if cache.expires_at_ms.contains_key(&nonce) {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(HandoffNonceError::Replay);
     }
     if cache.expires_at_ms.len() >= MAX_RECENT_HANDOFF_NONCES {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
+        return Err(HandoffNonceError::Capacity);
     }
     cache
         .expires_at_ms
@@ -434,14 +358,62 @@ impl Pairing {
         mac
     }
 
-    /// Proof for `GET /hello`: only a holder of the secret can produce it.
-    fn proof(&self, nonce: &str) -> String {
+    /// HMAC proof for `GET /hello` over the complete server-issued challenge.
+    fn proof(&self, challenge: &str) -> String {
         hex_encode(
             &self
-                .mac(SERVER_CONTEXT, nonce.as_bytes())
+                .mac(SERVER_CONTEXT, challenge.as_bytes())
                 .finalize()
                 .into_bytes(),
         )
+    }
+
+    /// MAC the timestamp and random component of a stateless Hello challenge.
+    fn hello_challenge_mac(&self, payload: &str) -> String {
+        hex_encode(
+            &self
+                .mac(HELLO_CHALLENGE_CONTEXT, payload.as_bytes())
+                .finalize()
+                .into_bytes(),
+        )
+    }
+
+    /// Verify a server-issued challenge without process-global reservation state.
+    fn verify_hello_challenge(&self, challenge: &str, now_ms: u64) -> bool {
+        // timestamp (up to u64), '.', 128-bit hex nonce, '.', SHA-256 hex MAC.
+        if challenge.len() > 118 {
+            return false;
+        }
+        let mut fields = challenge.split('.');
+        let (Some(timestamp), Some(nonce), Some(tag), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
+        if timestamp.is_empty()
+            || !timestamp.bytes().all(|byte| byte.is_ascii_digit())
+            || nonce.len() != 32
+            || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || tag.len() != 64
+            || !tag.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return false;
+        }
+        let Ok(timestamp_ms) = timestamp.parse::<u64>() else {
+            return false;
+        };
+        // There is exactly one serialized form for a timestamp.
+        if timestamp_ms.to_string() != timestamp {
+            return false;
+        }
+        if timestamp_ms > now_ms.saturating_add(HELLO_CHALLENGE_FUTURE_SKEW_MS)
+            || now_ms.saturating_sub(timestamp_ms) > HANDOFF_CLOCK_SKEW_MS
+        {
+            return false;
+        }
+
+        let payload = format!("{timestamp}.{nonce}");
+        self.verify_token_with_context(HELLO_CHALLENGE_CONTEXT, payload.as_bytes(), tag)
     }
 
     /// Constant-time check of an `X-Grab-Token` over the standard handoff context.
@@ -984,12 +956,6 @@ fn reset_extension_server_test_state() {
     purge_handoff_cookies();
     if let Ok(mut cache) = HANDOFF_REPLAY_CACHE.lock() {
         cache.expires_at_ms.clear();
-    }
-    if let Ok(mut cache) = HELLO_NONCE_CACHE.lock() {
-        cache.expires_at.clear();
-    }
-    if let Ok(mut limiter) = HELLO_NONCE_RATE_LIMITER.lock() {
-        *limiter = HelloNonceRateLimiter::default();
     }
     if let Ok(mut cache) = HLS_INSPECTION_REPLAY_CACHE.lock() {
         cache.expires_at_ms.clear();
@@ -1720,9 +1686,9 @@ struct AddRequest {
     timestamp_ms: Option<u64>,
     #[serde(default)]
     nonce: Option<String>,
-    /// Challenge from the immediately preceding, server-verified /hello.
+    /// Time-bound challenge returned by Grab's server-verified /hello exchange.
     #[serde(default)]
-    hello_nonce: Option<String>,
+    hello_challenge: Option<String>,
     #[serde(default)]
     cookies: Vec<Cookie>,
     /// Browser UA; `cf_clearance` is UA-bound, so it travels with the cookies.
@@ -1976,24 +1942,40 @@ fn is_extension_origin(origin: &str) -> bool {
         .any(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
-/// `GET /hello?n=<16-64 hex chars>`: prove this server holds the pairing secret.
-async fn handle_hello(
-    State(st): State<AppState>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
+/// `GET /hello`: bind a stateless challenge to the extension's fresh request nonce.
+async fn handle_hello(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let Some(pairing) = &st.pairing else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let nonce = q
-        .get("n")
-        .filter(|n| (16..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_hexdigit()));
-    let Some(nonce) = nonce else {
+    let mut client_nonce_values = headers.get_all("x-grab-client-nonce").iter();
+    let Some(client_nonce_header) = client_nonce_values.next() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if let Err(status) = reserve_hello_nonce(nonce) {
-        return status.into_response();
+    if client_nonce_values.next().is_some() {
+        return StatusCode::BAD_REQUEST.into_response();
     }
-    Json(serde_json::json!({ "proof": pairing.proof(nonce) })).into_response()
+    let Some(client_nonce) = client_nonce_header
+        .to_str()
+        .ok()
+        .filter(|nonce| nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(timestamp_ms) = unix_time_ms() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+
+    let payload = format!("{timestamp_ms}.{client_nonce}");
+    let challenge = format!("{payload}.{}", pairing.hello_challenge_mac(&payload));
+    let mut response = Json(serde_json::json!({
+        "proof": pairing.proof(&challenge),
+        "challenge": challenge,
+    }))
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 fn is_json_content_type(headers: &HeaderMap) -> bool {
@@ -2288,26 +2270,36 @@ async fn handle_add(
     // A pairing token is trusted only when freshness and single-use replay
     // checks pass. Otherwise process this as an unpaired URL handoff, requiring
     // explicit confirmation and discarding all browser-supplied metadata.
+    let mut pairing_stale = headers.contains_key("x-grab-token") && !token_authenticated;
     let add_authenticated = token_authenticated
         && match reserve_handoff_nonce(req.timestamp_ms, req.nonce.as_deref()) {
             Ok(()) => true,
-            Err(status) => {
+            Err(error) => {
+                pairing_stale |= error.marks_pairing_stale();
                 tracing::warn!(
-                    status = %status,
+                    status = %error.status_code(),
+                    reason = ?error,
                     "extension handoff replay metadata invalid; requiring confirmation"
                 );
                 false
             }
         };
-    // A missing/reused/expired challenge downgrades only this handoff. It
-    // does not mean the stored pairing secret or Add replay metadata is stale.
+    // A missing, malformed, invalid or expired challenge downgrades only this
+    // handoff. It does not mean the stored pairing secret or Add replay metadata is stale.
     let authenticated = add_authenticated
-        && match consume_hello_nonce(req.hello_nonce.as_deref()) {
-            Ok(()) => true,
-            Err(status) => {
+        && match (
+            st.pairing.as_ref(),
+            unix_time_ms(),
+            req.hello_challenge.as_deref(),
+        ) {
+            (Some(pairing), Some(now_ms), Some(challenge))
+                if pairing.verify_hello_challenge(challenge, now_ms) =>
+            {
+                true
+            }
+            _ => {
                 tracing::warn!(
-                    status = %status,
-                    "extension handoff has no fresh, unused /hello challenge; requiring confirmation"
+                    "extension handoff has no valid, fresh /hello challenge; requiring confirmation"
                 );
                 false
             }
@@ -2317,9 +2309,10 @@ async fn handle_add(
     }
     // Hints share the same trust boundary as cookies and captions.
     let manifest_hint = authenticated.then_some(req.manifest_hint).flatten();
-    // An absent token is an ordinary unpaired handoff. Only a supplied token
-    // that failed its MAC, freshness, or replay check means saved pairing is stale.
-    let pairing_stale = headers.contains_key("x-grab-token") && !add_authenticated;
+    // An invalid token MAC or malformed/expired replay metadata suggests the
+    // saved pairing is out of date. Reusing an Add nonce is only a duplicate
+    // request and must not make the extension re-pair.
+
     // Register as soon as the authenticated request is validated. Later
     // cookieless handoffs must see this older request before its async write.
     let cookie_stage_registration = if authenticated && !req.cookies.is_empty() {
@@ -2500,6 +2493,62 @@ mod validated_referer_tests {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn stateless_hello_challenge_validates_mac_and_clock_window() {
+        let pairing = Pairing::from_secret(TEST_SECRET);
+        let now_ms = 1_800_000_000_000_u64;
+        let nonce = "00112233445566778899aabbccddeeff";
+        let make_challenge = |timestamp_ms: u64| {
+            let payload = format!("{timestamp_ms}.{nonce}");
+            format!("{payload}.{}", pairing.hello_challenge_mac(&payload))
+        };
+
+        assert!(pairing.verify_hello_challenge(&make_challenge(now_ms), now_ms));
+        assert!(
+            pairing.verify_hello_challenge(&make_challenge(now_ms - HANDOFF_CLOCK_SKEW_MS), now_ms),
+            "the past freshness boundary is inclusive"
+        );
+        assert!(
+            pairing.verify_hello_challenge(
+                &make_challenge(now_ms + HELLO_CHALLENGE_FUTURE_SKEW_MS),
+                now_ms
+            ),
+            "the documented future-skew boundary is inclusive"
+        );
+        assert!(
+            !pairing.verify_hello_challenge(
+                &make_challenge(now_ms - HANDOFF_CLOCK_SKEW_MS - 1),
+                now_ms
+            )
+        );
+        assert!(!pairing.verify_hello_challenge(
+            &make_challenge(now_ms + HELLO_CHALLENGE_FUTURE_SKEW_MS + 1),
+            now_ms
+        ));
+
+        let valid = make_challenge(now_ms);
+        let mut bad_mac = valid.clone();
+        let last = bad_mac.pop().expect("MAC character");
+        bad_mac.push(if last == '0' { '1' } else { '0' });
+        assert!(!pairing.verify_hello_challenge(&bad_mac, now_ms));
+        assert!(!Pairing::from_secret([9; SECRET_LEN]).verify_hello_challenge(&valid, now_ms));
+
+        for malformed in [
+            "",
+            "not-a-challenge",
+            "01.00112233445566778899aabbccddeeff.bad",
+            "x.00112233445566778899aabbccddeeff.0000000000000000000000000000000000000000000000000000000000000000",
+            "01800000000000.00112233445566778899aabbccddeeff.0000000000000000000000000000000000000000000000000000000000000000",
+            "1.00112233445566778899aabbccddeeff.0000000000000000000000000000000000000000000000000000000000000000.extra",
+        ] {
+            assert!(
+                !pairing.verify_hello_challenge(malformed, now_ms),
+                "malformed challenge must be rejected: {malformed}"
+            );
+        }
+    }
+
     use tokio::sync::mpsc::{Receiver, channel};
 
     struct Server {
@@ -2628,25 +2677,14 @@ mod tests {
         {
             let mut json: serde_json::Value = serde_json::from_str(body).expect("test JSON");
             let object = json.as_object_mut().expect("JSON object");
-            let hello_nonce = if target.starts_with("/add") {
-                let nonce = format!(
-                    "{:032x}",
-                    TEST_NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
-                );
+            if target.starts_with("/add") && !object.contains_key("hello_challenge") {
                 let host = headers
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case("host"))
                     .map(|(_, value)| *value)
                     .unwrap_or("127.0.0.1");
-                let path = format!("/hello?n={nonce}");
-                let response = request_to(port, "GET", &path, &[("Host", host)], "").await;
-                assert_eq!(status(&response), "200", "{response}");
-                Some(nonce)
-            } else {
-                None
-            };
-            if let Some(nonce) = hello_nonce {
-                object.insert("hello_nonce".to_string(), serde_json::json!(nonce));
+                let challenge = fresh_hello_challenge(port, host).await;
+                object.insert("hello_challenge".to_string(), serde_json::json!(challenge));
             }
             object
                 .entry("timestamp_ms")
@@ -2680,32 +2718,65 @@ mod tests {
         resp.split_whitespace().nth(1).unwrap_or("")
     }
 
-    async fn fresh_hello_nonce(port: u16, host: &str) -> String {
-        let nonce = format!("{:032x}", fresh_test_nonce());
-        let path = format!("/hello?n={nonce}");
-        let response = request_to(port, "GET", &path, &[("Host", host)], "").await;
+    fn response_body(response: &str) -> &str {
+        response.split_once("\r\n\r\n").map_or("", |(_, body)| body)
+    }
+
+    async fn fresh_hello_challenge(port: u16, host: &str) -> String {
+        let client_nonce = format!("{:032x}", fresh_test_nonce());
+        let headers = [
+            ("Host", host),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let response = request_to(port, "GET", "/hello", &headers, "").await;
         assert_eq!(status(&response), "200", "{response}");
-        nonce
+        let json: serde_json::Value =
+            serde_json::from_str(response_body(&response)).expect("Hello JSON response");
+        let challenge = json["challenge"]
+            .as_str()
+            .expect("server-issued Hello challenge");
+        assert_eq!(
+            challenge.split('.').nth(1),
+            Some(client_nonce.as_str()),
+            "server challenge must bind the request nonce"
+        );
+        challenge.to_string()
     }
 
     const JSON: (&str, &str) = ("Content-Type", "application/json");
     const BODY: &str = r#"{"url":"https://example.com/file.zip"}"#;
 
     #[tokio::test]
-    async fn hello_nonce_is_single_use_and_required_for_authenticated_handoffs() {
+    async fn stateless_hello_challenge_is_valid_and_reusable_with_distinct_add_nonces() {
         let _guard = exclusive().await;
         let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let hello_nonce = format!("{:032x}", fresh_test_nonce());
-        let hello_path = format!("/hello?n={hello_nonce}");
-        let hello = request_to(srv.port, "GET", &hello_path, &[("Host", host.as_str())], "").await;
+        let client_nonce = format!("{:032x}", fresh_test_nonce());
+        let hello_headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let hello = request_to(srv.port, "GET", "/hello", &hello_headers, "").await;
         assert_eq!(status(&hello), "200", "{hello}");
+        let hello_json: serde_json::Value =
+            serde_json::from_str(response_body(&hello)).expect("Hello response JSON");
+        let challenge = hello_json["challenge"].as_str().expect("challenge");
+        let proof = hello_json["proof"].as_str().expect("proof");
+        assert_eq!(proof, Pairing::from_secret(TEST_SECRET).proof(challenge));
+        let fields: Vec<_> = challenge.split('.').collect();
+        assert_eq!(fields.len(), 3, "challenge has timestamp, nonce and MAC");
+        assert!(fields[0].bytes().all(|byte| byte.is_ascii_digit()));
+        assert_eq!(fields[1], client_nonce);
+        assert_eq!(fields[1].len(), 32);
+        assert!(fields[1].bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(fields[2].len(), 64);
+        assert!(fields[2].bytes().all(|byte| byte.is_ascii_hexdigit()));
 
         let body = serde_json::json!({
             "url": "https://example.test/first",
             "timestamp_ms": unix_time_ms().expect("system clock"),
             "nonce": format!("{:032x}", fresh_test_nonce()),
-            "hello_nonce": hello_nonce
+            "hello_challenge": challenge
         })
         .to_string();
         let token_value = token(&body);
@@ -2716,42 +2787,62 @@ mod tests {
         ];
         let response = request_to(srv.port, "POST", "/add", &headers, &body).await;
         assert_eq!(status(&response), "200", "{response}");
-        let accepted = srv.rx.recv().await.expect("authenticated handoff");
+        let accepted = srv.rx.recv().await.expect("first authenticated handoff");
         assert!(accepted.authenticated);
 
-        let replay_body = serde_json::json!({
+        let second_body = serde_json::json!({
             "url": "https://example.test/second",
             "timestamp_ms": unix_time_ms().expect("system clock"),
             "nonce": format!("{:032x}", fresh_test_nonce()),
-            "hello_nonce": hello_nonce
+            "hello_challenge": challenge
         })
         .to_string();
-        let replay_token = token(&replay_body);
-        let replay_host = host.clone();
+        let second_token = token(&second_body);
+        let second_headers = [
+            ("Host", host.as_str()),
+            JSON,
+            ("X-Grab-Token", second_token.as_str()),
+        ];
+        let second_response =
+            request_to(srv.port, "POST", "/add", &second_headers, &second_body).await;
+        assert_eq!(status(&second_response), "200", "{second_response}");
+        let second = srv.rx.recv().await.expect("second authenticated handoff");
+        assert!(
+            second.authenticated,
+            "a challenge is not a one-use Add nonce"
+        );
+
         let replay_port = srv.port;
+        let replay_host = host.clone();
+        let replay_token = token_value.clone();
+        let replay_body = body.clone();
         let replay = tokio::spawn(async move {
-            let headers = [
+            let replay_headers = [
                 ("Host", replay_host.as_str()),
                 JSON,
                 ("X-Grab-Token", replay_token.as_str()),
             ];
-            request_to(replay_port, "POST", "/add", &headers, &replay_body).await
+            request_to(replay_port, "POST", "/add", &replay_headers, &replay_body).await
         });
-        let mut fallback = srv.rx.recv().await.expect("confirmation-only fallback");
+        let mut fallback = srv
+            .rx
+            .recv()
+            .await
+            .expect("replayed Add requires confirmation");
         assert!(!fallback.authenticated);
         drop(fallback.decision.take());
-        let response = replay.await.expect("replay request task");
-        assert_eq!(status(&response), "409", "{response}");
+        let replay_response = replay.await.expect("replay request task");
+        assert_eq!(status(&replay_response), "409", "{replay_response}");
         assert!(
-            !response
+            !replay_response
                 .to_ascii_lowercase()
                 .contains("x-grab-pairing: stale"),
-            "a reused Hello challenge is not evidence of stale pairing: {response}"
+            "Add nonce replay is not evidence of stale pairing: {replay_response}"
         );
     }
 
     #[tokio::test]
-    async fn add_without_hello_nonce_requires_confirmation() {
+    async fn add_without_hello_challenge_requires_confirmation() {
         let _guard = exclusive().await;
         let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
         let host = format!("127.0.0.1:{}", srv.port);
@@ -2785,16 +2876,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn add_with_unknown_hello_nonce_requires_confirmation() {
+    async fn add_with_invalid_hello_challenge_requires_confirmation() {
         let _guard = exclusive().await;
         let mut srv = start_with(4, test_pairing(), Duration::from_secs(1)).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let unknown_nonce = format!("{:032x}", fresh_test_nonce());
         let body = serde_json::json!({
-            "url": "https://example.test/unknown-hello",
+            "url": "https://example.test/invalid-hello",
             "timestamp_ms": unix_time_ms().expect("system clock"),
             "nonce": format!("{:032x}", fresh_test_nonce()),
-            "hello_nonce": unknown_nonce
+            "hello_challenge": "not-a-valid-challenge"
         })
         .to_string();
         let token_value = token(&body);
@@ -2816,69 +2906,11 @@ mod tests {
             !response
                 .to_ascii_lowercase()
                 .contains("x-grab-pairing: stale"),
-            "unknown Hello challenge is not evidence of stale pairing: {response}"
+            "invalid Hello challenge is not evidence of stale pairing: {response}"
         );
     }
 
-    #[test]
-    fn hello_nonce_expiry_is_enforced() {
-        let _guard = exclusive_blocking();
-        let nonce = format!("{:032x}", fresh_test_nonce());
-        let issued_at = Instant::now();
-        reserve_hello_nonce_at(&nonce, issued_at).expect("reserve fresh challenge");
-        assert_eq!(
-            consume_hello_nonce_at(
-                Some(&nonce),
-                issued_at + HELLO_NONCE_TTL + Duration::from_millis(1),
-            ),
-            Err(StatusCode::FORBIDDEN),
-        );
-    }
-
-    #[test]
-    fn invalid_hello_nonce_does_not_consume_rate_limit_budget() {
-        let _guard = exclusive_blocking();
-        assert_eq!(
-            reserve_hello_nonce("not-a-valid-nonce"),
-            Err(StatusCode::BAD_REQUEST)
-        );
-        let limiter = HELLO_NONCE_RATE_LIMITER.lock().expect("rate limiter mutex");
-        assert_eq!(limiter.tokens, f64::from(HELLO_NONCE_RATE_BURST));
-    }
-    #[test]
-    fn hello_nonce_issuance_rate_limit_bounds_cache_filling() {
-        let _guard = exclusive_blocking();
-        for value in 0..HELLO_NONCE_RATE_BURST {
-            let nonce = format!("{value:032x}");
-            reserve_hello_nonce(&nonce).expect("challenge within configured burst");
-        }
-        let next_nonce = format!("{:032x}", HELLO_NONCE_RATE_BURST);
-        assert_eq!(
-            reserve_hello_nonce(&next_nonce),
-            Err(StatusCode::TOO_MANY_REQUESTS),
-        );
-        let cache = HELLO_NONCE_CACHE.lock().expect("challenge cache mutex");
-        assert_eq!(cache.expires_at.len(), 64);
-    }
-
-    #[test]
-    fn hello_nonce_rate_limiter_refills_at_sixteen_requests_per_second() {
-        let _guard = exclusive_blocking();
-        let now = Instant::now();
-        for _ in 0..HELLO_NONCE_RATE_BURST {
-            reserve_hello_nonce_rate_token_at(now).expect("burst challenge token");
-        }
-        assert_eq!(
-            reserve_hello_nonce_rate_token_at(now),
-            Err(StatusCode::TOO_MANY_REQUESTS),
-        );
-        assert_eq!(
-            reserve_hello_nonce_rate_token_at(now + Duration::from_millis(62)),
-            Err(StatusCode::TOO_MANY_REQUESTS),
-        );
-        reserve_hello_nonce_rate_token_at(now + Duration::from_millis(63))
-            .expect("one challenge token refills after 1/16 second");
-    }
+    // Stateless Hello challenges do not use process-global cache or rate-limiter state.
 
     #[tokio::test]
     async fn hls_inspection_refuses_requests_over_the_concurrency_limit() {
@@ -2963,7 +2995,7 @@ mod tests {
         );
         assert_eq!(
             reserve_handoff_nonce(Some(now), Some(&first_inspection_nonce)),
-            Err(StatusCode::FORBIDDEN),
+            Err(HandoffNonceError::Replay),
             "the handoff cache still rejects a replay of its own nonce"
         );
         assert!(
@@ -4338,25 +4370,28 @@ mod tests {
     // --- pairing -----------------------------------------------------------
 
     #[tokio::test]
-    async fn hello_proves_knowledge_of_the_secret() {
+    async fn hello_proves_knowledge_of_the_secret_with_a_server_issued_challenge() {
         let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        let nonce = "00112233445566778899aabbccddeeff";
-        let r = request_to(
-            srv.port,
-            "GET",
-            &format!("/hello?n={nonce}"),
-            &[("Host", &host)],
-            "",
-        )
-        .await;
-        assert_eq!(status(&r), "200", "{r}");
-        let expected = Pairing::from_secret(TEST_SECRET).proof(nonce);
-        assert!(r.contains(&expected), "{r}");
-        // A different secret yields a different proof: an impostor cannot fake it.
-        let other = Pairing::from_secret([9; SECRET_LEN]).proof(nonce);
-        assert!(!r.contains(&other));
+        let client_nonce = format!("{:032x}", fresh_test_nonce());
+        let headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let response = request_to(srv.port, "GET", "/hello", &headers, "").await;
+        assert_eq!(status(&response), "200", "{response}");
+        let json: serde_json::Value =
+            serde_json::from_str(response_body(&response)).expect("Hello JSON");
+        let challenge = json["challenge"].as_str().expect("challenge");
+        let proof = json["proof"].as_str().expect("proof");
+        let pairing = Pairing::from_secret(TEST_SECRET);
+        assert_eq!(proof, pairing.proof(challenge));
+        assert_ne!(
+            proof,
+            Pairing::from_secret([9; SECRET_LEN]).proof(challenge),
+            "a different secret cannot prove the listener identity"
+        );
     }
 
     #[test]
@@ -4370,40 +4405,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hello_rejects_bad_nonce_unpaired_server_and_bad_host() {
+    async fn hello_requires_one_client_nonce_and_rejects_bad_host() {
         let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
-        for target in [
-            "/hello",
-            "/hello?n=zz",
-            "/hello?n=abcd",
-            "/hello?n=xyzxyzxyzxyzxyzxyz",
-        ] {
-            let r = request_to(srv.port, "GET", target, &[("Host", &host)], "").await;
-            assert_eq!(status(&r), "400", "{target}: {r}");
-        }
-        let r = request_to(
-            srv.port,
-            "GET",
-            "/hello?n=00112233445566778899aabbccddeeff",
-            &[("Host", "evil.example")],
-            "",
-        )
-        .await;
-        assert_eq!(status(&r), "403", "{r}");
+        let missing_nonce = request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
+        assert_eq!(status(&missing_nonce), "400", "{missing_nonce}");
+
+        let malformed_headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", "not-a-valid-client-nonce"),
+        ];
+        let malformed = request_to(srv.port, "GET", "/hello", &malformed_headers, "").await;
+        assert_eq!(status(&malformed), "400", "{malformed}");
+
+        let client_nonce = format!("{:032x}", fresh_test_nonce());
+        let duplicate_headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let duplicate = request_to(srv.port, "GET", "/hello", &duplicate_headers, "").await;
+        assert_eq!(status(&duplicate), "400", "{duplicate}");
+        let valid_headers = [
+            ("Host", host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let response = request_to(srv.port, "GET", "/hello", &valid_headers, "").await;
+        assert_eq!(status(&response), "200", "{response}");
+        assert!(
+            response
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case("cache-control: no-store")),
+            "challenge responses must not be cached"
+        );
+
+        let bad_host_headers = [
+            ("Host", "evil.example"),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let bad_host = request_to(srv.port, "GET", "/hello", &bad_host_headers, "").await;
+        assert_eq!(status(&bad_host), "403", "{bad_host}");
 
         let unpaired = start_with(4, None, Duration::from_secs(5)).await;
-        let host = format!("127.0.0.1:{}", unpaired.port);
-        let r = request_to(
-            unpaired.port,
-            "GET",
-            "/hello?n=00112233445566778899aabbccddeeff",
-            &[("Host", &host)],
-            "",
-        )
-        .await;
-        assert_eq!(status(&r), "503", "{r}");
+        let unpaired_host = format!("127.0.0.1:{}", unpaired.port);
+        let unpaired_headers = [
+            ("Host", unpaired_host.as_str()),
+            ("X-Grab-Client-Nonce", client_nonce.as_str()),
+        ];
+        let response = request_to(unpaired.port, "GET", "/hello", &unpaired_headers, "").await;
+        assert_eq!(status(&response), "503", "{response}");
     }
 
     #[tokio::test]
@@ -4641,9 +4692,9 @@ mod tests {
         getrandom::fill(&mut nonce_bytes).expect("operating-system random source");
         let nonce = hex_encode(&nonce_bytes);
         let timestamp_ms = unix_time_ms().expect("system clock");
-        let hello_nonce = fresh_hello_nonce(srv.port, &host).await;
+        let hello_challenge = fresh_hello_challenge(srv.port, &host).await;
         let body = format!(
-            r#"{{"url":"https://replay.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_nonce":"{hello_nonce}","cookies":[]}}"#
+            r#"{{"url":"https://replay.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_challenge":"{hello_challenge}","cookies":[]}}"#
         );
         let signed = token(&body);
         let first = request_to(
@@ -4699,9 +4750,9 @@ mod tests {
         getrandom::fill(&mut fill_nonce_bytes).expect("operating-system random source");
         let fill_nonce = hex_encode(&fill_nonce_bytes);
         let fill_timestamp_ms = unix_time_ms().expect("system clock");
-        let fill_hello_nonce = fresh_hello_nonce(srv.port, &host).await;
+        let fill_hello_challenge = fresh_hello_challenge(srv.port, &host).await;
         let fill_body = format!(
-            r#"{{"url":"https://queue-fill.example/first","timestamp_ms":{fill_timestamp_ms},"nonce":"{fill_nonce}","hello_nonce":"{fill_hello_nonce}","cookies":[]}}"#
+            r#"{{"url":"https://queue-fill.example/first","timestamp_ms":{fill_timestamp_ms},"nonce":"{fill_nonce}","hello_challenge":"{fill_hello_challenge}","cookies":[]}}"#
         );
         let fill_token = token(&fill_body);
         let fill_headers = [
@@ -4716,9 +4767,9 @@ mod tests {
         getrandom::fill(&mut nonce_bytes).expect("operating-system random source");
         let nonce = hex_encode(&nonce_bytes);
         let timestamp_ms = unix_time_ms().expect("system clock");
-        let hello_nonce = fresh_hello_nonce(srv.port, &host).await;
+        let hello_challenge = fresh_hello_challenge(srv.port, &host).await;
         let body = format!(
-            r#"{{"url":"https://queue-retry.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_nonce":"{hello_nonce}","cookies":[]}}"#
+            r#"{{"url":"https://queue-retry.example/file.zip","timestamp_ms":{timestamp_ms},"nonce":"{nonce}","hello_challenge":"{hello_challenge}","cookies":[]}}"#
         );
         let signed = token(&body);
         let headers = [

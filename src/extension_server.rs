@@ -2803,11 +2803,11 @@ mod tests {
         );
         assert_eq!(
             reserve_hello_nonce_rate_token_at(
-                now + Duration::from_millis(63),
+                now + Duration::from_millis(62),
             ),
             Err(StatusCode::TOO_MANY_REQUESTS),
         );
-        reserve_hello_nonce_rate_token_at(now + Duration::from_millis(64))
+        reserve_hello_nonce_rate_token_at(now + Duration::from_millis(63))
             .expect("one challenge token refills after 1/16 second");
     }
 

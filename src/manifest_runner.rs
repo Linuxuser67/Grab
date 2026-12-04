@@ -4180,7 +4180,7 @@ async fn resolve_tracks(
                 None => None,
             };
             let subtitle = match subtitle_url {
-                Some(url)
+                Some(_url)
                     if !hls_subtitle::supports_optional_external_subtitles_for_media(
                         &video,
                         audio.as_ref(),

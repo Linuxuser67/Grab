@@ -4335,6 +4335,7 @@ mod tests {
 
     #[tokio::test]
     async fn hello_proves_knowledge_of_the_secret() {
+        let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
         let nonce = "00112233445566778899aabbccddeeff";
@@ -4366,6 +4367,7 @@ mod tests {
 
     #[tokio::test]
     async fn hello_rejects_bad_nonce_unpaired_server_and_bad_host() {
+        let _guard = exclusive().await;
         let srv = start(4).await;
         let host = format!("127.0.0.1:{}", srv.port);
         for target in [

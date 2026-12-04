@@ -1911,28 +1911,35 @@ fn is_extension_origin(origin: &str) -> bool {
         .any(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
-/// `GET /hello`: issue a stateless, time-bound challenge proving this server holds the pairing secret.
-async fn handle_hello(State(st): State<AppState>) -> Response {
+/// `GET /hello`: bind a stateless challenge to the extension's fresh request nonce.
+async fn handle_hello(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let Some(pairing) = &st.pairing else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(client_nonce) = headers
+        .get("x-grab-client-nonce")
+        .and_then(|value| value.to_str().ok())
+        .filter(|nonce| {
+            nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
     };
     let Some(timestamp_ms) = unix_time_ms() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let nonce = match crate::event_nonce::new_event_nonce() {
-        Ok(nonce) => nonce,
-        Err(error) => {
-            tracing::error!(%error, "could not generate Hello challenge randomness");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-    let payload = format!("{timestamp_ms}.{nonce}");
+
+    let payload = format!("{timestamp_ms}.{client_nonce}");
     let challenge = format!("{payload}.{}", pairing.hello_challenge_mac(&payload));
-    Json(serde_json::json!({
+    let mut response = Json(serde_json::json!({
         "proof": pairing.proof(&challenge),
         "challenge": challenge,
     }))
-    .into_response()
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 fn is_json_content_type(headers: &HeaderMap) -> bool {
@@ -4372,9 +4379,9 @@ mod tests {
         let response = request_to(srv.port, "GET", "/hello", &valid_headers, "").await;
         assert_eq!(status(&response), "200", "{response}");
         assert!(
-            !response
+            response
                 .lines()
-                .any(|line| line.to_ascii_lowercase().starts_with("cache-control:")),
+                .any(|line| line.eq_ignore_ascii_case("cache-control: no-store")),
             "challenge responses must not be cached"
         );
 

@@ -428,6 +428,10 @@ mod ll_hls_tag_flag_tests {
             body.push_str("#EXTINF:1,\nsegment.ts\n");
         }
 
+        assert_eq!(
+            body.matches("#EXTINF:").count(),
+            crate::manifest_types::MAX_MANIFEST_SEGMENTS + 1
+        );
         assert!(
             body.len() <= MAX_MANIFEST_BYTES,
             "fixture must exercise the segment-count limit, not the byte limit"

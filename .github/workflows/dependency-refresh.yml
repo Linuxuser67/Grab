@@ -1,14 +1,14 @@
-name: dependency refresh
+name: focused crate refresh
 on:
   push:
     branches:
       - "deps/refresh-2026-12-04"
 permissions:
-  contents: write
+  contents: read
 jobs:
-  refresh:
+  crates:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 35
     env:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
@@ -16,245 +16,47 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - name: Update the complete locked dependency graph
+        with:
+          toolchain: stable
+      - name: Update only the reviewed crates
         run: |
-          cargo --version
-          rustc --version
-          cargo update
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("Cargo.toml")
+          text = path.read_text(encoding="utf-8")
+          old = '# Mozilla Public Suffix List for validating browser cookie domains.\npsl = "=2.1.262"'
+          new = '# Keep the PSL snapshot explicit: its rules change cookie-domain validation.\npsl = "=2.1.271"'
+          if text.count(old) != 1:
+              raise SystemExit("expected exactly one current PSL requirement in Cargo.toml")
+          path.write_text(text.replace(old, new), encoding="utf-8")
+          PY
+          # Targeted updates only; do not run a blanket cargo update.
+          cargo update -p psl --precise 2.1.271
+          cargo update -p sha2 --precise 0.11.3
           cargo metadata --locked --format-version 1 > /tmp/cargo-metadata.json
-          cargo tree --locked --duplicates > dependency-duplicates.txt
-          cargo tree --locked --edges normal,build,dev > dependency-tree.txt
-      - name: Regenerate the offline Flatpak vendor manifest
+          cargo tree --locked -i psl > /tmp/psl-tree.txt
+          cargo tree --locked -i sha2 > /tmp/sha2-tree.txt
+      - name: Regenerate and verify the offline Flatpak manifest
         run: |
           python3 build-aux/test-gen-cargo-sources.py
           python3 build-aux/gen-cargo-sources.py
           python3 build-aux/gen-cargo-sources.py --check
-      - name: Verify latest gallery-dl release assets and calculate pinned digests
+      - name: Collect focused crate diff
         run: |
-          mkdir -p dependency-refresh
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import re
-          import urllib.parse
-          import urllib.request
-          from pathlib import Path
-
-          VERSION = "1.32.21"
-          TAG = "v" + VERSION
-          MAX_METADATA = 2 * 1024 * 1024
-          MAX_CHECKSUMS = 1024 * 1024
-          MAX_BINARY = 128 * 1024 * 1024
-          MAX_WHEEL = 16 * 1024 * 1024
-
-          def read_url(url, limit, accept="*/*"):
-              request = urllib.request.Request(
-                  url, headers={"User-Agent": "Grab-dependency-refresh", "Accept": accept}
-              )
-              with urllib.request.urlopen(request, timeout=60) as response:
-                  length = response.headers.get("Content-Length")
-                  if length and int(length) > limit:
-                      raise RuntimeError(f"response exceeds {limit} bytes: {url}")
-                  data = response.read(limit + 1)
-              if len(data) > limit:
-                  raise RuntimeError(f"response exceeds {limit} bytes: {url}")
-              return data
-
-          # Verify the Codeberg release metadata, exact asset URLs and the
-          # maintainer-published SHA256SUMS entry before recording the digest.
-          base = "https://codeberg.org/mikf/gallery-dl/releases/download"
-          api = f"https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases/tags/{TAG}"
-          release = json.loads(read_url(api, MAX_METADATA, "application/json"))
-          if release.get("tag_name") != TAG or release.get("draft") or release.get("prerelease"):
-              raise RuntimeError("Codeberg did not return the requested stable gallery-dl tag")
-          assets = release.get("assets")
-          if not isinstance(assets, list):
-              raise RuntimeError("Codeberg release metadata has no assets array")
-
-          def exact_asset(name):
-              matches = [item for item in assets if item.get("name") == name]
-              if len(matches) != 1:
-                  raise RuntimeError(f"expected exactly one Codeberg {name} asset")
-              expected = f"{base}/{TAG}/{name}"
-              if matches[0].get("browser_download_url") != expected:
-                  raise RuntimeError(f"unexpected Codeberg URL for {name}")
-              return expected
-
-          checksums = read_url(exact_asset("SHA256SUMS"), MAX_CHECKSUMS).decode("utf-8")
-          entries = []
-          for line in checksums.splitlines():
-              fields = line.split()
-              if len(fields) == 2 and fields[1].removeprefix("*") == "gallery-dl.bin":
-                  entries.append(fields[0].lower())
-          if len(entries) != 1 or not re.fullmatch(r"[0-9a-f]{64}", entries[0]):
-              raise RuntimeError("Codeberg SHA256SUMS must contain one valid gallery-dl.bin digest")
-          binary_digest = hashlib.sha256(read_url(exact_asset("gallery-dl.bin"), MAX_BINARY)).hexdigest()
-          if binary_digest != entries[0]:
-              raise RuntimeError("downloaded Codeberg binary does not match SHA256SUMS")
-
-          # Independently verify the PyPI wheel against the digest in PyPI's
-          # release metadata and the actual wheel bytes.
-          pypi = json.loads(
-              read_url(f"https://pypi.org/pypi/gallery-dl/{VERSION}/json",
-                       MAX_METADATA, "application/json")
-          )
-          info = pypi.get("info")
-          if not isinstance(info, dict) or info.get("name", "").lower() != "gallery-dl" or info.get("version") != VERSION:
-              raise RuntimeError("PyPI project/version metadata does not match")
-          wheel_name = f"gallery_dl-{VERSION}-py3-none-any.whl"
-          wheels = [item for item in pypi.get("urls", []) if item.get("filename") == wheel_name]
-          if len(wheels) != 1:
-              raise RuntimeError("expected exactly one PyPI wheel")
-          wheel = wheels[0]
-          if wheel.get("packagetype") != "bdist_wheel" or wheel.get("yanked"):
-              raise RuntimeError("PyPI wheel is not an active built distribution")
-          expected_wheel_digest = wheel.get("digests", {}).get("sha256", "").lower()
-          if not re.fullmatch(r"[0-9a-f]{64}", expected_wheel_digest):
-              raise RuntimeError("PyPI wheel metadata has no valid SHA-256")
-          parsed = urllib.parse.urlparse(wheel.get("url", ""))
-          if (parsed.scheme != "https" or parsed.hostname != "files.pythonhosted.org"
-                  or not parsed.path.startswith("/packages/") or parsed.query or parsed.fragment):
-              raise RuntimeError("unexpected PyPI wheel download URL")
-          wheel_bytes = read_url(wheel["url"], MAX_WHEEL)
-          wheel_digest = hashlib.sha256(wheel_bytes).hexdigest()
-          if wheel_digest != expected_wheel_digest:
-              raise RuntimeError("downloaded PyPI wheel does not match PyPI's published SHA-256")
-
-          result = {
-              "version": VERSION,
-              "codeberg_binary_sha256": binary_digest,
-              "pypi_wheel": wheel_name,
-              "pypi_wheel_sha256": wheel_digest,
-          }
-          Path("dependency-refresh/gallery-dl-checksums.json").write_text(
-              json.dumps(result, indent=2) + "\n", encoding="utf-8"
-          )
-          print(json.dumps(result, indent=2))
-          PY
-      - name: Update pinned tools and prepare reviewed candidate diff
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          def replace_once(path, old, new):
-              p = Path(path)
-              source = p.read_text(encoding="utf-8")
-              count = source.count(old)
-              if count != 1:
-                  raise SystemExit(f"{path}: expected one match, got {count}")
-              p.write_text(source.replace(old, new), encoding="utf-8")
-
-          # Keep the direct SHA-2 minimum aligned with the newly resolved patch.
-          replace_once("Cargo.toml", 'sha2 = "0.11.2"', 'sha2 = "0.11.3"')
-          # The latest dtolnay action requires an explicit toolchain input.
-          ci_path = Path(".github/workflows/ci.yml")
-          ci = ci_path.read_text(encoding="utf-8")
-          old_action = "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable"
-          new_action = "dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable"
-          if ci.count(old_action) != 5:
-              raise SystemExit(f"ci.yml: expected 5 old toolchain action pins, got {ci.count(old_action)}")
-          ci = ci.replace(old_action, new_action)
-          for old, new in [
-              (
-                  "with:\n          components: rustfmt",
-                  "with:\n          toolchain: stable\n          components: rustfmt",
-              ),
-              (
-                  "with:\n          components: clippy",
-                  "with:\n          toolchain: stable\n          components: clippy",
-              ),
-              (
-                  "      - uses: " + new_action + "\n      # --locked fails",
-                  "      - uses: " + new_action + "\n        with:\n          toolchain: stable\n      # --locked fails",
-              ),
-              (
-                  "      - uses: " + new_action + "\n      - name: Install cargo-audit",
-                  "      - uses: " + new_action + "\n        with:\n          toolchain: stable\n      - name: Install cargo-audit",
-              ),
-          ]:
-              count = ci.count(old)
-              if count != 1:
-                  raise SystemExit(f"ci.yml: expected one toolchain input insertion, got {count}")
-              ci = ci.replace(old, new)
-          ci_path.write_text(ci, encoding="utf-8")
-          # cargo-deny is deliberately pinned; update only after reviewing
-          # the 0.22.3 changelog and keeping --locked installation.
-          replace_once(
-              ".github/workflows/ci.yml",
-              "cargo install --locked --version 0.22.1 cargo-deny",
-              "cargo install --locked --version 0.22.3 cargo-deny",
-          )
-          upload_old = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1"
-          upload_new = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
-          replace_once(".github/workflows/flatpak-build.yml", upload_old, upload_new)
-          replace_once(".github/workflows/tarball.yml", upload_old, upload_new)
-
-          gallery_path = "build-aux/install-gallery-dl-ci.py"
-          gallery = Path(gallery_path).read_text(encoding="utf-8")
-          replacements = [
-              ('PINNED_VERSION = "v1.32.17"', 'PINNED_VERSION = "v1.32.21"'),
-              ('ccf4d304408a0d57ef78d4ad9221aaad964e36b57466109b48595a52377dcdcc', 'a0adde5c659a621218ab3d5e41e7b8c5d1578827cc2765436aa2767488a8b180'),
-              ('f88ddeb788506f33385e541dbbfba57376ed04bbf6f3f635249a9dd3a78930ed', 'f3f3e62bf3863cae6e1635045748c50fc51d52c111ca64b068d618e9334e8811'),
-          ]
-          for old, new in replacements:
-              count = gallery.count(old)
-              if count != 1:
-                  raise SystemExit(f"{gallery_path}: expected one occurrence of {old!r}, got {count}")
-              gallery = gallery.replace(old, new)
-          Path(gallery_path).write_text(gallery, encoding="utf-8")
-          PY
-          python3 build-aux/gen-cargo-sources.py --check
           git fetch --no-tags origin main
           BASE_SHA="$(git rev-parse FETCH_HEAD)"
-          mkdir -p dependency-refresh
-          git diff --no-ext-diff "$BASE_SHA" -- \
-            Cargo.toml Cargo.lock build-aux/cargo-sources.json \
-            .github/workflows/ci.yml .github/workflows/flatpak-build.yml \
-            .github/workflows/tarball.yml build-aux/install-gallery-dl-ci.py \
-            > dependency-refresh/final.diff
-          cp Cargo.toml Cargo.lock build-aux/cargo-sources.json dependency-refresh/
-          cp .github/workflows/ci.yml .github/workflows/flatpak-build.yml \
-            .github/workflows/tarball.yml build-aux/install-gallery-dl-ci.py \
-            dependency-refresh/
-          cp dependency-duplicates.txt dependency-tree.txt dependency-refresh/
+          git diff --no-ext-diff "$BASE_SHA" -- Cargo.toml Cargo.lock build-aux/cargo-sources.json > focused-crates.diff
+          printf '\n--- psl dependency tree ---\n' >> focused-crates.diff
+          cat /tmp/psl-tree.txt >> focused-crates.diff
+          printf '\n--- sha2 dependency tree ---\n' >> focused-crates.diff
+          cat /tmp/sha2-tree.txt >> focused-crates.diff
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dependency-refresh
-          path: dependency-refresh/
-          if-no-files-found: error
-
-      # This is deliberately gated by a separate trigger file that is created
-      # only after the generated diff and dependency graph have been reviewed.
-      - name: Publish the reviewed dependency PR branch
-        if: hashFiles('.dependency-refresh-commit') != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin main
-          BASE_SHA="$(git rev-parse FETCH_HEAD)"
-          EXPECTED_MAIN="6f5eba83dd866ff2ed0b15da5ee1e380f4d21ff9"
-          if [ "$BASE_SHA" != "$EXPECTED_MAIN" ]; then
-            echo "main moved from the reviewed base $EXPECTED_MAIN to $BASE_SHA"
-            echo "Stop and rebase/review the candidate before publishing."
-            exit 1
-          fi
-          target="$(mktemp -d)"
-          git worktree add --detach "$target" "$BASE_SHA"
-          files=(
+          name: focused-crate-refresh
+          path: |
             Cargo.toml
             Cargo.lock
             build-aux/cargo-sources.json
-            .github/workflows/ci.yml
-            .github/workflows/flatpak-build.yml
-            .github/workflows/tarball.yml
-            build-aux/install-gallery-dl-ci.py
-          )
-          for path in "${files[@]}"; do
-            mkdir -p "$target/$(dirname "$path")"
-            cp "$path" "$target/$path"
-          done
-          git -C "$target" add "${files[@]}"
-          git -C "$target" -c user.name="Linuxuser67" -c user.email="41808005+Linuxuser67@users.noreply.github.com" commit -m "chore(deps): refresh Rust graph and verified CI tools"
-          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -C "$target" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/chore/deps-update-2026-12-04
+            focused-crates.diff
+          if-no-files-found: error

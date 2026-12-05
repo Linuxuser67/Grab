@@ -1334,6 +1334,10 @@ mod url_title_tests {
             "my video"
         );
         assert_eq!(
+            title_from_manifest_url("https://cdn.example.test/media/my_video.m3u?token=secret"),
+            "my video"
+        );
+        assert_eq!(
             title_from_manifest_url("https://cdn.example.test/channels/42/master.m3u8"),
             "42"
         );

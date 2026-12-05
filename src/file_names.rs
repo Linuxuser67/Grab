@@ -407,7 +407,9 @@ pub(crate) fn title_from_manifest_url(url_str: &str) -> String {
             let stem = decoded
                 .rsplit_once('.')
                 .filter(|(_, extension)| {
-                    extension.eq_ignore_ascii_case("m3u8") || extension.eq_ignore_ascii_case("mpd")
+                    extension.eq_ignore_ascii_case("m3u8")
+                        || extension.eq_ignore_ascii_case("m3u")
+                        || extension.eq_ignore_ascii_case("mpd")
                 })
                 .map_or(decoded.as_str(), |(stem, _)| stem);
             let stem = stem.trim_matches('.');
@@ -1331,6 +1333,10 @@ mod url_title_tests {
     fn manifest_title_skips_generic_endpoints_and_uses_the_url_path() {
         assert_eq!(
             title_from_manifest_url("https://cdn.example.test/media/my_video.m3u8?token=secret"),
+            "my video"
+        );
+        assert_eq!(
+            title_from_manifest_url("https://cdn.example.test/media/my_video.m3u?token=secret"),
             "my video"
         );
         assert_eq!(

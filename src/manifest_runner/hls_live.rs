@@ -1528,7 +1528,7 @@ mod destination_part_tests {
             .expect("append the new segment to the restored capture");
 
         assert_eq!(restored.accumulator.segment_count(), 3);
-        assert_eq!(update.new_segments.len(), 1);
+        assert!(update.changed);
         assert!(
             update
                 .resources

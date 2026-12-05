@@ -91,6 +91,40 @@ caption.vtt
     }
 
     #[test]
+    fn classifies_selected_external_subtitles_for_live_media() {
+        use super::{ExternalSubtitleSelection, classify_external_subtitle_selection};
+        use url::Url;
+
+        let live_video = plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\nvideo.ts\n",
+        );
+        let selected_url =
+            Url::parse("https://cdn.example.test/subtitles/index.m3u8")
+                .expect("parse selected subtitle URL");
+
+        assert_eq!(
+            classify_external_subtitle_selection(
+                Some(selected_url.clone()),
+                &live_video,
+                None,
+            ),
+            ExternalSubtitleSelection::SkipForLiveMedia,
+            "a live video rendition must skip the selected optional subtitle"
+        );
+
+        let vod_video = plan(FINITE_VOD);
+        assert_eq!(
+            classify_external_subtitle_selection(Some(selected_url.clone()), &vod_video, None),
+            ExternalSubtitleSelection::Fetch(selected_url),
+            "finite VOD media may still fetch its selected external subtitle"
+        );
+        assert_eq!(
+            classify_external_subtitle_selection(None, &vod_video, None),
+            ExternalSubtitleSelection::NotSelected
+        );
+    }
+
+    #[test]
     fn optional_subtitles_are_skipped_for_ll_hls_media() {
         let video = plan(
             br#"#EXTM3U

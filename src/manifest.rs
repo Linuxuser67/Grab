@@ -4655,9 +4655,7 @@ segment.ts
             None
         );
         assert_eq!(
-            standard_live_resource_sequence(
-                "segment-3722478-0123456789abcdef0123456789abcdef.bin"
-            ),
+            standard_live_resource_sequence("segment-3722478-0123456789abcdef0123456789abcdef.bin"),
             Some(3_722_478)
         );
         assert_eq!(

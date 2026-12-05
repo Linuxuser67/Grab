@@ -2217,10 +2217,18 @@ mod live_hls_outcome_tests {
             LiveHlsCaptureOutcome::Finish,
             "captured audio must be muxed, not deleted, when the capture stops"
         );
+    }
+
+    #[test]
+    fn continuity_loss_remains_unrecoverable_without_audio() {
         assert_eq!(
             live_hls_continuity_loss_outcome(2, 0),
             LiveHlsCaptureOutcome::Unrecoverable
         );
+    }
+
+    #[test]
+    fn continuity_loss_discards_when_no_video_was_captured() {
         assert_eq!(
             live_hls_continuity_loss_outcome(0, 2),
             LiveHlsCaptureOutcome::Discard

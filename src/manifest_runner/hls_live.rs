@@ -144,6 +144,18 @@ pub(super) async fn load_live_hls_track(
         .iter()
         .map(|resource| (resource.filename.as_str(), resource))
         .collect();
+    let current_standard_resources: std::collections::HashMap<String, &HlsResource> =
+        if accumulator.is_ll_capture() {
+            std::collections::HashMap::new()
+        } else {
+            plan.resources
+                .iter()
+                .filter_map(|resource| {
+                    crate::manifest::standard_live_resource_identity(&resource.filename)
+                        .map(|identity| (identity.to_string(), resource))
+                })
+                .collect()
+        };
     let restored_names = accumulator
         .resource_names()
         .map(str::to_string)
@@ -162,7 +174,13 @@ pub(super) async fn load_live_hls_track(
                         "Could not inspect a staged live HLS resource: {error}"
                     )),
                 })?;
-        let expected = current_resources.get(filename.as_str()).copied();
+        let expected = current_resources
+            .get(filename.as_str())
+            .copied()
+            .or_else(|| {
+                crate::manifest::standard_live_resource_identity(&filename)
+                    .and_then(|identity| current_standard_resources.get(identity).copied())
+            });
         let is_key = accumulator.is_key_resource(&filename)
             || expected.is_some_and(|resource| resource.kind == HlsResourceKind::Key);
         let cached_is_valid = metadata.as_ref().is_some_and(|metadata| {
@@ -183,12 +201,9 @@ pub(super) async fn load_live_hls_track(
                     })?;
             }
         } else {
-            if expected.is_none() {
-                return Err(ManifestRunError::Failed(
-                    "A captured live HLS resource is missing or invalid and no longer appears in the current playlist"
-                        .to_string(),
-                ));
-            }
+            // A resource may now use a new MSN-derived staging name. Forget the
+            // missing old name here; prepare_update repairs it only after proving
+            // that the current snapshot contains the same stable resource identity.
             accumulator.forget_resource(&filename);
         }
     }
@@ -1481,6 +1496,68 @@ mod destination_part_tests {
 
         assert_eq!(track.last_successful_playlist_at, received_at);
         assert_eq!(track.snapshot_at, received_at);
+    }
+
+    #[tokio::test]
+    async fn restored_live_track_reuses_staged_segments_after_media_sequence_renumbering() {
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n200.m4s\n#EXTINF:2,\n201.m4s\n#EXTINF:2,\n202.m4s\n",
+        )
+        .expect("initial standard-HLS snapshot");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let directory = tempfile::tempdir().expect("create live HLS directory");
+        let missing = initial
+            .resources
+            .iter()
+            .find(|resource| resource.url.path().ends_with("/201.m4s"))
+            .expect("overlapping second segment resource")
+            .filename
+            .clone();
+        let (_, _) = stage_update_resources(&initial.resources, directory.path(), 40).await;
+        write_live_playlist(directory.path(), &accumulator)
+            .await
+            .expect("persist local live playlist");
+        tokio::fs::remove_file(directory.path().join(&missing))
+            .await
+            .expect("simulate a missing captured overlap segment");
+
+        let renumbered = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:900\n#EXT-X-MAP:URI=\"renamed-init-a.mp4\"\n#EXTINF:2,\n200.m4s\n#EXTINF:2,\n201.m4s\n#EXTINF:2,\n202.m4s\n#EXTINF:2,\n203.m4s\n",
+        )
+        .expect("renumbered standard-HLS snapshot");
+        let restored = load_live_hls_track(&renumbered, directory.path())
+            .await
+            .expect("restore staged files by stable segment identity");
+        let update = restored
+            .accumulator
+            .prepare_update(&renumbered)
+            .expect("append the new segment to the restored capture");
+
+        assert_eq!(restored.accumulator.segment_count(), 3);
+        assert!(update.changed);
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.filename == missing),
+            "the missing overlap segment should be restored under its committed local filename"
+        );
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("/203.m4s")),
+            "the new segment should be fetched after restart"
+        );
     }
 
     #[tokio::test]

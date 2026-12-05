@@ -460,6 +460,21 @@ mod ll_hls_tag_flag_tests {
     }
 
     #[test]
+    fn scanner_rejects_non_decimal_part_hold_back_syntax() {
+        for value in ["1e1", "+2", "-1", "1.5.0"] {
+            let playlist = format!(
+                "#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={value}\n"
+            );
+            let flags = scan_ll_hls_tag_flags(playlist.as_bytes());
+
+            assert!(
+                flags.invalid_part_hold_back,
+                "PART-HOLD-BACK must use non-negative decimal syntax, not {value:?}"
+            );
+        }
+    }
+
+    #[test]
     fn scans_all_ll_hls_dispatch_flags_together() {
         let flags = scan_ll_hls_tag_flags(
             b"#EXTM3U\r\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\r\n#EXT-X-PART:URI=part.m4s,DURATION=0.2\r\n#EXT-X-SKIP:SKIPPED-SEGMENTS=1\r\n#EXT-X-KEY:METHOD=AES-128,URI=key.bin\r\n#EXTINF:1,\r\n#EXT-X-DISCONTINUITY\r\n",

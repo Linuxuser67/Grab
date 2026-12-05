@@ -1452,10 +1452,25 @@ video.m3u8
             valid_source(&source),
             "a conventional HLS endpoint remains valid without a transient hint"
         );
+
+        source.url = "https://cdn.example.test/media.m3u?token=x".to_string();
+        assert!(
+            valid_source(&source),
+            "a conventional .m3u HLS endpoint remains valid without a transient hint"
+        );
+    }
+
+    #[test]
+    fn native_manifest_gate_accepts_m3u_and_m3u8_playlist_paths() {
+        assert!(supports("https://cdn.example.test/playlist.m3u"));
+        assert!(supports("https://cdn.example.test/PLAYLIST.M3U"));
+        assert!(supports("https://cdn.example.test/playlist.m3u8"));
+        assert!(!supports("http://cdn.example.test/playlist.m3u"));
     }
 
     #[test]
     fn native_manifest_gate_accepts_explicit_format_query_hints() {
+        assert!(supports("https://cdn.example.test/stream?format=m3u"));
         assert!(supports("https://cdn.example.test/stream?format=m3u8"));
         assert!(supports(
             "https://cdn.example.test/stream?type=application/dash%2Bxml"

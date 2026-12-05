@@ -1471,6 +1471,21 @@ video.m3u8
     }
 
     #[test]
+    fn native_manifest_gate_does_not_treat_m3u_query_hints_as_hls() {
+        for key in ["format", "type", "ext", "manifest"] {
+            assert!(
+                !supports(&format!("https://cdn.example.test/api/channels?{key}=m3u")),
+                "type=m3u-style channel-list hints must remain on the yt-dlp path ({key})"
+            );
+        }
+
+        assert!(
+            supports("https://cdn.example.test/api/channels.m3u?type=m3u"),
+            "the .m3u path suffix remains a native HLS candidate"
+        );
+    }
+
+    #[test]
     fn native_manifest_gate_accepts_explicit_format_query_hints() {
         assert!(supports("https://cdn.example.test/stream?format=m3u"));
         assert!(supports("https://cdn.example.test/stream?format=m3u8"));

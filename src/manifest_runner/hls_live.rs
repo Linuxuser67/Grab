@@ -228,6 +228,15 @@ pub(super) async fn load_live_hls_track(
 }
 
 const MAX_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_secs(60);
+const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u64 = 3;
+const MAX_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
+
+fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
+    Duration::from_secs(
+        target_duration.saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER),
+    )
+    .min(MAX_LIVE_HLS_RELOAD_STALL_WINDOW)
+}
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
     let target = Duration::from_secs(target_duration).min(MAX_LIVE_HLS_POLL_INTERVAL);
@@ -984,14 +993,26 @@ async fn poll_live_hls_track(
         let plan = match result {
             Ok(plan) => plan,
             Err(crate::manifest_intake::ManifestIntakeError::Retryable(error)) => {
-                // Failed reloads are not retried in-place. Preserve the latest
-                // committed snapshot and schedule the next normal live poll.
+                // Preserve an existing capture during a short outage, but do
+                // not leave the item active forever when its playlist cannot
+                // be reloaded for several target durations.
+                let now = Instant::now();
+                let stall_window = live_hls_reload_stall_window(track.target_duration);
+                if now.saturating_duration_since(track.last_successful_playlist_at) >= stall_window {
+                    tracing::warn!(
+                        playlist = %diagnostic_url(&track.playlist_url),
+                        error = %error,
+                        stall_ms = stall_window.as_millis() as u64,
+                        "live HLS playlist reload stalled; preserving captured media"
+                    );
+                    return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+                }
+
                 let delay = track
                     .part_target()
                     .unwrap_or_else(|| live_hls_poll_interval(track.target_duration, false))
                     .min(MAX_LIVE_HLS_POLL_INTERVAL);
-                track.snapshot_at = Instant::now();
-                let Some(next_poll_at) = track.snapshot_at.checked_add(delay) else {
+                let Some(next_poll_at) = now.checked_add(delay) else {
                     return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
                 };
                 track.next_poll_at = Some(next_poll_at);
@@ -1015,6 +1036,7 @@ async fn poll_live_hls_track(
         };
         let snapshot_received_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
         track.snapshot_at = snapshot_received_at;
+        track.last_successful_playlist_at = snapshot_received_at;
         if let Err(error) =
             guard_manifest_child_url(source_url, &plan.playlist_url, guarded_child_hosts)
         {
@@ -1050,12 +1072,7 @@ async fn poll_live_hls_track(
                 );
                 return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
             }
-            LiveHlsApplyOutcome::Snapshot(outcome) => {
-                if outcome == LiveHlsSnapshotOutcome::Committed {
-                    track.last_successful_playlist_at = snapshot_received_at;
-                }
-                return Ok(outcome);
-            }
+            LiveHlsApplyOutcome::Snapshot(outcome) => return Ok(outcome),
         }
     }
 

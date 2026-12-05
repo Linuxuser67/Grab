@@ -301,7 +301,7 @@ fn manifest_kind_from_query(url: &Url) -> Option<crate::media_types::ManifestKin
         }
         if matches!(
             value.to_ascii_lowercase().as_str(),
-            "m3u" | "m3u8" | "hls" | "application/vnd.apple.mpegurl" | "application/x-mpegurl"
+            "m3u8" | "hls" | "application/vnd.apple.mpegurl" | "application/x-mpegurl"
         ) {
             Some(crate::media_types::ManifestKind::Hls)
         } else if matches!(

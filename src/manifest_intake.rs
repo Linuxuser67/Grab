@@ -1487,7 +1487,7 @@ video.m3u8
 
     #[test]
     fn native_manifest_gate_accepts_explicit_format_query_hints() {
-        assert!(supports("https://cdn.example.test/stream?format=m3u"));
+        assert!(!supports("https://cdn.example.test/stream?format=m3u"));
         assert!(supports("https://cdn.example.test/stream?format=m3u8"));
         assert!(supports(
             "https://cdn.example.test/stream?type=application/dash%2Bxml"

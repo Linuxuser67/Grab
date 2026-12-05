@@ -278,7 +278,10 @@ fn manifest_kind_for_transport(
         .next()
         .and_then(|segment| segment.rsplit_once('.').map(|(_, extension)| extension));
     let from_extension = match extension {
-        Some(extension) if extension.eq_ignore_ascii_case("m3u8") => {
+        Some(extension)
+            if extension.eq_ignore_ascii_case("m3u8")
+                || extension.eq_ignore_ascii_case("m3u") =>
+        {
             Some(crate::media_types::ManifestKind::Hls)
         }
         Some(extension) if extension.eq_ignore_ascii_case("mpd") => {
@@ -299,7 +302,7 @@ fn manifest_kind_from_query(url: &Url) -> Option<crate::media_types::ManifestKin
         }
         if matches!(
             value.to_ascii_lowercase().as_str(),
-            "m3u8" | "hls" | "application/vnd.apple.mpegurl" | "application/x-mpegurl"
+            "m3u" | "m3u8" | "hls" | "application/vnd.apple.mpegurl" | "application/x-mpegurl"
         ) {
             Some(crate::media_types::ManifestKind::Hls)
         } else if matches!(

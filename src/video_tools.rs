@@ -820,6 +820,23 @@ pub(crate) const LIVE_DOWNLOADER_ARGS: &str =
 /// fMP4 HLS URLs often end in .fmp4 while FFmpeg detects MOV/MP4.
 pub(crate) const LIVE_INPUT_DOWNLOADER_ARGS: &str = "ffmpeg_i:-allowed_extensions 3gp,aac,avi,ac3,eac3,flac,mkv,m3u8,m4a,m4s,m4v,mpg,mov,mp2,mp3,mp4,mpeg,mpegts,ogg,ogv,oga,ts,vob,vtt,wav,webvtt,cmfv,cmfa,ec3,fmp4 -seg_max_retry 3";
 
+#[cfg(test)]
+mod live_input_allowed_extensions_tests {
+    #[test]
+    fn live_hls_input_whitelist_accepts_m3u_and_m3u8_manifests() {
+        let args = super::LIVE_INPUT_DOWNLOADER_ARGS;
+        let allowed = args
+            .split_once("-allowed_extensions ")
+            .and_then(|(_, value)| value.split_whitespace().next())
+            .expect("live FFmpeg input args include an extension whitelist");
+        let extensions: Vec<&str> = allowed.split(',').collect();
+
+        assert!(extensions.contains(&"m3u"), "standard .m3u playlists must be allowed");
+        assert!(extensions.contains(&"m3u8"), ".m3u8 playlists must remain allowed");
+    }
+}
+
+
 static FFMPEG_HLS_CACHE: OnceLock<ProbeCache<PathBuf, bool, ToolProbeError>> = OnceLock::new();
 
 /// Whether this FFmpeg supports the HLS demuxer's extension_picky option.

@@ -1617,6 +1617,18 @@ mod destination_part_tests {
         (url, task, address)
     }
 
+    #[test]
+    fn live_hls_reload_stall_window_is_bounded_for_long_target_durations() {
+        assert_eq!(
+            live_hls_reload_stall_window(1),
+            Duration::from_secs(3)
+        );
+        assert_eq!(
+            live_hls_reload_stall_window(1_000),
+            Duration::from_secs(60)
+        );
+    }
+
     #[tokio::test]
     async fn live_poll_preserves_capture_only_until_the_reload_stall_window_expires() {
         let initial = crate::manifest::plan_hls_media_playlist(
@@ -1629,8 +1641,12 @@ mod destination_part_tests {
             spawn_live_playlist_status_server(503, "Service Unavailable").await;
         let mut track = live_track_from_plan(&initial, accumulator);
         track.playlist_url = request_url;
-        track.last_successful_playlist_at =
-            Instant::now() - live_hls_reload_stall_window(track.target_duration);
+        assert_eq!(
+            live_hls_reload_stall_window(track.target_duration),
+            Duration::from_secs(6),
+            "a two-second target duration gets a three-target reload stall window"
+        );
+        track.last_successful_playlist_at = Instant::now() - Duration::from_secs(6);
 
         let client = reqwest::Client::builder()
             .no_proxy()

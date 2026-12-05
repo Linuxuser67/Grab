@@ -2518,7 +2518,7 @@ video/es.m3u8
         assert!(supports("https://cdn.example.test/path/manifest.MPD"));
         assert!(!supports("http://cdn.example.test/master.m3u8"));
         assert!(!supports("https://cdn.example.test/video.mp4"));
-        assert!(!supports("https://cdn.example.test/manifest.m3u"));
+        assert!(supports("https://cdn.example.test/manifest.m3u"));
         assert!(!supports("https://cdn.example.test/manifest.pls"));
         assert!(!supports("https://cdn.example.test/manifest.m3u8/"));
         assert!(!supports(

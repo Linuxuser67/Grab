@@ -1012,8 +1012,28 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::LiveSequenceGap);
         }
 
-        let (overlap_start, overlap_len) =
-            standard_live_overlap(&self.segment_identities, &snapshot.local_playlist.segments)?;
+        // A short live window can advance by one segment without retaining
+        // any overlap. Permit that case only when the staged tail proves the
+        // incoming playlist starts at its exact successor MSN. All other
+        // no-overlap windows still fail closed.
+        let expected_next_sequence = self
+            .local_playlist
+            .as_ref()
+            .and_then(|playlist| playlist.segments.last())
+            .and_then(|segment| standard_live_resource_sequence(&segment.uri))
+            .and_then(|sequence| sequence.checked_add(1));
+        let (overlap_start, overlap_len) = match standard_live_overlap(
+            &self.segment_identities,
+            &snapshot.local_playlist.segments,
+        ) {
+            Ok(overlap) => overlap,
+            Err(ManifestError::LiveSequenceGap)
+                if expected_next_sequence == Some(snapshot.local_playlist.media_sequence) =>
+            {
+                (self.segment_identities.len(), 0)
+            }
+            Err(error) => return Err(error),
+        };
         let mut new_segments = Vec::new();
         let resources_by_name: HashMap<&str, &HlsResource> = snapshot
             .resources
@@ -1340,11 +1360,7 @@ fn is_safe_staged_resource_name(filename: &str) -> bool {
         && filename.ends_with(".bin")
 }
 
-/// Extract the URL-and-range digest from a standard HLS staged segment name.
-///
-/// The numeric component is the origin's media-sequence-derived resource index.
-/// LL-HLS names have a different grammar and are deliberately rejected here.
-pub(crate) fn standard_live_resource_identity(filename: &str) -> Option<&str> {
+fn standard_live_resource_parts(filename: &str) -> Option<(&str, &str)> {
     let remainder = filename.strip_prefix("segment-")?;
     let (sequence, fingerprint) = remainder.split_once('-')?;
     let fingerprint = fingerprint.strip_suffix(".bin")?;
@@ -1355,7 +1371,20 @@ pub(crate) fn standard_live_resource_identity(filename: &str) -> Option<&str> {
     {
         return None;
     }
-    Some(fingerprint)
+    Some((sequence, fingerprint))
+}
+
+/// Extract the URL-and-range digest from a standard HLS staged segment name.
+///
+/// The numeric component is the origin's media-sequence-derived resource index.
+/// LL-HLS names have a different grammar and are deliberately rejected here.
+pub(crate) fn standard_live_resource_identity(filename: &str) -> Option<&str> {
+    standard_live_resource_parts(filename).map(|(_, fingerprint)| fingerprint)
+}
+
+/// Return the sequence number from a standard HLS staged segment name.
+fn standard_live_resource_sequence(filename: &str) -> Option<u64> {
+    standard_live_resource_parts(filename)?.0.parse().ok()
 }
 
 fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
@@ -4159,6 +4188,51 @@ segment.ts
     }
 
     #[test]
+    fn live_accumulator_accepts_a_consecutive_window_after_sequence_renumbering() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let renumbered = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("renumbered snapshot with one overlapping segment");
+        let update = accumulator
+            .prepare_update(&renumbered)
+            .expect("recognize overlap after media-sequence renumbering");
+        assert_eq!(update.new_segments.len(), 1);
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit renumbered snapshot");
+
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:902\n#EXTINF:4,\n203.ts\n",
+        )
+        .expect("next one-segment window with no overlap");
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("accept only the exact successor of the last staged MSN");
+        assert_eq!(update.new_segments.len(), 1);
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("/203.ts"))
+        );
+    }
+
+    #[test]
     fn live_accumulator_matches_the_latest_valid_repeated_uri_overlap() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(
@@ -4578,6 +4652,18 @@ segment.ts
         );
         assert_eq!(
             standard_live_resource_identity("segment-3722478-not-a-fingerprint.bin"),
+            None
+        );
+        assert_eq!(
+            standard_live_resource_sequence(
+                "segment-3722478-0123456789abcdef0123456789abcdef.bin"
+            ),
+            Some(3_722_478)
+        );
+        assert_eq!(
+            standard_live_resource_sequence(
+                "segment-ll-00000000000000000007-part-000001-0123456789abcdef0123456789abcdef.bin"
+            ),
             None
         );
 

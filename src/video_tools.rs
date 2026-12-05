@@ -818,7 +818,7 @@ pub(crate) const LIVE_DOWNLOADER_ARGS: &str =
 /// or renew an invalidated session. Keep the `ffmpeg_i:` scope: yt-dlp's bare
 /// `ffmpeg:` applies after `-i`.
 /// fMP4 HLS URLs often end in .fmp4 while FFmpeg detects MOV/MP4.
-pub(crate) const LIVE_INPUT_DOWNLOADER_ARGS: &str = "ffmpeg_i:-allowed_extensions 3gp,aac,avi,ac3,eac3,flac,mkv,m3u8,m4a,m4s,m4v,mpg,mov,mp2,mp3,mp4,mpeg,mpegts,ogg,ogv,oga,ts,vob,vtt,wav,webvtt,cmfv,cmfa,ec3,fmp4 -seg_max_retry 3";
+pub(crate) const LIVE_INPUT_DOWNLOADER_ARGS: &str = "ffmpeg_i:-allowed_extensions 3gp,aac,avi,ac3,eac3,flac,mkv,m3u,m3u8,m4a,m4s,m4v,mpg,mov,mp2,mp3,mp4,mpeg,mpegts,ogg,ogv,oga,ts,vob,vtt,wav,webvtt,cmfv,cmfa,ec3,fmp4 -seg_max_retry 3";
 
 #[cfg(test)]
 mod live_input_allowed_extensions_tests {

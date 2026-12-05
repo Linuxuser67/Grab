@@ -301,7 +301,7 @@ fn manifest_kind_from_query(url: &Url) -> Option<crate::media_types::ManifestKin
         }
         if matches!(
             value.to_ascii_lowercase().as_str(),
-            "m3u" | "m3u8" | "hls" | "application/vnd.apple.mpegurl" | "application/x-mpegurl"
+            "m3u8" | "hls" | "application/vnd.apple.mpegurl" | "application/x-mpegurl"
         ) {
             Some(crate::media_types::ManifestKind::Hls)
         } else if matches!(
@@ -1471,8 +1471,23 @@ video.m3u8
     }
 
     #[test]
+    fn native_manifest_gate_does_not_treat_m3u_query_hints_as_hls() {
+        for key in ["format", "type", "ext", "manifest"] {
+            assert!(
+                !supports(&format!("https://cdn.example.test/api/channels?{key}=m3u")),
+                "type=m3u-style channel-list hints must remain on the yt-dlp path ({key})"
+            );
+        }
+
+        assert!(
+            supports("https://cdn.example.test/api/channels.m3u?type=m3u"),
+            "the .m3u path suffix remains a native HLS candidate"
+        );
+    }
+
+    #[test]
     fn native_manifest_gate_accepts_explicit_format_query_hints() {
-        assert!(supports("https://cdn.example.test/stream?format=m3u"));
+        assert!(!supports("https://cdn.example.test/stream?format=m3u"));
         assert!(supports("https://cdn.example.test/stream?format=m3u8"));
         assert!(supports(
             "https://cdn.example.test/stream?type=application/dash%2Bxml"
@@ -1782,6 +1797,61 @@ video.m3u8
         assert_eq!(
             plan.resources[0].url.as_str(),
             format!("https://{address}/hls/segment0.ts?token=1")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn non_hls_m3u_channel_list_is_unsupported_for_native_intake() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind IPTV playlist fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let body = concat!(
+            "#EXTM3U\n",
+            "#EXTINF:-1 tvg-id=\"channel-1\",Example Channel\n",
+            "https://cdn.example.test/channel-1.ts\n"
+        );
+        let response_body = body.to_string();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept playlist request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read playlist request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+                assert!(request.len() < 16 * 1024, "request headers stay bounded");
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write IPTV playlist response");
+        });
+
+        let url = format!("http://{address}/channels.m3u?type=m3u");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local manifest client");
+        let result = lookup_with_http_fixture_client(&client, &url).await;
+        server.await.expect("IPTV playlist fixture task");
+
+        assert!(
+            matches!(result, Err(ManifestIntakeError::Unsupported(_))),
+            "a channel-list body must not become a native HLS plan; it should yield the yt-dlp fallback outcome"
         );
     }
 

@@ -306,6 +306,31 @@ fn normalize_missing_rendition_report_last_msn<'a>(text: &'a str) -> (Cow<'a, st
     (Cow::Owned(normalized), omitted_last_msn)
 }
 
+/// Parse the RFC HLS non-negative decimal form without accepting Rust's
+/// additional float syntax (signs, exponents, NaN, or infinity).
+fn parse_hls_decimal_seconds(value: &[u8]) -> Option<f64> {
+    if !value.first().is_some_and(|byte| byte.is_ascii_digit())
+        || !value.last().is_some_and(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+
+    let mut decimal_point_seen = false;
+    for byte in value {
+        if byte.is_ascii_digit() {
+            continue;
+        }
+        if *byte == b'.' && !decimal_point_seen {
+            decimal_point_seen = true;
+            continue;
+        }
+        return None;
+    }
+
+    let seconds = std::str::from_utf8(value).ok()?.parse::<f64>().ok()?;
+    seconds.is_finite().then_some(seconds)
+}
+
 fn is_hls_method_none_key_tag(tag: &str) -> bool {
     let Some(attributes) = tag.as_bytes().strip_prefix(b"#EXT-X-KEY:") else {
         return false;
@@ -381,10 +406,7 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             // a SHOULD (Apple's authoring profile requires three).
             match hls_attribute(attributes, b"PART-HOLD-BACK") {
                 Some(HlsAttribute::Value(value)) => {
-                    let seconds = std::str::from_utf8(value)
-                        .ok()
-                        .and_then(|value| value.parse::<f64>().ok())
-                        .filter(|seconds| seconds.is_finite());
+                    let seconds = parse_hls_decimal_seconds(value);
                     if let Some(seconds) = seconds {
                         if flags
                             .raw_part_hold_back_bits
@@ -457,6 +479,33 @@ mod ll_hls_tag_flag_tests {
 
         assert!(duplicate.duplicate_part_hold_back);
         assert!(invalid.invalid_part_hold_back);
+    }
+
+    #[test]
+    fn scanner_accepts_integer_and_fractional_part_hold_back_values() {
+        for (value, expected) in [("2", 2.0), ("1.5", 1.5)] {
+            let playlist = format!("#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={value}\n");
+            let flags = scan_ll_hls_tag_flags(playlist.as_bytes());
+
+            assert_eq!(
+                flags.raw_part_hold_back_bits.map(f64::from_bits),
+                Some(expected)
+            );
+            assert!(!flags.invalid_part_hold_back);
+        }
+    }
+
+    #[test]
+    fn scanner_rejects_non_decimal_part_hold_back_syntax() {
+        for value in ["1e1", "+2", "-1", "1.5.0"] {
+            let playlist = format!("#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={value}\n");
+            let flags = scan_ll_hls_tag_flags(playlist.as_bytes());
+
+            assert!(
+                flags.invalid_part_hold_back,
+                "PART-HOLD-BACK must use non-negative decimal syntax, not {value:?}"
+            );
+        }
     }
 
     #[test]

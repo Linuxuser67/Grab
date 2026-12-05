@@ -4216,7 +4216,10 @@ segment.ts
             .expect("prepare overlapping snapshot");
 
         assert!(
-            update.resources.iter().any(|resource| resource.filename == missing),
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.filename == missing),
             "a missing overlap resource must be re-fetched under its committed local name"
         );
     }

@@ -831,11 +831,16 @@ mod live_input_allowed_extensions_tests {
             .expect("live FFmpeg input args include an extension whitelist");
         let extensions: Vec<&str> = allowed.split(',').collect();
 
-        assert!(extensions.contains(&"m3u"), "standard .m3u playlists must be allowed");
-        assert!(extensions.contains(&"m3u8"), ".m3u8 playlists must remain allowed");
+        assert!(
+            extensions.contains(&"m3u"),
+            "standard .m3u playlists must be allowed"
+        );
+        assert!(
+            extensions.contains(&"m3u8"),
+            ".m3u8 playlists must remain allowed"
+        );
     }
 }
-
 
 static FFMPEG_HLS_CACHE: OnceLock<ProbeCache<PathBuf, bool, ToolProbeError>> = OnceLock::new();
 

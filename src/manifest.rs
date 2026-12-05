@@ -1020,10 +1020,8 @@ impl HlsLiveAccumulator {
             .iter()
             .map(|resource| (resource.filename.as_str(), resource))
             .collect();
-        let mut referenced_resources = Vec::new();
-        let mut referenced_resource_set = HashSet::new();
-        let mut resource_set = HashSet::new();
-        let mut resources = Vec::new();
+        let mut resource_collector =
+            LiveHlsResourceCollector::new(&self.seen_resources, &resources_by_name);
 
         if overlap_len > 0 {
             let retained_segments = self
@@ -1038,21 +1036,10 @@ impl HlsLiveAccumulator {
                 let retained = &retained_segments[overlap_start + offset];
                 let incoming = &snapshot.local_playlist.segments[offset];
                 for filename in segment_resource_filenames(retained) {
-                    if referenced_resource_set.insert(filename.to_string()) {
-                        referenced_resources.push(filename.to_string());
-                    }
+                    resource_collector.reference(filename);
                 }
                 for (retained_name, incoming_name) in segment_resource_pairs(retained, incoming) {
-                    collect_live_hls_resource(
-                        retained_name,
-                        incoming_name,
-                        &self.seen_resources,
-                        &resources_by_name,
-                        &mut referenced_resource_set,
-                        &mut referenced_resources,
-                        &mut resource_set,
-                        &mut resources,
-                    )?;
+                    resource_collector.collect(retained_name, incoming_name)?;
                 }
             }
         }
@@ -1060,16 +1047,7 @@ impl HlsLiveAccumulator {
         for segment in snapshot.local_playlist.segments.iter().skip(overlap_len) {
             new_segments.push(segment.clone());
             for filename in segment_resource_filenames(segment) {
-                collect_live_hls_resource(
-                    filename,
-                    filename,
-                    &self.seen_resources,
-                    &resources_by_name,
-                    &mut referenced_resource_set,
-                    &mut referenced_resources,
-                    &mut resource_set,
-                    &mut resources,
-                )?;
+                resource_collector.collect(filename, filename)?;
             }
         }
 
@@ -1081,7 +1059,9 @@ impl HlsLiveAccumulator {
                 .iter()
                 .flat_map(segment_resource_filenames)
             {
-                if !self.seen_resources.contains(filename) && !resource_set.contains(filename) {
+                if !self.seen_resources.contains(filename)
+                    && !resource_collector.has_scheduled_download(filename)
+                {
                     return Err(ManifestError::UnsupportedPlaylist);
                 }
             }
@@ -1096,6 +1076,7 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::LiveCaptureLimit);
         }
 
+        let (resources, referenced_resources) = resource_collector.into_parts();
         let new_resource_names = resources
             .iter()
             .map(|resource| resource.filename.clone())
@@ -1482,30 +1463,65 @@ fn segment_resource_pairs<'a>(
     pairs
 }
 
-fn collect_live_hls_resource(
-    retained_name: &str,
-    incoming_name: &str,
-    seen_resources: &HashSet<String>,
-    resources_by_name: &HashMap<&str, &HlsResource>,
-    referenced_resource_set: &mut HashSet<String>,
-    referenced_resources: &mut Vec<String>,
-    resource_set: &mut HashSet<String>,
-    resources: &mut Vec<HlsResource>,
-) -> Result<(), ManifestError> {
-    if referenced_resource_set.insert(retained_name.to_string()) {
-        referenced_resources.push(retained_name.to_string());
+struct LiveHlsResourceCollector<'a> {
+    seen_resources: &'a HashSet<String>,
+    resources_by_name: &'a HashMap<&'a str, &'a HlsResource>,
+    referenced_resource_set: HashSet<String>,
+    referenced_resources: Vec<String>,
+    scheduled_resource_set: HashSet<String>,
+    resources: Vec<HlsResource>,
+}
+
+impl<'a> LiveHlsResourceCollector<'a> {
+    fn new(
+        seen_resources: &'a HashSet<String>,
+        resources_by_name: &'a HashMap<&'a str, &'a HlsResource>,
+    ) -> Self {
+        Self {
+            seen_resources,
+            resources_by_name,
+            referenced_resource_set: HashSet::new(),
+            referenced_resources: Vec::new(),
+            scheduled_resource_set: HashSet::new(),
+            resources: Vec::new(),
+        }
     }
-    if seen_resources.contains(retained_name) || !resource_set.insert(retained_name.to_string()) {
-        return Ok(());
+
+    fn reference(&mut self, filename: &str) {
+        if self.referenced_resource_set.insert(filename.to_string()) {
+            self.referenced_resources.push(filename.to_string());
+        }
     }
-    let mut resource = resources_by_name
-        .get(incoming_name)
-        .copied()
-        .ok_or(ManifestError::UnsupportedPlaylist)?
-        .clone();
-    resource.filename = retained_name.to_string();
-    resources.push(resource);
-    Ok(())
+
+    fn collect(
+        &mut self,
+        retained_name: &str,
+        incoming_name: &str,
+    ) -> Result<(), ManifestError> {
+        self.reference(retained_name);
+        if self.seen_resources.contains(retained_name)
+            || !self.scheduled_resource_set.insert(retained_name.to_string())
+        {
+            return Ok(());
+        }
+        let mut resource = self
+            .resources_by_name
+            .get(incoming_name)
+            .copied()
+            .ok_or(ManifestError::UnsupportedPlaylist)?
+            .clone();
+        resource.filename = retained_name.to_string();
+        self.resources.push(resource);
+        Ok(())
+    }
+
+    fn has_scheduled_download(&self, filename: &str) -> bool {
+        self.scheduled_resource_set.contains(filename)
+    }
+
+    fn into_parts(self) -> (Vec<HlsResource>, Vec<String>) {
+        (self.resources, self.referenced_resources)
+    }
 }
 
 fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {

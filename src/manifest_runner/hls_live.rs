@@ -144,6 +144,18 @@ pub(super) async fn load_live_hls_track(
         .iter()
         .map(|resource| (resource.filename.as_str(), resource))
         .collect();
+    let current_standard_resources: std::collections::HashMap<String, &HlsResource> =
+        if accumulator.is_ll_capture() {
+            std::collections::HashMap::new()
+        } else {
+            plan.resources
+                .iter()
+                .filter_map(|resource| {
+                    crate::manifest::standard_live_resource_identity(&resource.filename)
+                        .map(|identity| (identity.to_string(), resource))
+                })
+                .collect()
+        };
     let restored_names = accumulator
         .resource_names()
         .map(str::to_string)
@@ -162,7 +174,10 @@ pub(super) async fn load_live_hls_track(
                         "Could not inspect a staged live HLS resource: {error}"
                     )),
                 })?;
-        let expected = current_resources.get(filename.as_str()).copied();
+        let expected = current_resources.get(filename.as_str()).copied().or_else(|| {
+            crate::manifest::standard_live_resource_identity(&filename)
+                .and_then(|identity| current_standard_resources.get(identity).copied())
+        });
         let is_key = accumulator.is_key_resource(&filename)
             || expected.is_some_and(|resource| resource.kind == HlsResourceKind::Key);
         let cached_is_valid = metadata.as_ref().is_some_and(|metadata| {
@@ -183,12 +198,9 @@ pub(super) async fn load_live_hls_track(
                     })?;
             }
         } else {
-            if expected.is_none() {
-                return Err(ManifestRunError::Failed(
-                    "A captured live HLS resource is missing or invalid and no longer appears in the current playlist"
-                        .to_string(),
-                ));
-            }
+            // A resource may now use a new MSN-derived staging name. Forget the
+            // missing old name here; prepare_update repairs it only after proving
+            // that the current snapshot contains the same stable resource identity.
             accumulator.forget_resource(&filename);
         }
     }

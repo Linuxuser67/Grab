@@ -1560,6 +1560,93 @@ mod destination_part_tests {
         );
     }
 
+    async fn spawn_live_playlist_status_server(
+        status: u16,
+        reason: &'static str,
+    ) -> (Url, tokio::task::JoinHandle<()>, std::net::SocketAddr) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind live playlist error fixture");
+        let address = listener.local_addr().expect("read fixture address");
+        let task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let (mut socket, _) = listener.accept().await.expect("accept playlist request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read request headers");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\\r\n\\r\n") {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\\r\nContent-Length: 0\\r\nConnection: close\\r\n\\r\n"
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write playlist error response");
+        });
+        let url = Url::parse(&format!(
+            "http://cdn.example.test:{}/live.m3u8",
+            address.port()
+        ))
+        .expect("build fixture playlist URL");
+        (url, task, address)
+    }
+
+    #[tokio::test]
+    async fn live_poll_preserves_capture_only_until_the_reload_stall_window_expires() {
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n",
+        )
+        .expect("initial live playlist");
+        let accumulator = committed_part_accumulator(&initial);
+        let (request_url, server, server_address) =
+            spawn_live_playlist_status_server(503, "Service Unavailable").await;
+        let mut track = live_track_from_plan(&initial, accumulator);
+        track.playlist_url = request_url;
+        track.last_successful_playlist_at =
+            Instant::now() - live_hls_reload_stall_window(track.target_duration);
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", server_address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let outcome = poll_live_hls_track(
+            &LiveManifestTransfer {
+                client: &client,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            BASE_URL,
+            &mut track,
+            &mut abort,
+            &mut guarded_child_hosts,
+            0,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+        )
+        .await
+        .expect("an expired reload stall must finalize the captured media");
+
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::ContinuityLost);
+        assert_eq!(track.accumulator.segment_count(), 1);
+        server.await.expect("playlist error server task");
+    }
+
     #[tokio::test]
     async fn delta_missing_captured_history_requests_a_complete_playlist() {
         let first = crate::manifest::plan_hls_media_playlist(

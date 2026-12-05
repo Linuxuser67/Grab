@@ -1539,7 +1539,7 @@ mod destination_part_tests {
 
         assert!(
             matches!(
-                result,
+                &result,
                 Err(ManifestRunError::Failed(message))
                     if message.contains("captured live HLS resource is missing")
             ),

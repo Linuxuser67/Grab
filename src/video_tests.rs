@@ -1945,15 +1945,15 @@ fn hls_format_spec_names_height_and_pin() {
 
 #[test]
 fn live_hls_format_spec_accepts_native_and_generic_https_manifests() {
-    // Native HLS is preferred. Generic HTTPS fallback matches only a manifest
-    // URL whose path ends in .m3u8, before any query string or fragment.
+    // Native HLS is preferred. Generic HTTPS fallback matches only .m3u or
+    // .m3u8 manifest paths, before any query string or fragment.
     assert_eq!(
         live_hls_format_spec("720p", None),
-        "(bv*[height<=720][protocol=m3u8_native]+ba[protocol=m3u8_native]/b[protocol=m3u8_native])/(bv*[height<=720][url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)']+ba[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)']/b[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)'])"
+        "(bv*[height<=720][protocol=m3u8_native]+ba[protocol=m3u8_native]/b[protocol=m3u8_native])/(bv*[height<=720][url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)']+ba[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)']/b[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)'])"
     );
     assert_eq!(
         live_hls_format_spec("best", None),
-        "(bv*[protocol=m3u8_native]+ba[protocol=m3u8_native]/b[protocol=m3u8_native])/(bv*[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)']+ba[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)']/b[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)'])"
+        "(bv*[protocol=m3u8_native]+ba[protocol=m3u8_native]/b[protocol=m3u8_native])/(bv*[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)']+ba[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)']/b[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)'])"
     );
 }
 

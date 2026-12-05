@@ -278,7 +278,9 @@ fn manifest_kind_for_transport(
         .next()
         .and_then(|segment| segment.rsplit_once('.').map(|(_, extension)| extension));
     let from_extension = match extension {
-        Some(extension) if extension.eq_ignore_ascii_case("m3u8") => {
+        Some(extension)
+            if extension.eq_ignore_ascii_case("m3u8") || extension.eq_ignore_ascii_case("m3u") =>
+        {
             Some(crate::media_types::ManifestKind::Hls)
         }
         Some(extension) if extension.eq_ignore_ascii_case("mpd") => {
@@ -299,7 +301,7 @@ fn manifest_kind_from_query(url: &Url) -> Option<crate::media_types::ManifestKin
         }
         if matches!(
             value.to_ascii_lowercase().as_str(),
-            "m3u8" | "hls" | "application/vnd.apple.mpegurl" | "application/x-mpegurl"
+            "m3u" | "m3u8" | "hls" | "application/vnd.apple.mpegurl" | "application/x-mpegurl"
         ) {
             Some(crate::media_types::ManifestKind::Hls)
         } else if matches!(
@@ -1452,10 +1454,25 @@ video.m3u8
             valid_source(&source),
             "a conventional HLS endpoint remains valid without a transient hint"
         );
+
+        source.url = "https://cdn.example.test/media.m3u?token=x".to_string();
+        assert!(
+            valid_source(&source),
+            "a conventional .m3u HLS endpoint remains valid without a transient hint"
+        );
+    }
+
+    #[test]
+    fn native_manifest_gate_accepts_m3u_and_m3u8_playlist_paths() {
+        assert!(supports("https://cdn.example.test/playlist.m3u"));
+        assert!(supports("https://cdn.example.test/PLAYLIST.M3U"));
+        assert!(supports("https://cdn.example.test/playlist.m3u8"));
+        assert!(!supports("http://cdn.example.test/playlist.m3u"));
     }
 
     #[test]
     fn native_manifest_gate_accepts_explicit_format_query_hints() {
+        assert!(supports("https://cdn.example.test/stream?format=m3u"));
         assert!(supports("https://cdn.example.test/stream?format=m3u8"));
         assert!(supports(
             "https://cdn.example.test/stream?type=application/dash%2Bxml"
@@ -2501,7 +2518,7 @@ video/es.m3u8
         assert!(supports("https://cdn.example.test/path/manifest.MPD"));
         assert!(!supports("http://cdn.example.test/master.m3u8"));
         assert!(!supports("https://cdn.example.test/video.mp4"));
-        assert!(!supports("https://cdn.example.test/manifest.m3u"));
+        assert!(supports("https://cdn.example.test/manifest.m3u"));
         assert!(!supports("https://cdn.example.test/manifest.pls"));
         assert!(!supports("https://cdn.example.test/manifest.m3u8/"));
         assert!(!supports(

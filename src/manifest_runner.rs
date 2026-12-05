@@ -1108,7 +1108,10 @@ async fn prepare_manifest_attempt(
         "Downloading stream segments…".to_string()
     };
     if skipped_external_subtitles {
-        phase.push_str(&format!(" ({})", gettextrs::gettext("external subtitles skipped")));
+        phase.push_str(&format!(
+            " ({})",
+            gettextrs::gettext("external subtitles skipped")
+        ));
     }
     tx.send(EngineMsg::Phase(phase)).ok();
     let concurrency = job.connections.clamp(1, MAX_RESOURCE_CONNECTIONS);

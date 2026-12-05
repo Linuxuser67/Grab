@@ -505,7 +505,7 @@ impl HlsSel {
             return None;
         }
         // Native HLS can use opaque URLs; a generic protocol label is accepted
-        // only when the URL itself ends in .m3u8.
+        // only when the URL itself ends in .m3u or .m3u8.
         if f.protocol != Protocol::M3U8Native && !https_hls_manifest_url(raw) {
             return None;
         }

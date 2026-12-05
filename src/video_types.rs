@@ -146,8 +146,12 @@ mod raw_hls_url_tests {
 
     #[test]
     fn recognizes_only_https_hls_playlist_urls() {
-        assert!(https_hls_manifest_url("https://cdn.example/video.m3u8?token=abc"));
-        assert!(https_hls_manifest_url("https://cdn.example/video.m3u?token=abc"));
+        assert!(https_hls_manifest_url(
+            "https://cdn.example/video.m3u8?token=abc"
+        ));
+        assert!(https_hls_manifest_url(
+            "https://cdn.example/video.m3u?token=abc"
+        ));
         assert!(https_hls_manifest_url("https://cdn.example/PLAYLIST.M3U"));
         assert!(!https_hls_manifest_url("http://cdn.example/video.m3u"));
         assert!(!https_hls_manifest_url("https://cdn.example/video.mp4"));
@@ -356,7 +360,10 @@ fn best_direct_by_height(
 /// Pure.
 fn format_short_label(f: &Format) -> String {
     if f.protocol == Protocol::M3U8Native
-        || f.download_info.url.as_deref().is_some_and(https_hls_manifest_url)
+        || f.download_info
+            .url
+            .as_deref()
+            .is_some_and(https_hls_manifest_url)
     {
         return "HLS".to_string();
     }

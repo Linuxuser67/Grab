@@ -824,10 +824,12 @@ fn live_hls_byte_limit_outcome(video_segment_count: usize) -> LiveHlsCaptureOutc
 /// to finalize; with video but no audio, keep the existing unrecoverable path.
 fn live_hls_continuity_loss_outcome(
     video_segment_count: usize,
-    _audio_segment_count: usize,
+    audio_segment_count: usize,
 ) -> LiveHlsCaptureOutcome {
     if video_segment_count == 0 {
         LiveHlsCaptureOutcome::Discard
+    } else if audio_segment_count > 0 {
+        LiveHlsCaptureOutcome::Finish
     } else {
         LiveHlsCaptureOutcome::Unrecoverable
     }

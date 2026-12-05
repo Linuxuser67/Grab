@@ -542,10 +542,10 @@ pub(crate) fn hls_format_spec(quality: &str, _pinned: Option<&str>) -> String {
 /// `-seg_max_retry` option is only valid for FFmpeg's HLS demuxer.
 pub(crate) fn live_hls_format_spec(quality: &str, _pinned: Option<&str>) -> String {
     const NATIVE_HLS: &str = "[protocol=m3u8_native]";
-    // Some extractors label an HTTPS .m3u8 manifest as a generic HTTPS format.
-    // Anchor the regex before the query/fragment so a .m3u8 in a query cannot
+    // Some extractors label an HTTPS .m3u or .m3u8 HLS manifest as a generic HTTPS format.
+    // Anchor the regex before the query/fragment so a playlist suffix in a query cannot
     // accidentally classify a direct-media URL as a manifest.
-    const MANIFEST_URL: &str = "[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)']";
+    const MANIFEST_URL: &str = "[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)']";
     match quality_height(quality) {
         Some(h) => format!(
             "(bv*[height<={h}]{NATIVE_HLS}+ba{NATIVE_HLS}/b{NATIVE_HLS})/(bv*[height<={h}]{MANIFEST_URL}+ba{MANIFEST_URL}/b{MANIFEST_URL})"
@@ -585,7 +585,7 @@ pub(crate) fn live_capture_argv_with_mode(
         "-f".to_string(),
         live_hls_format_spec(&job.quality, Some(hls_format_id)),
         // Route native HLS formats through FFmpeg, and also cover generic
-        // HTTPS formats only when the selector identifies an .m3u8 manifest.
+        // HTTPS formats only when the selector identifies an .m3u or .m3u8 manifest.
         // This keeps the HLS-only input options off ordinary direct-media URLs.
         // --fragment-retries does not apply to FFmpeg, so it is not passed.
         "--downloader".to_string(),

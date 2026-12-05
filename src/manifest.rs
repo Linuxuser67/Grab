@@ -1453,10 +1453,10 @@ fn standard_live_overlap(
         }
     }
 
-    if let Some(start) = contained_start {
-        Ok((start, identities.len()))
-    } else if matched > 0 {
+    if matched > 0 {
         Ok((retained.len() - matched, matched))
+    } else if let Some(start) = contained_start {
+        Ok((start, identities.len()))
     } else {
         Err(ManifestError::LiveSequenceGap)
     }
@@ -4493,7 +4493,7 @@ segment.ts
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\na.ts\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\na.ts\n#EXTINF:4,\nc.ts\n",
         )
         .expect("initial playlist with a repeated segment URI");
         let update = accumulator.prepare_update(&initial).expect("initial update");
@@ -4512,6 +4512,36 @@ segment.ts
 
         assert!(update.new_resource_names().next().is_none());
         assert!(!update.changed);
+    }
+
+    #[test]
+    fn live_accumulator_prefers_tail_overlap_over_an_older_repeated_window() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\nc.ts\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n",
+        )
+        .expect("initial playlist with a repeated segment window");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial playlist");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial playlist");
+
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\nc.ts\n",
+        )
+        .expect("renumbered snapshot whose prefix also occurred earlier");
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("prefer the overlap reaching the retained tail");
+
+        assert_eq!(update.new_segments.len(), 1);
+        assert!(update.resources.iter().any(|resource|
+            resource.url.path().ends_with("/c.ts")
+        ));
     }
 
     #[test]

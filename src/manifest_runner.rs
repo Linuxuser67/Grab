@@ -6249,6 +6249,86 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn separate_hls_renditions_clamp_final_output_to_the_shorter_track() {
+        let directory = tempfile::tempdir().expect("create fake FFmpeg directory");
+        let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+        let output = directory.path().join("output.mp4");
+        let (sender, mut abort) = tokio::sync::oneshot::channel();
+        sender
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue FFmpeg Finish intent");
+
+        run_ffmpeg_with_offsets(
+            &ffmpeg,
+            FfmpegInput {
+                path: Path::new("video.m3u8"),
+                timestamp_offset: None,
+            },
+            Some(FfmpegInput {
+                path: Path::new("audio.m3u8"),
+                timestamp_offset: None,
+            }),
+            InputTimestampPolicy::Preserve,
+            SubtitleOutput::default(),
+            &output,
+            &mut abort,
+        )
+        .await
+        .expect("recording FFmpeg invocation should complete");
+
+        let args = std::fs::read_to_string(ffmpeg.with_extension("args"))
+            .expect("read recorded FFmpeg arguments");
+        assert!(
+            args.lines().any(|argument| argument == "-shortest"),
+            "separate HLS audio/video inputs must not extend the output beyond the shorter rendition"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn embedded_subtitles_do_not_control_the_separate_hls_mux_end() {
+        let directory = tempfile::tempdir().expect("create fake FFmpeg directory");
+        let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+        let output = directory.path().join("output.mp4");
+        let (sender, mut abort) = tokio::sync::oneshot::channel();
+        sender
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue FFmpeg Finish intent");
+
+        run_ffmpeg_with_offsets(
+            &ffmpeg,
+            FfmpegInput {
+                path: Path::new("video.m3u8"),
+                timestamp_offset: None,
+            },
+            Some(FfmpegInput {
+                path: Path::new("audio.m3u8"),
+                timestamp_offset: None,
+            }),
+            InputTimestampPolicy::Preserve,
+            SubtitleOutput {
+                input: Some(Path::new("captions.vtt")),
+                embed: true,
+                sidecar: None,
+                format: SubtitleFormat::Text,
+                metadata: None,
+            },
+            &output,
+            &mut abort,
+        )
+        .await
+        .expect("recording FFmpeg invocation should complete");
+
+        let args = std::fs::read_to_string(ffmpeg.with_extension("args"))
+            .expect("read recorded FFmpeg arguments");
+        assert!(
+            !args.lines().any(|argument| argument == "-shortest"),
+            "an embedded subtitle rendition must not prematurely determine the A/V output duration"
+        );
+    }
+
+    #[cfg(unix)]
     fn fake_ffmpeg_that_hangs(directory: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
 

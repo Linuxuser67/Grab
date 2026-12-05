@@ -228,6 +228,13 @@ pub(super) async fn load_live_hls_track(
 }
 
 const MAX_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_secs(60);
+const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u64 = 3;
+const MAX_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
+
+fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
+    Duration::from_secs(target_duration.saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER))
+        .min(MAX_LIVE_HLS_RELOAD_STALL_WINDOW)
+}
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
     let target = Duration::from_secs(target_duration).min(MAX_LIVE_HLS_POLL_INTERVAL);
@@ -984,14 +991,27 @@ async fn poll_live_hls_track(
         let plan = match result {
             Ok(plan) => plan,
             Err(crate::manifest_intake::ManifestIntakeError::Retryable(error)) => {
-                // Failed reloads are not retried in-place. Preserve the latest
-                // committed snapshot and schedule the next normal live poll.
+                // Preserve an existing capture during a short outage, but do
+                // not leave the item active forever when its playlist cannot
+                // be reloaded for several target durations.
+                let now = Instant::now();
+                let stall_window = live_hls_reload_stall_window(track.target_duration);
+                if now.saturating_duration_since(track.last_successful_playlist_at) >= stall_window
+                {
+                    tracing::warn!(
+                        playlist = %diagnostic_url(&track.playlist_url),
+                        error = %error,
+                        stall_ms = stall_window.as_millis() as u64,
+                        "live HLS playlist reload stalled; preserving captured media"
+                    );
+                    return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+                }
+
                 let delay = track
                     .part_target()
                     .unwrap_or_else(|| live_hls_poll_interval(track.target_duration, false))
                     .min(MAX_LIVE_HLS_POLL_INTERVAL);
-                track.snapshot_at = Instant::now();
-                let Some(next_poll_at) = track.snapshot_at.checked_add(delay) else {
+                let Some(next_poll_at) = now.checked_add(delay) else {
                     return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
                 };
                 track.next_poll_at = Some(next_poll_at);
@@ -1015,6 +1035,7 @@ async fn poll_live_hls_track(
         };
         let snapshot_received_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
         track.snapshot_at = snapshot_received_at;
+        track.last_successful_playlist_at = snapshot_received_at;
         if let Err(error) =
             guard_manifest_child_url(source_url, &plan.playlist_url, guarded_child_hosts)
         {
@@ -1050,12 +1071,7 @@ async fn poll_live_hls_track(
                 );
                 return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
             }
-            LiveHlsApplyOutcome::Snapshot(outcome) => {
-                if outcome == LiveHlsSnapshotOutcome::Committed {
-                    track.last_successful_playlist_at = snapshot_received_at;
-                }
-                return Ok(outcome);
-            }
+            LiveHlsApplyOutcome::Snapshot(outcome) => return Ok(outcome),
         }
     }
 
@@ -1558,6 +1574,103 @@ mod destination_part_tests {
                 .any(|resource| resource.url.path().ends_with("/203.m4s")),
             "the new segment should be fetched after restart"
         );
+    }
+
+    async fn spawn_live_playlist_status_server(
+        status: u16,
+        reason: &'static str,
+    ) -> (Url, tokio::task::JoinHandle<()>, std::net::SocketAddr) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind live playlist error fixture");
+        let address = listener.local_addr().expect("read fixture address");
+        let task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let (mut socket, _) = listener.accept().await.expect("accept playlist request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read request headers");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write playlist error response");
+        });
+        let url = Url::parse(&format!(
+            "http://cdn.example.test:{}/live.m3u8",
+            address.port()
+        ))
+        .expect("build fixture playlist URL");
+        (url, task, address)
+    }
+
+    #[test]
+    fn live_hls_reload_stall_window_is_bounded_for_long_target_durations() {
+        assert_eq!(live_hls_reload_stall_window(1), Duration::from_secs(3));
+        assert_eq!(live_hls_reload_stall_window(1_000), Duration::from_secs(60));
+    }
+
+    #[tokio::test]
+    async fn live_poll_preserves_capture_only_until_the_reload_stall_window_expires() {
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n",
+        )
+        .expect("initial live playlist");
+        let accumulator = committed_part_accumulator(&initial);
+        let (request_url, server, server_address) =
+            spawn_live_playlist_status_server(503, "Service Unavailable").await;
+        let mut track = live_track_from_plan(&initial, accumulator);
+        track.playlist_url = request_url;
+        assert_eq!(
+            live_hls_reload_stall_window(track.target_duration),
+            Duration::from_secs(6),
+            "a two-second target duration gets a three-target reload stall window"
+        );
+        track.last_successful_playlist_at = Instant::now() - Duration::from_secs(6);
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", server_address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let outcome = poll_live_hls_track(
+            &LiveManifestTransfer {
+                client: &client,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            BASE_URL,
+            &mut track,
+            &mut abort,
+            &mut guarded_child_hosts,
+            0,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+        )
+        .await
+        .expect("an expired reload stall must finalize the captured media");
+
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::ContinuityLost);
+        assert_eq!(track.accumulator.segment_count(), 1);
+        server.await.expect("playlist error server task");
     }
 
     #[tokio::test]

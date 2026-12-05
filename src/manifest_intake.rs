@@ -279,8 +279,7 @@ fn manifest_kind_for_transport(
         .and_then(|segment| segment.rsplit_once('.').map(|(_, extension)| extension));
     let from_extension = match extension {
         Some(extension)
-            if extension.eq_ignore_ascii_case("m3u8")
-                || extension.eq_ignore_ascii_case("m3u") =>
+            if extension.eq_ignore_ascii_case("m3u8") || extension.eq_ignore_ascii_case("m3u") =>
         {
             Some(crate::media_types::ManifestKind::Hls)
         }

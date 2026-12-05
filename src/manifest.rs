@@ -1493,14 +1493,12 @@ impl<'a> LiveHlsResourceCollector<'a> {
         }
     }
 
-    fn collect(
-        &mut self,
-        retained_name: &str,
-        incoming_name: &str,
-    ) -> Result<(), ManifestError> {
+    fn collect(&mut self, retained_name: &str, incoming_name: &str) -> Result<(), ManifestError> {
         self.reference(retained_name);
         if self.seen_resources.contains(retained_name)
-            || !self.scheduled_resource_set.insert(retained_name.to_string())
+            || !self
+                .scheduled_resource_set
+                .insert(retained_name.to_string())
         {
             return Ok(());
         }

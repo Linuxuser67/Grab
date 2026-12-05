@@ -201,6 +201,17 @@ pub(super) async fn load_live_hls_track(
                     })?;
             }
         } else {
+            if expected.is_none() {
+                let state = if metadata.is_some() {
+                    "invalid"
+                } else {
+                    "missing"
+                };
+                return Err(ManifestRunError::Failed(format!(
+                    "A captured live HLS resource is {state} and cannot be repaired from the current playlist: {filename}"
+                )));
+            }
+
             // A resource may now use a new MSN-derived staging name. Forget the
             // missing old name here; prepare_update repairs it only after proving
             // that the current snapshot contains the same stable resource identity.

@@ -819,6 +819,20 @@ fn live_hls_byte_limit_outcome(video_segment_count: usize) -> LiveHlsCaptureOutc
     }
 }
 
+/// Preserve a captured audio rendition when continuity is lost after media
+/// has been committed to both tracks. With no captured video there is nothing
+/// to finalize; with video but no audio, keep the existing unrecoverable path.
+fn live_hls_continuity_loss_outcome(
+    video_segment_count: usize,
+    _audio_segment_count: usize,
+) -> LiveHlsCaptureOutcome {
+    if video_segment_count == 0 {
+        LiveHlsCaptureOutcome::Discard
+    } else {
+        LiveHlsCaptureOutcome::Unrecoverable
+    }
+}
+
 fn live_hls_track_uses_plain_mpegts_resource_plan(track: &LiveHlsTrack) -> bool {
     // This selects only the byte-concatenation optimization. FFmpeg validates
     // the assembled transport stream when the complete track is finalized.
@@ -1084,14 +1098,20 @@ fn stop_capture_outcome(
 
 async fn finish_after_live_hls_continuity_loss(
     video: &LiveHlsTrack,
+    audio: Option<&LiveHlsTrack>,
     staging_dir: &Path,
     downloaded: &Arc<AtomicU64>,
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     output: LiveHlsOutput,
 ) -> Result<LiveHlsCapture, ManifestRunError> {
-    if video.accumulator.segment_count() == 0 {
-        return Ok(LiveHlsCapture::new(LiveHlsCaptureOutcome::Discard, output));
+    let outcome = live_hls_continuity_loss_outcome(
+        video.accumulator.segment_count(),
+        audio.map_or(0, |track| track.accumulator.segment_count()),
+    );
+    if outcome != LiveHlsCaptureOutcome::Unrecoverable {
+        return Ok(LiveHlsCapture::new(outcome, output));
     }
+
     persist_unrecoverable_live_capture(
         staging_dir,
         ManifestKind::Hls,
@@ -1101,10 +1121,7 @@ async fn finish_after_live_hls_continuity_loss(
         tx,
     )
     .await?;
-    Ok(LiveHlsCapture::new(
-        LiveHlsCaptureOutcome::Unrecoverable,
-        output,
-    ))
+    Ok(LiveHlsCapture::new(outcome, output))
 }
 
 /// Inputs for polling and finalizing one live HLS rendition pair.
@@ -1258,6 +1275,7 @@ pub(super) async fn run_live_hls_tracks(
         LiveHlsSnapshotOutcome::ContinuityLost => {
             return finish_after_live_hls_continuity_loss(
                 &video,
+                audio.as_ref(),
                 staging_dir,
                 downloaded,
                 tx,
@@ -1308,6 +1326,7 @@ pub(super) async fn run_live_hls_tracks(
             LiveHlsSnapshotOutcome::ContinuityLost => {
                 return finish_after_live_hls_continuity_loss(
                     &video,
+                    Some(&*track),
                     staging_dir,
                     downloaded,
                     tx,
@@ -1387,6 +1406,7 @@ pub(super) async fn run_live_hls_tracks(
                 LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
                         &video,
+                        audio.as_ref(),
                         staging_dir,
                         downloaded,
                         tx,
@@ -1433,6 +1453,7 @@ pub(super) async fn run_live_hls_tracks(
                 LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
                         &video,
+                        Some(&*audio),
                         staging_dir,
                         downloaded,
                         tx,
@@ -2185,6 +2206,23 @@ mod live_hls_outcome_tests {
         );
         assert_eq!(
             live_hls_byte_limit_outcome(0),
+            LiveHlsCaptureOutcome::Discard
+        );
+    }
+
+    #[test]
+    fn continuity_loss_keeps_audio_when_both_renditions_have_media() {
+        assert_eq!(
+            live_hls_continuity_loss_outcome(2, 2),
+            LiveHlsCaptureOutcome::Finish,
+            "captured audio must be muxed, not deleted, when the capture stops"
+        );
+        assert_eq!(
+            live_hls_continuity_loss_outcome(2, 0),
+            LiveHlsCaptureOutcome::Unrecoverable
+        );
+        assert_eq!(
+            live_hls_continuity_loss_outcome(0, 2),
             LiveHlsCaptureOutcome::Discard
         );
     }

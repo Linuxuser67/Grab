@@ -4266,6 +4266,36 @@ segment.ts
     }
 
     #[test]
+    fn live_accumulator_uses_msn_alignment_for_repeated_identity_stale_windows() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:200\\n#EXTINF:4,\\na.ts\\n#EXTINF:4,\\nb.ts\\n#EXTINF:4,\\nc.ts\\n#EXTINF:4,\\na.ts\\n",
+        )
+        .expect("initial snapshot with a repeated segment URI");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial repeated-identity history");
+
+        let stale = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:200\\n#EXTINF:4,\\na.ts\\n#EXTINF:4,\\nb.ts\\n#EXTINF:4,\\nc.ts\\n",
+        )
+        .expect("stale snapshot at the retained MSN alignment");
+        let update = accumulator
+            .prepare_update(&stale)
+            .expect("the sequence-aligned snapshot is stale, not new media");
+
+        assert!(update.new_segments.is_empty());
+        assert!(update.new_resource_names().next().is_none());
+        assert!(!update.changed);
+        assert_eq!(accumulator.segment_count(), 4);
+    }
+
+    #[test]
     fn live_accumulator_rejects_a_renumbered_window_without_identity_overlap() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

@@ -1071,6 +1071,7 @@ async fn prepare_manifest_attempt(
         tracks,
         guarded_child_hosts,
         has_audio,
+        skipped_external_subtitles,
     } = resolved;
     if has_audio {
         ensure_track_dir(&audio_dir).await?;
@@ -1099,14 +1100,17 @@ async fn prepare_manifest_attempt(
     if !finish_requested && (live_hls || live_dash) {
         tx.send(EngineMsg::LiveDetected).ok();
     }
-    tx.send(EngineMsg::Phase(if finish_requested || live_hls {
+    let mut phase = if finish_requested || live_hls {
         "Finalizing live stream…".to_string()
     } else if live_source || live_dash {
         "Recording live stream…".to_string()
     } else {
         "Downloading stream segments…".to_string()
-    }))
-    .ok();
+    };
+    if skipped_external_subtitles {
+        phase.push_str(&format!(" ({})", gettext("external subtitles skipped")));
+    }
+    tx.send(EngineMsg::Phase(phase)).ok();
     let concurrency = job.connections.clamp(1, MAX_RESOURCE_CONNECTIONS);
     let downloaded = Arc::new(AtomicU64::new(finish_marker_bytes.unwrap_or(0)));
 
@@ -1130,12 +1134,19 @@ async fn prepare_manifest_attempt(
     )))
 }
 
+/// Selected tracks plus whether an optional external subtitle was omitted.
+struct ResolvedTracks {
+    tracks: Tracks,
+    skipped_external_subtitles: bool,
+}
+
 /// Resolved manifest tracks and the network client used to transfer them.
 struct ResolvedManifestTracks {
     client: reqwest::Client,
     tracks: Tracks,
     guarded_child_hosts: crate::download_net::PublicResolutionSet,
     has_audio: bool,
+    skipped_external_subtitles: bool,
 }
 
 /// Resolve selected tracks, falling back to committed live resources when the source is gone.
@@ -1178,6 +1189,7 @@ async fn resolve_manifest_tracks(
     };
 
     let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+    let mut skipped_external_subtitles = false;
     let tracks = if force_offline {
         offline_tracks.take().ok_or_else(|| {
             ManifestRunError::Failed(
@@ -1198,7 +1210,10 @@ async fn resolve_manifest_tracks(
         {
             Ok(Some(lookup)) if lookup.kind() == job.source.kind => {
                 match resolve_tracks(&client, lookup, &job.source, &mut guarded_child_hosts).await {
-                    Ok(tracks) => tracks,
+                    Ok(resolved) => {
+                        skipped_external_subtitles = resolved.skipped_external_subtitles;
+                        resolved.tracks
+                    },
                     Err(error) if offline_tracks.is_some() => {
                         tracing::warn!(
                             item_id = job.item_id,
@@ -1252,6 +1267,7 @@ async fn resolve_manifest_tracks(
         tracks,
         guarded_child_hosts,
         has_audio,
+        skipped_external_subtitles,
     })
 }
 
@@ -4129,7 +4145,7 @@ async fn resolve_tracks(
     lookup: ManifestLookup,
     source: &ManifestSource,
     guarded_child_hosts: &mut crate::download_net::PublicResolutionSet,
-) -> Result<Tracks, ManifestRunError> {
+) -> Result<ResolvedTracks, ManifestRunError> {
     use crate::manifest_plan::ManifestDownloadPlan;
 
     let plan = crate::manifest_plan::download_plan(lookup, source)
@@ -4137,13 +4153,16 @@ async fn resolve_tracks(
     match plan {
         ManifestDownloadPlan::HlsMedia(video) => {
             guard_hls_resources(&source.url, &video, guarded_child_hosts)?;
-            Ok(Tracks::Hls {
-                video,
-                audio: None,
-                subtitle: None,
-                subtitle_language: None,
-                subtitle_metadata: None,
-                subtitle_format: SubtitleFormat::Text,
+            Ok(ResolvedTracks {
+                tracks: Tracks::Hls {
+                    video,
+                    audio: None,
+                    subtitle: None,
+                    subtitle_language: None,
+                    subtitle_metadata: None,
+                    subtitle_format: SubtitleFormat::Text,
+                },
+                skipped_external_subtitles: false,
             })
         }
         ManifestDownloadPlan::HlsMaster(plan) => {
@@ -4179,19 +4198,21 @@ async fn resolve_tracks(
                 }
                 None => None,
             };
-            let subtitle = match subtitle_url {
-                Some(_url)
-                    if !hls_subtitle::supports_optional_external_subtitles_for_media(
-                        &video,
-                        audio.as_ref(),
-                    ) =>
-                {
+            let mut skipped_external_subtitles = false;
+            let subtitle = match hls_subtitle::classify_external_subtitle_selection(
+                subtitle_url,
+                &video,
+                audio.as_ref(),
+            ) {
+                hls_subtitle::ExternalSubtitleSelection::NotSelected => None,
+                hls_subtitle::ExternalSubtitleSelection::SkipForLiveMedia => {
+                    skipped_external_subtitles = true;
                     tracing::info!(
                         "skipping selected external HLS subtitles for live or low-latency media"
                     );
                     None
                 }
-                Some(url) => {
+                hls_subtitle::ExternalSubtitleSelection::Fetch(url) => {
                     guard_manifest_child_url(&source.url, &url, guarded_child_hosts)?;
                     let plan = crate::manifest_intake::lookup_hls_media_with_variables(
                         client,
@@ -4203,13 +4224,13 @@ async fn resolve_tracks(
                         guard_hls_resources(&source.url, &plan, guarded_child_hosts)?;
                         Some(Box::new(plan))
                     } else {
+                        skipped_external_subtitles = true;
                         tracing::info!(
                             "skipping selected live or low-latency external HLS subtitle rendition"
                         );
                         None
                     }
                 }
-                None => None,
             };
             let subtitle_format = subtitle
                 .as_deref()
@@ -4220,13 +4241,16 @@ async fn resolve_tracks(
             } else {
                 (None, None)
             };
-            Ok(Tracks::Hls {
-                video: Box::new(video),
-                audio: audio.map(Box::new),
-                subtitle,
-                subtitle_language,
-                subtitle_metadata,
-                subtitle_format,
+            Ok(ResolvedTracks {
+                tracks: Tracks::Hls {
+                    video: Box::new(video),
+                    audio: audio.map(Box::new),
+                    subtitle,
+                    subtitle_language,
+                    subtitle_metadata,
+                    subtitle_format,
+                },
+                skipped_external_subtitles,
             })
         }
         ManifestDownloadPlan::Dash {
@@ -4260,12 +4284,15 @@ async fn resolve_tracks(
             let subtitle_language = subtitle_metadata
                 .as_ref()
                 .and_then(|metadata| metadata.language.clone());
-            Ok(Tracks::Dash {
-                video,
-                audio,
-                subtitle,
-                subtitle_language,
-                subtitle_metadata,
+            Ok(ResolvedTracks {
+                tracks: Tracks::Dash {
+                    video,
+                    audio,
+                    subtitle,
+                    subtitle_language,
+                    subtitle_metadata,
+                },
+                skipped_external_subtitles: false,
             })
         }
     }
@@ -9219,7 +9246,7 @@ segment-2.m4s
         )
         .await
         .expect("selected audio representation should be planned");
-        let Tracks::Dash { audio, .. } = selected else {
+        let Tracks::Dash { audio, .. } = selected.tracks else {
             panic!("DASH manifest must resolve to DASH tracks");
         };
         assert_eq!(
@@ -9247,7 +9274,7 @@ segment-2.m4s
         )
         .await
         .expect("legacy automatic audio choice should remain supported");
-        let Tracks::Dash { audio, .. } = automatic else {
+        let Tracks::Dash { audio, .. } = automatic.tracks else {
             panic!("DASH manifest must resolve to DASH tracks");
         };
         assert_eq!(
@@ -9330,7 +9357,10 @@ segment-2.m4s
             };
 
             match resolve_tracks(&client, lookup, &source, &mut guarded_child_hosts).await {
-                Ok(Tracks::Dash { video, .. }) => {
+                Ok(ResolvedTracks {
+                    tracks: Tracks::Dash { video, .. },
+                    ..
+                }) => {
                     assert!(
                         video.resources.iter().any(|resource| {
                             resource.kind == crate::manifest::dash::DashResourceKind::Segment

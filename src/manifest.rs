@@ -3949,7 +3949,10 @@ segment.ts
 
         assert_eq!(update.new_segments.len(), 1);
         assert!(
-            update.resources.iter().all(|resource| resource.url.path().ends_with("/203.ts")),
+            update
+                .resources
+                .iter()
+                .all(|resource| resource.url.path().ends_with("/203.ts")),
             "only the newly appended segment should be fetched: {:?}",
             update.resources
         );
@@ -3957,7 +3960,10 @@ segment.ts
             .commit_update_with_budget(update, 0, 0)
             .expect("commit renumbered snapshot");
         assert_eq!(
-            accumulator.local_playlist.as_ref().map(|playlist| playlist.media_sequence),
+            accumulator
+                .local_playlist
+                .as_ref()
+                .map(|playlist| playlist.media_sequence),
             Some(200),
             "the local VOD sequence remains anchored to the first committed segment"
         );
@@ -3971,7 +3977,12 @@ segment.ts
             .prepare_update(&following)
             .expect("identity tracking continues after the renumber");
         assert_eq!(update.new_segments.len(), 1);
-        assert!(update.resources.iter().any(|resource| resource.url.path().ends_with("/204.ts")));
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("/204.ts"))
+        );
     }
 
     #[test]
@@ -3999,7 +4010,12 @@ segment.ts
             .expect("choose the overlap that reaches the retained tail");
 
         assert_eq!(update.new_segments.len(), 1);
-        assert!(update.resources.iter().any(|resource| resource.url.path().ends_with("/c.ts")));
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("/c.ts"))
+        );
     }
 
     #[test]
@@ -4080,7 +4096,12 @@ segment.ts
             .prepare_update(&renumbered)
             .expect("map spelling and window-relative PDT must not break media overlap");
         assert_eq!(update.new_segments.len(), 1);
-        assert!(update.resources.iter().any(|resource| resource.url.path().ends_with("/new.m4s")));
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("/new.m4s"))
+        );
     }
 
     #[test]
@@ -4098,7 +4119,9 @@ segment.ts
             .commit_update_with_budget(update, 0, 0)
             .expect("commit initial snapshot");
         let restored = HlsLiveAccumulator::from_local_playlist_bytes(
-            &accumulator.local_playlist_bytes().expect("serialize committed capture"),
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize committed capture"),
         )
         .expect("restore committed capture");
 
@@ -4111,7 +4134,12 @@ segment.ts
             .prepare_update(&renumbered)
             .expect("restored standard-HLS identities must ignore the old MSN prefix");
         assert_eq!(update.new_segments.len(), 1);
-        assert!(update.resources.iter().any(|resource| resource.url.path().ends_with("/202.ts")));
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("/202.ts"))
+        );
     }
 
     #[test]
@@ -4147,7 +4175,10 @@ segment.ts
             .expect("prepare renumbered snapshot");
 
         assert!(
-            update.resources.iter().any(|resource| resource.filename == missing),
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.filename == missing),
             "the old local filename must be repaired from the matching new MSN resource"
         );
     }
@@ -4200,8 +4231,7 @@ segment.ts
 #EXT-X-MAP:URI="init-a.mp4"
 #EXT-X-PART:DURATION=0.5,URI="7.0.m4s",INDEPENDENT=YES
 "#;
-        let initial_plan = plan_hls_media_playlist(BASE_URL, initial)
-            .expect("initial LL-HLS plan");
+        let initial_plan = plan_hls_media_playlist(BASE_URL, initial).expect("initial LL-HLS plan");
         let mut accumulator = HlsLiveAccumulator::new();
         let update = accumulator
             .prepare_update(&initial_plan)
@@ -4218,8 +4248,8 @@ segment.ts
 #EXT-X-MAP:URI="init-b.mp4"
 #EXT-X-PART:DURATION=0.5,URI="7.0.m4s",INDEPENDENT=YES
 "#;
-        let next_plan = plan_hls_media_playlist(BASE_URL, changed_map)
-            .expect("changed LL-HLS map plan");
+        let next_plan =
+            plan_hls_media_playlist(BASE_URL, changed_map).expect("changed LL-HLS map plan");
         assert_eq!(
             accumulator.prepare_update(&next_plan).err(),
             Some(ManifestError::LiveUnitIdentityChanged),

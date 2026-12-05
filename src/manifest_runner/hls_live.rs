@@ -1530,11 +1530,17 @@ mod destination_part_tests {
         assert_eq!(restored.accumulator.segment_count(), 3);
         assert_eq!(update.new_segments.len(), 1);
         assert!(
-            update.resources.iter().any(|resource| resource.filename == missing),
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.filename == missing),
             "the missing overlap segment should be restored under its committed local filename"
         );
         assert!(
-            update.resources.iter().any(|resource| resource.url.path().ends_with("/203.m4s")),
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("/203.m4s")),
             "the new segment should be fetched after restart"
         );
     }

@@ -3924,6 +3924,310 @@ segment.ts
     }
 
     #[test]
+    fn live_accumulator_resyncs_after_media_sequence_renumbering() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let renumbered = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n#EXTINF:4,\n203.ts\n",
+        )
+        .expect("renumbered live snapshot");
+        let update = accumulator
+            .prepare_update(&renumbered)
+            .expect("a forward media-sequence renumber with identity overlap is continuous");
+
+        assert_eq!(update.new_segments.len(), 1);
+        assert!(
+            update.resources.iter().all(|resource| resource.url.path().ends_with("/203.ts")),
+            "only the newly appended segment should be fetched: {:?}",
+            update.resources
+        );
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit renumbered snapshot");
+        assert_eq!(
+            accumulator.local_playlist.as_ref().map(|playlist| playlist.media_sequence),
+            Some(200),
+            "the local VOD sequence remains anchored to the first committed segment"
+        );
+
+        let following = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:901\n#EXTINF:4,\n202.ts\n#EXTINF:4,\n203.ts\n#EXTINF:4,\n204.ts\n",
+        )
+        .expect("following renumbered live snapshot");
+        let update = accumulator
+            .prepare_update(&following)
+            .expect("identity tracking continues after the renumber");
+        assert_eq!(update.new_segments.len(), 1);
+        assert!(update.resources.iter().any(|resource| resource.url.path().ends_with("/204.ts")));
+    }
+
+    #[test]
+    fn live_accumulator_matches_the_latest_valid_repeated_uri_overlap() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n",
+        )
+        .expect("initial live snapshot with repeated segment URIs");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let renumbered = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\nc.ts\n",
+        )
+        .expect("renumbered snapshot");
+        let update = accumulator
+            .prepare_update(&renumbered)
+            .expect("choose the overlap that reaches the retained tail");
+
+        assert_eq!(update.new_segments.len(), 1);
+        assert!(update.resources.iter().any(|resource| resource.url.path().ends_with("/c.ts")));
+    }
+
+    #[test]
+    fn live_accumulator_rejects_a_renumbered_window_without_identity_overlap() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let unrelated = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\n900.ts\n#EXTINF:4,\n901.ts\n",
+        )
+        .expect("unrelated but structurally valid snapshot");
+        assert_eq!(
+            accumulator.prepare_update(&unrelated).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a sequence reset without any captured segment overlap must fail closed"
+        );
+    }
+
+    #[test]
+    fn live_accumulator_rejects_a_snapshot_before_the_captured_start() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let stale = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:199\n#EXTINF:4,\n199.ts\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("stale snapshot");
+        assert_eq!(
+            accumulator.prepare_update(&stale).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a snapshot that reaches behind the retained start must not prepend media"
+        );
+    }
+
+    #[test]
+    fn live_accumulator_ignores_window_relative_map_and_program_date_time_changes() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXT-X-PROGRAM-DATE-TIME:2026-12-05T08:00:00Z\n#EXTINF:4,\nsame.m4s\n#EXTINF:4,\nnext.m4s\n",
+        )
+        .expect("initial fMP4 live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let renumbered = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"renamed-init-a.mp4\"\n#EXT-X-PROGRAM-DATE-TIME:2026-12-05T08:25:00Z\n#EXTINF:4,\nsame.m4s\n#EXTINF:4,\nnext.m4s\n#EXTINF:4,\nnew.m4s\n",
+        )
+        .expect("renumbered fMP4 live snapshot");
+        let update = accumulator
+            .prepare_update(&renumbered)
+            .expect("map spelling and window-relative PDT must not break media overlap");
+        assert_eq!(update.new_segments.len(), 1);
+        assert!(update.resources.iter().any(|resource| resource.url.path().ends_with("/new.m4s")));
+    }
+
+    #[test]
+    fn live_accumulator_restores_identity_tracking_before_a_sequence_renumber() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator.local_playlist_bytes().expect("serialize committed capture"),
+        )
+        .expect("restore committed capture");
+
+        let renumbered = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("renumbered snapshot");
+        let update = restored
+            .prepare_update(&renumbered)
+            .expect("restored standard-HLS identities must ignore the old MSN prefix");
+        assert_eq!(update.new_segments.len(), 1);
+        assert!(update.resources.iter().any(|resource| resource.url.path().ends_with("/202.ts")));
+    }
+
+    #[test]
+    fn live_accumulator_repairs_missing_overlap_resources_after_sequence_renumbering() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let missing = initial
+            .resources
+            .iter()
+            .find(|resource| resource.url.path().ends_with("/201.ts"))
+            .expect("second segment resource")
+            .filename
+            .clone();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+        accumulator.forget_resource(&missing);
+
+        let renumbered = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("renumbered overlapping snapshot");
+        let update = accumulator
+            .prepare_update(&renumbered)
+            .expect("prepare renumbered snapshot");
+
+        assert!(
+            update.resources.iter().any(|resource| resource.filename == missing),
+            "the old local filename must be repaired from the matching new MSN resource"
+        );
+    }
+
+    #[test]
+    fn live_accumulator_repairs_missing_resources_from_overlapping_segments() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let missing = initial
+            .resources
+            .iter()
+            .find(|resource| resource.url.path().ends_with("/201.ts"))
+            .expect("second segment resource")
+            .filename
+            .clone();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+        accumulator.forget_resource(&missing);
+
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("overlapping live snapshot");
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("prepare overlapping snapshot");
+
+        assert!(
+            update.resources.iter().any(|resource| resource.filename == missing),
+            "a missing overlap resource must be re-fetched under its committed local name"
+        );
+    }
+
+    #[test]
+    fn low_latency_overlap_still_rejects_a_changed_initialization_map() {
+        let initial = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init-a.mp4"
+#EXT-X-PART:DURATION=0.5,URI="7.0.m4s",INDEPENDENT=YES
+"#;
+        let initial_plan = plan_hls_media_playlist(BASE_URL, initial)
+            .expect("initial LL-HLS plan");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial_plan)
+            .expect("prepare initial LL-HLS window");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial LL-HLS window");
+
+        let changed_map = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init-b.mp4"
+#EXT-X-PART:DURATION=0.5,URI="7.0.m4s",INDEPENDENT=YES
+"#;
+        let next_plan = plan_hls_media_playlist(BASE_URL, changed_map)
+            .expect("changed LL-HLS map plan");
+        assert_eq!(
+            accumulator.prepare_update(&next_plan).err(),
+            Some(ManifestError::LiveUnitIdentityChanged),
+            "the standard-HLS identity relaxation must not weaken LL-HLS"
+        );
+    }
+
+    #[test]
     fn live_accumulator_rejects_sequence_gaps_and_changed_overlap() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

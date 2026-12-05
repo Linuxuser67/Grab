@@ -1484,6 +1484,62 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn restored_live_track_reuses_staged_segments_after_media_sequence_renumbering() {
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n200.m4s\n#EXTINF:2,\n201.m4s\n#EXTINF:2,\n202.m4s\n",
+        )
+        .expect("initial standard-HLS snapshot");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let directory = tempfile::tempdir().expect("create live HLS directory");
+        let missing = initial
+            .resources
+            .iter()
+            .find(|resource| resource.url.path().ends_with("/201.m4s"))
+            .expect("overlapping second segment resource")
+            .filename
+            .clone();
+        let (_, _) = stage_update_resources(&initial.resources, directory.path(), 40).await;
+        write_live_playlist(directory.path(), &accumulator)
+            .await
+            .expect("persist local live playlist");
+        tokio::fs::remove_file(directory.path().join(&missing))
+            .await
+            .expect("simulate a missing captured overlap segment");
+
+        let renumbered = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:900\n#EXT-X-MAP:URI=\"renamed-init-a.mp4\"\n#EXTINF:2,\n200.m4s\n#EXTINF:2,\n201.m4s\n#EXTINF:2,\n202.m4s\n#EXTINF:2,\n203.m4s\n",
+        )
+        .expect("renumbered standard-HLS snapshot");
+        let restored = load_live_hls_track(&renumbered, directory.path())
+            .await
+            .expect("restore staged files by stable segment identity");
+        let update = restored
+            .accumulator
+            .prepare_update(&renumbered)
+            .expect("append the new segment to the restored capture");
+
+        assert_eq!(restored.accumulator.segment_count(), 3);
+        assert_eq!(update.new_segments.len(), 1);
+        assert!(
+            update.resources.iter().any(|resource| resource.filename == missing),
+            "the missing overlap segment should be restored under its committed local filename"
+        );
+        assert!(
+            update.resources.iter().any(|resource| resource.url.path().ends_with("/203.m4s")),
+            "the new segment should be fetched after restart"
+        );
+    }
+
+    #[tokio::test]
     async fn delta_missing_captured_history_requests_a_complete_playlist() {
         let first = crate::manifest::plan_hls_media_playlist(
             BASE_URL,

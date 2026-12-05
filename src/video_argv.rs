@@ -1029,11 +1029,11 @@ mod hls_protocol_family_tests {
         assert_eq!(hls_format_spec("best", None), "bv*+ba/b");
         assert_eq!(
             live_hls_format_spec("best", None),
-            "(bv*[protocol=m3u8_native]+ba[protocol=m3u8_native]/b[protocol=m3u8_native])/(bv*[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)']+ba[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)']/b[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)'])"
+            "(bv*[protocol=m3u8_native]+ba[protocol=m3u8_native]/b[protocol=m3u8_native])/(bv*[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)']+ba[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)']/b[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)'])"
         );
         assert_eq!(
             live_hls_format_spec("720p", None),
-            "(bv*[height<=720][protocol=m3u8_native]+ba[protocol=m3u8_native]/b[protocol=m3u8_native])/(bv*[height<=720][url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)']+ba[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)']/b[url~='(?i)^https://[^?#]+\\.m3u8(?:[?#]|$)'])"
+            "(bv*[height<=720][protocol=m3u8_native]+ba[protocol=m3u8_native]/b[protocol=m3u8_native])/(bv*[height<=720][url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)']+ba[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)']/b[url~='(?i)^https://[^?#]+\\.m3u8?(?:[?#]|$)'])"
         );
     }
 }

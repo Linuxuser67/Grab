@@ -462,9 +462,7 @@ mod ll_hls_tag_flag_tests {
     #[test]
     fn scanner_rejects_non_decimal_part_hold_back_syntax() {
         for value in ["1e1", "+2", "-1", "1.5.0"] {
-            let playlist = format!(
-                "#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={value}\n"
-            );
+            let playlist = format!("#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={value}\n");
             let flags = scan_ll_hls_tag_flags(playlist.as_bytes());
 
             assert!(

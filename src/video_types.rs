@@ -141,10 +141,13 @@ pub fn has_fetchable_media(video: &Video) -> bool {
 #[cfg(test)]
 mod raw_hls_url_tests {
     use super::https_m3u8_url;
+
     #[test]
-    fn recognizes_only_https_m3u8_manifests() {
+    fn recognizes_only_https_hls_playlist_urls() {
         assert!(https_m3u8_url("https://cdn.example/video.m3u8?token=abc"));
-        assert!(!https_m3u8_url("http://cdn.example/video.m3u8"));
+        assert!(https_m3u8_url("https://cdn.example/video.m3u?token=abc"));
+        assert!(https_m3u8_url("https://cdn.example/PLAYLIST.M3U"));
+        assert!(!https_m3u8_url("http://cdn.example/video.m3u"));
         assert!(!https_m3u8_url("https://cdn.example/video.mp4"));
     }
 }

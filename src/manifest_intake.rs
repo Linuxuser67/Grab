@@ -1810,7 +1810,7 @@ video.m3u8
         let address = listener.local_addr().expect("fixture address");
         let body = concat!(
             "#EXTM3U\n",
-            "#EXTINF:-1 tvg-id=\\"channel-1\\",Example Channel\n",
+            "#EXTINF:-1 tvg-id=\"channel-1\",Example Channel\n",
             "https://cdn.example.test/channel-1.ts\n"
         );
         let response_body = body.to_string();

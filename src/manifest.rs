@@ -1467,14 +1467,12 @@ fn segment_resource_pairs<'a>(
     incoming: &'a m3u8_rs::MediaSegment,
 ) -> Vec<(&'a str, &'a str)> {
     let mut pairs = vec![(retained.uri.as_str(), incoming.uri.as_str())];
-    if let (Some(retained_map), Some(incoming_map)) =
-        (retained.map.as_ref(), incoming.map.as_ref())
+    if let (Some(retained_map), Some(incoming_map)) = (retained.map.as_ref(), incoming.map.as_ref())
         && retained_map.uri == incoming_map.uri
     {
         pairs.push((retained_map.uri.as_str(), incoming_map.uri.as_str()));
     }
-    if let (Some(retained_key), Some(incoming_key)) =
-        (retained.key.as_ref(), incoming.key.as_ref())
+    if let (Some(retained_key), Some(incoming_key)) = (retained.key.as_ref(), incoming.key.as_ref())
         && let (Some(retained_uri), Some(incoming_uri)) =
             (retained_key.uri.as_deref(), incoming_key.uri.as_deref())
         && retained_uri == incoming_uri
@@ -4376,7 +4374,10 @@ segment.ts
             .prepare_update(&next)
             .expect("prepare overlapping snapshot");
 
-        assert!(update.changed, "repairing a missing resource changes the update");
+        assert!(
+            update.changed,
+            "repairing a missing resource changes the update"
+        );
         assert!(
             update
                 .resources
@@ -4496,7 +4497,9 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\na.ts\n#EXTINF:4,\nc.ts\n",
         )
         .expect("initial playlist with a repeated segment URI");
-        let update = accumulator.prepare_update(&initial).expect("initial update");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("initial update");
         accumulator
             .commit_update_with_budget(update, 0, 0)
             .expect("commit initial snapshot");
@@ -4539,9 +4542,12 @@ segment.ts
             .expect("prefer the overlap reaching the retained tail");
 
         assert_eq!(update.new_segments.len(), 1);
-        assert!(update.resources.iter().any(|resource|
-            resource.url.path().ends_with("/c.ts")
-        ));
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("/c.ts"))
+        );
     }
 
     #[test]
@@ -4553,9 +4559,7 @@ segment.ts
             None
         );
         assert_eq!(
-            standard_live_resource_identity(
-                "segment-3722478-0123456789abcdef0123456789abcdef.bin"
-            ),
+            standard_live_resource_identity("segment-3722478-0123456789abcdef0123456789abcdef.bin"),
             Some("0123456789abcdef0123456789abcdef")
         );
         assert_eq!(

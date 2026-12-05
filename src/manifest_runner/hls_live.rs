@@ -174,10 +174,13 @@ pub(super) async fn load_live_hls_track(
                         "Could not inspect a staged live HLS resource: {error}"
                     )),
                 })?;
-        let expected = current_resources.get(filename.as_str()).copied().or_else(|| {
-            crate::manifest::standard_live_resource_identity(&filename)
-                .and_then(|identity| current_standard_resources.get(identity).copied())
-        });
+        let expected = current_resources
+            .get(filename.as_str())
+            .copied()
+            .or_else(|| {
+                crate::manifest::standard_live_resource_identity(&filename)
+                    .and_then(|identity| current_standard_resources.get(identity).copied())
+            });
         let is_key = accumulator.is_key_resource(&filename)
             || expected.is_some_and(|resource| resource.kind == HlsResourceKind::Key);
         let cached_is_valid = metadata.as_ref().is_some_and(|metadata| {

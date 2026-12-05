@@ -274,7 +274,7 @@ impl StreamSel {
             url::Url::parse(raw).is_ok_and(|url| {
                 url.scheme() == "https"
                     && url.host_str().is_some()
-                    && !crate::video_types::https_m3u8_url(raw)
+                    && !crate::video_types::https_hls_manifest_url(raw)
                     && !url.path().to_ascii_lowercase().ends_with(".mpd")
             })
         }) {

@@ -98,16 +98,11 @@ caption.vtt
         let live_video = plan(
             b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\nvideo.ts\n",
         );
-        let selected_url =
-            Url::parse("https://cdn.example.test/subtitles/index.m3u8")
-                .expect("parse selected subtitle URL");
+        let selected_url = Url::parse("https://cdn.example.test/subtitles/index.m3u8")
+            .expect("parse selected subtitle URL");
 
         assert_eq!(
-            classify_external_subtitle_selection(
-                Some(selected_url.clone()),
-                &live_video,
-                None,
-            ),
+            classify_external_subtitle_selection(Some(selected_url.clone()), &live_video, None,),
             ExternalSubtitleSelection::SkipForLiveMedia,
             "a live video rendition must skip the selected optional subtitle"
         );

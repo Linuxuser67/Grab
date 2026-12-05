@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicU64};
 
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
+use url::Url;
 
 use crate::engine_msg::EngineMsg;
 use crate::manifest::HlsPlan;
@@ -30,6 +31,29 @@ pub(super) fn supports_optional_external_subtitles_for_media(
 ) -> bool {
     let has_live_reload = |plan: &HlsPlan| plan.is_live || plan.low_latency.is_some();
     !has_live_reload(video) && audio.is_none_or(|plan| !has_live_reload(plan))
+}
+
+/// Outcome of resolving an optional external subtitle selected in an HLS master.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ExternalSubtitleSelection {
+    NotSelected,
+    Fetch(Url),
+    SkipForLiveMedia,
+}
+
+/// Classify a selected external subtitle before fetching its child playlist.
+pub(super) fn classify_external_subtitle_selection(
+    selected_url: Option<Url>,
+    video: &HlsPlan,
+    audio: Option<&HlsPlan>,
+) -> ExternalSubtitleSelection {
+    match selected_url {
+        None => ExternalSubtitleSelection::NotSelected,
+        Some(_) if !supports_optional_external_subtitles_for_media(video, audio) => {
+            ExternalSubtitleSelection::SkipForLiveMedia
+        }
+        Some(url) => ExternalSubtitleSelection::Fetch(url),
+    }
 }
 
 /// The local subtitle playlist consumed by FFmpeg after its resources are staged.

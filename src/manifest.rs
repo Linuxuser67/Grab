@@ -1012,18 +1012,26 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::LiveSequenceGap);
         }
 
+        let retained_segments = self
+            .local_playlist
+            .as_ref()
+            .map_or(&[][..], |playlist| playlist.segments.as_slice());
+        if retained_segments.len() != self.segment_identities.len() {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+
         // A short live window can advance by one segment without retaining
         // any overlap. Permit that case only when the staged tail proves the
         // incoming playlist starts at its exact successor MSN. All other
         // no-overlap windows still fail closed.
-        let expected_next_sequence = self
-            .local_playlist
-            .as_ref()
-            .and_then(|playlist| playlist.segments.last())
+        let expected_next_sequence = retained_segments
+            .last()
             .and_then(|segment| standard_live_resource_sequence(&segment.uri))
             .and_then(|sequence| sequence.checked_add(1));
         let (overlap_start, overlap_len) = match standard_live_overlap(
             &self.segment_identities,
+            retained_segments,
+            snapshot.local_playlist.media_sequence,
             &snapshot.local_playlist.segments,
         ) {
             Ok(overlap) => overlap,
@@ -1044,14 +1052,6 @@ impl HlsLiveAccumulator {
             LiveHlsResourceCollector::new(&self.seen_resources, &resources_by_name);
 
         if overlap_len > 0 {
-            let retained_segments = self
-                .local_playlist
-                .as_ref()
-                .map(|playlist| playlist.segments.as_slice())
-                .ok_or(ManifestError::UnsupportedPlaylist)?;
-            if retained_segments.len() != self.segment_identities.len() {
-                return Err(ManifestError::UnsupportedPlaylist);
-            }
             for offset in 0..overlap_len {
                 let retained = &retained_segments[overlap_start + offset];
                 let incoming = &snapshot.local_playlist.segments[offset];
@@ -1416,11 +1416,12 @@ fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String
 
 /// Match a snapshot against committed standard-HLS segment history.
 ///
-/// Prefer the longest overlap that reaches the retained tail. A fully contained
-/// snapshot is a stale reload. A partial prefix before the captured start, a
-/// changed overlap, or a disjoint sequence is rejected rather than prepended.
+/// Prefer the exact retained MSN alignment while it is still available. Once
+/// the origin renumbers the playlist, fall back to the bounded identity search.
 fn standard_live_overlap(
     retained: &[String],
+    retained_segments: &[m3u8_rs::MediaSegment],
+    snapshot_media_sequence: u64,
     snapshot: &[m3u8_rs::MediaSegment],
 ) -> Result<(usize, usize), ManifestError> {
     if snapshot.is_empty() {
@@ -1434,6 +1435,23 @@ fn standard_live_overlap(
         .iter()
         .map(hls_standard_live_segment_identity)
         .collect::<Vec<_>>();
+
+    // Segment identities can repeat (looping/slate content). While the
+    // incoming MSN is still in the retained range, its staged sequence number
+    // disambiguates identical resources and must take precedence over KMP.
+    if let Some(overlap_start) = retained_segments.iter().position(|segment| {
+        standard_live_resource_sequence(&segment.uri) == Some(snapshot_media_sequence)
+    }) {
+        let overlap_len = identities.len().min(retained.len() - overlap_start);
+        if retained[overlap_start..overlap_start + overlap_len]
+            .iter()
+            .zip(identities.iter())
+            .any(|(retained_identity, incoming_identity)| retained_identity != incoming_identity)
+        {
+            return Err(ManifestError::LiveSequenceGap);
+        }
+        return Ok((overlap_start, overlap_len));
+    }
     let mut prefix = vec![0; identities.len()];
     for index in 1..identities.len() {
         let mut matched = prefix[index - 1];

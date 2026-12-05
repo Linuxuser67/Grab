@@ -232,10 +232,8 @@ const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u64 = 3;
 const MAX_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
 
 fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
-    Duration::from_secs(
-        target_duration.saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER),
-    )
-    .min(MAX_LIVE_HLS_RELOAD_STALL_WINDOW)
+    Duration::from_secs(target_duration.saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER))
+        .min(MAX_LIVE_HLS_RELOAD_STALL_WINDOW)
 }
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
@@ -998,7 +996,8 @@ async fn poll_live_hls_track(
                 // be reloaded for several target durations.
                 let now = Instant::now();
                 let stall_window = live_hls_reload_stall_window(track.target_duration);
-                if now.saturating_duration_since(track.last_successful_playlist_at) >= stall_window {
+                if now.saturating_duration_since(track.last_successful_playlist_at) >= stall_window
+                {
                     tracing::warn!(
                         playlist = %diagnostic_url(&track.playlist_url),
                         error = %error,
@@ -1619,14 +1618,8 @@ mod destination_part_tests {
 
     #[test]
     fn live_hls_reload_stall_window_is_bounded_for_long_target_durations() {
-        assert_eq!(
-            live_hls_reload_stall_window(1),
-            Duration::from_secs(3)
-        );
-        assert_eq!(
-            live_hls_reload_stall_window(1_000),
-            Duration::from_secs(60)
-        );
+        assert_eq!(live_hls_reload_stall_window(1), Duration::from_secs(3));
+        assert_eq!(live_hls_reload_stall_window(1_000), Duration::from_secs(60));
     }
 
     #[tokio::test]

@@ -1580,12 +1580,12 @@ mod destination_part_tests {
                     break;
                 }
                 request.extend_from_slice(&chunk[..read]);
-                if request.windows(4).any(|window| window == b"\\r\n\\r\n") {
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
                     break;
                 }
             }
             let response = format!(
-                "HTTP/1.1 {status} {reason}\\r\nContent-Length: 0\\r\nConnection: close\\r\n\\r\n"
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
             socket
                 .write_all(response.as_bytes())

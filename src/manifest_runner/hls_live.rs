@@ -201,6 +201,17 @@ pub(super) async fn load_live_hls_track(
                     })?;
             }
         } else {
+            if expected.is_none() {
+                let state = if metadata.is_some() {
+                    "invalid"
+                } else {
+                    "missing"
+                };
+                return Err(ManifestRunError::Failed(format!(
+                    "A captured live HLS resource is {state} and cannot be repaired from the current playlist: {filename}"
+                )));
+            }
+
             // A resource may now use a new MSN-derived staging name. Forget the
             // missing old name here; prepare_update repairs it only after proving
             // that the current snapshot contains the same stable resource identity.
@@ -1512,6 +1523,55 @@ mod destination_part_tests {
 
         assert_eq!(track.last_successful_playlist_at, received_at);
         assert_eq!(track.snapshot_at, received_at);
+    }
+
+    #[tokio::test]
+    async fn restore_reports_a_missing_captured_segment_outside_the_current_window() {
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:2,\n200.ts\n#EXTINF:2,\n201.ts\n#EXTINF:2,\n202.ts\n",
+        )
+        .expect("initial live playlist");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let directory = tempfile::tempdir().expect("create live HLS directory");
+        stage_update_resources(&initial.resources, directory.path(), 40).await;
+        write_live_playlist(directory.path(), &accumulator)
+            .await
+            .expect("persist staged live playlist");
+        let missing = initial
+            .resources
+            .iter()
+            .find(|resource| resource.url.path().ends_with("/200.ts"))
+            .expect("first captured segment")
+            .filename
+            .clone();
+        tokio::fs::remove_file(directory.path().join(&missing))
+            .await
+            .expect("remove first captured segment");
+
+        let current = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:201\n#EXTINF:2,\n201.ts\n#EXTINF:2,\n202.ts\n#EXTINF:2,\n203.ts\n",
+        )
+        .expect("current sliding live window");
+
+        let result = load_live_hls_track(&current, directory.path()).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ManifestRunError::Failed(message))
+                    if message.contains("captured live HLS resource is missing")
+            ),
+            "restore must explain that a captured resource cannot be repaired from the current window: {result:?}"
+        );
     }
 
     #[tokio::test]

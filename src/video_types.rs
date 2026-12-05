@@ -103,11 +103,13 @@ pub(crate) fn video_domain(host: &str) -> bool {
 
 /// True when a URL identifies an HTTPS HLS manifest, even if the model maps
 /// the extractor's protocol label to Unknown.
-pub(crate) fn https_m3u8_url(raw: &str) -> bool {
-    url::Url::parse(raw).is_ok_and(|u| {
-        u.scheme() == "https"
-            && u.host_str().is_some()
-            && u.path().to_ascii_lowercase().ends_with(".m3u8")
+pub(crate) fn https_hls_manifest_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.path().rsplit_once('.').is_some_and(|(_, extension)| {
+                extension.eq_ignore_ascii_case("m3u8") || extension.eq_ignore_ascii_case("m3u")
+            })
     })
 }
 
@@ -126,7 +128,7 @@ pub fn has_fetchable_media(video: &Video) -> bool {
             return url::Url::parse(raw)
                 .is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some());
         }
-        if https_m3u8_url(raw) {
+        if https_hls_manifest_url(raw) {
             return true;
         }
         f.protocol == Protocol::Https
@@ -140,15 +142,15 @@ pub fn has_fetchable_media(video: &Video) -> bool {
 
 #[cfg(test)]
 mod raw_hls_url_tests {
-    use super::https_m3u8_url;
+    use super::https_hls_manifest_url;
 
     #[test]
     fn recognizes_only_https_hls_playlist_urls() {
-        assert!(https_m3u8_url("https://cdn.example/video.m3u8?token=abc"));
-        assert!(https_m3u8_url("https://cdn.example/video.m3u?token=abc"));
-        assert!(https_m3u8_url("https://cdn.example/PLAYLIST.M3U"));
-        assert!(!https_m3u8_url("http://cdn.example/video.m3u"));
-        assert!(!https_m3u8_url("https://cdn.example/video.mp4"));
+        assert!(https_hls_manifest_url("https://cdn.example/video.m3u8?token=abc"));
+        assert!(https_hls_manifest_url("https://cdn.example/video.m3u?token=abc"));
+        assert!(https_hls_manifest_url("https://cdn.example/PLAYLIST.M3U"));
+        assert!(!https_hls_manifest_url("http://cdn.example/video.m3u"));
+        assert!(!https_hls_manifest_url("https://cdn.example/video.mp4"));
     }
 }
 
@@ -307,7 +309,7 @@ fn best_direct_by_height(
     for f in formats {
         if f.protocol != Protocol::Https
             || f.download_info.url.as_deref().is_some_and(|raw| {
-                https_m3u8_url(raw)
+                https_hls_manifest_url(raw)
                     || url::Url::parse(raw)
                         .is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".mpd"))
             })
@@ -354,7 +356,7 @@ fn best_direct_by_height(
 /// Pure.
 fn format_short_label(f: &Format) -> String {
     if f.protocol == Protocol::M3U8Native
-        || f.download_info.url.as_deref().is_some_and(https_m3u8_url)
+        || f.download_info.url.as_deref().is_some_and(https_hls_manifest_url)
     {
         return "HLS".to_string();
     }
@@ -497,7 +499,7 @@ impl HlsSel {
         }
         // Native HLS can use opaque URLs; a generic protocol label is accepted
         // only when the URL itself ends in .m3u8.
-        if f.protocol != Protocol::M3U8Native && !https_m3u8_url(raw) {
+        if f.protocol != Protocol::M3U8Native && !https_hls_manifest_url(raw) {
             return None;
         }
         Some(Self {

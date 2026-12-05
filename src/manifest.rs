@@ -4270,7 +4270,7 @@ segment.ts
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:200\\n#EXTINF:4,\\na.ts\\n#EXTINF:4,\\nb.ts\\n#EXTINF:4,\\nc.ts\\n#EXTINF:4,\\na.ts\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\nc.ts\n#EXTINF:4,\na.ts\n",
         )
         .expect("initial snapshot with a repeated segment URI");
         let update = accumulator
@@ -4282,7 +4282,7 @@ segment.ts
 
         let stale = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:200\\n#EXTINF:4,\\na.ts\\n#EXTINF:4,\\nb.ts\\n#EXTINF:4,\\nc.ts\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\nc.ts\n",
         )
         .expect("stale snapshot at the retained MSN alignment");
         let update = accumulator

@@ -407,7 +407,9 @@ pub(crate) fn title_from_manifest_url(url_str: &str) -> String {
             let stem = decoded
                 .rsplit_once('.')
                 .filter(|(_, extension)| {
-                    extension.eq_ignore_ascii_case("m3u8") || extension.eq_ignore_ascii_case("mpd")
+                    extension.eq_ignore_ascii_case("m3u8")
+                        || extension.eq_ignore_ascii_case("m3u")
+                        || extension.eq_ignore_ascii_case("mpd")
                 })
                 .map_or(decoded.as_str(), |(stem, _)| stem);
             let stem = stem.trim_matches('.');

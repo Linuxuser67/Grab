@@ -1213,7 +1213,7 @@ async fn resolve_manifest_tracks(
                     Ok(resolved) => {
                         skipped_external_subtitles = resolved.skipped_external_subtitles;
                         resolved.tracks
-                    },
+                    }
                     Err(error) if offline_tracks.is_some() => {
                         tracing::warn!(
                             item_id = job.item_id,

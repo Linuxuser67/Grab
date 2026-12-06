@@ -199,14 +199,18 @@ last.ts
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("explicit IV does not depend on the compacted local segment position");
         let local = m3u8_rs::parse_media_playlist_res(
-            &plan.local_playlist_bytes().expect("serialize local playlist"),
+            &plan
+                .local_playlist_bytes()
+                .expect("serialize local playlist"),
         )
         .expect("parse local playlist");
         assert_eq!(local.segments.len(), 2);
         assert!(
-            local.segments.iter().all(|segment| segment.key.as_ref().is_some_and(
-                |key| key.iv.as_deref() == Some("0x000000000000000000000000000002bc")
-            )),
+            local.segments.iter().all(|segment| {
+                segment.key.as_ref().is_some_and(|key| {
+                    key.iv.as_deref() == Some("0x000000000000000000000000000002bc")
+                })
+            }),
             "the explicit source IV must be retained on each kept segment"
         );
     }

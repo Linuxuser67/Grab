@@ -2698,6 +2698,105 @@ mod tests {
     const BASE_URL: &str = "https://cdn.example.test/path/master.m3u8";
 
     #[test]
+    fn rejects_playlists_that_mix_master_and_media_tags() {
+        let mixed_master = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+#EXTINF:4,
+segment.ts
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, mixed_master).is_err(),
+            "a master playlist must not contain media-segment tags"
+        );
+
+        let mixed_media = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+segment.ts
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, mixed_media).is_err(),
+            "a media playlist must not contain master-playlist tags"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_singleton_playlist_tags() {
+        let cases = [
+            (
+                "duplicate version",
+                b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate target duration",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate media sequence",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate playlist type",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+        ];
+
+        for (name, body) in cases {
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body).is_err(),
+                "{name} must fail parsing"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_media_sequence_tags_after_the_first_media_segment() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+#EXT-X-MEDIA-SEQUENCE:10
+segment.ts
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, body).is_err(),
+            "MEDIA-SEQUENCE must precede the first media segment"
+        );
+    }
+
+    #[test]
+    fn rejects_discontinuity_sequence_tags_after_discontinuities() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-DISCONTINUITY
+#EXT-X-DISCONTINUITY-SEQUENCE:7
+#EXTINF:4,
+segment.ts
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, body).is_err(),
+            "DISCONTINUITY-SEQUENCE must precede every DISCONTINUITY"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_attribute_names_in_attribute_lists() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="first.key",URI="second.key"
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, body).is_err(),
+            "duplicate attribute names should be refused rather than silently overwritten"
+        );
+    }
+
+    #[test]
     fn byte_range_inclusive_end_rejects_empty_and_overflowing_ranges() {
         assert_eq!(
             ManifestByteRange {

@@ -129,6 +129,9 @@ async fn inspect_response_headers(
     }
 
     let headers = response.headers();
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
     if let Some(kind) = manifest_hint_from_headers(headers) {
         // Content-Type identifies the protocol candidate only. Native intake
         // fetches the bounded body and still requires the HLS/DASH signature.
@@ -290,7 +293,7 @@ fn has_download_disposition(value: &str) -> bool {
 mod tests {
     use super::{
         DirectResourceOutcome, has_download_disposition, is_direct_resource_metadata,
-        manifest_hint_from_content_type, should_use_head_probe,
+        manifest_hint_from_content_type, manifest_hint_from_headers, should_use_head_probe,
     };
 
     #[test]

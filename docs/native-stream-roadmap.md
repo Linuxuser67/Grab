@@ -82,10 +82,13 @@ Section 6.3.1; recognized but unsupported semantic tags and unsupported
 resource-affecting extensions fall back to yt-dlp. This includes
 EXT-X-DATERANGE (whose date-time and SCTE-35 associations are not preserved),
 VIDEO groups with unmatched variant references or more than one URI-less
-member, unsupported encryption schemes, and extensions with unmet REQ-prefixed
-attributes. Complete static VOD/EVENT playlists may omit well-formed EXT-X-GAP
-segments from the local resource plan only when their encryption IV semantics
-remain stable; live/LL-HLS gaps remain on fallback.
+member, non-identity or mixed KEYFORMAT encryption contexts (the native key
+model supports identity AES-128 only), and extensions with unmet REQ-prefixed
+attributes. Unknown EXT-X-MEDIA TYPE values are deliberately rejected rather
+than discarded: they can affect rendition-group semantics and must not be
+silently omitted from selection. Complete static VOD/EVENT playlists may omit
+well-formed EXT-X-GAP segments from the local resource plan only when their
+encryption IV semantics remain stable; live/LL-HLS gaps remain on fallback.
 
 Mainstream Apple codec metadata is retained on selected variants: H.264
 (avc1), HEVC (hvc1), AAC-LC (mp4a.40.2), E-AC-3 (ec-3) and AC-3

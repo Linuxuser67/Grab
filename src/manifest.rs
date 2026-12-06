@@ -2334,8 +2334,6 @@ fn validate_rfc8216_playlist_structure(
     Ok(())
 }
 
-
-
 /// Work around m3u8-rs 6.0.1's inverted METHOD=NONE IV validation.
 /// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
 /// valid no-IV form. Inject a collision-free parser-only IV, then remove it

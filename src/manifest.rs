@@ -2147,7 +2147,11 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
                 .position(|byte| *byte == b'.')
                 .unwrap_or(duration.len());
             let integer = &duration[..integer_end];
-            let fraction = (integer_end < duration.len()).then_some(&duration[integer_end + 1..]);
+            let fraction = if integer_end < duration.len() {
+                Some(&duration[integer_end + 1..])
+            } else {
+                None
+            };
             if integer.is_empty()
                 || !integer.iter().all(|byte| byte.is_ascii_digit())
                 || fraction.is_some_and(|digits| {

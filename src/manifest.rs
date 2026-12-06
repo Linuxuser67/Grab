@@ -2213,9 +2213,7 @@ fn validate_rfc8216_playlist_structure(
             if tag == b"#EXT-X-MEDIA-SEQUENCE" && saw_media_segment {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
-            if tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
-                && (saw_media_segment || saw_discontinuity)
-            {
+            if tag == b"#EXT-X-DISCONTINUITY-SEQUENCE" && (saw_media_segment || saw_discontinuity) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
             if tag == b"#EXTINF" {

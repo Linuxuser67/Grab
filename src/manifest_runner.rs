@@ -7344,6 +7344,7 @@ segment-2.ts
         with_browser_caption: bool,
         native_subtitle_format: Option<SubtitleFormat>,
         fail_native_subtitle: bool,
+        implicit_iv: bool,
     ) {
         let with_native_subtitle = native_subtitle_format.is_some();
         assert!(
@@ -7367,17 +7368,14 @@ segment-2.ts
         let key_path = fixture.path().join("key.bin");
         std::fs::write(&key_path, &key).expect("write AES-128 fixture key");
         let key_info = fixture.path().join("key-info.txt");
-        std::fs::write(
-            &key_info,
-            format!(
-                "key.bin\n{}\n0123456789abcdef0123456789abcdef\n",
-                key_path.display()
-            ),
-        )
-        .expect("write AES-128 HLS key info");
+        let mut key_info_contents = format!("key.bin\n{}\n", key_path.display());
+        if !implicit_iv {
+            key_info_contents.push_str("0123456789abcdef0123456789abcdef\n");
+        }
+        std::fs::write(&key_info, key_info_contents).expect("write AES-128 HLS key info");
         let playlist_path = fixture.path().join("playlist.m3u8");
-        let generated = tokio::process::Command::new(&ffmpeg)
-            .args([
+        let mut generator = tokio::process::Command::new(&ffmpeg);
+        generator.args([
                 "-hide_banner",
                 "-loglevel",
                 "error",
@@ -7404,8 +7402,12 @@ segment-2.ts
                 "0",
                 "-hls_playlist_type",
                 "vod",
-                "-hls_key_info_file",
-            ])
+            ]);
+        if implicit_iv {
+            generator.args(["-start_number", "200"]);
+        }
+        let generated = generator
+            .arg("-hls_key_info_file")
             .arg(&key_info)
             .arg("-hls_segment_filename")
             .arg(fixture.path().join("segment%03d.ts"))
@@ -7454,6 +7456,26 @@ segment-2.ts
             "the progressive AES-128 fixture needs enough segments for FFmpeg to probe and mux; found {}",
             plan.segment_count()
         );
+        if implicit_iv {
+            assert_eq!(
+                plan.local_playlist_prefix_bytes(
+                    plan.segment_count(),
+                    crate::manifest::HlsPlaylistFinality::Complete,
+                )
+                .expect("serialize the implicit-IV local playlist")
+                .lines()
+                .find(|line| line.starts_with("#EXT-X-MEDIA-SEQUENCE:")),
+                Some("#EXT-X-MEDIA-SEQUENCE:200"),
+                "the local FFmpeg playlist must preserve the source media sequence"
+            );
+            assert!(
+                plan.resources.iter().all(|resource| {
+                    resource.kind != crate::manifest::HlsResourceKind::Segment
+                        || resource.key.as_ref().is_some_and(|key| key.iv.is_none())
+                }),
+                "every encrypted segment in the implicit-IV fixture must omit an explicit IV"
+            );
+        }
 
         let total_segments = plan.segment_count();
         let segment_paths = plan
@@ -8025,49 +8047,54 @@ segment-2.ts
     }
 
     #[tokio::test]
+    async fn ffmpeg_decrypts_aes128_hls_vod_using_implicit_media_sequence_ivs() {
+        assert_aes128_hls_vod_output("ts", false, false, None, false, true).await;
+    }
+
+    #[tokio::test]
     async fn ffmpeg_decrypts_aes128_hls_vod_into_an_owned_ts_part() {
-        assert_aes128_hls_vod_output("ts", false, false, None, false).await;
+        assert_aes128_hls_vod_output("ts", false, false, None, false, false).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn aes128_vod_remuxes_again_when_ffmpeg_exits_before_playlist_completion() {
-        assert_aes128_hls_vod_output("ts", true, false, None, false).await;
+        assert_aes128_hls_vod_output("ts", true, false, None, false, false).await;
     }
 
     #[tokio::test]
     async fn ffmpeg_decrypts_aes128_hls_vod_into_an_owned_mp4_part() {
-        assert_aes128_hls_vod_output("mp4", false, false, None, false).await;
+        assert_aes128_hls_vod_output("mp4", false, false, None, false, false).await;
     }
 
     #[tokio::test]
     async fn ffmpeg_decrypts_aes128_hls_vod_into_an_owned_mkv_part() {
-        assert_aes128_hls_vod_output("mkv", false, true, None, false).await;
+        assert_aes128_hls_vod_output("mkv", false, true, None, false, false).await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_keeps_destination_part_visible_while_staging() {
-        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), false).await;
+        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), false, false).await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_is_embedded_in_mp4_output() {
-        assert_aes128_hls_vod_output("mp4", false, false, Some(SubtitleFormat::Text), false).await;
+        assert_aes128_hls_vod_output("mp4", false, false, Some(SubtitleFormat::Text), false, false).await;
     }
 
     #[tokio::test]
     async fn native_hls_fmp4_subtitle_is_stream_copied_into_mp4_output() {
-        assert_aes128_hls_vod_output("mp4", false, false, Some(SubtitleFormat::Fmp4), false).await;
+        assert_aes128_hls_vod_output("mp4", false, false, Some(SubtitleFormat::Fmp4), false, false).await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_uses_srt_sidecar_for_ts_output() {
-        assert_aes128_hls_vod_output("ts", false, false, Some(SubtitleFormat::Text), false).await;
+        assert_aes128_hls_vod_output("ts", false, false, Some(SubtitleFormat::Text), false, false).await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_fetch_failure_does_not_fail_video_download() {
-        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), true).await;
+        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), true, false).await;
     }
 
     #[cfg(target_os = "linux")]

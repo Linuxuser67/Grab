@@ -7429,13 +7429,35 @@ segment-2.ts
                     .any(|line| line == "#EXT-X-MEDIA-SEQUENCE:200"),
                 "the source fixture must use media sequence 200"
             );
+            let source_key_tags = source_playlist
+                .lines()
+                .filter(|line| line.starts_with("#EXT-X-KEY:"))
+                .collect::<Vec<_>>();
             assert!(
-                source_playlist
-                    .lines()
-                    .filter(|line| line.starts_with("#EXT-X-KEY:"))
-                    .all(|line| !line.contains("IV=")),
-                "the FFmpeg source fixture must omit explicit IV tags"
+                !source_key_tags.is_empty()
+                    && source_key_tags.iter().all(|line| {
+                        line.contains("IV=0x000000000000000000000000000000c8")
+                    }),
+                "the encrypted source segments must use media-sequence IV 200: {source_key_tags:?}"
             );
+            // FFmpeg's HLS muxer writes the sequence-derived IV explicitly even
+            // when key_info.txt omits it. Removing that redundant attribute
+            // yields the equivalent RFC 8216 implicit-IV source playlist.
+            let implicit_playlist = source_playlist
+                .lines()
+                .map(|line| {
+                    if line.starts_with("#EXT-X-KEY:") {
+                        line.split_once(",IV=")
+                            .map_or(line, |(key_tag, _)| key_tag)
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\\n")
+                + "\\n";
+            std::fs::write(&playlist_path, implicit_playlist)
+                .expect("write playlist with implicit media-sequence IVs");
             let reference_output = fixture.path().join("implicit-iv-reference.ts");
             let reference = tokio::process::Command::new(&ffmpeg)
                 .args([

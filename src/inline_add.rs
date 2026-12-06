@@ -594,43 +594,56 @@ fn attach_native_fallback_reason(
     }
 }
 
+enum OpaqueLookupDecision {
+    DirectFile,
+    Manifest(crate::media_types::ManifestKind),
+    Extractors(Result<MediaLookupOutcome, MediaLookupFailure>),
+}
+
 /// Race the direct-resource header probe against the established extractors.
 ///
-/// A positive header result wins immediately. If extraction is definitive,
-/// its result is returned and the losing probe is dropped; only an extractor
-/// failure waits for the bounded probe before deciding whether this is a file.
+/// A positive direct-file or manifest MIME result wins. MIME results are only
+/// protocol candidates; the caller must still validate the manifest body.
 async fn arbitrate_opaque_resource_lookup(
-    direct_future: impl std::future::Future<Output = bool>,
+    direct_future: impl std::future::Future<
+        Output = crate::direct_resource_intake::DirectResourceOutcome,
+    >,
     extractor_future: impl std::future::Future<Output = Result<MediaLookupOutcome, MediaLookupFailure>>,
-) -> Result<MediaLookupOutcome, MediaLookupFailure> {
+) -> OpaqueLookupDecision {
+    use crate::direct_resource_intake::DirectResourceOutcome;
+
     tokio::pin!(direct_future);
     tokio::pin!(extractor_future);
 
     tokio::select! {
-        direct_file = &mut direct_future => {
-            if direct_file {
-                Ok(MediaLookupOutcome::DirectFile)
-            } else {
-                extractor_future.await
+        direct = &mut direct_future => match direct {
+            DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
+            DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
+            DirectResourceOutcome::Unknown => {
+                OpaqueLookupDecision::Extractors(extractor_future.await)
             }
-        }
+        },
         extractor_result = &mut extractor_future => {
             match extractor_result {
                 Ok(MediaLookupOutcome::Video(video)) if video.ytdlp_result.is_err() => {
-                    if direct_future.await {
-                        Ok(MediaLookupOutcome::DirectFile)
-                    } else {
-                        Ok(MediaLookupOutcome::Video(video))
+                    match direct_future.await {
+                        DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
+                        DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
+                        DirectResourceOutcome::Unknown => {
+                            OpaqueLookupDecision::Extractors(Ok(MediaLookupOutcome::Video(video)))
+                        }
                     }
                 }
                 Err(error) => {
-                    if direct_future.await {
-                        Ok(MediaLookupOutcome::DirectFile)
-                    } else {
-                        Err(error)
+                    match direct_future.await {
+                        DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
+                        DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
+                        DirectResourceOutcome::Unknown => {
+                            OpaqueLookupDecision::Extractors(Err(error))
+                        }
                     }
                 }
-                other => other,
+                other => OpaqueLookupDecision::Extractors(other),
             }
         }
     }
@@ -638,7 +651,12 @@ async fn arbitrate_opaque_resource_lookup(
 
 #[cfg(test)]
 mod opaque_resource_arbitration_tests {
-    use super::{MediaLookupFailure, MediaLookupOutcome, arbitrate_opaque_resource_lookup};
+    use super::{
+        MediaLookupFailure, MediaLookupOutcome, OpaqueLookupDecision,
+        arbitrate_opaque_resource_lookup,
+    };
+    use crate::direct_resource_intake::DirectResourceOutcome;
+    use crate::media_types::ManifestKind;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -651,11 +669,13 @@ mod opaque_resource_arbitration_tests {
         }
     }
 
-    fn pending_direct_probe(dropped: Arc<AtomicBool>) -> impl std::future::Future<Output = bool> {
+    fn pending_direct_probe(
+        dropped: Arc<AtomicBool>,
+    ) -> impl std::future::Future<Output = DirectResourceOutcome> {
         let drop_flag = DropFlag(dropped);
         async move {
             let _drop_flag = drop_flag;
-            std::future::pending::<bool>().await
+            std::future::pending::<DirectResourceOutcome>().await
         }
     }
 
@@ -666,10 +686,12 @@ mod opaque_resource_arbitration_tests {
             arbitrate_opaque_resource_lookup(pending_direct_probe(dropped.clone()), async {
                 Ok(MediaLookupOutcome::Gallery(Vec::new()))
             })
-            .await
-            .unwrap_or_else(|_| panic!("successful gallery extraction"));
+            .await;
 
-        assert!(matches!(result, MediaLookupOutcome::Gallery(_)));
+        assert!(matches!(
+            result,
+            OpaqueLookupDecision::Extractors(Ok(MediaLookupOutcome::Gallery(_)))
+        ));
         assert!(
             dropped.load(Ordering::SeqCst),
             "the unused direct probe must be cancelled"
@@ -677,18 +699,34 @@ mod opaque_resource_arbitration_tests {
     }
 
     #[tokio::test]
-    async fn extractor_failure_waits_for_a_positive_direct_probe() {
+    async fn extractor_failure_waits_for_a_positive_direct_file_probe() {
         let result = arbitrate_opaque_resource_lookup(
             async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
-                true
+                DirectResourceOutcome::DirectFile("application/octet-stream".to_string())
             },
             async { Err(MediaLookupFailure::Failed("extractor failed".to_string())) },
         )
-        .await
-        .unwrap_or_else(|_| panic!("positive direct-resource result takes precedence"));
+        .await;
 
-        assert!(matches!(result, MediaLookupOutcome::DirectFile));
+        assert!(matches!(result, OpaqueLookupDecision::DirectFile));
+    }
+
+    #[tokio::test]
+    async fn extractor_failure_waits_for_a_manifest_mime_probe() {
+        let result = arbitrate_opaque_resource_lookup(
+            async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                DirectResourceOutcome::Manifest(ManifestKind::Hls)
+            },
+            async { Err(MediaLookupFailure::Failed("extractor failed".to_string())) },
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            OpaqueLookupDecision::Manifest(ManifestKind::Hls)
+        ));
     }
 }
 

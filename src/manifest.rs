@@ -2883,6 +2883,14 @@ video.m3u8
                 b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
             ),
             (
+                "duplicate discontinuity sequence",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-DISCONTINUITY-SEQUENCE:1\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate end list",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
                 "duplicate start",
                 b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-START:TIME-OFFSET=0\n#EXT-X-START:TIME-OFFSET=1\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
             ),

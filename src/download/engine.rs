@@ -2815,6 +2815,7 @@ mod manifest_fallback_terminal_tests {
                         url: url.clone(),
                         kind: crate::media_types::ManifestKind::Hls,
                         authenticated_manifest_hint: fallback_allowed,
+                        content_type_identified: false,
                         representation_key: "hls-media".into(),
                         output_container: None,
                         audio_key: None,

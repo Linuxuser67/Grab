@@ -1111,11 +1111,11 @@ async fn prepare_manifest_attempt(
         tx.send(EngineMsg::LiveDetected).ok();
     }
     let mut phase = if finish_requested || live_hls {
-        "Finalizing live stream…".to_string()
+        gettextrs::gettext("Finalizing live stream…")
     } else if live_source || live_dash {
-        "Recording live stream…".to_string()
+        gettextrs::gettext("Recording live stream…")
     } else {
-        "Downloading stream segments…".to_string()
+        gettextrs::gettext("Downloading stream segments…")
     };
     if skipped_external_subtitles {
         phase.push_str(&format!(

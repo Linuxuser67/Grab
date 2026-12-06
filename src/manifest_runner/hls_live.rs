@@ -594,8 +594,10 @@ async fn apply_live_hls_snapshot_step(
         Ok(ResourceFetchOutcome::Complete)
     } else {
         fetch_resources_with_stop_and_retry(
-            client,
-            transfer.resource_retry_client,
+            super::ManifestResourceClients {
+                primary: client,
+                without_source_headers: transfer.resource_retry_client,
+            },
             resources,
             &track.directory,
             connections,

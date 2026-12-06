@@ -1083,8 +1083,10 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
     let (_complete_abort_tx, mut complete_abort) = tokio::sync::oneshot::channel();
     assert!(
         fetch_resources_with_retry(
-            &client,
-            None,
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             vec![complete_resource.clone()],
             &staging,
             1,
@@ -1129,8 +1131,10 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
     let attempt = tokio::spawn(async move {
         let mut abort = abort_rx;
         fetch_resources_with_retry(
-            &attempt_client,
-            None,
+            ManifestResourceClients {
+                primary: &attempt_client,
+                without_source_headers: None,
+            },
             vec![attempt_resource],
             &attempt_directory,
             1,
@@ -1196,8 +1200,10 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
     let (_resume_abort_tx, mut resume_abort) = tokio::sync::oneshot::channel();
     assert!(
         fetch_resources_with_retry(
-            &client,
-            None,
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             vec![complete_resource, slow_resource],
             &staging,
             1,
@@ -3103,8 +3109,10 @@ async fn hls_fmp4_fixture_downloads_and_finalizes_with_audio_and_video() {
     let (_abort_tx, mut abort) = tokio::sync::oneshot::channel();
     assert!(
         fetch_resources_with_retry(
-            &client,
-            None,
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             hls_resources(&plan),
             &video_dir,
             3,
@@ -3775,8 +3783,10 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
 
     assert!(
         fetch_resources_with_retry(
-            &client,
-            None,
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             dash_resources(&video_plan),
             &video_dir,
             3,
@@ -3790,8 +3800,10 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
     );
     assert!(
         fetch_resources_with_retry(
-            &client,
-            None,
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             dash_resources(&audio_plan),
             &audio_dir,
             3,
@@ -4414,8 +4426,10 @@ program-after.ts
     let (_abort_tx, mut abort) = tokio::sync::oneshot::channel();
     assert!(
         fetch_resources_with_retry(
-            &client,
-            None,
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             hls_resources(&plan),
             &video_dir,
             2,

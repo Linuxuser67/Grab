@@ -780,8 +780,10 @@ pub(super) async fn apply_dash_live_snapshot(
             });
         }
         match fetch_resources_with_stop_and_retry(
-            client,
-            transfer.resource_retry_client,
+            super::ManifestResourceClients {
+                primary: client,
+                without_source_headers: transfer.resource_retry_client,
+            },
             dash_resources_from(&resources_to_fetch),
             &track.directory,
             if plan.low_latency { 1 } else { connections },

@@ -75,8 +75,10 @@ pub(super) async fn fetch(
     let directory = staging.join("subtitles");
     ensure_track_dir(&directory).await?;
     if !fetch_resources_with_retry(
-        &client,
-        resource_retry_client.as_ref(),
+        super::ManifestResourceClients {
+            primary: &client,
+            without_source_headers: resource_retry_client.as_ref(),
+        },
         hls_resources(plan.as_ref()),
         &directory,
         HLS_STATIC_RESOURCE_CONNECTIONS,

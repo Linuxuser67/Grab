@@ -1004,6 +1004,16 @@ impl reqwest::dns::Resolve for GuardedResolver {
     }
 }
 
+/// Create a pair with independently scoped policy, matching the current client-builder behavior.
+#[cfg(test)]
+fn guarded_network_policy_pair(
+) -> (
+    (reqwest::redirect::Policy, GuardedResolver),
+    (reqwest::redirect::Policy, GuardedResolver),
+) {
+    (guarded_network_policy(), guarded_network_policy())
+}
+
 fn guarded_network_policy() -> (reqwest::redirect::Policy, GuardedResolver) {
     let public_dns_hosts = public_dns_policy();
     (
@@ -1488,6 +1498,32 @@ mod tests {
         assert!(!is_untrusted_handoff_host("child-0.example"));
         assert!(is_untrusted_handoff_host("collection-limit.example"));
         *lock_recover(cache) = previous;
+    }
+
+    #[test]
+    fn primary_and_headerless_clients_share_redirect_dns_filter_state() {
+        let ((_, primary), (_, fallback)) = guarded_network_policy_pair();
+        let redirected_host = "redirected-resource.example.test";
+
+        assert!(
+            require_public_dns_filter(&primary.public_dns_hosts, redirected_host),
+            "a cross-host redirect must register its destination on the primary client"
+        );
+        let fallback_public_only =
+            requires_public_dns_filter(redirected_host, &fallback.public_dns_hosts);
+        assert!(
+            fallback_public_only,
+            "the headerless fallback must retain the primary client's redirect-host policy"
+        );
+        assert!(
+            filter_public_addresses(
+                redirected_host,
+                fallback_public_only,
+                vec![sa("127.0.0.1:0")]
+            )
+            .is_err(),
+            "the fallback resolver must reject a redirect host that rebinds to loopback"
+        );
     }
 
     #[test]

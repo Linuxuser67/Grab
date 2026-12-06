@@ -1068,6 +1068,7 @@ async fn lookup_with_client_policy(
     };
     Ok(Some(ManifestLookup {
         source_url: raw_url.to_string(),
+        content_type_identified: false,
         manifest,
     }))
 }

@@ -522,7 +522,7 @@ impl ManifestLookup {
             url: self.source_url.clone(),
             kind,
             authenticated_manifest_hint: false,
-            content_type_identified: false,
+            content_type_identified: self.content_type_identified,
             representation_key: representation_key.clone(),
             output_container,
             audio_key: audio_key.cloned(),

@@ -7376,33 +7376,33 @@ segment-2.ts
         let playlist_path = fixture.path().join("playlist.m3u8");
         let mut generator = tokio::process::Command::new(&ffmpeg);
         generator.args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=size=64x64:rate=5",
-                "-t",
-                "12",
-                "-an",
-                "-c:v",
-                "mpeg2video",
-                "-pix_fmt",
-                "yuv420p",
-                "-g",
-                "5",
-                "-sc_threshold",
-                "0",
-                "-f",
-                "hls",
-                "-hls_time",
-                "1",
-                "-hls_list_size",
-                "0",
-                "-hls_playlist_type",
-                "vod",
-            ]);
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x64:rate=5",
+            "-t",
+            "12",
+            "-an",
+            "-c:v",
+            "mpeg2video",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "5",
+            "-sc_threshold",
+            "0",
+            "-f",
+            "hls",
+            "-hls_time",
+            "1",
+            "-hls_list_size",
+            "0",
+            "-hls_playlist_type",
+            "vod",
+        ]);
         if implicit_iv {
             generator.args(["-start_number", "200"]);
         }
@@ -7475,7 +7475,10 @@ segment-2.ts
                 .lines()
                 .filter(|line| line.starts_with("#EXT-X-KEY:"))
                 .collect::<Vec<_>>();
-            assert!(!key_tags.is_empty(), "the local playlist retains AES-128 key tags");
+            assert!(
+                !key_tags.is_empty(),
+                "the local playlist retains AES-128 key tags"
+            );
             assert!(
                 key_tags.iter().all(|line| !line.contains("IV=")),
                 "the implicit-IV fixture must not acquire an explicit IV: {key_tags:?}"
@@ -8079,27 +8082,53 @@ segment-2.ts
 
     #[tokio::test]
     async fn native_hls_subtitle_keeps_destination_part_visible_while_staging() {
-        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), false, false).await;
+        assert_aes128_hls_vod_output(
+            "mkv",
+            false,
+            false,
+            Some(SubtitleFormat::Text),
+            false,
+            false,
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_is_embedded_in_mp4_output() {
-        assert_aes128_hls_vod_output("mp4", false, false, Some(SubtitleFormat::Text), false, false).await;
+        assert_aes128_hls_vod_output(
+            "mp4",
+            false,
+            false,
+            Some(SubtitleFormat::Text),
+            false,
+            false,
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn native_hls_fmp4_subtitle_is_stream_copied_into_mp4_output() {
-        assert_aes128_hls_vod_output("mp4", false, false, Some(SubtitleFormat::Fmp4), false, false).await;
+        assert_aes128_hls_vod_output(
+            "mp4",
+            false,
+            false,
+            Some(SubtitleFormat::Fmp4),
+            false,
+            false,
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_uses_srt_sidecar_for_ts_output() {
-        assert_aes128_hls_vod_output("ts", false, false, Some(SubtitleFormat::Text), false, false).await;
+        assert_aes128_hls_vod_output("ts", false, false, Some(SubtitleFormat::Text), false, false)
+            .await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_fetch_failure_does_not_fail_video_download() {
-        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), true, false).await;
+        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), true, false)
+            .await;
     }
 
     #[cfg(target_os = "linux")]

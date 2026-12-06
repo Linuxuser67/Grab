@@ -66,7 +66,10 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     };
     let mut lines = text.lines().map(str::to_string).collect::<Vec<_>>();
-    if !lines.first().is_some_and(|line| line.starts_with(WEBVTT_HEADER)) {
+    if !lines
+        .first()
+        .is_some_and(|line| line.starts_with(WEBVTT_HEADER))
+    {
         return Ok(None);
     }
 
@@ -109,7 +112,10 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let mapped_end = end_ms + offset_ms;
         if mapped_end <= 0 {
             // Drop the entire cue block, including an optional identifier.
-            if mapped_lines.last().is_some_and(|previous| !previous.is_empty()) {
+            if mapped_lines
+                .last()
+                .is_some_and(|previous| !previous.is_empty())
+            {
                 mapped_lines.pop();
             }
             index += 1;
@@ -181,14 +187,21 @@ fn parse_timestamp_map_offset(line: &str) -> Result<i128, String> {
 
 fn parse_webvtt_timestamp(value: &str) -> Option<i128> {
     let (whole, fraction) = value.trim().split_once('.')?;
-    if fraction.is_empty() || fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+    if fraction.is_empty()
+        || fraction.len() > 3
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
         return None;
     }
     let fraction = format!("{fraction:0<3}");
     let fraction = fraction.parse::<i128>().ok()?;
     let parts = whole.split(':').collect::<Vec<_>>();
     let (hours, minutes, seconds) = match parts.as_slice() {
-        [minutes, seconds] => (0_i128, minutes.parse::<i128>().ok()?, seconds.parse::<i128>().ok()?),
+        [minutes, seconds] => (
+            0_i128,
+            minutes.parse::<i128>().ok()?,
+            seconds.parse::<i128>().ok()?,
+        ),
         [hours, minutes, seconds] => (
             hours.parse::<i128>().ok()?,
             minutes.parse::<i128>().ok()?,
@@ -228,11 +241,11 @@ async fn map_staged_webvtt_segments(
         .filter(|resource| resource.kind == crate::manifest::HlsResourceKind::Segment)
     {
         let path = directory.join(&resource.filename);
-        let metadata = tokio::fs::symlink_metadata(&path)
-            .await
-            .map_err(|error| ManifestRunError::Failed(format!(
+        let metadata = tokio::fs::symlink_metadata(&path).await.map_err(|error| {
+            ManifestRunError::Failed(format!(
                 "Could not inspect a staged WebVTT segment: {error}"
-            )))?;
+            ))
+        })?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             return Err(ManifestRunError::Failed(
                 "A staged WebVTT segment is not a regular file".to_string(),
@@ -243,11 +256,9 @@ async fn map_staged_webvtt_segments(
                 "A WebVTT segment exceeds the timestamp-map processing limit".to_string(),
             ));
         }
-        let contents = tokio::fs::read(&path)
-            .await
-            .map_err(|error| ManifestRunError::Failed(format!(
-                "Could not read a staged WebVTT segment: {error}"
-            )))?;
+        let contents = tokio::fs::read(&path).await.map_err(|error| {
+            ManifestRunError::Failed(format!("Could not read a staged WebVTT segment: {error}"))
+        })?;
         let Some(mapped) = apply_timestamp_map(&contents).map_err(ManifestRunError::Failed)? else {
             continue;
         };

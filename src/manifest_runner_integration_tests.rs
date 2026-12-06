@@ -5417,7 +5417,11 @@ async fn static_hls_resource_fallback_403_is_not_retried_again() {
         .expect("fallback fixture must finish")
         .expect("fallback fixture task must succeed");
 
-    assert_eq!(requests.len(), 2, "the headerless fallback is attempted once");
+    assert_eq!(
+        requests.len(),
+        2,
+        "the headerless fallback is attempted once"
+    );
     assert_eq!(
         fixture_request_header(&requests[1], "referer"),
         None,

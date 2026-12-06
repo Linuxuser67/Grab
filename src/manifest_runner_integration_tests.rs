@@ -5260,13 +5260,10 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     );
 }
 
-
 /// Local resource fixture that rejects the source-page headers and accepts the
 /// exact same byte range when those headers are absent.
-async fn spawn_referer_sensitive_resource_server() -> (
-    String,
-    tokio::task::JoinHandle<Vec<String>>,
-) {
+async fn spawn_referer_sensitive_resource_server() -> (String, tokio::task::JoinHandle<Vec<String>>)
+{
     use tokio::io::AsyncWriteExt as _;
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -5306,9 +5303,9 @@ async fn spawn_referer_sensitive_resource_server() -> (
 
             let request = String::from_utf8_lossy(&request).into_owned();
             let lower = request.to_ascii_lowercase();
-            let has_source_headers = lower.lines().any(|line| {
-                line.starts_with("referer:") || line.starts_with("origin:")
-            });
+            let has_source_headers = lower
+                .lines()
+                .any(|line| line.starts_with("referer:") || line.starts_with("origin:"));
             let response = if has_source_headers {
                 "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     .to_string()
@@ -5327,9 +5324,7 @@ async fn spawn_referer_sensitive_resource_server() -> (
     (format!("http://{address}"), server)
 }
 
-fn referer_sensitive_hls_tracks(
-    resource_base: &str,
-) -> (Tracks, String) {
+fn referer_sensitive_hls_tracks(resource_base: &str) -> (Tracks, String) {
     let playlist = b"#EXTM3U\n\
 #EXT-X-VERSION:4\n\
 #EXT-X-TARGETDURATION:4\n\
@@ -5343,8 +5338,8 @@ segment.m4s\n\
     )
     .expect("parse Referer-sensitive HLS playlist");
     assert_eq!(plan.resources.len(), 1, "fixture has one media resource");
-    plan.resources[0].url = Url::parse(&format!("{resource_base}/segment.m4s"))
-        .expect("loopback HLS resource URL");
+    plan.resources[0].url =
+        Url::parse(&format!("{resource_base}/segment.m4s")).expect("loopback HLS resource URL");
     plan.resources[0].range = Some(crate::manifest::ManifestByteRange {
         offset: 0,
         length: 4,
@@ -5395,9 +5390,7 @@ fn source_header_fixture_client() -> reqwest::Client {
 fn fixture_request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
     request.lines().find_map(|line| {
         let (header, value) = line.split_once(':')?;
-        header
-            .eq_ignore_ascii_case(name)
-            .then_some(value.trim())
+        header.eq_ignore_ascii_case(name).then_some(value.trim())
     })
 }
 
@@ -5423,14 +5416,8 @@ async fn run_referer_sensitive_static_hls_transfer(
         .expect("create HLS destination directory");
     let destination = destination_dir.join("recording.mp4");
     if destination_parts {
-        crate::manifest_destination::ensure_plan(
-            &staging,
-            &destination,
-            item_id,
-            false,
-            false,
-        )
-        .expect("persist destination-part ownership plan");
+        crate::manifest_destination::ensure_plan(&staging, &destination, item_id, false, false)
+            .expect("persist destination-part ownership plan");
     }
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -5472,7 +5459,10 @@ async fn static_hls_resource_retries_403_without_source_headers() {
         2,
         "a 403 with source headers must trigger exactly one fallback request"
     );
-    assert!(matches!(result, Ok(true)), "native static HLS transfer: {result:?}");
+    assert!(
+        matches!(result, Ok(true)),
+        "native static HLS transfer: {result:?}"
+    );
     assert_eq!(
         fixture_request_header(&requests[0], "referer"),
         Some("https://api.redgifs.com/")
@@ -5527,7 +5517,10 @@ async fn ordered_hls_fragment_retries_403_without_source_headers() {
         2,
         "the ordered writer must retry the 403 exactly once"
     );
-    assert!(matches!(result, Ok(true)), "ordered HLS transfer: {result:?}");
+    assert!(
+        matches!(result, Ok(true)),
+        "ordered HLS transfer: {result:?}"
+    );
     let destination = root.path().join("destination/recording.mp4");
     let part = crate::manifest_destination::part_path(
         &root.path().join("staging"),

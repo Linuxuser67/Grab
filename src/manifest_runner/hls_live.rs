@@ -240,9 +240,14 @@ pub(super) async fn load_live_hls_track(
 
 const MAX_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u64 = 3;
+const MAX_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
 
 fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
     Duration::from_secs(target_duration.saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER))
+}
+
+fn live_hls_low_latency_reload_stall_window(target_duration: u64) -> Duration {
+    live_hls_reload_stall_window(target_duration).min(MAX_LIVE_HLS_RELOAD_STALL_WINDOW)
 }
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
@@ -1004,7 +1009,11 @@ async fn poll_live_hls_track(
                 // not leave the item active forever when its playlist cannot
                 // be reloaded for several target durations.
                 let now = Instant::now();
-                let stall_window = live_hls_reload_stall_window(track.target_duration);
+                let stall_window = if track.part_target().is_some() {
+                    live_hls_low_latency_reload_stall_window(track.target_duration)
+                } else {
+                    live_hls_reload_stall_window(track.target_duration)
+                };
                 if now.saturating_duration_since(track.last_successful_playlist_at) >= stall_window
                 {
                     tracing::warn!(
@@ -2190,6 +2199,18 @@ mod destination_part_tests {
             Duration::from_secs(10_800)
         );
         assert_eq!(live_hls_reload_stall_window(4), Duration::from_secs(12));
+    }
+
+    #[test]
+    fn live_hls_low_latency_reload_stall_window_remains_bounded() {
+        assert_eq!(
+            live_hls_low_latency_reload_stall_window(3_600),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            live_hls_low_latency_reload_stall_window(4),
+            Duration::from_secs(12)
+        );
     }
 
     #[test]

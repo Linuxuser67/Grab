@@ -1787,7 +1787,6 @@ pub(crate) fn parse_hls_master_playlist(
             "playlist exceeds its supported size limit".to_string(),
         ));
     }
-    validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Master)?;
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
         .query_pairs()
@@ -1810,6 +1809,9 @@ pub(crate) fn parse_hls_master_playlist(
             return Err(ManifestError::ExpectedMasterPlaylist);
         }
     }
+    // Classify first so a media playlist probed as a master retains the
+    // expected fallback signal; validate raw tags before the final typed parse.
+    validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Master)?;
 
     let (expanded_body, inherited_variables) =
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
@@ -2263,7 +2265,6 @@ fn validate_rfc8216_playlist_structure(
 /// valid no-IV form. Inject a collision-free parser-only IV, then remove it
 /// from the parsed representation before applying Grab's encryption policy.
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
-    validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
     let mut sentinel = HLS_METHOD_NONE_PARSE_IV_PREFIX.to_string();
     while body
         .windows(sentinel.len())

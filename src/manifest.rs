@@ -1622,15 +1622,87 @@ fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
     }
 }
 
+/// Return the optional YES/NO value of an attribute in a quote-aware list.
+fn hls_attribute_list_optional_yes_no(
+    attributes: &[u8],
+    expected_name: &[u8],
+) -> Result<Option<bool>, ManifestError> {
+    fn record_value<'a>(
+        entry: &'a [u8],
+        expected_name: &[u8],
+        raw_value: &mut Option<&'a [u8]>,
+    ) -> Result<(), ManifestError> {
+        let entry = entry.trim_ascii();
+        let Some(equals) = entry.iter().position(|byte| *byte == b'=') else {
+            return if entry == expected_name {
+                Err(ManifestError::UnsupportedPlaylist)
+            } else {
+                Ok(())
+            };
+        };
+        if entry[..equals].trim_ascii() != expected_name {
+            return Ok(());
+        }
+        if raw_value.is_some() {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+        *raw_value = Some(entry[equals + 1..].trim_ascii());
+        Ok(())
+    }
+
+    let mut raw_value = None;
+    let mut quoted = false;
+    let mut start = 0;
+    for (index, byte) in attributes.iter().enumerate() {
+        match *byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                record_value(&attributes[start..index], expected_name, &mut raw_value)?;
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    record_value(&attributes[start..], expected_name, &mut raw_value)?;
+
+    match raw_value {
+        None => Ok(None),
+        Some(value) if value == b"YES" => Ok(Some(true)),
+        Some(value) if value == b"NO" => Ok(Some(false)),
+        Some(_) => Err(ManifestError::UnsupportedPlaylist),
+    }
+}
+
+/// Preserve whether AUTOSELECT was absent and validate every explicit enum value.
+fn hls_media_autoselect_attribute_values(body: &[u8]) -> Result<Vec<Option<bool>>, ManifestError> {
+    let mut values = Vec::new();
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        if let Some(attributes) = line.strip_prefix(b"#EXT-X-MEDIA:") {
+            values.push(hls_attribute_list_optional_yes_no(
+                attributes,
+                b"AUTOSELECT",
+            )?);
+        }
+    }
+    Ok(values)
+}
+
 /// Validate rendition-group rules needed for deterministic language and track selection.
 fn validate_hls_rendition_groups(
     alternatives: &[m3u8_rs::AlternativeMedia],
+    autoselect_attribute_values: &[Option<bool>],
 ) -> Result<(), ManifestError> {
+    if alternatives.len() != autoselect_attribute_values.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+
     let mut names = HashSet::new();
     let mut defaults = HashSet::new();
     let mut autoselect_signatures = HashSet::new();
 
-    for alternative in alternatives {
+    for (index, alternative) in alternatives.iter().enumerate() {
+        let autoselect_attribute = autoselect_attribute_values[index];
         let (group_kind, group_error) = match &alternative.media_type {
             AlternativeMediaType::Audio => ("AUDIO", ManifestError::InvalidAudioGroup),
             AlternativeMediaType::Video => ("VIDEO", ManifestError::InvalidVideoGroup),
@@ -1665,7 +1737,7 @@ fn validate_hls_rendition_groups(
                 | AlternativeMediaType::Subtitles
                 | AlternativeMediaType::ClosedCaptions
         ) {
-            if alternative.default && !alternative.autoselect {
+            if alternative.default && autoselect_attribute == Some(false) {
                 return Err(group_error);
             }
             if alternative.autoselect {
@@ -1810,9 +1882,15 @@ pub(crate) fn parse_hls_master_playlist(
         }
     }
 
+    // Classify first so a media playlist probed as a master retains the
+    // expected fallback signal; validate raw tags before the final typed parse.
+    validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Master)?;
+
     let (expanded_body, inherited_variables) =
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
     let expanded = expanded_body.as_deref().unwrap_or(body);
+    validate_rfc8216_playlist_structure(expanded, HlsPlaylistKind::Master)?;
+    let autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
     let playlist =
         m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
 
@@ -1846,7 +1924,7 @@ pub(crate) fn parse_hls_master_playlist(
     if has_unknown_required_variant_attribute || has_unknown_required_rendition_attribute {
         return Err(ManifestError::UnsupportedPlaylist);
     }
-    validate_hls_rendition_groups(&master.alternatives)?;
+    validate_hls_rendition_groups(&master.alternatives, &autoselect_attribute_values)?;
     validate_hls_closed_caption_groups(&master.alternatives, &master.variants)?;
 
     // Index VIDEO renditions once. The master is remote, untrusted input, so
@@ -2120,6 +2198,142 @@ pub(crate) fn parse_hls_master_playlist(
 /// unsupported encryption, invalid durations, or an empty media playlist.
 const HLS_METHOD_NONE_PARSE_IV_PREFIX: &str = "__grab_method_none_iv_sentinel";
 
+/// Playlist kind used by the RFC 8216 raw-structure validator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HlsPlaylistKind {
+    Master,
+    Media,
+}
+
+/// Return true when an attribute list contains the same attribute name twice.
+///
+/// The scan is quote-aware because quoted attribute values may contain commas.
+fn hls_attribute_list_has_duplicate_names(attributes: &[u8]) -> bool {
+    let mut seen = HashSet::<&[u8]>::new();
+    let mut quoted = false;
+    let mut start = 0;
+
+    for (index, byte) in attributes.iter().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                let entry = attributes[start..index].trim_ascii();
+                if let Some(equals) = entry.iter().position(|byte| *byte == b'=') {
+                    let name = entry[..equals].trim_ascii();
+                    if !name.is_empty() && !seen.insert(name) {
+                        return true;
+                    }
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+
+    let entry = attributes[start..].trim_ascii();
+    if let Some(equals) = entry.iter().position(|byte| *byte == b'=') {
+        let name = entry[..equals].trim_ascii();
+        return !name.is_empty() && !seen.insert(name);
+    }
+
+    false
+}
+
+/// Validate RFC 8216 playlist-kind separation, singleton tags and tag ordering
+/// before m3u8-rs folds the raw tag stream into typed structures.
+fn validate_rfc8216_playlist_structure(
+    body: &[u8],
+    playlist_kind: HlsPlaylistKind,
+) -> Result<(), ManifestError> {
+    let mut seen_singletons = HashSet::<&[u8]>::new();
+    let mut saw_media_segment = false;
+    let mut saw_discontinuity = false;
+
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        if !line.starts_with(b"#EXT") {
+            continue;
+        }
+
+        let tag_end = line
+            .iter()
+            .position(|byte| *byte == b':')
+            .unwrap_or(line.len());
+        let tag = &line[..tag_end];
+        let attributes = line.get(tag_end + 1..).unwrap_or_default();
+
+        let is_master_tag = tag == b"#EXT-X-MEDIA"
+            || tag == b"#EXT-X-STREAM-INF"
+            || tag == b"#EXT-X-I-FRAME-STREAM-INF"
+            || tag == b"#EXT-X-SESSION-DATA"
+            || tag == b"#EXT-X-SESSION-KEY";
+        let is_media_tag = tag == b"#EXTINF"
+            || tag == b"#EXT-X-BYTERANGE"
+            || tag == b"#EXT-X-DISCONTINUITY"
+            || tag == b"#EXT-X-KEY"
+            || tag == b"#EXT-X-MAP"
+            || tag == b"#EXT-X-PROGRAM-DATE-TIME"
+            || tag == b"#EXT-X-DATERANGE"
+            || tag == b"#EXT-X-GAP"
+            || tag == b"#EXT-X-TARGETDURATION"
+            || tag == b"#EXT-X-MEDIA-SEQUENCE"
+            || tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
+            || tag == b"#EXT-X-ENDLIST"
+            || tag == b"#EXT-X-PLAYLIST-TYPE"
+            || tag == b"#EXT-X-I-FRAMES-ONLY";
+
+        if (playlist_kind == HlsPlaylistKind::Master && is_media_tag)
+            || (playlist_kind == HlsPlaylistKind::Media && is_master_tag)
+        {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+
+        let singleton = tag == b"#EXT-X-VERSION"
+            || tag == b"#EXT-X-INDEPENDENT-SEGMENTS"
+            || tag == b"#EXT-X-START"
+            || (playlist_kind == HlsPlaylistKind::Media
+                && (tag == b"#EXT-X-TARGETDURATION"
+                    || tag == b"#EXT-X-MEDIA-SEQUENCE"
+                    || tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
+                    || tag == b"#EXT-X-ENDLIST"
+                    || tag == b"#EXT-X-PLAYLIST-TYPE"
+                    || tag == b"#EXT-X-I-FRAMES-ONLY"));
+        if singleton && !seen_singletons.insert(tag) {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+
+        if playlist_kind == HlsPlaylistKind::Media {
+            if tag == b"#EXT-X-MEDIA-SEQUENCE" && saw_media_segment {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
+            if tag == b"#EXT-X-DISCONTINUITY-SEQUENCE" && (saw_media_segment || saw_discontinuity) {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
+            if tag == b"#EXTINF" {
+                saw_media_segment = true;
+            }
+            if tag == b"#EXT-X-DISCONTINUITY" {
+                saw_discontinuity = true;
+            }
+        }
+
+        let has_attribute_list = tag == b"#EXT-X-MEDIA"
+            || tag == b"#EXT-X-STREAM-INF"
+            || tag == b"#EXT-X-I-FRAME-STREAM-INF"
+            || tag == b"#EXT-X-SESSION-DATA"
+            || tag == b"#EXT-X-SESSION-KEY"
+            || tag == b"#EXT-X-KEY"
+            || tag == b"#EXT-X-MAP"
+            || tag == b"#EXT-X-DATERANGE"
+            || tag == b"#EXT-X-START";
+        if has_attribute_list && hls_attribute_list_has_duplicate_names(attributes) {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+    }
+
+    Ok(())
+}
+
 /// Validate raw EXTINF syntax and its one-to-one association with segment URIs.
 ///
 /// m3u8-rs treats an unparseable EXTINF line as an unknown tag and leaves the
@@ -2269,6 +2483,7 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let expanded_body =
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);
+    validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
     reject_unpreserved_hls_semantic_tags(body)?;
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
@@ -2795,6 +3010,145 @@ mod tests {
     use super::*;
 
     const BASE_URL: &str = "https://cdn.example.test/path/master.m3u8";
+
+    #[test]
+    fn media_playlist_probe_preserves_expected_master_classification() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+segment.ts
+"#;
+
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, body),
+            Err(ManifestError::ExpectedMasterPlaylist)
+        ));
+    }
+
+    #[test]
+    fn rejects_playlists_that_mix_master_and_media_tags() {
+        let mixed_master = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+#EXTINF:4,
+segment.ts
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, mixed_master).is_err(),
+            "a master playlist must not contain media-segment tags"
+        );
+
+        let mixed_media = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+segment.ts
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, mixed_media).is_err(),
+            "a media playlist must not contain master-playlist tags"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_singleton_playlist_tags() {
+        let cases = [
+            (
+                "duplicate version",
+                b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate target duration",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate media sequence",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate playlist type",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate discontinuity sequence",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-DISCONTINUITY-SEQUENCE:1\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate end list",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+            (
+                "duplicate start",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-START:TIME-OFFSET=0\n#EXT-X-START:TIME-OFFSET=1\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
+        ];
+
+        for (name, body) in cases {
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body).is_err(),
+                "{name} must fail parsing"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_independent_segments_tags_in_master_playlists() {
+        let body = br#"#EXTM3U
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, body).is_err(),
+            "EXT-X-INDEPENDENT-SEGMENTS must occur at most once in either playlist kind"
+        );
+    }
+
+    #[test]
+    fn rejects_media_sequence_tags_after_the_first_media_segment() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+#EXT-X-MEDIA-SEQUENCE:10
+segment.ts
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, body).is_err(),
+            "MEDIA-SEQUENCE must precede the first media segment"
+        );
+    }
+
+    #[test]
+    fn rejects_discontinuity_sequence_tags_after_discontinuities() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-DISCONTINUITY
+#EXT-X-DISCONTINUITY-SEQUENCE:7
+#EXTINF:4,
+segment.ts
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, body).is_err(),
+            "DISCONTINUITY-SEQUENCE must precede every DISCONTINUITY"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_attribute_names_in_attribute_lists() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="first.key",URI="second.key"
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, body).is_err(),
+            "duplicate attribute names should be refused rather than silently overwritten"
+        );
+    }
 
     #[test]
     fn byte_range_inclusive_end_rejects_empty_and_overflowing_ranges() {
@@ -3415,6 +3769,48 @@ video.m3u8
     }
 
     #[test]
+    fn default_rendition_without_autoselect_attribute_is_valid() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+
+        let plan = parse_hls_master_playlist(BASE_URL, body)
+            .expect("AUTOSELECT is optional when DEFAULT=YES");
+        assert!(plan.audio_renditions[0].is_default);
+        assert!(!plan.audio_renditions[0].is_autoselect);
+    }
+
+    #[test]
+    fn rejects_invalid_autoselect_value_when_default_is_no() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",AUTOSELECT=MAYBE,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylist)
+        ));
+    }
+
+    #[test]
+    fn default_rendition_with_explicit_autoselect_no_is_rejected() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=NO,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, body),
+            Err(ManifestError::InvalidAudioGroup)
+        ));
+    }
+
+    #[test]
     fn master_playlist_preserves_audio_and_subtitle_rendition_selection_metadata() {
         let body = br#"#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",ASSOC-LANGUAGE="fr",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="6",CHARACTERISTICS="public.accessibility.describes-video",URI="audio/en.m3u8"
@@ -3535,9 +3931,9 @@ video.m3u8
     }
 
     #[test]
-    fn rejects_default_renditions_without_autoselect() {
+    fn rejects_default_renditions_with_explicit_autoselect_no() {
         let body = br#"#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=NO,URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
 video.m3u8
 "#;

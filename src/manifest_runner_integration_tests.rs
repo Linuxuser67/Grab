@@ -5264,8 +5264,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
 /// exact same byte range when those headers are absent.
 async fn spawn_referer_sensitive_resource_server(
     accept_headerless: bool,
-) -> (String, tokio::task::JoinHandle<Vec<String>>)
-{
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
     use tokio::io::AsyncWriteExt as _;
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))

@@ -25,7 +25,7 @@ pub struct DownloadOptions {
     pub cookies_browser: String,
 }
 
-/// Default UA for plain downloads (fixed; some hosts refuse bot-like UAs).
+/// Default UA for native HTTP requests and plain downloads (fixed; some hosts refuse bot-like UAs).
 pub(crate) const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub const PROXY_MODE_SYSTEM: &str = "system";
@@ -328,8 +328,67 @@ pub(crate) fn http_client_for_manual_redirects(
 
 #[cfg(test)]
 mod browser_referer_tests {
-    use super::source_context_headers;
+    use super::{DEFAULT_USER_AGENT, http_client_for, source_context_headers};
     use crate::referrer::{RefererContext, origin_for_target};
+
+    #[tokio::test]
+    async fn native_http_client_uses_default_browser_user_agent() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind HTTP fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (socket, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                    .await
+                    .expect("accept request timed out")
+                    .expect("accept request");
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let read = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    socket.read_line(&mut line),
+                )
+                .await
+                .expect("request read timed out")
+                .expect("read request");
+                assert_ne!(read, 0, "request ended before headers completed");
+                request.push_str(&line);
+                assert!(request.len() <= 16 * 1024, "request headers exceeded limit");
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write fixture response");
+            request
+        });
+
+        let client = http_client_for(None, None).expect("build native HTTP client");
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.get(format!("http://{address}/manifest.m3u8")).send(),
+        )
+        .await
+        .expect("native manifest request timed out")
+        .expect("send native manifest request");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+        let request = server.await.expect("HTTP fixture task");
+        let user_agent = request.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("user-agent")
+                .then_some(value.trim())
+        });
+        assert_eq!(user_agent, Some(DEFAULT_USER_AGENT));
+    }
 
     #[test]
     fn secure_source_referer_is_omitted_for_insecure_target() {
@@ -1094,6 +1153,7 @@ fn client_builder_with_policy(
     resolver: GuardedResolver,
 ) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
+        .user_agent(DEFAULT_USER_AGENT)
         .no_proxy()
         .referer(false)
         .redirect(redirect)

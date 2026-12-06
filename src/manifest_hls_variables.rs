@@ -675,6 +675,7 @@ video.m3u8
         );
         let lookup = crate::manifest_types::ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMaster(Box::new(master)),
         };
         let source = lookup

@@ -2955,10 +2955,13 @@ regular.ts
             let body = format!(
                 "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:{duration},\ninvalid.ts\n#EXT-X-ENDLIST\n"
             );
-            assert!(matches!(
-                plan_hls_media_playlist(BASE_URL, body.as_bytes()),
-                Err(ManifestError::InvalidDuration)
-            ), "invalid EXTINF duration {duration:?} must not fall back to zero");
+            assert!(
+                matches!(
+                    plan_hls_media_playlist(BASE_URL, body.as_bytes()),
+                    Err(ManifestError::InvalidDuration)
+                ),
+                "invalid EXTINF duration {duration:?} must not fall back to zero"
+            );
         }
     }
 
@@ -5731,4 +5734,3 @@ video/720.m3u8
         );
     }
 }
-

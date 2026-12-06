@@ -1697,9 +1697,11 @@ fn validate_hls_rendition_groups(
         return Err(ManifestError::UnsupportedPlaylist);
     }
 
+    // RFC 8216 §4.3.4.1.1 recommends distinct AUTOSELECT preference
+    // signatures, but does not make duplicates a playlist parse error.
+    // The selection helpers use manifest order to break any remaining tie.
     let mut names = HashSet::new();
     let mut defaults = HashSet::new();
-    let mut autoselect_signatures = HashSet::new();
 
     for (index, alternative) in alternatives.iter().enumerate() {
         let autoselect_attribute = autoselect_attribute_values[index];
@@ -1739,31 +1741,6 @@ fn validate_hls_rendition_groups(
         ) {
             if alternative.default && autoselect_attribute == Some(false) {
                 return Err(group_error);
-            }
-            if alternative.autoselect {
-                // AUTOSELECT renditions in one group need distinct language,
-                // associated-language, forced, characteristics, and caption-service identities.
-                let caption_service =
-                    alternative
-                        .instream_id
-                        .as_ref()
-                        .map(|instream_id| match instream_id {
-                            m3u8_rs::InstreamId::CC(channel) => format!("CC{channel}"),
-                            m3u8_rs::InstreamId::Service(service) => format!("SERVICE{service}"),
-                            m3u8_rs::InstreamId::Other(value) => format!("OTHER:{value}"),
-                        });
-                let signature = (
-                    group_kind,
-                    group,
-                    alternative.language.clone(),
-                    alternative.assoc_language.clone(),
-                    alternative.forced,
-                    alternative.characteristics.clone(),
-                    caption_service,
-                );
-                if !autoselect_signatures.insert(signature) {
-                    return Err(group_error);
-                }
             }
         }
     }

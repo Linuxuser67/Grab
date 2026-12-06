@@ -463,6 +463,46 @@ pub(crate) fn http_client_with_jar_and_user_agent(
     .map_err(|error| error.to_string())
 }
 
+/// Build two guarded clients for one attempt while sharing redirect/DNS decisions.
+///
+/// The primary client receives the supplied default headers. The second client
+/// receives the same cookies, User-Agent, and proxy, but no source-page headers.
+pub(crate) fn http_clients_with_shared_dns_policy(
+    proxy: Option<&ResolvedProxy>,
+    jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
+    user_agent: Option<&str>,
+    primary_headers: reqwest::header::HeaderMap,
+) -> Result<(reqwest::Client, reqwest::Client), String> {
+    if user_agent.is_some() && jar.is_none() {
+        return Err("A browser User-Agent requires its matching manifest cookie jar".to_string());
+    }
+
+    let ((primary_redirect, primary_resolver), (fallback_redirect, fallback_resolver)) =
+        guarded_network_policy_pair();
+    let mut primary_builder =
+        client_builder_with_policy(primary_redirect, primary_resolver)
+            .default_headers(primary_headers);
+    let mut fallback_builder =
+        client_builder_with_policy(fallback_redirect, fallback_resolver);
+
+    if let Some(jar) = jar {
+        primary_builder = primary_builder.cookie_provider(Arc::clone(&jar));
+        fallback_builder = fallback_builder.cookie_provider(jar);
+    }
+    if let Some(user_agent) = user_agent {
+        primary_builder = primary_builder.user_agent(user_agent);
+        fallback_builder = fallback_builder.user_agent(user_agent);
+    }
+
+    let primary = apply_proxies(primary_builder, proxy)
+        .build()
+        .map_err(|error| format!("Could not build the primary manifest client: {error}"))?;
+    let fallback = apply_proxies(fallback_builder, proxy)
+        .build()
+        .map_err(|error| format!("Could not build the headerless resource client: {error}"))?;
+    Ok((primary, fallback))
+}
+
 /// Cookie-bearing client for manual redirect handling. Each redirect request
 /// still uses the provider jar, but this client never follows a Location itself.
 pub(crate) fn http_client_with_jar_and_user_agent_manual_redirects(
@@ -919,11 +959,11 @@ fn require_public_dns_filter(cache: &PublicDnsPolicy, host: &str) -> bool {
     if cache.hosts.contains(&key) {
         return true;
     }
-    // Preserve accepted decisions for this client so filtering cannot be lost
-    // between redirect approval and DNS lookup. Clients are per-download,
-    // making cap exhaustion local rather than poisoning later downloads.
+    // Preserve accepted decisions for this download attempt so filtering cannot
+    // be lost between redirect approval and DNS lookup. Its paired clients share
+    // one policy; separate attempts keep cap exhaustion isolated between rows.
     if cache.hosts.len() >= PUBLIC_DNS_HOSTS_CAP {
-        tracing::warn!(host = %key, "refusing redirect host: per-client DNS policy is full");
+        tracing::warn!(host = %key, "refusing redirect host: per-attempt DNS policy is full");
         return false;
     }
     cache.hosts.insert(key);
@@ -1004,17 +1044,11 @@ impl reqwest::dns::Resolve for GuardedResolver {
     }
 }
 
-/// Create a pair with independently scoped policy, matching the current client-builder behavior.
-#[cfg(test)]
-fn guarded_network_policy_pair() -> (
-    (reqwest::redirect::Policy, GuardedResolver),
-    (reqwest::redirect::Policy, GuardedResolver),
-) {
-    (guarded_network_policy(), guarded_network_policy())
-}
+type GuardedNetworkPolicy = (reqwest::redirect::Policy, GuardedResolver);
 
-fn guarded_network_policy() -> (reqwest::redirect::Policy, GuardedResolver) {
-    let public_dns_hosts = public_dns_policy();
+fn guarded_network_policy_with_hosts(
+    public_dns_hosts: PublicDnsPolicy,
+) -> GuardedNetworkPolicy {
     (
         redirect_policy(Arc::clone(&public_dns_hosts)),
         GuardedResolver {
@@ -1024,6 +1058,19 @@ fn guarded_network_policy() -> (reqwest::redirect::Policy, GuardedResolver) {
             #[cfg(test)]
             dns_override_hits: Arc::new(AtomicBool::new(false)),
         },
+    )
+}
+
+fn guarded_network_policy() -> GuardedNetworkPolicy {
+    guarded_network_policy_with_hosts(public_dns_policy())
+}
+
+/// Build two guarded policies for one attempt; redirects and DNS filtering share one cache.
+fn guarded_network_policy_pair() -> (GuardedNetworkPolicy, GuardedNetworkPolicy) {
+    let public_dns_hosts = public_dns_policy();
+    (
+        guarded_network_policy_with_hosts(Arc::clone(&public_dns_hosts)),
+        guarded_network_policy_with_hosts(public_dns_hosts),
     )
 }
 

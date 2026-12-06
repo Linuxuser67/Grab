@@ -569,18 +569,25 @@ pub(crate) fn build_manifest_attempt_clients(
     user_agent: Option<&str>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> Result<ManifestAttemptClients, String> {
-    let needs_resource_retry =
-        !crate::download_net::source_context_headers(referer_context).is_empty();
-    let primary_jar = jar.as_ref().map(std::sync::Arc::clone);
-    let primary = build_manifest_client(proxy, primary_jar, user_agent, referer_context)?;
-    let resource_retry = if needs_resource_retry {
-        Some(build_manifest_client(proxy, jar, user_agent, None)?)
-    } else {
-        None
-    };
+    let source_headers = crate::download_net::source_context_headers(referer_context);
+    if !source_headers.is_empty() {
+        let (primary, resource_retry) =
+            crate::download_net::http_clients_with_shared_dns_policy(
+                proxy,
+                jar,
+                user_agent,
+                source_headers,
+            )?;
+        return Ok(ManifestAttemptClients {
+            primary,
+            resource_retry: Some(resource_retry),
+        });
+    }
+
+    let primary = build_manifest_client(proxy, jar, user_agent, referer_context)?;
     Ok(ManifestAttemptClients {
         primary,
-        resource_retry,
+        resource_retry: None,
     })
 }
 

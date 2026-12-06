@@ -274,8 +274,8 @@ fn has_download_disposition(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirectResourceOutcome, has_download_disposition,
-        is_direct_resource_metadata, manifest_kind_from_content_type, should_use_head_probe,
+        DirectResourceOutcome, has_download_disposition, is_direct_resource_metadata,
+        manifest_kind_from_content_type, should_use_head_probe,
     };
 
     #[test]

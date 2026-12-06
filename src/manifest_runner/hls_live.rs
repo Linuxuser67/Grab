@@ -248,7 +248,7 @@ fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
 }
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
-    let target = Duration::from_secs(target_duration).min(MAX_LIVE_HLS_POLL_INTERVAL);
+    let target = Duration::from_secs(target_duration);
     if changed { target } else { target.div_f32(2.0) }
 }
 
@@ -1018,10 +1018,10 @@ async fn poll_live_hls_track(
                     return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
                 }
 
-                let delay = track
-                    .part_target()
-                    .unwrap_or_else(|| live_hls_poll_interval(track.target_duration, false))
-                    .min(MAX_LIVE_HLS_POLL_INTERVAL);
+                let delay = track.part_target().map_or_else(
+                    || live_hls_poll_interval(track.target_duration, false),
+                    |part_target| part_target.min(MAX_LIVE_HLS_POLL_INTERVAL),
+                );
                 let Some(next_poll_at) = now.checked_add(delay) else {
                     return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
                 };

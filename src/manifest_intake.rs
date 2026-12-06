@@ -591,21 +591,17 @@ fn build_manifest_client(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> Result<reqwest::Client, String> {
     match (jar, user_agent) {
-        (Some(jar), Some(user_agent)) => {
-            crate::download_net::http_client_with_jar_and_user_agent(
-                proxy,
-                jar,
-                user_agent,
-                referer_context,
-            )
-        }
-        (Some(jar), None) => {
-            crate::download_net::http_client_with_jar(proxy, jar, referer_context)
-        }
-        (None, None) => crate::download_net::http_client_for(proxy, referer_context),
-        (None, Some(_)) => Err(
-            "A browser User-Agent requires its matching manifest cookie jar".to_string(),
+        (Some(jar), Some(user_agent)) => crate::download_net::http_client_with_jar_and_user_agent(
+            proxy,
+            jar,
+            user_agent,
+            referer_context,
         ),
+        (Some(jar), None) => crate::download_net::http_client_with_jar(proxy, jar, referer_context),
+        (None, None) => crate::download_net::http_client_for(proxy, referer_context),
+        (None, Some(_)) => {
+            Err("A browser User-Agent requires its matching manifest cookie jar".to_string())
+        },
     }
 }
 
@@ -643,13 +639,7 @@ async fn clients_with_handoff_jar(
         return Ok(None);
     };
     let user_agent = user_agent.unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
-    build_manifest_attempt_clients(
-        proxy,
-        Some(jar),
-        Some(user_agent),
-        referer_context,
-    )
-    .map(Some)
+    build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context).map(Some)
 }
 
 /// Load the staged handoff jar once for a caller that needs the captured UA too.
@@ -722,14 +712,8 @@ async fn client_from_handoff_jar(
     let Some(jar) = read_handoff_jar(path).await else {
         return Ok(None);
     };
-    build_handoff_cookie_client(
-        jar,
-        user_agent,
-        proxy,
-        referer_context,
-        redirect_handling,
-    )
-    .map(Some)
+    build_handoff_cookie_client(jar, user_agent, proxy, referer_context, redirect_handling)
+        .map(Some)
 }
 
 /// Build a client from an already loaded handoff jar, retaining the caller's redirect policy.

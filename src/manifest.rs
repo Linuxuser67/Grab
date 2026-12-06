@@ -2950,6 +2950,29 @@ regular.ts
     }
 
     #[test]
+    fn rejects_extinf_values_the_parser_would_discard() {
+        for duration in ["-1", "1e1", "+2", ".5"] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:{duration},\ninvalid.ts\n#EXT-X-ENDLIST\n"
+            );
+            assert!(matches!(
+                plan_hls_media_playlist(BASE_URL, body.as_bytes()),
+                Err(ManifestError::InvalidDuration)
+            ), "invalid EXTINF duration {duration:?} must not fall back to zero");
+        }
+    }
+
+    #[test]
+    fn rejects_segments_without_extinf_when_zero_durations_are_allowed() {
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\nmissing-extinf.ts\n#EXT-X-ENDLIST\n";
+
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::InvalidDuration)
+        ));
+    }
+
+    #[test]
     fn accepts_zero_duration_extinf_segments() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

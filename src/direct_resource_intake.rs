@@ -393,7 +393,10 @@ mod tests {
     #[test]
     fn generic_text_attachment_is_not_misclassified_as_a_manifest() {
         let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, "text/plain".parse().expect("valid MIME header"));
+        headers.insert(
+            CONTENT_TYPE,
+            "text/plain".parse().expect("valid MIME header"),
+        );
         headers.insert(
             CONTENT_DISPOSITION,
             "attachment; filename=notes.txt"

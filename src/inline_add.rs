@@ -819,8 +819,69 @@ async fn lookup_media_inner(
                     });
             crate::direct_resource_intake::probe(&direct_url, direct_proxy, referer_context).await
         };
-        let extractor_future = lookup_extractors_inner(url, browser, newest_first, proxy, referer);
-        return arbitrate_opaque_resource_lookup(direct_future, extractor_future).await;
+        let extractor_future = lookup_extractors_inner(
+            url.clone(),
+            browser.clone(),
+            newest_first,
+            proxy.clone(),
+            referer.clone(),
+        );
+        return match arbitrate_opaque_resource_lookup(direct_future, extractor_future).await {
+            OpaqueLookupDecision::DirectFile => Ok(MediaLookupOutcome::DirectFile),
+            OpaqueLookupDecision::Extractors(result) => result,
+            OpaqueLookupDecision::Manifest(kind) => {
+                let manifest_hint = match kind {
+                    crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
+                    crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
+                };
+                let referer_context =
+                    referer
+                        .as_deref()
+                        .map(|source| crate::referrer::RefererContext {
+                            source,
+                            target: &url,
+                        });
+                let native_started = std::time::Instant::now();
+                let native_result = crate::manifest_intake::lookup_with_hint(
+                    &url,
+                    proxy.as_ref(),
+                    referer_context,
+                    Some(manifest_hint),
+                )
+                .await
+                .and_then(|lookup| {
+                    lookup.ok_or_else(|| {
+                        gettext("The MIME-identified URL did not resolve to a supported HLS or DASH manifest")
+                    })
+                });
+                match native_result {
+                    Ok(manifest) => {
+                        tracing::info!(
+                            url_host = %host,
+                            native_ms = native_started.elapsed().as_millis() as u64,
+                            manifest_kind = ?kind,
+                            lookup_winner = "native",
+                            "MIME-identified manifest resolved natively"
+                        );
+                        Ok(MediaLookupOutcome::Manifest(Box::new(manifest), true))
+                    }
+                    Err(native_error) => {
+                        tracing::info!(
+                            url_host = %host,
+                            native_ms = native_started.elapsed().as_millis() as u64,
+                            manifest_kind = ?kind,
+                            lookup_winner = "yt_dlp_fallback",
+                            reason = %crate::backend_debug::redact_query_tokens(&native_error),
+                            "MIME-identified manifest failed body validation; starting yt-dlp fallback"
+                        );
+                        let fallback =
+                            lookup_ytdlp_only_inner(url, browser, newest_first, proxy, referer)
+                                .await;
+                        attach_native_fallback_reason(fallback, native_error)
+                    }
+                }
+            }
+        };
     }
 
     let host = crate::video_probe::page_host(&url);

@@ -25,7 +25,7 @@ pub struct DownloadOptions {
     pub cookies_browser: String,
 }
 
-/// Default UA for plain downloads (fixed; some hosts refuse bot-like UAs).
+/// Default UA for native HTTP requests and plain downloads (fixed; some hosts refuse bot-like UAs).
 pub(crate) const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub const PROXY_MODE_SYSTEM: &str = "system";
@@ -1153,6 +1153,7 @@ fn client_builder_with_policy(
     resolver: GuardedResolver,
 ) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
+        .user_agent(DEFAULT_USER_AGENT)
         .no_proxy()
         .referer(false)
         .redirect(redirect)

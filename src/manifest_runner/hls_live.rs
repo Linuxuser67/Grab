@@ -2262,14 +2262,22 @@ mod destination_part_tests {
     }
 
     #[test]
-    fn live_hls_low_latency_reload_stall_window_remains_bounded() {
+    fn live_hls_low_latency_reload_stall_window_has_a_floor_and_remains_bounded() {
         assert_eq!(
             live_hls_low_latency_reload_stall_window(3_600),
             Duration::from_secs(60)
         );
         assert_eq!(
+            live_hls_low_latency_reload_stall_window(20),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
             live_hls_low_latency_reload_stall_window(4),
-            Duration::from_secs(12)
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            live_hls_low_latency_reload_stall_window(2),
+            Duration::from_secs(30)
         );
     }
 

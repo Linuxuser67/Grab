@@ -240,11 +240,9 @@ pub(super) async fn load_live_hls_track(
 
 const MAX_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u64 = 3;
-const MAX_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
 
 fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
     Duration::from_secs(target_duration.saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER))
-        .min(MAX_LIVE_HLS_RELOAD_STALL_WINDOW)
 }
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {

@@ -5623,7 +5623,8 @@ async fn static_hls_resource_403_without_source_headers_is_not_retried() {
         .expect("build headerless fixture client");
 
     let result =
-        run_referer_sensitive_static_hls_transfer(&tracks, &primary, None, &root, false, 4103).await;
+        run_referer_sensitive_static_hls_transfer(&tracks, &primary, None, &root, false, 4103)
+            .await;
     let requests = tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("no-fallback fixture must finish")

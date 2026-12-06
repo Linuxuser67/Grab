@@ -839,13 +839,9 @@ async fn client_with_browser_jar(
     })
     .await
     {
-        Ok(Ok(Some(jar))) => build_manifest_attempt_clients(
-            proxy,
-            Some(jar),
-            None,
-            referer_context,
-        )
-        .map(Some),
+        Ok(Ok(Some(jar))) => {
+            build_manifest_attempt_clients(proxy, Some(jar), None, referer_context).map(Some)
+        }
         Ok(Ok(None)) => Ok(None),
         Ok(Err(error)) => {
             tracing::warn!(error = %error, "browser-cookie export skipped for native manifest");
@@ -3856,7 +3852,7 @@ mod shared_manifest_url_fixture_tests {
 
 #[cfg(test)]
 mod manifest_attempt_client_tests {
-    use super::{build_manifest_attempt_clients, ManifestAttemptClients};
+    use super::{ManifestAttemptClients, build_manifest_attempt_clients};
 
     fn context<'a>(source: &'a str, target: &'a str) -> crate::referrer::RefererContext<'a> {
         crate::referrer::RefererContext { source, target }

@@ -4650,8 +4650,8 @@ async fn fetch_hls_resources_incrementally(
                     tx,
                     downloaded,
                 )
-                    .await
-                    .map(|_| index)
+                .await
+                .map(|_| index)
             },
         ))
         .buffer_unordered(connections.clamp(1, MAX_RESOURCE_CONNECTIONS));
@@ -4945,10 +4945,7 @@ async fn send_manifest_resource_request_once(
         .await
         .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?
         .map_err(|error| {
-            ManifestRunError::Retryable(format!(
-                "{failure_message}: {}",
-                error.without_url()
-            ))
+            ManifestRunError::Retryable(format!("{failure_message}: {}", error.without_url()))
         })
 }
 
@@ -5540,7 +5537,7 @@ async fn fetch_and_write_hls_track(
             downloaded,
             abort,
         )
-            .await
+        .await
         {
             Ok(true) => {}
             Ok(false) => return Ok(false),
@@ -5838,8 +5835,8 @@ async fn fetch_and_write_ordered_track(
                     &tx,
                     &downloaded,
                 )
-                    .await
-                    .map(|_| index)
+                .await
+                .map(|_| index)
             }
         }))
         .buffer_unordered(window_size);

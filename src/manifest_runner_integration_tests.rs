@@ -5262,7 +5262,9 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
 
 /// Local resource fixture that rejects the source-page headers and accepts the
 /// exact same byte range when those headers are absent.
-async fn spawn_referer_sensitive_resource_server() -> (String, tokio::task::JoinHandle<Vec<String>>)
+async fn spawn_referer_sensitive_resource_server(
+    accept_headerless: bool,
+) -> (String, tokio::task::JoinHandle<Vec<String>>)
 {
     use tokio::io::AsyncWriteExt as _;
 
@@ -5306,7 +5308,7 @@ async fn spawn_referer_sensitive_resource_server() -> (String, tokio::task::Join
             let has_source_headers = lower
                 .lines()
                 .any(|line| line.starts_with("referer:") || line.starts_with("origin:"));
-            let response = if has_source_headers {
+            let response = if has_source_headers || !accept_headerless {
                 "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     .to_string()
             } else {
@@ -5443,7 +5445,7 @@ async fn run_referer_sensitive_static_hls_transfer(
 #[tokio::test]
 async fn static_hls_resource_retries_403_without_source_headers() {
     let root = TempRoot::new("referer-403-static-hls");
-    let (resource_base, server) = spawn_referer_sensitive_resource_server().await;
+    let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;
     let (tracks, filename) = referer_sensitive_hls_tracks(&resource_base);
     let primary = source_header_fixture_client();
 
@@ -5501,7 +5503,7 @@ async fn static_hls_resource_retries_403_without_source_headers() {
 #[tokio::test]
 async fn ordered_hls_fragment_retries_403_without_source_headers() {
     let root = TempRoot::new("referer-403-ordered-hls");
-    let (resource_base, server) = spawn_referer_sensitive_resource_server().await;
+    let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;
     let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
     let primary = source_header_fixture_client();
 
@@ -5538,11 +5540,14 @@ async fn ordered_hls_fragment_retries_403_without_source_headers() {
 }
 
 #[tokio::test]
-async fn static_hls_resource_403_without_fallback_remains_unsupported() {
+async fn static_hls_resource_403_without_source_headers_is_not_retried() {
     let root = TempRoot::new("referer-403-no-fallback");
-    let (resource_base, server) = spawn_referer_sensitive_resource_server().await;
+    let (resource_base, server) = spawn_referer_sensitive_resource_server(false).await;
     let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
-    let primary = source_header_fixture_client();
+    let primary = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build headerless fixture client");
 
     let result =
         run_referer_sensitive_static_hls_transfer(&tracks, &primary, &root, false, 4103).await;

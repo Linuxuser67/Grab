@@ -2352,10 +2352,12 @@ video.m3u8
             address.port()
         ))
         .expect("Redgifs fixture URL");
-        let source_headers = source_context_headers(Some(RefererContext {
-            source: "https://www.reddit.com/",
-            target: manifest_url.as_str(),
-        }));
+        let source_headers = crate::download_net::source_context_headers(Some(
+            crate::referrer::RefererContext {
+                source: "https://www.reddit.com/",
+                target: manifest_url.as_str(),
+            },
+        ));
         let client = reqwest::Client::builder()
             .no_proxy()
             .user_agent(crate::download_net::DEFAULT_USER_AGENT)

@@ -58,6 +58,19 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.8~beta.3" type="development" date="2026-12-06">
+      <description>
+        <ul>
+          <li>Live HLS: recover retained segment overlap when an incoming playlist's media sequence number no longer matches, while preserving the exact-sequence fast path and encryption safety checks.</li>
+          <li>Live HLS: allow a 30-second minimum reload-stall grace for standard playlists and a 60-second cap for low-latency playlists, while retaining target-duration scaling.</li>
+          <li>Renditions: accept duplicate AUTOSELECT preference signatures while continuing to enforce unique names and a single default rendition.</li>
+          <li>Low-latency HLS: refresh delta-skip freshness only after a snapshot is accepted and its local playlist is committed.</li>
+          <li>Subtitles: map WebVTT X-TIMESTAMP-MAP cues onto the MPEG-TS timeline, including 33-bit timestamp rollover, BOM-prefixed segments and standalone-CR line endings.</li>
+          <li>Manifests: identify opaque HLS and DASH streams from response MIME, with bounded body-signature checks for generic text/XML and attachment safeguards.</li>
+          <li>Interface: translate manifest-preparation phase messages consistently with the selected application locale.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.8~beta.2" type="development" date="2026-12-06">
       <description>
         <ul>

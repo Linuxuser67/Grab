@@ -2871,6 +2871,20 @@ mod tests {
     const BASE_URL: &str = "https://cdn.example.test/path/master.m3u8";
 
     #[test]
+    fn media_playlist_probe_preserves_expected_master_classification() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+segment.ts
+"#;
+
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, body),
+            Err(ManifestError::ExpectedMasterPlaylist)
+        ));
+    }
+
+    #[test]
     fn rejects_playlists_that_mix_master_and_media_tags() {
         let mixed_master = br#"#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1000000

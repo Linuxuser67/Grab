@@ -5553,7 +5553,7 @@ async fn static_hls_resource_403_without_fallback_remains_unsupported() {
 
     assert_eq!(requests.len(), 1, "no fallback client means no retry");
     assert!(
-        matches!(result, Err(ManifestRunError::Unsupported(message)) if message.contains("HTTP 403")),
+        matches!(&result, Err(ManifestRunError::Unsupported(message)) if message.contains("HTTP 403")),
         "a 403 without a fallback must retain today's Unsupported classification: {result:?}"
     );
 }

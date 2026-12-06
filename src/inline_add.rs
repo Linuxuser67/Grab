@@ -799,6 +799,7 @@ async fn lookup_media_inner(
     }
 
     if !crate::manifest_intake::supports(&url) {
+        let host = crate::video_probe::page_host(&url);
         if !plain_fallback_allowed(&url) {
             return lookup_extractors_inner(url, browser, newest_first, proxy, referer).await;
         }

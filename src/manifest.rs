@@ -4206,6 +4206,44 @@ segment.ts
     }
 
     #[test]
+    fn live_implicit_aes128_iv_does_not_resync_after_media_sequence_renumbering() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\\\"key.bin\\\"\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("initial encrypted live snapshot");
+        assert!(
+            initial.local_playlist.segments.iter().all(|segment| {
+                segment.key.as_ref().is_some_and(|key| {
+                    key.method == KeyMethod::AES128 && key.iv.is_none()
+                })
+            }),
+            "the fixture must use source-derived implicit IVs"
+        );
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial encrypted snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial encrypted snapshot");
+
+        let renumbered = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXT-X-KEY:METHOD=AES-128,URI=\\\"key.bin\\\"\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n#EXTINF:4,\n203.ts\n",
+        )
+        .expect("renumbered encrypted live snapshot");
+
+        assert!(
+            matches!(
+                accumulator.prepare_update(&renumbered),
+                Err(ManifestError::LiveSequenceGap)
+            ),
+            "renumbered encrypted captures with implicit IVs must end rather than reuse old local sequence numbers"
+        );
+    }
+
+    #[test]
     fn live_accumulator_accepts_a_consecutive_window_after_sequence_renumbering() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

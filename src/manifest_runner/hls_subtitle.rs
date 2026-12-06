@@ -74,7 +74,10 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
     // WebVTT accepts CRLF, LF, and lone CR line terminators. Normalize them
     // to LF because Rust's str::lines() does not recognize standalone CR.
     let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut lines = normalized_text.lines().map(str::to_string).collect::<Vec<_>>();
+    let mut lines = normalized_text
+        .lines()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
     if !lines
         .first()
         .is_some_and(|line| line.starts_with(WEBVTT_HEADER))

@@ -1622,15 +1622,87 @@ fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
     }
 }
 
+/// Return the optional YES/NO value of an attribute in a quote-aware list.
+fn hls_attribute_list_optional_yes_no(
+    attributes: &[u8],
+    expected_name: &[u8],
+) -> Result<Option<bool>, ManifestError> {
+    fn record_value<'a>(
+        entry: &'a [u8],
+        expected_name: &[u8],
+        raw_value: &mut Option<&'a [u8]>,
+    ) -> Result<(), ManifestError> {
+        let entry = entry.trim_ascii();
+        let Some(equals) = entry.iter().position(|byte| *byte == b'=') else {
+            return if entry == expected_name {
+                Err(ManifestError::UnsupportedPlaylist)
+            } else {
+                Ok(())
+            };
+        };
+        if entry[..equals].trim_ascii() != expected_name {
+            return Ok(());
+        }
+        if raw_value.is_some() {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+        *raw_value = Some(entry[equals + 1..].trim_ascii());
+        Ok(())
+    }
+
+    let mut raw_value = None;
+    let mut quoted = false;
+    let mut start = 0;
+    for (index, byte) in attributes.iter().enumerate() {
+        match *byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                record_value(&attributes[start..index], expected_name, &mut raw_value)?;
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    record_value(&attributes[start..], expected_name, &mut raw_value)?;
+
+    match raw_value {
+        None => Ok(None),
+        Some(value) if value == b"YES" => Ok(Some(true)),
+        Some(value) if value == b"NO" => Ok(Some(false)),
+        Some(_) => Err(ManifestError::UnsupportedPlaylist),
+    }
+}
+
+/// Preserve whether AUTOSELECT was absent and validate every explicit enum value.
+fn hls_media_autoselect_attribute_values(body: &[u8]) -> Result<Vec<Option<bool>>, ManifestError> {
+    let mut values = Vec::new();
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        if let Some(attributes) = line.strip_prefix(b"#EXT-X-MEDIA:") {
+            values.push(hls_attribute_list_optional_yes_no(
+                attributes,
+                b"AUTOSELECT",
+            )?);
+        }
+    }
+    Ok(values)
+}
+
 /// Validate rendition-group rules needed for deterministic language and track selection.
 fn validate_hls_rendition_groups(
     alternatives: &[m3u8_rs::AlternativeMedia],
+    autoselect_attribute_values: &[Option<bool>],
 ) -> Result<(), ManifestError> {
+    if alternatives.len() != autoselect_attribute_values.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+
     let mut names = HashSet::new();
     let mut defaults = HashSet::new();
     let mut autoselect_signatures = HashSet::new();
 
-    for alternative in alternatives {
+    for (index, alternative) in alternatives.iter().enumerate() {
+        let autoselect_attribute = autoselect_attribute_values[index];
         let (group_kind, group_error) = match &alternative.media_type {
             AlternativeMediaType::Audio => ("AUDIO", ManifestError::InvalidAudioGroup),
             AlternativeMediaType::Video => ("VIDEO", ManifestError::InvalidVideoGroup),
@@ -1665,7 +1737,7 @@ fn validate_hls_rendition_groups(
                 | AlternativeMediaType::Subtitles
                 | AlternativeMediaType::ClosedCaptions
         ) {
-            if alternative.default && !alternative.autoselect {
+            if alternative.default && autoselect_attribute == Some(false) {
                 return Err(group_error);
             }
             if alternative.autoselect {
@@ -1813,6 +1885,7 @@ pub(crate) fn parse_hls_master_playlist(
     let (expanded_body, inherited_variables) =
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
     let expanded = expanded_body.as_deref().unwrap_or(body);
+    let autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
     let playlist =
         m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
 
@@ -1846,7 +1919,7 @@ pub(crate) fn parse_hls_master_playlist(
     if has_unknown_required_variant_attribute || has_unknown_required_rendition_attribute {
         return Err(ManifestError::UnsupportedPlaylist);
     }
-    validate_hls_rendition_groups(&master.alternatives)?;
+    validate_hls_rendition_groups(&master.alternatives, &autoselect_attribute_values)?;
     validate_hls_closed_caption_groups(&master.alternatives, &master.variants)?;
 
     // Index VIDEO renditions once. The master is remote, untrusted input, so
@@ -3288,6 +3361,48 @@ video.m3u8
     }
 
     #[test]
+    fn default_rendition_without_autoselect_attribute_is_valid() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+
+        let plan = parse_hls_master_playlist(BASE_URL, body)
+            .expect("AUTOSELECT is optional when DEFAULT=YES");
+        assert!(plan.audio_renditions[0].is_default);
+        assert!(!plan.audio_renditions[0].is_autoselect);
+    }
+
+    #[test]
+    fn rejects_invalid_autoselect_value_when_default_is_no() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",AUTOSELECT=MAYBE,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylist)
+        ));
+    }
+
+    #[test]
+    fn default_rendition_with_explicit_autoselect_no_is_rejected() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=NO,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, body),
+            Err(ManifestError::InvalidAudioGroup)
+        ));
+    }
+
+    #[test]
     fn master_playlist_preserves_audio_and_subtitle_rendition_selection_metadata() {
         let body = br#"#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",ASSOC-LANGUAGE="fr",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="6",CHARACTERISTICS="public.accessibility.describes-video",URI="audio/en.m3u8"
@@ -3408,9 +3523,9 @@ video.m3u8
     }
 
     #[test]
-    fn rejects_default_renditions_without_autoselect() {
+    fn rejects_default_renditions_with_explicit_autoselect_no() {
         let body = br#"#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=NO,URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
 video.m3u8
 "#;

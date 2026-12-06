@@ -5995,6 +5995,13 @@ fn add_hls_staging_options(command: &mut tokio::process::Command) {
     ]);
 }
 
+fn add_hls_webvtt_timestamp_map_options(command: &mut tokio::process::Command) {
+    // WebVTT's timestamp_map option applies the HLS X-TIMESTAMP-MAP header
+    // and places subtitle cues on the 90 kHz MPEG-TS timeline. Pass it to the
+    // HLS segment demuxer, which forwards it to the WebVTT child demuxer.
+    command.args(["-seg_format_options", "timestamp_map=1"]);
+}
+
 fn add_hls_incremental_reload_options(command: &mut tokio::process::Command) {
     // The local playlist intentionally remains open until Grab has fetched every
     // segment. Do not let FFmpeg's default reload counters mistake a slow fetch
@@ -6234,6 +6241,7 @@ async fn run_ffmpeg_with_offsets_timeout(
     if let Some(subtitle_input) = subtitles.input {
         if is_hls_playlist_input(subtitle_input) {
             add_hls_staging_options(&mut command);
+            add_hls_webvtt_timestamp_map_options(&mut command);
         }
         command.arg("-i").arg(subtitle_input);
     }

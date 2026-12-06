@@ -657,11 +657,10 @@ async fn arbitrate_opaque_resource_lookup(
 #[cfg(test)]
 mod opaque_resource_arbitration_tests {
     use super::{
-        MediaLookupFailure, MediaLookupOutcome, OpaqueLookupDecision,
+        MediaLookupFailure, MediaLookupOutcome, OpaqueLookupDecision, VideoLookupResult,
         arbitrate_opaque_resource_lookup,
     };
     use crate::direct_resource_intake::DirectResourceOutcome;
-    use crate::media_types::ManifestKind;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;

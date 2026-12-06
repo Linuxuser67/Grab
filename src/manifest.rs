@@ -3013,7 +3013,7 @@ regular.ts
 
     #[test]
     fn rejects_extinf_values_the_parser_would_discard() {
-        for duration in ["-1", "1e1", "+2", ".5"] {
+        for duration in ["", ".", "-1", "1e1", "+2", ".5"] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:{duration},\ninvalid.ts\n#EXT-X-ENDLIST\n"
             );

@@ -7500,7 +7500,11 @@ segment-2.ts
                 reference_probe.status.success()
                     && String::from_utf8_lossy(&reference_probe.stdout)
                         .lines()
-                        .any(|line| line.trim() == "video"),
+                        .any(|line| {
+                            line.split(',')
+                                .next()
+                                .is_some_and(|field| field.trim() == "video")
+                        }),
                 "FFmpeg implicit-IV reference output must contain a video stream: {}",
                 String::from_utf8_lossy(&reference_probe.stderr)
             );

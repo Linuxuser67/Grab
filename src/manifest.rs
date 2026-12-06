@@ -3255,6 +3255,34 @@ video.m3u8
     }
 
     #[test]
+    fn default_rendition_without_autoselect_attribute_is_valid() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+
+        let plan = parse_hls_master_playlist(BASE_URL, body)
+            .expect("AUTOSELECT is optional when DEFAULT=YES");
+        assert!(plan.audio_renditions[0].is_default);
+        assert!(!plan.audio_renditions[0].is_autoselect);
+    }
+
+    #[test]
+    fn default_rendition_with_explicit_autoselect_no_is_rejected() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=NO,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, body),
+            Err(ManifestError::InvalidAudioGroup)
+        ));
+    }
+
+    #[test]
     fn master_playlist_preserves_audio_and_subtitle_rendition_selection_metadata() {
         let body = br#"#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",ASSOC-LANGUAGE="fr",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="6",CHARACTERISTICS="public.accessibility.describes-video",URI="audio/en.m3u8"

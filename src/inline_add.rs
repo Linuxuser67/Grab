@@ -393,7 +393,7 @@ struct VideoLookupResult {
 }
 
 enum MediaLookupOutcome {
-    Manifest(Box<crate::manifest_intake::ManifestLookup>, bool),
+    Manifest(Box<crate::manifest_intake::ManifestLookup>),
     DirectFile,
     Gallery(Vec<crate::gallery_probe::GalleryItem>),
     Video(Box<VideoLookupResult>),
@@ -779,7 +779,7 @@ async fn lookup_media_inner(
                     lookup_winner = "native",
                     "protocol-hinted manifest lookup resolved natively"
                 );
-                return Ok(MediaLookupOutcome::Manifest(Box::new(manifest), false));
+                return Ok(MediaLookupOutcome::Manifest(Box::new(manifest)));
             }
             Err(native_error) => {
                 // Keep this path sequential: start extractor discovery only
@@ -869,7 +869,7 @@ async fn lookup_media_inner(
                             lookup_winner = "native",
                             "MIME-identified manifest resolved natively"
                         );
-                        Ok(MediaLookupOutcome::Manifest(Box::new(manifest), true))
+                        Ok(MediaLookupOutcome::Manifest(Box::new(manifest)))
                     }
                     Err(native_error) => {
                         tracing::info!(
@@ -930,7 +930,7 @@ async fn lookup_media_inner(
                 extractor_future_dropped,
                 "concurrent media lookup arbitration"
             );
-            Ok(MediaLookupOutcome::Manifest(Box::new(manifest), false))
+            Ok(MediaLookupOutcome::Manifest(Box::new(manifest)))
         }
         NativePriorityOutcome::Fallback {
             native_error,
@@ -3899,8 +3899,9 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             }
                             return;
                         }
-                        MediaLookupOutcome::Manifest(manifest, content_type_identified) => {
+                        MediaLookupOutcome::Manifest(manifest) => {
                             let manifest = *manifest;
+                            let content_type_identified = manifest.content_type_identified;
                             let preferred_quality = settings_b.video_quality();
                             let subtitle_language = settings_b.subtitle_language();
                             let mut preferred_source = manifest

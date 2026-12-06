@@ -624,26 +624,19 @@ async fn arbitrate_opaque_resource_lookup(
             }
         },
         extractor_result = &mut extractor_future => {
-            match extractor_result {
-                Ok(MediaLookupOutcome::Video(video)) if video.ytdlp_result.is_err() => {
-                    match direct_future.await {
-                        DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
-                        DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
-                        DirectResourceOutcome::Unknown => {
-                            OpaqueLookupDecision::Extractors(Ok(MediaLookupOutcome::Video(video)))
-                        }
+            if matches!(extractor_result, Ok(MediaLookupOutcome::Gallery(_))) {
+                // A definitive gallery result does not need a direct-resource
+                // probe. A video result can still be an opaque HLS/DASH URL:
+                // wait for its bounded MIME probe so native intake keeps priority.
+                OpaqueLookupDecision::Extractors(extractor_result)
+            } else {
+                match direct_future.await {
+                    DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
+                    DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
+                    DirectResourceOutcome::Unknown => {
+                        OpaqueLookupDecision::Extractors(extractor_result)
                     }
                 }
-                Err(error) => {
-                    match direct_future.await {
-                        DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
-                        DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
-                        DirectResourceOutcome::Unknown => {
-                            OpaqueLookupDecision::Extractors(Err(error))
-                        }
-                    }
-                }
-                other => OpaqueLookupDecision::Extractors(other),
             }
         }
     }
@@ -710,6 +703,43 @@ mod opaque_resource_arbitration_tests {
         .await;
 
         assert!(matches!(result, OpaqueLookupDecision::DirectFile));
+    }
+
+    #[tokio::test]
+    async fn successful_video_extraction_waits_for_a_manifest_mime_probe() {
+        let video = VideoLookupResult {
+            probe_json_key: (
+                "https://cdn.example.test/playback".to_string(),
+                "firefox".to_string(),
+                None,
+                crate::referrer::SourceIdentity::Absent,
+            ),
+            ytdlp_result: Ok((
+                crate::video::ProbeResult::Single(crate::video::VideoInfo {
+                    title: "fixture".into(),
+                    page_url: "https://cdn.example.test/playback".into(),
+                    formats: Vec::new().into_boxed_slice(),
+                    is_live: false,
+                    fetchable: true,
+                }),
+                None,
+            )),
+            gallery_error: None,
+            native_fallback_reason: None,
+        };
+        let result = arbitrate_opaque_resource_lookup(
+            async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                DirectResourceOutcome::Manifest(crate::extension_server::ManifestHint::Hls)
+            },
+            async { Ok(MediaLookupOutcome::Video(Box::new(video))) },
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            OpaqueLookupDecision::Manifest(crate::extension_server::ManifestHint::Hls)
+        ));
     }
 
     #[tokio::test]

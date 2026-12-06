@@ -73,7 +73,7 @@ pub(crate) async fn probe(
         Ok(Ok(DirectResourceOutcome::Manifest(kind))) => {
             tracing::info!(
                 url_host = %host,
-                manifest_kind = ?kind,
+                manifest_hint = ?kind,
                 "opaque URL identified as a native manifest from response MIME"
             );
             DirectResourceOutcome::Manifest(kind)
@@ -132,7 +132,7 @@ async fn inspect_response_headers(
     let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    if let Some(kind) = manifest_kind_from_content_type(content_type) {
+    if let Some(kind) = manifest_hint_from_content_type(content_type) {
         // Content-Type identifies the protocol candidate only. Native intake
         // fetches the bounded body and still requires the HLS/DASH signature.
         return Ok(DirectResourceOutcome::Manifest(kind));
@@ -164,7 +164,7 @@ async fn inspect_response_headers(
 
 /// Identify stream protocols from response MIME without accepting the body.
 /// The native parser remains responsible for validating the manifest signature.
-fn manifest_kind_from_content_type(content_type: Option<&str>) -> Option<ManifestHint> {
+fn manifest_hint_from_content_type(content_type: Option<&str>) -> Option<ManifestHint> {
     let mime = content_type?
         .split(';')
         .next()
@@ -278,33 +278,33 @@ fn has_download_disposition(value: &str) -> bool {
 mod tests {
     use super::{
         DirectResourceOutcome, has_download_disposition, is_direct_resource_metadata,
-        manifest_kind_from_content_type, should_use_head_probe,
+        manifest_hint_from_content_type, should_use_head_probe,
     };
 
     #[test]
-    fn identifies_manifest_protocols_from_response_content_type() {
+    fn identifies_manifest_hints_from_response_content_type() {
         assert_eq!(
-            manifest_kind_from_content_type(Some("application/vnd.apple.mpegurl; charset=utf-8")),
+            manifest_hint_from_content_type(Some("application/vnd.apple.mpegurl; charset=utf-8")),
             Some(ManifestHint::Hls)
         );
         assert_eq!(
-            manifest_kind_from_content_type(Some("audio/mpegurl")),
+            manifest_hint_from_content_type(Some("audio/mpegurl")),
             Some(ManifestHint::Hls)
         );
         assert_eq!(
-            manifest_kind_from_content_type(Some("application/x-mpegurl")),
+            manifest_hint_from_content_type(Some("application/x-mpegurl")),
             Some(ManifestHint::Hls)
         );
         assert_eq!(
-            manifest_kind_from_content_type(Some("application/dash+xml")),
+            manifest_hint_from_content_type(Some("application/dash+xml")),
             Some(ManifestHint::Dash)
         );
         assert_eq!(
-            manifest_kind_from_content_type(Some("text/plain; charset=utf-8")),
+            manifest_hint_from_content_type(Some("text/plain; charset=utf-8")),
             Some(ManifestHint::Auto)
         );
         assert_eq!(
-            manifest_kind_from_content_type(Some("application/xml")),
+            manifest_hint_from_content_type(Some("application/xml")),
             Some(ManifestHint::Auto)
         );
         for content_type in [
@@ -314,7 +314,7 @@ mod tests {
             Some("text/html"),
         ] {
             assert_eq!(
-                manifest_kind_from_content_type(content_type),
+                manifest_hint_from_content_type(content_type),
                 None,
                 "{content_type:?} is not a protocol identity"
             );

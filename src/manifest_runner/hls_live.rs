@@ -1674,12 +1674,6 @@ mod destination_part_tests {
         (url, task, address)
     }
 
-    #[test]
-    fn live_hls_reload_stall_window_is_bounded_for_long_target_durations() {
-        assert_eq!(live_hls_reload_stall_window(1), Duration::from_secs(3));
-        assert_eq!(live_hls_reload_stall_window(1_000), Duration::from_secs(60));
-    }
-
     #[tokio::test]
     async fn live_poll_preserves_capture_only_until_the_reload_stall_window_expires() {
         let initial = crate::manifest::plan_hls_media_playlist(

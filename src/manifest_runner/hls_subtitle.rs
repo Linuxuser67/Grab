@@ -272,7 +272,9 @@ async fn map_staged_webvtt_segments(
         })?;
         let mut signature = [0_u8; 6];
         let signature_len = file.read(&mut signature).await.map_err(|error| {
-            ManifestRunError::Failed(format!("Could not inspect a staged subtitle segment: {error}"))
+            ManifestRunError::Failed(format!(
+                "Could not inspect a staged subtitle segment: {error}"
+            ))
         })?;
         if !signature[..signature_len].starts_with(b"WEBVTT") {
             continue;

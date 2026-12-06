@@ -336,7 +336,10 @@ mod tests {
             }
             let request = String::from_utf8_lossy(&request);
             assert!(
-                request.lines().next().is_some_and(|line| line.starts_with("GET /playback ")),
+                request
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.starts_with("GET /playback ")),
                 "the MIME probe must be sent for the opaque URL: {request}"
             );
             stream

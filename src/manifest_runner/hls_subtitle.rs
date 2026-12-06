@@ -156,7 +156,7 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn parse_timestamp_map_offset(line: &str) -> Result<i128, String> {
-    const MPEGTS_MODULUS: u64 = 1 << 33;
+    const MPEGTS_MODULUS_U64: u64 = 1 << 33;
 
     let value = line
         .strip_prefix("X-TIMESTAMP-MAP=")
@@ -173,7 +173,7 @@ fn parse_timestamp_map_offset(line: &str) -> Result<i128, String> {
                 let parsed = value
                     .parse::<u64>()
                     .map_err(|_| "Invalid WebVTT X-TIMESTAMP-MAP MPEGTS value".to_string())?;
-                if parsed >= MPEGTS_MODULUS {
+                if parsed >= MPEGTS_MODULUS_U64 {
                     return Err("WebVTT X-TIMESTAMP-MAP MPEGTS value exceeds 33 bits".to_string());
                 }
                 mpegts = Some(parsed);

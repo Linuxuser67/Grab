@@ -2185,7 +2185,6 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
 /// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
 /// valid no-IV form. Inject a collision-free parser-only IV, then remove it
 /// from the parsed representation before applying Grab's encryption policy.
-
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
     let mut sentinel = HLS_METHOD_NONE_PARSE_IV_PREFIX.to_string();
     while body

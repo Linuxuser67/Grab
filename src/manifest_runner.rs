@@ -7457,23 +7457,28 @@ segment-2.ts
             plan.segment_count()
         );
         if implicit_iv {
-            assert_eq!(
+            let local_playlist = String::from_utf8(
                 plan.local_playlist_prefix_bytes(
                     plan.segment_count(),
                     crate::manifest::HlsPlaylistFinality::Complete,
                 )
-                .expect("serialize the implicit-IV local playlist")
-                .lines()
-                .find(|line| line.starts_with("#EXT-X-MEDIA-SEQUENCE:")),
-                Some("#EXT-X-MEDIA-SEQUENCE:200"),
+                .expect("serialize the implicit-IV local playlist"),
+            )
+            .expect("local HLS playlist is UTF-8");
+            assert!(
+                local_playlist
+                    .lines()
+                    .any(|line| line == "#EXT-X-MEDIA-SEQUENCE:200"),
                 "the local FFmpeg playlist must preserve the source media sequence"
             );
+            let key_tags = local_playlist
+                .lines()
+                .filter(|line| line.starts_with("#EXT-X-KEY:"))
+                .collect::<Vec<_>>();
+            assert!(!key_tags.is_empty(), "the local playlist retains AES-128 key tags");
             assert!(
-                plan.resources.iter().all(|resource| {
-                    resource.kind != crate::manifest::HlsResourceKind::Segment
-                        || resource.key.as_ref().is_some_and(|key| key.iv.is_none())
-                }),
-                "every encrypted segment in the implicit-IV fixture must omit an explicit IV"
+                key_tags.iter().all(|line| !line.contains("IV=")),
+                "the implicit-IV fixture must not acquire an explicit IV: {key_tags:?}"
             );
         }
 

@@ -1605,15 +1605,59 @@ fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
     }
 }
 
+/// Whether an HLS attribute list explicitly contains an attribute name.
+fn hls_attribute_list_contains_name(attributes: &[u8], expected_name: &[u8]) -> bool {
+    fn matches_name(entry: &[u8], expected_name: &[u8]) -> bool {
+        let entry = entry.trim_ascii();
+        entry
+            .iter()
+            .position(|byte| *byte == b'=')
+            .is_some_and(|equals| entry[..equals].trim_ascii() == expected_name)
+    }
+
+    let mut quoted = false;
+    let mut start = 0;
+    for (index, byte) in attributes.iter().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                if matches_name(&attributes[start..index], expected_name) {
+                    return true;
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    matches_name(&attributes[start..], expected_name)
+}
+
+/// Preserve the distinction between an absent AUTOSELECT and explicit AUTOSELECT=NO.
+fn hls_media_autoselect_attribute_presence(body: &[u8]) -> Vec<bool> {
+    body.split(|byte| *byte == b'\\n')
+        .filter_map(|raw_line| {
+            let line = raw_line.trim_ascii();
+            let attributes = line.strip_prefix(b"#EXT-X-MEDIA:")?;
+            Some(hls_attribute_list_contains_name(attributes, b"AUTOSELECT"))
+        })
+        .collect()
+}
+
 /// Validate rendition-group rules needed for deterministic language and track selection.
 fn validate_hls_rendition_groups(
     alternatives: &[m3u8_rs::AlternativeMedia],
+    autoselect_attribute_presence: &[bool],
 ) -> Result<(), ManifestError> {
+    if alternatives.len() != autoselect_attribute_presence.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+
     let mut names = HashSet::new();
     let mut defaults = HashSet::new();
     let mut autoselect_signatures = HashSet::new();
 
-    for alternative in alternatives {
+    for (index, alternative) in alternatives.iter().enumerate() {
+        let autoselect_attribute_present = autoselect_attribute_presence[index];
         let (group_kind, group_error) = match &alternative.media_type {
             AlternativeMediaType::Audio => ("AUDIO", ManifestError::InvalidAudioGroup),
             AlternativeMediaType::Video => ("VIDEO", ManifestError::InvalidVideoGroup),
@@ -1648,7 +1692,10 @@ fn validate_hls_rendition_groups(
                 | AlternativeMediaType::Subtitles
                 | AlternativeMediaType::ClosedCaptions
         ) {
-            if alternative.default && !alternative.autoselect {
+            if alternative.default
+                && autoselect_attribute_present
+                && !alternative.autoselect
+            {
                 return Err(group_error);
             }
             if alternative.autoselect {
@@ -1796,6 +1843,7 @@ pub(crate) fn parse_hls_master_playlist(
     let (expanded_body, inherited_variables) =
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
     let expanded = expanded_body.as_deref().unwrap_or(body);
+    let autoselect_attribute_presence = hls_media_autoselect_attribute_presence(expanded);
     let playlist =
         m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
 
@@ -1829,7 +1877,7 @@ pub(crate) fn parse_hls_master_playlist(
     if has_unknown_required_variant_attribute || has_unknown_required_rendition_attribute {
         return Err(ManifestError::UnsupportedPlaylist);
     }
-    validate_hls_rendition_groups(&master.alternatives)?;
+    validate_hls_rendition_groups(&master.alternatives, &autoselect_attribute_presence)?;
     validate_hls_closed_caption_groups(&master.alternatives, &master.variants)?;
 
     // Index VIDEO renditions once. The master is remote, untrusted input, so

@@ -295,6 +295,8 @@ mod tests {
         DirectResourceOutcome, has_download_disposition, is_direct_resource_metadata,
         manifest_hint_from_content_type, manifest_hint_from_headers, should_use_head_probe,
     };
+    use crate::extension_server::ManifestHint;
+    use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap};
 
     #[test]
     fn identifies_manifest_hints_from_response_content_type() {
@@ -385,7 +387,7 @@ mod tests {
             super::inspect_response_headers(&client, &url, false)
                 .await
                 .expect("inspect HLS response headers"),
-            DirectResourceOutcome::Manifest(crate::media_types::ManifestKind::Hls)
+            DirectResourceOutcome::Manifest(ManifestHint::Hls)
         );
         server.await.expect("MIME fixture server task");
     }

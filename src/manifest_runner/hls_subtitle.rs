@@ -263,6 +263,20 @@ async fn map_staged_webvtt_segments(
                 "A staged WebVTT segment is not a regular file".to_string(),
             ));
         }
+        // Subtitle playlists can contain fMP4 as well as WebVTT. Sniff the
+        // signature before applying the WebVTT size limit or reading a whole
+        // segment, so large binary subtitle fragments remain untouched.
+        use tokio::io::AsyncReadExt as _;
+        let mut file = tokio::fs::File::open(&path).await.map_err(|error| {
+            ManifestRunError::Failed(format!("Could not open a staged subtitle segment: {error}"))
+        })?;
+        let mut signature = [0_u8; 6];
+        let signature_len = file.read(&mut signature).await.map_err(|error| {
+            ManifestRunError::Failed(format!("Could not inspect a staged subtitle segment: {error}"))
+        })?;
+        if !signature[..signature_len].starts_with(b"WEBVTT") {
+            continue;
+        }
         if metadata.len() > MAX_WEBVTT_SEGMENT_BYTES {
             return Err(ManifestRunError::Failed(
                 "A WebVTT segment exceeds the timestamp-map processing limit".to_string(),

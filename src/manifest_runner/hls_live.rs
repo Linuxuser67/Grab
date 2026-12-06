@@ -2192,6 +2192,18 @@ mod destination_part_tests {
     }
 
     #[test]
+    fn live_hls_reload_stall_window_scales_with_target_duration() {
+        assert_eq!(
+            live_hls_reload_stall_window(3_600),
+            Duration::from_secs(10_800)
+        );
+        assert_eq!(
+            live_hls_reload_stall_window(4),
+            Duration::from_secs(12)
+        );
+    }
+
+    #[test]
     fn live_hls_poll_interval_respects_long_target_durations() {
         assert_eq!(
             live_hls_poll_interval(3_600, true),

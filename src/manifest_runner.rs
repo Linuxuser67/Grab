@@ -7420,6 +7420,70 @@ segment-2.ts
             "FFmpeg AES-128 fixture generation failed: {}",
             String::from_utf8_lossy(&generated.stderr)
         );
+        if implicit_iv {
+            let source_playlist =
+                std::fs::read_to_string(&playlist_path).expect("read generated source playlist");
+            assert!(
+                source_playlist
+                    .lines()
+                    .any(|line| line == "#EXT-X-MEDIA-SEQUENCE:200"),
+                "the source fixture must use media sequence 200"
+            );
+            assert!(
+                source_playlist
+                    .lines()
+                    .filter(|line| line.starts_with("#EXT-X-KEY:"))
+                    .all(|line| !line.contains("IV=")),
+                "the FFmpeg source fixture must omit explicit IV tags"
+            );
+            let reference_output = fixture.path().join("implicit-iv-reference.ts");
+            let reference = tokio::process::Command::new(&ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-protocol_whitelist",
+                    "file,crypto",
+                    "-allowed_extensions",
+                    "m3u8,ts,bin",
+                    "-i",
+                ])
+                .arg(&playlist_path)
+                .args(["-c", "copy", "-f", "mpegts"])
+                .arg(&reference_output)
+                .output()
+                .await
+                .expect("run FFmpeg against the implicit-IV source playlist");
+            assert!(
+                reference.status.success(),
+                "FFmpeg could not decrypt the source playlist using its implicit media-sequence IV: {}",
+                String::from_utf8_lossy(&reference.stderr)
+            );
+            let reference_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_type",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&reference_output)
+                .output()
+                .await
+                .expect("probe FFmpeg implicit-IV reference output");
+            assert!(
+                reference_probe.status.success()
+                    && String::from_utf8_lossy(&reference_probe.stdout)
+                        .lines()
+                        .any(|line| line.trim() == "video"),
+                "FFmpeg implicit-IV reference output must contain a video stream: {}",
+                String::from_utf8_lossy(&reference_probe.stderr)
+            );
+        }
         let forced_exit_counter = if force_early_exit {
             use std::os::unix::fs::PermissionsExt as _;
 

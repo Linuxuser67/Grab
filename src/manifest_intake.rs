@@ -2053,6 +2053,7 @@ video.m3u8
         .expect("parse static DASH fixture");
         let child_query_lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(plan.clone()),
         };
         assert!(
@@ -2062,6 +2063,7 @@ video.m3u8
 
         let signed_source_lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd?token=secret".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(plan),
         };
         assert!(
@@ -2289,6 +2291,7 @@ highest.m3u8
         .expect("valid HLS master playlist");
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -2339,6 +2342,7 @@ second.m3u8
         let original_keys = hls_variant_keys(&master.variants);
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -2413,6 +2417,7 @@ video/es.m3u8
         let video_keys = hls_variant_keys(&master.variants);
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -2545,6 +2550,7 @@ video/es.m3u8
         );
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(dash),
         };
 
@@ -2890,6 +2896,7 @@ video/720.m3u8
             .to_string();
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -2994,6 +3001,7 @@ video/720.m3u8
         assert_ne!(keys[0], keys[1], "distinct tracks get distinct keys");
         let lookup = ManifestLookup {
             source_url: "https://video.twimg.com/amplify_video/6/pl/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
         assert_eq!(
@@ -3303,6 +3311,7 @@ segment.ts
         .expect("valid static HLS media playlist");
         let lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/media.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(plan)),
         };
         assert!(is_cacheable_static_manifest(&lookup));
@@ -3334,6 +3343,7 @@ video/720.m3u8
         .expect("valid HLS master");
         let lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMaster(Box::new(master)),
         };
         assert!(is_cacheable_static_manifest(&lookup));
@@ -3353,6 +3363,7 @@ segment.ts
         .expect("valid live HLS media playlist");
         let lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/live.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(plan)),
         };
         assert!(!is_cacheable_static_manifest(&lookup));
@@ -3374,6 +3385,7 @@ segment.ts
                 Instant::now() - MANIFEST_PREVIEW_CACHE_TTL - Duration::from_secs(1),
                 ManifestLookup {
                     source_url: key.url.clone(),
+                    content_type_identified: false,
                     manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(
                         crate::manifest::plan_hls_media_playlist(
                             &key.url,
@@ -3425,6 +3437,7 @@ video/720.m3u8
         .expect("valid HLS master with query-bearing source");
         let source_master_lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/master.m3u8?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMaster(Box::new(source_signed_master)),
         };
         assert!(
@@ -3444,6 +3457,7 @@ segment.ts
         .expect("valid static HLS media playlist with query-bearing source");
         let source_media_lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/media.m3u8?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(source_signed_media)),
         };
         assert!(
@@ -3461,6 +3475,7 @@ video/720.m3u8?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         .expect("valid HLS master");
         let master_lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMaster(Box::new(signed_master)),
         };
         assert!(
@@ -3480,6 +3495,7 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         .expect("valid static HLS media playlist");
         let media_lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/media.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(signed_media)),
         };
         assert!(

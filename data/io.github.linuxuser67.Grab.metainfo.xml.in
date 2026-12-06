@@ -58,6 +58,19 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.8~beta.2" type="development" date="2026-12-06">
+      <description>
+        <ul>
+          <li>Manifests: accept standard .m3u HLS playlists natively, keep m3u query hints on the fallback path, and parse playlists with broadcast-hls 0.10.</li>
+          <li>Live HLS: resync captures when the origin renumbers media sequence numbers, align repeated live segments by their retained sequence, and fail closed when implicit AES-128 IVs would shift across static gaps (explicit-IV playlists are still supported).</li>
+          <li>Live HLS: respect RFC 8216 poll intervals, scale reload-stall timeouts with target duration, and end stalled captures instead of waiting forever.</li>
+          <li>Live HLS: keep live recordings running when external subtitles are selected by skipping unsupported live subtitle renditions, report missing staged resources on restore, and surface skipped external subtitles instead of silently dropping them.</li>
+          <li>Playlists: validate RFC 8216 playlist structure, accept zero-duration EXTINF segments while rejecting malformed durations, and enforce decimal PART-HOLD-BACK values.</li>
+          <li>Renditions: allow DEFAULT without AUTOSELECT and distinguish absent AUTOSELECT from an explicit NO.</li>
+          <li>Documentation: clarify the RFC 8216 native HLS profile and its conservative rendition/keyformat fallbacks.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.8~beta.1" type="development" date="2026-12-04">
       <description>
         <ul>

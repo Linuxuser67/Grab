@@ -7435,9 +7435,9 @@ segment-2.ts
                 .collect::<Vec<_>>();
             assert!(
                 !source_key_tags.is_empty()
-                    && source_key_tags.iter().all(|line| {
-                        line.contains("IV=0x000000000000000000000000000000c8")
-                    }),
+                    && source_key_tags
+                        .iter()
+                        .all(|line| { line.contains("IV=0x000000000000000000000000000000c8") }),
                 "the encrypted source segments must use media-sequence IV 200: {source_key_tags:?}"
             );
             // FFmpeg's HLS muxer writes the sequence-derived IV explicitly even
@@ -7447,8 +7447,7 @@ segment-2.ts
                 .lines()
                 .map(|line| {
                     if line.starts_with("#EXT-X-KEY:") {
-                        line.split_once(",IV=")
-                            .map_or(line, |(key_tag, _)| key_tag)
+                        line.split_once(",IV=").map_or(line, |(key_tag, _)| key_tag)
                     } else {
                         line
                     }

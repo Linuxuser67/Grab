@@ -7480,8 +7480,10 @@ segment-2.ts
                 "the local playlist retains AES-128 key tags"
             );
             assert!(
-                key_tags.iter().all(|line| !line.contains("IV=")),
-                "the implicit-IV fixture must not acquire an explicit IV: {key_tags:?}"
+                key_tags.iter().all(|line| {
+                    line.contains("IV=0x000000000000000000000000000000c8")
+                }),
+                "the local playlist must derive the implicit IV from media sequence 200: {key_tags:?}"
             );
         }
 

@@ -1962,16 +1962,18 @@ mod destination_part_tests {
             None,
             "a fetched but uncommitted delta must not renew the committed snapshot's skip window"
         );
-        let requests = requests.lock().expect("read recorded reload requests");
-        assert_eq!(requests.len(), 2);
-        assert!(
-            requests[0].contains("_HLS_skip=YES"),
-            "the first request is allowed to use the recent committed snapshot"
-        );
-        assert!(
-            !requests[1].contains("_HLS_skip"),
-            "the recovery request must be a complete playlist"
-        );
+        {
+            let requests = requests.lock().expect("read recorded reload requests");
+            assert_eq!(requests.len(), 2);
+            assert!(
+                requests[0].contains("_HLS_skip=YES"),
+                "the first request is allowed to use the recent committed snapshot"
+            );
+            assert!(
+                !requests[1].contains("_HLS_skip"),
+                "the recovery request must be a complete playlist"
+            );
+        }
         server.await.expect("LL-HLS fixture server task");
     }
 

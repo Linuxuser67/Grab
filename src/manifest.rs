@@ -1692,10 +1692,7 @@ fn validate_hls_rendition_groups(
                 | AlternativeMediaType::Subtitles
                 | AlternativeMediaType::ClosedCaptions
         ) {
-            if alternative.default
-                && autoselect_attribute_present
-                && !alternative.autoselect
-            {
+            if alternative.default && autoselect_attribute_present && !alternative.autoselect {
                 return Err(group_error);
             }
             if alternative.autoselect {

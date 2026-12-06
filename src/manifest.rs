@@ -1452,6 +1452,23 @@ fn standard_live_overlap(
         }
         return Ok((overlap_start, overlap_len));
     }
+
+    // Identity-only recovery may renumber the local playlist while leaving
+    // implicit AES-128 IVs tied to their original source MSNs. Exact-MSN
+    // overlap above is safe; a renumbered encrypted window is not.
+    if retained_segments
+        .iter()
+        .chain(snapshot.iter())
+        .any(|segment| {
+            segment
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+        })
+    {
+        return Err(ManifestError::LiveSequenceGap);
+    }
+
     let mut prefix = vec![0; identities.len()];
     for index in 1..identities.len() {
         let mut matched = prefix[index - 1];
@@ -2279,6 +2296,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     let mut maximum_segment_duration = 0.0_f64;
     let mut pending_method_none_reset = false;
     let mut pending_discontinuity = false;
+    let mut omitted_gap_before = false;
 
     let gap_removal = hls_gaps::plan_gap_removal(&playlist, is_live)?;
 
@@ -2400,7 +2418,22 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                 }
                 _ => None,
             };
+            omitted_gap_before = true;
             continue;
+        }
+
+        // Removing an earlier segment compacts the local playlist without
+        // changing MEDIA-SEQUENCE. FFmpeg derives an implicit AES-128 IV from
+        // that local sequence plus segment position, so the source IV would
+        // shift for every retained segment after the gap. Keep this combination
+        // on the fallback path unless the origin supplied an explicit IV.
+        if omitted_gap_before
+            && segment
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+        {
+            return Err(ManifestError::UnsupportedEncryption);
         }
 
         if pending_discontinuity {

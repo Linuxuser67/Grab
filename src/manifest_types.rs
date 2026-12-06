@@ -64,6 +64,9 @@ pub(crate) enum NativeManifest {
 pub(crate) struct ManifestLookup {
     pub(crate) source_url: String,
     pub(crate) manifest: NativeManifest,
+    /// The response Content-Type identified this opaque source's protocol.
+    /// The parsed body signature remains authoritative.
+    pub(crate) content_type_identified: bool,
 }
 
 impl ManifestLookup {

@@ -1844,6 +1844,143 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn uncommitted_delta_does_not_refresh_the_ll_hls_skip_freshness_window() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let initial_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n";
+        let delta_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:2,\n703.ts\n";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind LL-HLS freshness fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_requests = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            for request_index in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept LL-HLS reload");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let read = socket.read(&mut chunk).await.expect("read request");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let target = String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("HTTP request target")
+                    .to_string();
+                captured_requests
+                    .lock()
+                    .expect("record reload request")
+                    .push(target);
+                let response = if request_index == 0 {
+                    // Let the committed snapshot cross the six-second
+                    // CAN-SKIP-UNTIL/2 freshness boundary before returning a
+                    // delta that the local accumulator cannot reconstruct.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        delta_body.len(),
+                        String::from_utf8_lossy(delta_body)
+                    )
+                } else {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                socket
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write LL-HLS response");
+            }
+        });
+        let request_url = Url::parse(&format!(
+            "http://cdn.example.test:{}/live.m3u8",
+            address.port()
+        ))
+        .expect("build fixture URL");
+        let mut fixture_plan_url = request_url.clone();
+        fixture_plan_url
+            .set_scheme("https")
+            .expect("convert fixture URL to planning scheme");
+        let initial = crate::manifest::plan_hls_media_playlist(
+            fixture_plan_url.as_str(),
+            initial_body,
+        )
+        .expect("initial committed LL-HLS snapshot");
+        let mut track = live_track_from_plan(&initial, committed_part_accumulator(&initial));
+        track.directory = tempfile::tempdir()
+            .expect("create LL-HLS staging directory")
+            .keep();
+        track.playlist_url = request_url;
+        track.last_successful_playlist_at =
+            Instant::now() - Duration::from_millis(5_500);
+        assert_eq!(
+            track.can_skip_until(),
+            Some(Duration::from_secs(12)),
+            "the committed snapshot initially qualifies for delta reload"
+        );
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let outcome = poll_live_hls_track(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            "https://cdn.example.test/master.m3u8",
+            &mut track,
+            &mut abort,
+            &mut guarded_child_hosts,
+            0,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+        )
+        .await
+        .expect("failed full-playlist recovery reschedules the live capture");
+
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::RetryScheduled);
+        assert!(
+            track.last_successful_playlist_at.elapsed() > Duration::from_secs(6),
+            "the last committed playlist must remain older than the delta freshness limit"
+        );
+        assert_eq!(
+            track.can_skip_until(),
+            None,
+            "a fetched but uncommitted delta must not renew the committed snapshot's skip window"
+        );
+        let requests = requests.lock().expect("read recorded reload requests");
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[0].contains("_HLS_skip=YES"),
+            "the first request is allowed to use the recent committed snapshot"
+        );
+        assert!(
+            !requests[1].contains("_HLS_skip"),
+            "the recovery request must be a complete playlist"
+        );
+        server.await.expect("LL-HLS fixture server task");
+        tokio::fs::remove_dir_all(&track.directory)
+            .await
+            .expect("remove LL-HLS staging directory");
+    }
+
+    #[tokio::test]
     async fn live_poll_retries_delta_with_full_playlist_without_skip_parameter() {
         let initial_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n";
         let delta_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:2,\n703.ts\n";

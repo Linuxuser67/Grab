@@ -2331,7 +2331,8 @@ video.m3u8
                 .await
                 .expect("return temporary token");
 
-            let (mut manifest_socket, _) = listener.accept().await.expect("accept playlist request");
+            let (mut manifest_socket, _) =
+                listener.accept().await.expect("accept playlist request");
             let manifest_request = read_request(&mut manifest_socket).await;
             let body = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
             let response = format!(
@@ -2398,29 +2399,29 @@ video.m3u8
             "manifest request must carry the temporary bearer token: {manifest_request}"
         );
         assert!(
-            manifest_request.lines().any(|line| {
-                line.eq_ignore_ascii_case("referer: https://www.redgifs.com/")
-            }),
+            manifest_request
+                .lines()
+                .any(|line| { line.eq_ignore_ascii_case("referer: https://www.redgifs.com/") }),
             "Redgifs API request must replace the source-page Referer: {manifest_request}"
         );
         assert!(
-            manifest_request.lines().any(|line| {
-                line.eq_ignore_ascii_case("origin: https://www.redgifs.com")
-            }),
+            manifest_request
+                .lines()
+                .any(|line| { line.eq_ignore_ascii_case("origin: https://www.redgifs.com") }),
             "Redgifs API request must replace the source-page Origin: {manifest_request}"
         );
         assert!(
             manifest_request.lines().any(|line| {
                 line.eq_ignore_ascii_case(
-                    "x-customheader: https://www.redgifs.com/watch/gregariouscontentwidowspider"
+                    "x-customheader: https://www.redgifs.com/watch/gregariouscontentwidowspider",
                 )
             }),
             "Redgifs API request must identify the watch-page URL: {manifest_request}"
         );
         assert!(
-            manifest_request.lines().any(|line| {
-                line.eq_ignore_ascii_case("content-type: application/json")
-            }),
+            manifest_request
+                .lines()
+                .any(|line| { line.eq_ignore_ascii_case("content-type: application/json") }),
             "Redgifs API request must use its expected content type: {manifest_request}"
         );
         assert!(

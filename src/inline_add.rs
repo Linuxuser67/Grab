@@ -596,7 +596,7 @@ fn attach_native_fallback_reason(
 
 enum OpaqueLookupDecision {
     DirectFile,
-    Manifest(crate::media_types::ManifestKind),
+    Manifest(crate::extension_server::ManifestHint),
     Extractors(Result<MediaLookupOutcome, MediaLookupFailure>),
 }
 
@@ -717,7 +717,7 @@ mod opaque_resource_arbitration_tests {
         let result = arbitrate_opaque_resource_lookup(
             async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
-                DirectResourceOutcome::Manifest(ManifestKind::Hls)
+                DirectResourceOutcome::Manifest(crate::extension_server::ManifestHint::Hls)
             },
             async { Err(MediaLookupFailure::Failed("extractor failed".to_string())) },
         )
@@ -725,7 +725,7 @@ mod opaque_resource_arbitration_tests {
 
         assert!(matches!(
             result,
-            OpaqueLookupDecision::Manifest(ManifestKind::Hls)
+            OpaqueLookupDecision::Manifest(crate::extension_server::ManifestHint::Hls)
         ));
     }
 }
@@ -830,15 +830,7 @@ async fn lookup_media_inner(
         return match arbitrate_opaque_resource_lookup(direct_future, extractor_future).await {
             OpaqueLookupDecision::DirectFile => Ok(MediaLookupOutcome::DirectFile),
             OpaqueLookupDecision::Extractors(result) => result,
-            OpaqueLookupDecision::Manifest(kind) => {
-                let manifest_hint = match kind {
-                    crate::media_types::ManifestKind::Hls => {
-                        crate::extension_server::ManifestHint::Hls
-                    }
-                    crate::media_types::ManifestKind::Dash => {
-                        crate::extension_server::ManifestHint::Dash
-                    }
-                };
+            OpaqueLookupDecision::Manifest(manifest_hint) => {
                 let referer_context =
                     referer
                         .as_deref()
@@ -865,7 +857,7 @@ async fn lookup_media_inner(
                         tracing::info!(
                             url_host = %host,
                             native_ms = native_started.elapsed().as_millis() as u64,
-                            manifest_kind = ?kind,
+                            manifest_hint = ?manifest_hint,
                             lookup_winner = "native",
                             "MIME-identified manifest resolved natively"
                         );
@@ -875,7 +867,7 @@ async fn lookup_media_inner(
                         tracing::info!(
                             url_host = %host,
                             native_ms = native_started.elapsed().as_millis() as u64,
-                            manifest_kind = ?kind,
+                            manifest_hint = ?manifest_hint,
                             lookup_winner = "yt_dlp_fallback",
                             reason = %crate::backend_debug::redact_query_tokens(&native_error),
                             "MIME-identified manifest failed body validation; starting yt-dlp fallback"

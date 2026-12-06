@@ -77,12 +77,15 @@ Less common or unsupported identifiers, including unknown sample types,
 remain on the MKV fallback rather than being guessed as MP4-compatible.
 
 This is a deliberately bounded profile, not a claim of support for every HLS
-extension. Unknown parser tags and unsupported resource-affecting extensions
-fall back to yt-dlp. This includes VIDEO groups with unmatched variant
-references or more than one URI-less member, unsupported encryption schemes,
-and extensions with unmet REQ-prefixed attributes. Complete static VOD/EVENT
-playlists may omit well-formed EXT-X-GAP segments from the local resource plan;
-live/LL-HLS gaps remain on fallback.
+extension. Genuinely unrecognized tags are ignored as required by RFC 8216
+Section 6.3.1; recognized but unsupported semantic tags and unsupported
+resource-affecting extensions fall back to yt-dlp. This includes
+EXT-X-DATERANGE (whose date-time and SCTE-35 associations are not preserved),
+VIDEO groups with unmatched variant references or more than one URI-less
+member, unsupported encryption schemes, and extensions with unmet REQ-prefixed
+attributes. Complete static VOD/EVENT playlists may omit well-formed EXT-X-GAP
+segments from the local resource plan only when their encryption IV semantics
+remain stable; live/LL-HLS gaps remain on fallback.
 
 Mainstream Apple codec metadata is retained on selected variants: H.264
 (avc1), HEVC (hvc1), AAC-LC (mp4a.40.2), E-AC-3 (ec-3) and AC-3

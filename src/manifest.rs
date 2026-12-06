@@ -3958,16 +3958,24 @@ video.m3u8
     }
 
     #[test]
-    fn rejects_ambiguous_autoselect_renditions_in_one_group() {
+    fn accepts_duplicate_autoselect_preference_signatures_in_one_group() {
         let body = br#"#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English Main",LANGUAGE="en",AUTOSELECT=YES,URI="audio/main.m3u8"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English Alternate",LANGUAGE="en",AUTOSELECT=YES,URI="audio/alternate.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
 video.m3u8
 "#;
+        let master = parse_hls_master_playlist(BASE_URL, body)
+            .expect("RFC 8216 only recommends distinct AUTOSELECT preference signatures");
+
+        assert_eq!(master.audio_renditions.len(), 2);
         assert_eq!(
-            parse_hls_master_playlist(BASE_URL, body).err(),
-            Some(ManifestError::InvalidAudioGroup)
+            master
+                .audio_renditions
+                .iter()
+                .map(|rendition| rendition.name.as_str())
+                .collect::<Vec<_>>(),
+            ["English Main", "English Alternate"]
         );
     }
 

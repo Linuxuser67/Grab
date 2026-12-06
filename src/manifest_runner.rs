@@ -9420,6 +9420,7 @@ segment-2.m4s
             &client,
             ManifestLookup {
                 source_url: manifest_url.to_string(),
+                content_type_identified: false,
                 manifest: NativeManifest::Dash(dash.clone()),
             },
             &selected_source,
@@ -9448,6 +9449,7 @@ segment-2.m4s
             &client,
             ManifestLookup {
                 source_url: manifest_url.to_string(),
+                content_type_identified: false,
                 manifest: NativeManifest::Dash(dash),
             },
             &automatic_source,
@@ -9535,6 +9537,7 @@ segment-2.m4s
             assert_eq!(dash.video_representations[0].live_key, representation_key);
             let lookup = ManifestLookup {
                 source_url: manifest_url.to_string(),
+                content_type_identified: false,
                 manifest: NativeManifest::Dash(dash),
             };
 

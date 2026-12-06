@@ -1533,6 +1533,13 @@ video.m3u8
         );
 
         source.authenticated_manifest_hint = false;
+        source.content_type_identified = true;
+        assert!(
+            valid_source(&source),
+            "an opaque URL is restorable when preview verified its response MIME and body signature"
+        );
+
+        source.content_type_identified = false;
         source.url = "https://cdn.example.test/hls/playlist.txt?token=x".to_string();
         assert!(
             valid_source(&source),

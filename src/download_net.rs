@@ -479,11 +479,9 @@ pub(crate) fn http_clients_with_shared_dns_policy(
 
     let ((primary_redirect, primary_resolver), (fallback_redirect, fallback_resolver)) =
         guarded_network_policy_pair();
-    let mut primary_builder =
-        client_builder_with_policy(primary_redirect, primary_resolver)
-            .default_headers(primary_headers);
-    let mut fallback_builder =
-        client_builder_with_policy(fallback_redirect, fallback_resolver);
+    let mut primary_builder = client_builder_with_policy(primary_redirect, primary_resolver)
+        .default_headers(primary_headers);
+    let mut fallback_builder = client_builder_with_policy(fallback_redirect, fallback_resolver);
 
     if let Some(jar) = jar {
         primary_builder = primary_builder.cookie_provider(Arc::clone(&jar));
@@ -1046,9 +1044,7 @@ impl reqwest::dns::Resolve for GuardedResolver {
 
 type GuardedNetworkPolicy = (reqwest::redirect::Policy, GuardedResolver);
 
-fn guarded_network_policy_with_hosts(
-    public_dns_hosts: PublicDnsPolicy,
-) -> GuardedNetworkPolicy {
+fn guarded_network_policy_with_hosts(public_dns_hosts: PublicDnsPolicy) -> GuardedNetworkPolicy {
     (
         redirect_policy(Arc::clone(&public_dns_hosts)),
         GuardedResolver {

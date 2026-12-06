@@ -571,13 +571,12 @@ pub(crate) fn build_manifest_attempt_clients(
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_context_headers(referer_context);
     if !source_headers.is_empty() {
-        let (primary, resource_retry) =
-            crate::download_net::http_clients_with_shared_dns_policy(
-                proxy,
-                jar,
-                user_agent,
-                source_headers,
-            )?;
+        let (primary, resource_retry) = crate::download_net::http_clients_with_shared_dns_policy(
+            proxy,
+            jar,
+            user_agent,
+            source_headers,
+        )?;
         return Ok(ManifestAttemptClients {
             primary,
             resource_retry: Some(resource_retry),

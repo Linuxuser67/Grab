@@ -228,6 +228,90 @@ mod tests {
     use super::{has_download_disposition, is_direct_resource_metadata, should_use_head_probe};
 
     #[test]
+    fn identifies_manifest_protocols_from_response_content_type() {
+        assert_eq!(
+            manifest_kind_from_content_type(Some("application/vnd.apple.mpegurl; charset=utf-8")),
+            Some(crate::media_types::ManifestKind::Hls)
+        );
+        assert_eq!(
+            manifest_kind_from_content_type(Some("audio/mpegurl")),
+            Some(crate::media_types::ManifestKind::Hls)
+        );
+        assert_eq!(
+            manifest_kind_from_content_type(Some("application/x-mpegurl")),
+            Some(crate::media_types::ManifestKind::Hls)
+        );
+        assert_eq!(
+            manifest_kind_from_content_type(Some("application/dash+xml")),
+            Some(crate::media_types::ManifestKind::Dash)
+        );
+        for content_type in [
+            None,
+            Some("text/plain"),
+            Some("application/octet-stream"),
+            Some("application/json"),
+            Some("text/html"),
+        ] {
+            assert_eq!(
+                manifest_kind_from_content_type(content_type),
+                None,
+                "{content_type:?} is not a protocol identity"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn opaque_header_probe_preserves_manifest_mime_identity() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind MIME manifest fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept MIME probe");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            loop {
+                let read = stream.read(&mut chunk).await.expect("read MIME probe");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request);
+            assert!(
+                request.lines().next().is_some_and(|line| line.starts_with("GET /playback ")),
+                "the MIME probe must be sent for the opaque URL: {request}"
+            );
+            stream
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Range: bytes 0-0/4096\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write HLS MIME headers");
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("build MIME fixture client");
+        let url = format!("http://{address}/playback");
+        assert_eq!(
+            inspect_response_headers(&client, &url, false)
+                .await
+                .expect("inspect HLS response headers"),
+            DirectResourceOutcome::Manifest(crate::media_types::ManifestKind::Hls)
+        );
+        server.await.expect("MIME fixture server task");
+    }
+
+    #[test]
     fn uses_head_for_query_bearing_opaque_urls() {
         for url in [
             "https://example.test/opaque?token=single-use",

@@ -278,7 +278,7 @@ fn format_webvtt_timestamp(milliseconds: i128) -> Result<String, String> {
 /// Apply timestamp maps to staged WebVTT resources before FFmpeg opens the
 /// playlist. This keeps synchronization working with FFmpeg releases predating
 /// WebVTT demuxer support for X-TIMESTAMP-MAP.
-async fn map_staged_webvtt_segments(
+pub(super) async fn map_staged_webvtt_segments(
     directory: &Path,
     plan: &HlsPlan,
 ) -> Result<(), ManifestRunError> {

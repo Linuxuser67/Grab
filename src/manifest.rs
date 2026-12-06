@@ -1738,10 +1738,10 @@ fn validate_hls_rendition_groups(
             AlternativeMediaType::Audio
                 | AlternativeMediaType::Subtitles
                 | AlternativeMediaType::ClosedCaptions
-        ) {
-            if alternative.default && autoselect_attribute == Some(false) {
-                return Err(group_error);
-            }
+        ) && alternative.default
+            && autoselect_attribute == Some(false)
+        {
+            return Err(group_error);
         }
     }
 

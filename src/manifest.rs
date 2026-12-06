@@ -1770,6 +1770,7 @@ pub(crate) fn parse_hls_master_playlist(
             "playlist exceeds its supported size limit".to_string(),
         ));
     }
+    validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Master)?;
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
         .query_pairs()
@@ -1796,6 +1797,7 @@ pub(crate) fn parse_hls_master_playlist(
     let (expanded_body, inherited_variables) =
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
     let expanded = expanded_body.as_deref().unwrap_or(body);
+    validate_rfc8216_playlist_structure(expanded, HlsPlaylistKind::Master)?;
     let playlist =
         m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
 
@@ -2103,11 +2105,150 @@ pub(crate) fn parse_hls_master_playlist(
 /// unsupported encryption, invalid durations, or an empty media playlist.
 const HLS_METHOD_NONE_PARSE_IV_PREFIX: &str = "__grab_method_none_iv_sentinel";
 
+/// Playlist kind used by the RFC 8216 raw-structure validator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HlsPlaylistKind {
+    Master,
+    Media,
+}
+
+/// Return true when an attribute list contains the same attribute name twice.
+///
+/// The scan is quote-aware because quoted attribute values may contain commas.
+fn hls_attribute_list_has_duplicate_names(attributes: &[u8]) -> bool {
+    let mut seen = HashSet::<&[u8]>::new();
+    let mut quoted = false;
+    let mut start = 0;
+
+    for (index, byte) in attributes.iter().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                let entry = attributes[start..index].trim_ascii();
+                if let Some(equals) = entry.iter().position(|byte| *byte == b'=') {
+                    let name = entry[..equals].trim_ascii();
+                    if !name.is_empty() && !seen.insert(name) {
+                        return true;
+                    }
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+
+    let entry = attributes[start..].trim_ascii();
+    if let Some(equals) = entry.iter().position(|byte| *byte == b'=') {
+        let name = entry[..equals].trim_ascii();
+        return !name.is_empty() && !seen.insert(name);
+    }
+
+    false
+}
+
+/// Validate RFC 8216 playlist-kind separation, singleton tags and tag ordering
+/// before m3u8-rs folds the raw tag stream into typed structures.
+fn validate_rfc8216_playlist_structure(
+    body: &[u8],
+    playlist_kind: HlsPlaylistKind,
+) -> Result<(), ManifestError> {
+    let mut seen_singletons = HashSet::<&[u8]>::new();
+    let mut saw_media_segment = false;
+    let mut saw_discontinuity = false;
+
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        if !line.starts_with(b"#EXT") {
+            continue;
+        }
+
+        let tag_end = line
+            .iter()
+            .position(|byte| *byte == b':')
+            .unwrap_or(line.len());
+        let tag = &line[..tag_end];
+        let attributes = line.get(tag_end + 1..).unwrap_or_default();
+
+        let is_master_tag = tag == b"#EXT-X-MEDIA"
+            || tag == b"#EXT-X-STREAM-INF"
+            || tag == b"#EXT-X-I-FRAME-STREAM-INF"
+            || tag == b"#EXT-X-SESSION-DATA"
+            || tag == b"#EXT-X-SESSION-KEY";
+        let is_media_tag = tag == b"#EXTINF"
+            || tag == b"#EXT-X-BYTERANGE"
+            || tag == b"#EXT-X-DISCONTINUITY"
+            || tag == b"#EXT-X-KEY"
+            || tag == b"#EXT-X-MAP"
+            || tag == b"#EXT-X-PROGRAM-DATE-TIME"
+            || tag == b"#EXT-X-DATERANGE"
+            || tag == b"#EXT-X-GAP"
+            || tag == b"#EXT-X-TARGETDURATION"
+            || tag == b"#EXT-X-MEDIA-SEQUENCE"
+            || tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
+            || tag == b"#EXT-X-ENDLIST"
+            || tag == b"#EXT-X-PLAYLIST-TYPE"
+            || tag == b"#EXT-X-I-FRAMES-ONLY";
+
+        if (playlist_kind == HlsPlaylistKind::Master && is_media_tag)
+            || (playlist_kind == HlsPlaylistKind::Media && is_master_tag)
+        {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+
+        let singleton = tag == b"#EXT-X-VERSION"
+            || tag == b"#EXT-X-INDEPENDENT-SEGMENTS"
+            || tag == b"#EXT-X-START"
+            || (playlist_kind == HlsPlaylistKind::Media
+                && (tag == b"#EXT-X-TARGETDURATION"
+                    || tag == b"#EXT-X-MEDIA-SEQUENCE"
+                    || tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
+                    || tag == b"#EXT-X-ENDLIST"
+                    || tag == b"#EXT-X-PLAYLIST-TYPE"
+                    || tag == b"#EXT-X-I-FRAMES-ONLY"));
+        if singleton && !seen_singletons.insert(tag) {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+
+        if playlist_kind == HlsPlaylistKind::Media {
+            if tag == b"#EXT-X-MEDIA-SEQUENCE" && saw_media_segment {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
+            if tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
+                && (saw_media_segment || saw_discontinuity)
+            {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
+            if tag == b"#EXTINF" {
+                saw_media_segment = true;
+            }
+            if tag == b"#EXT-X-DISCONTINUITY" {
+                saw_discontinuity = true;
+            }
+        }
+
+        let has_attribute_list = tag == b"#EXT-X-MEDIA"
+            || tag == b"#EXT-X-STREAM-INF"
+            || tag == b"#EXT-X-I-FRAME-STREAM-INF"
+            || tag == b"#EXT-X-SESSION-DATA"
+            || tag == b"#EXT-X-SESSION-KEY"
+            || tag == b"#EXT-X-KEY"
+            || tag == b"#EXT-X-MAP"
+            || tag == b"#EXT-X-DATERANGE"
+            || tag == b"#EXT-X-START";
+        if has_attribute_list && hls_attribute_list_has_duplicate_names(attributes) {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+    }
+
+    Ok(())
+}
+
 /// Work around m3u8-rs 6.0.1's inverted METHOD=NONE IV validation.
 /// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
 /// valid no-IV form. Inject a collision-free parser-only IV, then remove it
 /// from the parsed representation before applying Grab's encryption policy.
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
+    validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
     let mut sentinel = HLS_METHOD_NONE_PARSE_IV_PREFIX.to_string();
     while body
         .windows(sentinel.len())
@@ -2186,6 +2327,7 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let expanded_body =
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);
+    validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
     reject_unpreserved_hls_semantic_tags(body)?;
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url

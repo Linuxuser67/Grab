@@ -1674,9 +1674,7 @@ fn hls_attribute_list_optional_yes_no(
 }
 
 /// Preserve whether AUTOSELECT was absent and validate every explicit enum value.
-fn hls_media_autoselect_attribute_values(
-    body: &[u8],
-) -> Result<Vec<Option<bool>>, ManifestError> {
+fn hls_media_autoselect_attribute_values(body: &[u8]) -> Result<Vec<Option<bool>>, ManifestError> {
     let mut values = Vec::new();
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();

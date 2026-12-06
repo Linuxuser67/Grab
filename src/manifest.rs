@@ -2124,6 +2124,69 @@ const HLS_METHOD_NONE_PARSE_IV_PREFIX: &str = "__grab_method_none_iv_sentinel";
 /// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
 /// valid no-IV form. Inject a collision-free parser-only IV, then remove it
 /// from the parsed representation before applying Grab's encryption policy.
+/// Validate raw EXTINF syntax and its one-to-one association with segment URIs.
+///
+/// m3u8-rs treats an unparseable EXTINF line as an unknown tag and leaves the
+/// segment's default duration at zero. Once zero durations are accepted, that
+/// fallback must not turn malformed or missing EXTINF tags into valid segments.
+fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
+    let mut awaiting_uri = false;
+
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+
+        if let Some(attributes) = line.strip_prefix(b"#EXTINF:") {
+            if awaiting_uri {
+                return Err(ManifestError::InvalidDuration);
+            }
+            let Some(comma) = attributes.iter().position(|byte| *byte == b',') else {
+                return Err(ManifestError::InvalidDuration);
+            };
+            let duration = &attributes[..comma];
+            let integer_end = duration
+                .iter()
+                .position(|byte| *byte == b'.')
+                .unwrap_or(duration.len());
+            let integer = &duration[..integer_end];
+            let fraction = (integer_end < duration.len()).then_some(&duration[integer_end + 1..]);
+            if integer.is_empty()
+                || !integer.iter().all(|byte| byte.is_ascii_digit())
+                || fraction.is_some_and(|digits| {
+                    digits.is_empty() || !digits.iter().all(|byte| byte.is_ascii_digit())
+                })
+            {
+                return Err(ManifestError::InvalidDuration);
+            }
+            let parsed_duration = std::str::from_utf8(duration)
+                .ok()
+                .and_then(|value| value.parse::<f32>().ok());
+            if parsed_duration
+                .is_none_or(|value| !value.is_finite() || value.is_sign_negative())
+            {
+                return Err(ManifestError::InvalidDuration);
+            }
+            awaiting_uri = true;
+            continue;
+        }
+
+        if line.starts_with(b"#") {
+            continue;
+        }
+        if !awaiting_uri {
+            return Err(ManifestError::InvalidDuration);
+        }
+        awaiting_uri = false;
+    }
+
+    if awaiting_uri {
+        return Err(ManifestError::InvalidDuration);
+    }
+    Ok(())
+}
+
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
     let mut sentinel = HLS_METHOD_NONE_PARSE_IV_PREFIX.to_string();
     while body
@@ -2133,6 +2196,7 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
         sentinel.push('_');
     }
 
+    validate_hls_extinf_segments(body)?;
     let mut normalized = Vec::with_capacity(body.len() + sentinel.len());
     for line in body.split_inclusive(|byte| *byte == b'\n') {
         let mut content_end = line.len();

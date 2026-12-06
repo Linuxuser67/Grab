@@ -1446,11 +1446,12 @@ fn standard_live_overlap(
         if retained[overlap_start..overlap_start + overlap_len]
             .iter()
             .zip(identities.iter())
-            .any(|(retained_identity, incoming_identity)| retained_identity != incoming_identity)
+            .all(|(retained_identity, incoming_identity)| retained_identity == incoming_identity)
         {
-            return Err(ManifestError::LiveSequenceGap);
+            return Ok((overlap_start, overlap_len));
         }
-        return Ok((overlap_start, overlap_len));
+        // The MSN position can be stale after an origin renumbers its
+        // sequence space. Try the identity-only matcher below before failing.
     }
 
     // Identity-only recovery may renumber the local playlist while leaving
@@ -4758,6 +4759,42 @@ segment.ts
                 .resources
                 .iter()
                 .any(|resource| resource.url.path().ends_with("/204.ts"))
+        );
+    }
+
+    #[test]
+    fn live_accumulator_falls_back_to_identity_overlap_after_msn_mismatch() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        // The playlist MSN says that the first segment is 201, but its
+        // resource identity says that the retained 202.ts segment overlaps.
+        // A strict MSN mismatch must not prevent the identity fallback.
+        let shifted = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:201\n#EXTINF:4,\n202.ts\n#EXTINF:4,\n203.ts\n",
+        )
+        .expect("shifted live snapshot");
+        let update = accumulator
+            .prepare_update(&shifted)
+            .expect("recover the overlap by stable resource identity");
+
+        assert_eq!(update.new_segments.len(), 1);
+        assert_eq!(update.resources.len(), 1);
+        assert!(
+            update.resources[0].url.path().ends_with("/203.ts"),
+            "only the genuinely new segment should be fetched: {:?}",
+            update.resources
         );
     }
 

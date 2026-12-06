@@ -62,6 +62,7 @@
       <description>
         <ul>
           <li>Manifests: accept standard .m3u HLS playlists natively, keep m3u query hints on the fallback path, and parse playlists with broadcast-hls 0.10.</li>
+          <li>Manifests: retry a media-resource HTTP 403 once without source-page Referer and Origin headers, while retaining the request's cookie and guarded network policy.</li>
           <li>Live HLS: resync captures when the origin renumbers media sequence numbers, align repeated live segments by their retained sequence, and fail closed when implicit AES-128 IVs would shift across static gaps (explicit-IV playlists are still supported).</li>
           <li>Live HLS: respect RFC 8216 poll intervals, scale reload-stall timeouts with target duration, and end stalled captures instead of waiting forever.</li>
           <li>Live HLS: keep live recordings running when external subtitles are selected by skipping unsupported live subtitle renditions, report missing staged resources on restore, and surface skipped external subtitles instead of silently dropping them.</li>
@@ -77,7 +78,8 @@
           <li>Manifests: handle opaque HLS and DASH streams natively, without needing a probeable playlist, and fail closed on unsupported playlist semantics.</li>
           <li>Manifests: recover incomplete low-latency HLS delta updates, accept omitted rendition-report MSNs, and prefer poll-based delta recovery.</li>
           <li>HLS: report the highest declared rendition height from the guarded inspection, and ignore invalid declared resolution metadata.</li>
-          <li>Handoffs: bind browser handoffs to fresh, client-bound hello challenges so a replayed POST is rejected.</li>
+          <li>Handoffs: bind browser handoffs to fresh, client-bound Hello challenges; signed /add requests retain independent nonce-based replay protection.</li>
+          <li>Compatibility: full authenticated handoffs require Grab 6.6.8~beta.1 or newer and the Grab browser extension 1.6.47 or newer. Extension 1.6.47 and newer requires Grab 6.6.8~beta.1 or newer; older extension clients on new Grab releases are limited to confirmation-only handoffs.</li>
           <li>Queue: preserve legacy opaque-manifest rows with their public-only fetch policy.</li>
         </ul>
       </description>

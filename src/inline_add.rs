@@ -393,7 +393,7 @@ struct VideoLookupResult {
 }
 
 enum MediaLookupOutcome {
-    Manifest(Box<crate::manifest_intake::ManifestLookup>),
+    Manifest(Box<crate::manifest_intake::ManifestLookup>, bool),
     DirectFile,
     Gallery(Vec<crate::gallery_probe::GalleryItem>),
     Video(Box<VideoLookupResult>),
@@ -470,14 +470,14 @@ async fn lookup_media(
         url_host = %host,
         total_ms = started.elapsed().as_millis() as u64,
         result = match &result {
-            Ok(MediaLookupOutcome::Manifest(_)) => "manifest",
+            Ok(MediaLookupOutcome::Manifest(..)) => "manifest",
             Ok(MediaLookupOutcome::DirectFile) => "direct_file",
             Ok(MediaLookupOutcome::Gallery(_)) => "gallery",
             Ok(MediaLookupOutcome::Video(_)) => "video",
             Err(_) => "error",
         },
         lookup_winner = match &result {
-            Ok(MediaLookupOutcome::Manifest(_) | MediaLookupOutcome::DirectFile) => "native",
+            Ok(MediaLookupOutcome::Manifest(..) | MediaLookupOutcome::DirectFile) => "native",
             Ok(_) => "extractors",
             Err(_) => "none",
         },
@@ -741,7 +741,7 @@ async fn lookup_media_inner(
                     lookup_winner = "native",
                     "protocol-hinted manifest lookup resolved natively"
                 );
-                return Ok(MediaLookupOutcome::Manifest(Box::new(manifest)));
+                return Ok(MediaLookupOutcome::Manifest(Box::new(manifest), false));
             }
             Err(native_error) => {
                 // Keep this path sequential: start extractor discovery only
@@ -825,7 +825,7 @@ async fn lookup_media_inner(
                 extractor_future_dropped,
                 "concurrent media lookup arbitration"
             );
-            Ok(MediaLookupOutcome::Manifest(Box::new(manifest)))
+            Ok(MediaLookupOutcome::Manifest(Box::new(manifest), false))
         }
         NativePriorityOutcome::Fallback {
             native_error,
@@ -3794,7 +3794,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             }
                             return;
                         }
-                        MediaLookupOutcome::Manifest(manifest) => {
+                        MediaLookupOutcome::Manifest(manifest, content_type_identified) => {
                             let manifest = *manifest;
                             let preferred_quality = settings_b.video_quality();
                             let subtitle_language = settings_b.subtitle_language();
@@ -3802,6 +3802,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 .preferred_source(&preferred_quality, Some(&subtitle_language));
                             if let Some(source) = preferred_source.as_mut() {
                                 source.authenticated_manifest_hint = authenticated_manifest_hint;
+                                source.content_type_identified = content_type_identified;
                             }
                             show_manifest_ready(
                                 &step_b,

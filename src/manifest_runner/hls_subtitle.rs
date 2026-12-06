@@ -83,8 +83,13 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let offset_ms = parse_timestamp_map_offset(&lines[map_index])?;
     lines.remove(map_index);
 
-    for line in &mut lines {
+    let mut mapped_lines = Vec::with_capacity(lines.len());
+    let mut index = 0;
+    while index < lines.len() {
+        let line = &lines[index];
         let Some((start, end)) = line.split_once("-->") else {
+            mapped_lines.push(line.clone());
+            index += 1;
             continue;
         };
         let start = start.trim();
@@ -92,33 +97,48 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let (end_timestamp, settings) = end
             .split_once(char::is_whitespace)
             .map_or((end, ""), |(timestamp, settings)| (timestamp, settings));
-        let Some(start_ms) = parse_webvtt_timestamp(start) else {
-            continue;
-        };
-        let Some(end_ms) = parse_webvtt_timestamp(end_timestamp) else {
+        let (Some(start_ms), Some(end_ms)) = (
+            parse_webvtt_timestamp(start),
+            parse_webvtt_timestamp(end_timestamp),
+        ) else {
+            mapped_lines.push(line.clone());
+            index += 1;
             continue;
         };
         let mapped_start = start_ms + offset_ms;
         let mapped_end = end_ms + offset_ms;
         if mapped_end <= 0 {
-            *line = String::new();
+            // Drop the entire cue block, including an optional identifier.
+            if mapped_lines.last().is_some_and(|previous| !previous.is_empty()) {
+                mapped_lines.pop();
+            }
+            index += 1;
+            while index < lines.len() && !lines[index].is_empty() {
+                index += 1;
+            }
+            if index < lines.len() {
+                mapped_lines.push(String::new());
+                index += 1;
+            }
             continue;
         }
         let mapped_start = mapped_start.max(0);
         if mapped_start >= mapped_end {
-            *line = String::new();
+            mapped_lines.push(line.clone());
+            index += 1;
             continue;
         }
         let mapped_start = format_webvtt_timestamp(mapped_start)?;
         let mapped_end = format_webvtt_timestamp(mapped_end)?;
-        *line = if settings.is_empty() {
+        mapped_lines.push(if settings.is_empty() {
             format!("{mapped_start} --> {mapped_end}")
         } else {
             format!("{mapped_start} --> {mapped_end} {settings}")
-        };
+        });
+        index += 1;
     }
 
-    let mut mapped = lines.join("\n");
+    let mut mapped = mapped_lines.join("\n");
     if text.ends_with('\n') {
         mapped.push('\n');
     }

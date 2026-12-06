@@ -129,10 +129,7 @@ async fn inspect_response_headers(
     }
 
     let headers = response.headers();
-    let content_type = headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok());
-    if let Some(kind) = manifest_hint_from_content_type(content_type) {
+    if let Some(kind) = manifest_hint_from_headers(headers) {
         // Content-Type identifies the protocol candidate only. Native intake
         // fetches the bounded body and still requires the HLS/DASH signature.
         return Ok(DirectResourceOutcome::Manifest(kind));
@@ -160,6 +157,21 @@ async fn inspect_response_headers(
     // Dropping the response here closes the unused body stream; no media bytes
     // are downloaded or buffered by the preflight.
     Ok(DirectResourceOutcome::DirectFile(content_type))
+}
+
+/// Prefer an explicit downloadable attachment over generic text/XML protocol sniffing.
+fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    let hint = manifest_hint_from_content_type(content_type)?;
+    let content_disposition = headers
+        .get(CONTENT_DISPOSITION)
+        .and_then(|value| value.to_str().ok());
+    if hint == ManifestHint::Auto && content_disposition.is_some_and(has_download_disposition) {
+        return None;
+    }
+    Some(hint)
 }
 
 /// Identify stream protocols from response MIME without accepting the body.
@@ -373,6 +385,19 @@ mod tests {
             DirectResourceOutcome::Manifest(crate::media_types::ManifestKind::Hls)
         );
         server.await.expect("MIME fixture server task");
+    }
+
+    #[test]
+    fn generic_text_attachment_is_not_misclassified_as_a_manifest() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, "text/plain".parse().expect("valid MIME header"));
+        headers.insert(
+            CONTENT_DISPOSITION,
+            "attachment; filename=notes.txt"
+                .parse()
+                .expect("valid content disposition"),
+        );
+        assert_eq!(manifest_hint_from_headers(&headers), None);
     }
 
     #[test]

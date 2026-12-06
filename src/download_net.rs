@@ -340,13 +340,11 @@ mod browser_referer_tests {
             .expect("bind HTTP fixture");
         let address = listener.local_addr().expect("fixture address");
         let server = tokio::spawn(async move {
-            let (socket, _) = tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                listener.accept(),
-            )
-            .await
-            .expect("accept request timed out")
-            .expect("accept request");
+            let (socket, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                    .await
+                    .expect("accept request timed out")
+                    .expect("accept request");
             let mut socket = tokio::io::BufReader::new(socket);
             let mut request = String::new();
             loop {
@@ -367,9 +365,7 @@ mod browser_referer_tests {
             }
             socket
                 .get_mut()
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await
                 .expect("write fixture response");
             request
@@ -378,9 +374,7 @@ mod browser_referer_tests {
         let client = http_client_for(None, None).expect("build native HTTP client");
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            client
-                .get(format!("http://{address}/manifest.m3u8"))
-                .send(),
+            client.get(format!("http://{address}/manifest.m3u8")).send(),
         )
         .await
         .expect("native manifest request timed out")
@@ -390,7 +384,8 @@ mod browser_referer_tests {
         let request = server.await.expect("HTTP fixture task");
         let user_agent = request.lines().find_map(|line| {
             let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("user-agent").then_some(value.trim())
+            name.eq_ignore_ascii_case("user-agent")
+                .then_some(value.trim())
         });
         assert_eq!(user_agent, Some(DEFAULT_USER_AGENT));
     }

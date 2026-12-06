@@ -638,7 +638,9 @@ async fn clients_with_handoff_jar(
     let Some((jar, user_agent)) = staged_handoff_jar(raw_url).await else {
         return Ok(None);
     };
-    let user_agent = user_agent.unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
+    let user_agent = user_agent
+        .as_deref()
+        .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
     build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context).map(Some)
 }
 

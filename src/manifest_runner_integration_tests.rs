@@ -1082,8 +1082,9 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
     };
     let (_complete_abort_tx, mut complete_abort) = tokio::sync::oneshot::channel();
     assert!(
-        fetch_resources(
+        fetch_resources_with_retry(
             &client,
+            None,
             vec![complete_resource.clone()],
             &staging,
             1,
@@ -1127,8 +1128,9 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
     let attempt_resource = slow_resource.clone();
     let attempt = tokio::spawn(async move {
         let mut abort = abort_rx;
-        fetch_resources(
+        fetch_resources_with_retry(
             &attempt_client,
+            None,
             vec![attempt_resource],
             &attempt_directory,
             1,
@@ -1193,8 +1195,9 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
     downloaded.store(0, std::sync::atomic::Ordering::Relaxed);
     let (_resume_abort_tx, mut resume_abort) = tokio::sync::oneshot::channel();
     assert!(
-        fetch_resources(
+        fetch_resources_with_retry(
             &client,
+            None,
             vec![complete_resource, slow_resource],
             &staging,
             1,
@@ -1311,6 +1314,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         audio_dir: &audio_dir,
         transfer: LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -1343,6 +1347,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         audio_dir: &audio_dir,
         transfer: LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -1425,6 +1430,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1470,6 +1476,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1598,6 +1605,7 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1624,6 +1632,7 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1713,6 +1722,7 @@ async fn llhls_mapless_parts_are_staged_without_packet_sniffing() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1781,6 +1791,7 @@ async fn llhls_mapless_non_transport_stream_part_is_staged_for_ffmpeg() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1925,6 +1936,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 4,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1942,6 +1954,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 4,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2022,6 +2035,7 @@ async fn live_hls_sequence_gap_preserves_already_committed_media() {
     let outcome = apply_live_hls_snapshot(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2090,6 +2104,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2113,6 +2128,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2159,6 +2175,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
         audio_dir: &audio_dir,
         transfer: LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2243,6 +2260,7 @@ async fn live_hls_runner_returns_paused_without_finalizing() {
         audio_dir: &audio_dir,
         transfer: LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2287,6 +2305,7 @@ async fn live_hls_pause_does_not_commit_an_interrupted_window() {
     let stopped = apply_live_hls_snapshot(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2443,6 +2462,7 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
         apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 3,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2485,6 +2505,7 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
         apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 3,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2674,6 +2695,7 @@ async fn low_latency_dash_fetches_initialization_then_oldest_segments_with_one_r
         let outcome = apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 8,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2815,6 +2837,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
         apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 8,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2858,6 +2881,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
         let outcome = apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &attempt_client,
+                resource_retry_client: None,
                 concurrency: 8,
                 tx: &attempt_tx,
                 downloaded: &attempt_downloaded,
@@ -2947,6 +2971,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
         apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 8,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -3077,8 +3102,9 @@ async fn hls_fmp4_fixture_downloads_and_finalizes_with_audio_and_video() {
     let downloaded = Arc::new(AtomicU64::new(0));
     let (_abort_tx, mut abort) = tokio::sync::oneshot::channel();
     assert!(
-        fetch_resources(
+        fetch_resources_with_retry(
             &client,
+            None,
             hls_resources(&plan),
             &video_dir,
             3,
@@ -3326,6 +3352,7 @@ segment-001.m4s
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
+            resource_retry_client: None,
             tracks: &task_tracks,
             destination_parts: task_tracks.uses_destination_parts(),
             staging: &task_staging,
@@ -3447,6 +3474,7 @@ segment.m4s
     assert!(
         fetch_and_write_hls_track(ManifestHlsTrackTransfer {
             client: &client,
+            resource_retry_client: None,
             staging: &staging,
             plan: &plan,
             directory: &video_dir,
@@ -3746,8 +3774,9 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
     let (_abort_tx, mut abort) = tokio::sync::oneshot::channel();
 
     assert!(
-        fetch_resources(
+        fetch_resources_with_retry(
             &client,
+            None,
             dash_resources(&video_plan),
             &video_dir,
             3,
@@ -3760,8 +3789,9 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
         "DASH video resource fetch unexpectedly aborted"
     );
     assert!(
-        fetch_resources(
+        fetch_resources_with_retry(
             &client,
+            None,
             dash_resources(&audio_plan),
             &audio_dir,
             3,
@@ -3972,6 +4002,7 @@ async fn dynamic_dash_fmp4_fixture_runs_live_capture_and_finalizes_playable_mp4(
     let capture = run_live_dash_tracks(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 3,
             tx: &tx,
             downloaded: &downloaded,
@@ -4111,6 +4142,7 @@ async fn dynamic_dash_live_runner_pauses_and_retains_committed_window() {
     let capture = run_live_dash_tracks(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 3,
             tx: &tx,
             downloaded: &downloaded,
@@ -4172,6 +4204,7 @@ async fn dynamic_dash_live_runner_pauses_and_retains_committed_window() {
     let finished = run_live_dash_tracks(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 3,
             tx: &tx,
             downloaded: &downloaded,
@@ -4265,6 +4298,7 @@ async fn live_hls_snapshot_appends_fetched_mpegts_fragments_to_visible_destinati
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -4379,8 +4413,9 @@ program-after.ts
     let downloaded = Arc::new(AtomicU64::new(0));
     let (_abort_tx, mut abort) = tokio::sync::oneshot::channel();
     assert!(
-        fetch_resources(
+        fetch_resources_with_retry(
             &client,
+            None,
             hls_resources(&plan),
             &video_dir,
             2,
@@ -4604,6 +4639,7 @@ combined.mp4
     let destination_parts = tracks.uses_destination_parts();
     let transfer_result = transfer_static_manifest_tracks(ManifestStaticTransfer {
         client: &client,
+        resource_retry_client: None,
         tracks: &tracks,
         destination_parts,
         staging: &staging,
@@ -4783,6 +4819,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
     assert!(
         transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
+            resource_retry_client: None,
             tracks: &tracks,
             destination_parts,
             staging: &staging,
@@ -5195,6 +5232,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
             video_dir,
             audio_dir,
             client: fixture_client(),
+            resource_retry_client: None,
             tracks,
             guarded_child_hosts: crate::download_net::PublicResolutionSet::default(),
             has_audio: false,

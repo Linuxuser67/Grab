@@ -3347,6 +3347,20 @@ video.m3u8
     }
 
     #[test]
+    fn rejects_invalid_autoselect_value_when_default_is_no() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",AUTOSELECT=MAYBE,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+
+        assert!(matches!(
+            parse_hls_master_playlist(BASE_URL, body),
+            Err(ManifestError::UnsupportedPlaylist)
+        ));
+    }
+
+    #[test]
     fn default_rendition_with_explicit_autoselect_no_is_rejected() {
         let body = br#"#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=NO,URI="audio/en.m3u8"
@@ -3481,9 +3495,9 @@ video.m3u8
     }
 
     #[test]
-    fn rejects_default_renditions_without_autoselect() {
+    fn rejects_default_renditions_with_explicit_autoselect_no() {
         let body = br#"#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=NO,URI="audio/en.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
 video.m3u8
 "#;

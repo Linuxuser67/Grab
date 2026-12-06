@@ -856,7 +856,8 @@ async fn lookup_media_inner(
                     })
                 });
                 match native_result {
-                    Ok(manifest) => {
+                    Ok(mut manifest) => {
+                        manifest.content_type_identified = true;
                         tracing::info!(
                             url_host = %host,
                             native_ms = native_started.elapsed().as_millis() as u64,
@@ -4411,28 +4412,32 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
             let authenticated_manifest_hint =
                 should_fallback_to_ytdlp_on_retryable_failure(&url, manifest_hint.is_some());
             if crate::manifest_intake::supports_with_hint(&url, manifest_hint) {
-                let mut selected_source = {
+                let (mut selected_source, content_type_identified) = {
                     let manifest = step2.manifest.borrow();
                     let selected = step2.manifest_selection.borrow();
                     let selected_audio = step2.manifest_audio_selection.borrow();
                     let subtitle_language = m.settings().subtitle_language();
-                    manifest
+                    let matching_manifest = manifest
                         .as_ref()
-                        .filter(|manifest| manifest.source_url == url)
-                        .and_then(|manifest| {
-                            selected.as_ref().and_then(|key| {
-                                let subtitle_key =
-                                    manifest.preferred_subtitle_key(key, Some(&subtitle_language));
-                                manifest.selected_source(
-                                    key,
-                                    selected_audio.as_ref(),
-                                    subtitle_key.as_ref(),
-                                )
-                            })
+                        .filter(|manifest| manifest.source_url == url);
+                    let content_type_identified = matching_manifest
+                        .is_some_and(|manifest| manifest.content_type_identified);
+                    let selected_source = matching_manifest.and_then(|manifest| {
+                        selected.as_ref().and_then(|key| {
+                            let subtitle_key =
+                                manifest.preferred_subtitle_key(key, Some(&subtitle_language));
+                            manifest.selected_source(
+                                key,
+                                selected_audio.as_ref(),
+                                subtitle_key.as_ref(),
+                            )
                         })
+                    });
+                    (selected_source, content_type_identified)
                 };
                 if let Some(source) = selected_source.as_mut() {
                     source.authenticated_manifest_hint = authenticated_manifest_hint;
+                    source.content_type_identified = content_type_identified;
                 }
                 if let Some(source) = selected_source {
                     let filename = step2.name.text().trim().to_string();

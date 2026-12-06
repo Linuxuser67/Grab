@@ -108,8 +108,12 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
             index += 1;
             continue;
         };
-        let mapped_start = start_ms + offset_ms;
-        let mapped_end = end_ms + offset_ms;
+        let mapped_start = start_ms
+            .checked_add(offset_ms)
+            .ok_or_else(|| "Mapped WebVTT cue start timestamp overflows".to_string())?;
+        let mapped_end = end_ms
+            .checked_add(offset_ms)
+            .ok_or_else(|| "Mapped WebVTT cue end timestamp overflows".to_string())?;
         if mapped_end <= 0 {
             // Drop the entire cue block, including an optional identifier.
             if mapped_lines
@@ -182,7 +186,9 @@ fn parse_timestamp_map_offset(line: &str) -> Result<i128, String> {
     // MPEGTS is measured in 90 kHz ticks. Cue time is millisecond based;
     // rounding here is at most half a millisecond and avoids floating point.
     let mpegts_ms = (i128::from(mpegts) * 1_000 + 45_000) / 90_000;
-    Ok(mpegts_ms - local)
+    mpegts_ms
+        .checked_sub(local)
+        .ok_or_else(|| "WebVTT X-TIMESTAMP-MAP offset overflows".to_string())
 }
 
 fn parse_webvtt_timestamp(value: &str) -> Option<i128> {
@@ -212,7 +218,13 @@ fn parse_webvtt_timestamp(value: &str) -> Option<i128> {
     if minutes >= 60 || seconds >= 60 || hours < 0 || minutes < 0 || seconds < 0 {
         return None;
     }
-    Some(((hours * 60 + minutes) * 60 + seconds) * 1_000 + fraction)
+    hours
+        .checked_mul(60)?
+        .checked_add(minutes)?
+        .checked_mul(60)?
+        .checked_add(seconds)?
+        .checked_mul(1_000)?
+        .checked_add(fraction)
 }
 
 fn format_webvtt_timestamp(milliseconds: i128) -> Result<String, String> {
@@ -264,7 +276,7 @@ async fn map_staged_webvtt_segments(
         };
         crate::staged_file::write_staged_file_atomic(
             directory,
-            &format!("{}.timestamp-map.part", resource.filename),
+            ".webvtt-timestamp-map.part",
             &resource.filename,
             &mapped,
             crate::staged_file::StagedPublish::Replace,
@@ -379,6 +391,16 @@ caption.vtt
         assert_eq!(
             super::apply_timestamp_map(source).expect("no map needed"),
             None
+        );
+    }
+
+    #[test]
+    fn timestamp_map_rejects_overflowing_local_timestamps_without_panicking() {
+        let source = b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:999999999999999999999999999999999999999999:00:00.000,MPEGTS:0\n\n00:00:00.000 --> 00:00:01.000\nCaption\n";
+        assert!(
+            super::apply_timestamp_map(source)
+                .expect_err("timestamp arithmetic overflow must be rejected")
+                .contains("LOCAL value")
         );
     }
 

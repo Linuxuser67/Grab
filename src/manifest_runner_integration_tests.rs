@@ -5265,6 +5265,13 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
 async fn spawn_referer_sensitive_resource_server(
     accept_headerless: bool,
 ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    spawn_referer_sensitive_resource_server_with_limit(accept_headerless, 2).await
+}
+
+async fn spawn_referer_sensitive_resource_server_with_limit(
+    accept_headerless: bool,
+    max_requests: usize,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
     use tokio::io::AsyncWriteExt as _;
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -5272,8 +5279,8 @@ async fn spawn_referer_sensitive_resource_server(
         .expect("bind Referer-sensitive resource fixture");
     let address = listener.local_addr().expect("resource fixture address");
     let server = tokio::spawn(async move {
-        let mut requests = Vec::with_capacity(2);
-        for request_index in 0..2 {
+        let mut requests = Vec::with_capacity(max_requests);
+        for request_index in 0..max_requests {
             let accept_timeout = if request_index == 0 {
                 Duration::from_secs(5)
             } else {
@@ -5393,6 +5400,38 @@ fn fixture_request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
         let (header, value) = line.split_once(':')?;
         header.eq_ignore_ascii_case(name).then_some(value.trim())
     })
+}
+
+#[tokio::test]
+async fn static_hls_resource_fallback_403_is_not_retried_again() {
+    let root = TempRoot::new("referer-403-fallback-still-forbidden");
+    let (resource_base, server) =
+        spawn_referer_sensitive_resource_server_with_limit(false, 3).await;
+    let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
+    let primary = source_header_fixture_client();
+
+    let result =
+        run_referer_sensitive_static_hls_transfer(&tracks, &primary, &root, false, 4104).await;
+    let requests = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("fallback fixture must finish")
+        .expect("fallback fixture task must succeed");
+
+    assert_eq!(requests.len(), 2, "the headerless fallback is attempted once");
+    assert_eq!(
+        fixture_request_header(&requests[1], "referer"),
+        None,
+        "the fallback request omits Referer"
+    );
+    assert_eq!(
+        fixture_request_header(&requests[1], "origin"),
+        None,
+        "the fallback request omits Origin"
+    );
+    assert!(matches!(
+        result,
+        Err(ManifestRunError::Unsupported(message)) if message.contains("HTTP 403")
+    ));
 }
 
 async fn run_referer_sensitive_static_hls_transfer(

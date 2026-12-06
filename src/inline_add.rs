@@ -440,6 +440,18 @@ fn plain_fallback_allowed(url: &str) -> bool {
         && !crate::manifest_intake::supports(url)
 }
 
+/// Reuse a native manifest preview on submit when its protocol identity
+/// came from a verified response MIME rather than the URL or browser handoff.
+fn should_use_native_manifest_preview(
+    raw_url: &str,
+    preview_url: Option<&str>,
+    content_type_identified: bool,
+    manifest_hint: Option<crate::extension_server::ManifestHint>,
+) -> bool {
+    crate::manifest_intake::supports_with_hint(raw_url, manifest_hint)
+        || (content_type_identified && preview_url == Some(raw_url))
+}
+
 fn append_native_fallback_reason(message: &str, native_reason: Option<&str>) -> String {
     match native_reason.filter(|reason| !reason.is_empty()) {
         Some(reason) => format!(
@@ -4438,7 +4450,21 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
             let manifest_hint = handoff_manifest_hint_for_url(&step2, &url);
             let authenticated_manifest_hint =
                 should_fallback_to_ytdlp_on_retryable_failure(&url, manifest_hint.is_some());
-            if crate::manifest_intake::supports_with_hint(&url, manifest_hint) {
+            let (preview_url, preview_content_type_identified) = {
+                let manifest = step2.manifest.borrow();
+                manifest.as_ref().map_or((None, false), |manifest| {
+                    (
+                        Some(manifest.source_url.clone()),
+                        manifest.content_type_identified,
+                    )
+                })
+            };
+            if should_use_native_manifest_preview(
+                &url,
+                preview_url.as_deref(),
+                preview_content_type_identified,
+                manifest_hint,
+            ) {
                 let (mut selected_source, content_type_identified) = {
                     let manifest = step2.manifest.borrow();
                     let selected = step2.manifest_selection.borrow();
@@ -5731,6 +5757,36 @@ fn refresh_gallery_info(v: &VideoStep, title: &str, count_label: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mime_identified_manifest_preview_is_reused_only_for_the_same_url() {
+        let opaque = "https://cdn.example.test/api/playback?id=opaque";
+
+        assert!(should_use_native_manifest_preview(
+            opaque,
+            Some(opaque),
+            true,
+            None,
+        ));
+        assert!(!should_use_native_manifest_preview(
+            opaque,
+            Some(opaque),
+            false,
+            None,
+        ));
+        assert!(!should_use_native_manifest_preview(
+            opaque,
+            Some("https://cdn.example.test/api/other?id=opaque"),
+            true,
+            None,
+        ));
+        assert!(should_use_native_manifest_preview(
+            opaque,
+            None,
+            false,
+            Some(crate::extension_server::ManifestHint::Hls),
+        ));
+    }
 
     #[test]
     fn transient_ytdlp_fallback_requires_an_authenticated_opaque_manifest_hint() {

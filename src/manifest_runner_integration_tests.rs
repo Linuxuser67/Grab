@@ -5259,3 +5259,308 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
         "successful publication should consume the FFmpeg output part"
     );
 }
+
+
+/// Local resource fixture that rejects the source-page headers and accepts the
+/// exact same byte range when those headers are absent.
+async fn spawn_referer_sensitive_resource_server() -> (
+    String,
+    tokio::task::JoinHandle<Vec<String>>,
+) {
+    use tokio::io::AsyncWriteExt as _;
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind Referer-sensitive resource fixture");
+    let address = listener.local_addr().expect("resource fixture address");
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::with_capacity(2);
+        for request_index in 0..2 {
+            let accept_timeout = if request_index == 0 {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(750)
+            };
+            let accepted = tokio::time::timeout(accept_timeout, listener.accept()).await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                break;
+            };
+
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read Referer-sensitive resource request");
+                assert_ne!(read, 0, "resource request ended before its headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+                assert!(
+                    request.len() <= 16 * 1024,
+                    "resource request headers stay bounded"
+                );
+            }
+
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let lower = request.to_ascii_lowercase();
+            let has_source_headers = lower.lines().any(|line| {
+                line.starts_with("referer:") || line.starts_with("origin:")
+            });
+            let response = if has_source_headers {
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            } else {
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/4\r\nConnection: close\r\n\r\nDATA"
+                    .to_string()
+            };
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write Referer-sensitive resource response");
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), server)
+}
+
+fn referer_sensitive_hls_tracks(
+    resource_base: &str,
+) -> (Tracks, String) {
+    let playlist = b"#EXTM3U\n\
+#EXT-X-VERSION:4\n\
+#EXT-X-TARGETDURATION:4\n\
+#EXT-X-BYTERANGE:4@0\n\
+#EXTINF:4.0,\n\
+segment.m4s\n\
+#EXT-X-ENDLIST\n";
+    let mut plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.fixture.invalid/master.m3u8",
+        playlist,
+    )
+    .expect("parse Referer-sensitive HLS playlist");
+    assert_eq!(plan.resources.len(), 1, "fixture has one media resource");
+    plan.resources[0].url = Url::parse(&format!("{resource_base}/segment.m4s"))
+        .expect("loopback HLS resource URL");
+    plan.resources[0].range = Some(crate::manifest::ManifestByteRange {
+        offset: 0,
+        length: 4,
+    });
+    let resource = hls_resources(&plan)
+        .into_iter()
+        .next()
+        .expect("one planned HLS resource");
+    assert_eq!(
+        resource.range,
+        Some(crate::manifest::ManifestByteRange {
+            offset: 0,
+            length: 4,
+        }),
+        "the transfer fixture exercises the byte-range request path"
+    );
+    let filename = resource.filename;
+    (
+        Tracks::Hls {
+            video: Box::new(plan),
+            audio: None,
+            subtitle: None,
+            subtitle_language: None,
+            subtitle_metadata: None,
+            subtitle_format: SubtitleFormat::Text,
+        },
+        filename,
+    )
+}
+
+fn source_header_fixture_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::REFERER,
+        reqwest::header::HeaderValue::from_static("https://api.redgifs.com/"),
+    );
+    headers.insert(
+        reqwest::header::ORIGIN,
+        reqwest::header::HeaderValue::from_static("https://api.redgifs.com"),
+    );
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(headers)
+        .build()
+        .expect("build source-header fixture client")
+}
+
+fn fixture_request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+    request.lines().find_map(|line| {
+        let (header, value) = line.split_once(':')?;
+        header
+            .eq_ignore_ascii_case(name)
+            .then_some(value.trim())
+    })
+}
+
+async fn run_referer_sensitive_static_hls_transfer(
+    tracks: &Tracks,
+    primary: &reqwest::Client,
+    root: &TempRoot,
+    destination_parts: bool,
+    item_id: u64,
+) -> Result<bool, ManifestRunError> {
+    let staging = root.path().join("staging");
+    let video_dir = staging.join("video");
+    let audio_dir = staging.join("audio");
+    let destination_dir = root.path().join("destination");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create HLS video staging directory");
+    tokio::fs::create_dir_all(&audio_dir)
+        .await
+        .expect("create HLS audio staging directory");
+    tokio::fs::create_dir_all(&destination_dir)
+        .await
+        .expect("create HLS destination directory");
+    let destination = destination_dir.join("recording.mp4");
+    if destination_parts {
+        crate::manifest_destination::ensure_plan(
+            &staging,
+            &destination,
+            item_id,
+            false,
+            false,
+        )
+        .expect("persist destination-part ownership plan");
+    }
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_stop_sender, mut abort) = tokio::sync::oneshot::channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    transfer_static_manifest_tracks(ManifestStaticTransfer {
+        client: primary,
+        tracks,
+        destination_parts,
+        staging: &staging,
+        destination: &destination,
+        item_id,
+        video_dir: &video_dir,
+        audio_dir: &audio_dir,
+        concurrency: 1,
+        tx: &tx,
+        downloaded: &downloaded,
+        abort: &mut abort,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn static_hls_resource_retries_403_without_source_headers() {
+    let root = TempRoot::new("referer-403-static-hls");
+    let (resource_base, server) = spawn_referer_sensitive_resource_server().await;
+    let (tracks, filename) = referer_sensitive_hls_tracks(&resource_base);
+    let primary = source_header_fixture_client();
+
+    let result =
+        run_referer_sensitive_static_hls_transfer(&tracks, &primary, &root, false, 4101).await;
+    let requests = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("resource fixture must finish")
+        .expect("resource fixture task must succeed");
+
+    assert_eq!(
+        requests.len(),
+        2,
+        "a 403 with source headers must trigger exactly one fallback request"
+    );
+    assert!(matches!(result, Ok(true)), "native static HLS transfer: {result:?}");
+    assert_eq!(
+        fixture_request_header(&requests[0], "referer"),
+        Some("https://api.redgifs.com/")
+    );
+    assert_eq!(
+        fixture_request_header(&requests[0], "origin"),
+        Some("https://api.redgifs.com")
+    );
+    assert_eq!(
+        fixture_request_header(&requests[1], "referer"),
+        None,
+        "the fallback request must omit Referer"
+    );
+    assert_eq!(
+        fixture_request_header(&requests[1], "origin"),
+        None,
+        "the fallback request must omit Origin"
+    );
+    assert_eq!(
+        fixture_request_header(&requests[0], "range"),
+        Some("bytes=0-3")
+    );
+    assert_eq!(
+        fixture_request_header(&requests[1], "range"),
+        Some("bytes=0-3"),
+        "the fallback must preserve the original byte range"
+    );
+    assert_eq!(
+        tokio::fs::read(root.path().join("staging/video").join(filename))
+            .await
+            .expect("read staged HLS segment"),
+        b"DATA"
+    );
+}
+
+#[tokio::test]
+async fn ordered_hls_fragment_retries_403_without_source_headers() {
+    let root = TempRoot::new("referer-403-ordered-hls");
+    let (resource_base, server) = spawn_referer_sensitive_resource_server().await;
+    let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
+    let primary = source_header_fixture_client();
+
+    let result =
+        run_referer_sensitive_static_hls_transfer(&tracks, &primary, &root, true, 4102).await;
+    let requests = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("ordered HLS fixture must finish")
+        .expect("ordered HLS fixture task must succeed");
+
+    assert_eq!(
+        requests.len(),
+        2,
+        "the ordered writer must retry the 403 exactly once"
+    );
+    assert!(matches!(result, Ok(true)), "ordered HLS transfer: {result:?}");
+    let destination = root.path().join("destination/recording.mp4");
+    let part = crate::manifest_destination::part_path(
+        &root.path().join("staging"),
+        &destination,
+        4102,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .expect("resolve destination video part");
+    assert_eq!(
+        tokio::fs::read(part)
+            .await
+            .expect("read ordered HLS destination part"),
+        b"DATA"
+    );
+}
+
+#[tokio::test]
+async fn static_hls_resource_403_without_fallback_remains_unsupported() {
+    let root = TempRoot::new("referer-403-no-fallback");
+    let (resource_base, server) = spawn_referer_sensitive_resource_server().await;
+    let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
+    let primary = source_header_fixture_client();
+
+    let result =
+        run_referer_sensitive_static_hls_transfer(&tracks, &primary, &root, false, 4103).await;
+    let requests = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("no-fallback fixture must finish")
+        .expect("no-fallback fixture task must succeed");
+
+    assert_eq!(requests.len(), 1, "no fallback client means no retry");
+    assert!(
+        matches!(result, Err(ManifestRunError::Unsupported(message)) if message.contains("HTTP 403")),
+        "a 403 without a fallback must retain today's Unsupported classification: {result:?}"
+    );
+}

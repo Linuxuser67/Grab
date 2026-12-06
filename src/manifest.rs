@@ -2900,6 +2900,24 @@ segment-2.ts
     }
 
     #[test]
+    fn accepts_zero_duration_extinf_segments() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:0,
+zero-duration.ts
+#EXTINF:4,
+regular.ts
+#EXT-X-ENDLIST
+"#;
+
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("zero-duration EXTINF is a valid non-negative decimal duration");
+        assert_eq!(plan.local_playlist.segments.len(), 2);
+        assert_eq!(plan.local_playlist.segments[0].duration, 0.0);
+        assert_eq!(plan.local_playlist.segments[1].duration, 4.0);
+    }
+
+    #[test]
     fn invalid_start_offsets_and_unknown_required_attributes_fall_back() {
         let overflowing_offset = "9".repeat(400);
         let invalid_offset = format!(

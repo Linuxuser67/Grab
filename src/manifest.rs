@@ -4215,9 +4215,10 @@ segment.ts
         .expect("initial encrypted live snapshot");
         assert!(
             initial.local_playlist.segments.iter().all(|segment| {
-                segment.key.as_ref().is_some_and(|key| {
-                    key.method == KeyMethod::AES128 && key.iv.is_none()
-                })
+                segment
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
             }),
             "the fixture must use source-derived implicit IVs"
         );

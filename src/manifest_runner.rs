@@ -7453,8 +7453,8 @@ segment-2.ts
                     }
                 })
                 .collect::<Vec<_>>()
-                .join("\\n")
-                + "\\n";
+                .join("\n")
+                + "\n";
             std::fs::write(&playlist_path, implicit_playlist)
                 .expect("write playlist with implicit media-sequence IVs");
             let reference_output = fixture.path().join("implicit-iv-reference.ts");

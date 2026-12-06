@@ -2120,10 +2120,6 @@ pub(crate) fn parse_hls_master_playlist(
 /// unsupported encryption, invalid durations, or an empty media playlist.
 const HLS_METHOD_NONE_PARSE_IV_PREFIX: &str = "__grab_method_none_iv_sentinel";
 
-/// Work around m3u8-rs 6.0.1's inverted METHOD=NONE IV validation.
-/// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
-/// valid no-IV form. Inject a collision-free parser-only IV, then remove it
-/// from the parsed representation before applying Grab's encryption policy.
 /// Validate raw EXTINF syntax and its one-to-one association with segment URIs.
 ///
 /// m3u8-rs treats an unparseable EXTINF line as an unknown tag and leaves the
@@ -2163,9 +2159,7 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
             let parsed_duration = std::str::from_utf8(duration)
                 .ok()
                 .and_then(|value| value.parse::<f32>().ok());
-            if parsed_duration
-                .is_none_or(|value| !value.is_finite() || value.is_sign_negative())
-            {
+            if parsed_duration.is_none_or(|value| !value.is_finite() || value.is_sign_negative()) {
                 return Err(ManifestError::InvalidDuration);
             }
             awaiting_uri = true;
@@ -2186,6 +2180,11 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
     }
     Ok(())
 }
+
+/// Work around m3u8-rs 6.0.1's inverted METHOD=NONE IV validation.
+/// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
+/// valid no-IV form. Inject a collision-free parser-only IV, then remove it
+/// from the parsed representation before applying Grab's encryption policy.
 
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
     let mut sentinel = HLS_METHOD_NONE_PARSE_IV_PREFIX.to_string();

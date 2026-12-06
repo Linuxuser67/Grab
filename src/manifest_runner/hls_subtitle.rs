@@ -410,6 +410,45 @@ caption.vtt
         );
     }
 
+    #[tokio::test]
+    async fn staged_bom_prefixed_webvtt_segments_receive_timestamp_mapping() {
+        let directory = tempfile::tempdir().expect("create WebVTT staging directory");
+        let source = b"\xEF\xBB\xBFWEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\n\n00:00:00.000 --> 00:00:04.000\nCaption\n";
+        let plan = plan(FINITE_VOD);
+        let resource = plan
+            .resources
+            .first()
+            .expect("finite VOD plan contains a subtitle segment");
+        let path = directory.path().join(&resource.filename);
+        tokio::fs::write(&path, source)
+            .await
+            .expect("write BOM-prefixed WebVTT segment");
+
+        super::map_staged_webvtt_segments(directory.path(), &plan)
+            .await
+            .expect("map staged BOM-prefixed WebVTT segment");
+
+        let mapped = tokio::fs::read(&path)
+            .await
+            .expect("read mapped WebVTT segment");
+        let mapped = std::str::from_utf8(&mapped).expect("mapped WebVTT is UTF-8");
+        assert!(mapped.starts_with("\u{feff}WEBVTT"));
+        assert!(mapped.contains("00:00:05.000 --> 00:00:09.000"));
+        assert!(!mapped.contains("X-TIMESTAMP-MAP"));
+    }
+
+    #[test]
+    fn timestamp_map_handles_standalone_carriage_return_line_endings() {
+        let source = b"WEBVTT\rX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\r\r00:00:00.000 --> 00:00:04.000\rCaption\r";
+        let mapped = super::apply_timestamp_map(source)
+            .expect("valid timestamp map with CR-only line endings")
+            .expect("timestamp map is present");
+        assert_eq!(
+            String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
+            "WEBVTT\n\n00:00:05.000 --> 00:00:09.000\nCaption\n"
+        );
+    }
+
     #[test]
     fn timestamp_map_accepts_reversed_fields_and_two_part_local_timestamps() {
         let source = b"WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:01:02.500\n\n00:01:02.500 --> 00:01:04.000\nCaption\n";

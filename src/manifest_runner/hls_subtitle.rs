@@ -65,7 +65,19 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let Ok(text) = std::str::from_utf8(contents) else {
         return Ok(None);
     };
-    let mut lines = text.lines().map(str::to_string).collect::<Vec<_>>();
+    // WebVTT permits a single UTF-8 BOM before the file signature. Keep it
+    // when rewriting the segment, but exclude it from the first-line check.
+    let (bom, text) = match text.strip_prefix('\u{feff}') {
+        Some(text) => ("\u{feff}", text),
+        None => ("", text),
+    };
+    // WebVTT accepts CRLF, LF, and lone CR line terminators. Normalize them
+    // to LF because Rust's str::lines() does not recognize standalone CR.
+    let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = normalized_text
+        .lines()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
     if !lines
         .first()
         .is_some_and(|line| line.starts_with(WEBVTT_HEADER))
@@ -149,8 +161,11 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
     }
 
     let mut mapped = mapped_lines.join("\n");
-    if text.ends_with('\n') {
+    if normalized_text.ends_with('\n') {
         mapped.push('\n');
+    }
+    if !bom.is_empty() {
+        mapped.insert_str(0, bom);
     }
     Ok(Some(mapped.into_bytes()))
 }
@@ -275,6 +290,11 @@ fn format_webvtt_timestamp(milliseconds: i128) -> Result<String, String> {
     Ok(format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}"))
 }
 
+/// Match the WebVTT file signature, with or without its optional UTF-8 BOM.
+fn has_webvtt_signature(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"WEBVTT") || bytes.starts_with(b"\xEF\xBB\xBFWEBVTT")
+}
+
 /// Apply timestamp maps to staged WebVTT resources before FFmpeg opens the
 /// playlist. This keeps synchronization working with FFmpeg releases predating
 /// WebVTT demuxer support for X-TIMESTAMP-MAP.
@@ -307,13 +327,13 @@ pub(super) async fn map_staged_webvtt_segments(
         let mut file = tokio::fs::File::open(&path).await.map_err(|error| {
             ManifestRunError::Failed(format!("Could not open a staged subtitle segment: {error}"))
         })?;
-        let mut signature = [0_u8; 6];
+        let mut signature = [0_u8; 9];
         let signature_len = file.read(&mut signature).await.map_err(|error| {
             ManifestRunError::Failed(format!(
                 "Could not inspect a staged subtitle segment: {error}"
             ))
         })?;
-        if !signature[..signature_len].starts_with(b"WEBVTT") {
+        if !has_webvtt_signature(&signature[..signature_len]) {
             continue;
         }
         if metadata.len() > MAX_WEBVTT_SEGMENT_BYTES {
@@ -407,6 +427,45 @@ caption.vtt
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
             "WEBVTT\n\nintro\n00:00:05.000 --> 00:00:09.000 align:start\nCaption\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn staged_bom_prefixed_webvtt_segments_receive_timestamp_mapping() {
+        let directory = tempfile::tempdir().expect("create WebVTT staging directory");
+        let source = b"\xEF\xBB\xBFWEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\n\n00:00:00.000 --> 00:00:04.000\nCaption\n";
+        let plan = plan(FINITE_VOD);
+        let resource = plan
+            .resources
+            .first()
+            .expect("finite VOD plan contains a subtitle segment");
+        let path = directory.path().join(&resource.filename);
+        tokio::fs::write(&path, source)
+            .await
+            .expect("write BOM-prefixed WebVTT segment");
+
+        super::map_staged_webvtt_segments(directory.path(), &plan)
+            .await
+            .expect("map staged BOM-prefixed WebVTT segment");
+
+        let mapped = tokio::fs::read(&path)
+            .await
+            .expect("read mapped WebVTT segment");
+        let mapped = std::str::from_utf8(&mapped).expect("mapped WebVTT is UTF-8");
+        assert!(mapped.starts_with("\u{feff}WEBVTT"));
+        assert!(mapped.contains("00:00:05.000 --> 00:00:09.000"));
+        assert!(!mapped.contains("X-TIMESTAMP-MAP"));
+    }
+
+    #[test]
+    fn timestamp_map_handles_standalone_carriage_return_line_endings() {
+        let source = b"WEBVTT\rX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\r\r00:00:00.000 --> 00:00:04.000\rCaption\r";
+        let mapped = super::apply_timestamp_map(source)
+            .expect("valid timestamp map with CR-only line endings")
+            .expect("timestamp map is present");
+        assert_eq!(
+            String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
+            "WEBVTT\n\n00:00:05.000 --> 00:00:09.000\nCaption\n"
         );
     }
 

@@ -240,14 +240,16 @@ pub(super) async fn load_live_hls_track(
 
 const MAX_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u64 = 3;
-const MAX_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
+const MIN_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(30);
+const MAX_LIVE_HLS_LOW_LATENCY_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
 
 fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
     Duration::from_secs(target_duration.saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER))
+        .max(MIN_LIVE_HLS_RELOAD_STALL_WINDOW)
 }
 
 fn live_hls_low_latency_reload_stall_window(target_duration: u64) -> Duration {
-    live_hls_reload_stall_window(target_duration).min(MAX_LIVE_HLS_RELOAD_STALL_WINDOW)
+    live_hls_reload_stall_window(target_duration).min(MAX_LIVE_HLS_LOW_LATENCY_RELOAD_STALL_WINDOW)
 }
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
@@ -1700,10 +1702,10 @@ mod destination_part_tests {
         track.playlist_url = request_url;
         assert_eq!(
             live_hls_reload_stall_window(track.target_duration),
-            Duration::from_secs(6),
-            "a two-second target duration gets a three-target reload stall window"
+            Duration::from_secs(30),
+            "short standard playlists keep a minimum 30-second reload stall grace"
         );
-        track.last_successful_playlist_at = Instant::now() - Duration::from_secs(6);
+        track.last_successful_playlist_at = Instant::now() - Duration::from_secs(30);
 
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -1734,6 +1736,54 @@ mod destination_part_tests {
         .expect("an expired reload stall must finalize the captured media");
 
         assert_eq!(outcome, LiveHlsSnapshotOutcome::ContinuityLost);
+        assert_eq!(track.accumulator.segment_count(), 1);
+        server.await.expect("playlist error server task");
+    }
+
+    #[tokio::test]
+    async fn live_poll_preserves_capture_during_a_short_reload_outage() {
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n",
+        )
+        .expect("initial live playlist");
+        let accumulator = committed_part_accumulator(&initial);
+        let (request_url, server, server_address) =
+            spawn_live_playlist_status_server(503, "Service Unavailable").await;
+        let mut track = live_track_from_plan(&initial, accumulator);
+        track.playlist_url = request_url;
+        track.last_successful_playlist_at = Instant::now() - Duration::from_secs(6);
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", server_address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let outcome = poll_live_hls_track(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            BASE_URL,
+            &mut track,
+            &mut abort,
+            &mut guarded_child_hosts,
+            0,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+        )
+        .await
+        .expect("a transient reload failure inside the grace window must be retried");
+
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::RetryScheduled);
+        assert!(track.next_poll_at.is_some());
         assert_eq!(track.accumulator.segment_count(), 1);
         server.await.expect("playlist error server task");
     }
@@ -2200,23 +2250,34 @@ mod destination_part_tests {
     }
 
     #[test]
-    fn live_hls_reload_stall_window_scales_with_target_duration() {
+    fn live_hls_reload_stall_window_has_a_minimum_grace_and_scales_for_long_targets() {
+        assert_eq!(live_hls_reload_stall_window(2), Duration::from_secs(30));
+        assert_eq!(live_hls_reload_stall_window(4), Duration::from_secs(30));
+        assert_eq!(live_hls_reload_stall_window(10), Duration::from_secs(30));
+        assert_eq!(live_hls_reload_stall_window(40), Duration::from_secs(120));
         assert_eq!(
             live_hls_reload_stall_window(3_600),
             Duration::from_secs(10_800)
         );
-        assert_eq!(live_hls_reload_stall_window(4), Duration::from_secs(12));
     }
 
     #[test]
-    fn live_hls_low_latency_reload_stall_window_remains_bounded() {
+    fn live_hls_low_latency_reload_stall_window_has_a_floor_and_remains_bounded() {
         assert_eq!(
             live_hls_low_latency_reload_stall_window(3_600),
             Duration::from_secs(60)
         );
         assert_eq!(
+            live_hls_low_latency_reload_stall_window(20),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
             live_hls_low_latency_reload_stall_window(4),
-            Duration::from_secs(12)
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            live_hls_low_latency_reload_stall_window(2),
+            Duration::from_secs(30)
         );
     }
 

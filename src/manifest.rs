@@ -2362,7 +2362,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         segment.map = active_map.clone();
 
         let segment_duration = f64::from(segment.duration);
-        if !segment_duration.is_finite() || segment_duration <= 0.0 {
+        if !segment_duration.is_finite() || segment_duration.is_sign_negative() {
             return Err(ManifestError::InvalidDuration);
         }
         let duration = Duration::try_from_secs_f64(segment_duration)
@@ -2897,6 +2897,23 @@ segment-2.ts
             assert!(local.start.is_none());
             assert_eq!(local.segments.len(), 2);
         }
+    }
+
+    #[test]
+    fn rejects_negative_zero_extinf_segments() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:-0,
+negative-zero.ts
+#EXTINF:4,
+regular.ts
+#EXT-X-ENDLIST
+"#;
+
+        assert!(matches!(
+            plan_hls_media_playlist(BASE_URL, body),
+            Err(ManifestError::InvalidDuration)
+        ));
     }
 
     #[test]

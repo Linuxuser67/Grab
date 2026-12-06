@@ -1452,6 +1452,23 @@ fn standard_live_overlap(
         }
         return Ok((overlap_start, overlap_len));
     }
+
+    // Identity-only recovery may renumber the local playlist while leaving
+    // implicit AES-128 IVs tied to their original source MSNs. Exact-MSN
+    // overlap above is safe; a renumbered encrypted window is not.
+    if retained_segments
+        .iter()
+        .chain(snapshot.iter())
+        .any(|segment| {
+            segment
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+        })
+    {
+        return Err(ManifestError::LiveSequenceGap);
+    }
+
     let mut prefix = vec![0; identities.len()];
     for index in 1..identities.len() {
         let mut matched = prefix[index - 1];
@@ -2279,6 +2296,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     let mut maximum_segment_duration = 0.0_f64;
     let mut pending_method_none_reset = false;
     let mut pending_discontinuity = false;
+    let mut omitted_gap_before = false;
 
     let gap_removal = hls_gaps::plan_gap_removal(&playlist, is_live)?;
 
@@ -2400,7 +2418,22 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                 }
                 _ => None,
             };
+            omitted_gap_before = true;
             continue;
+        }
+
+        // Removing an earlier segment compacts the local playlist without
+        // changing MEDIA-SEQUENCE. FFmpeg derives an implicit AES-128 IV from
+        // that local sequence plus segment position, so the source IV would
+        // shift for every retained segment after the gap. Keep this combination
+        // on the fallback path unless the origin supplied an explicit IV.
+        if omitted_gap_before
+            && segment
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+        {
+            return Err(ManifestError::UnsupportedEncryption);
         }
 
         if pending_discontinuity {
@@ -4202,6 +4235,45 @@ segment.ts
                 .resources
                 .iter()
                 .any(|resource| resource.url.path().ends_with("/204.ts"))
+        );
+    }
+
+    #[test]
+    fn live_implicit_aes128_iv_does_not_resync_after_media_sequence_renumbering() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("initial encrypted live snapshot");
+        assert!(
+            initial.local_playlist.segments.iter().all(|segment| {
+                segment
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+            }),
+            "the fixture must use source-derived implicit IVs"
+        );
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial encrypted snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial encrypted snapshot");
+
+        let renumbered = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n#EXTINF:4,\n203.ts\n",
+        )
+        .expect("renumbered encrypted live snapshot");
+
+        assert!(
+            matches!(
+                accumulator.prepare_update(&renumbered),
+                Err(ManifestError::LiveSequenceGap)
+            ),
+            "renumbered encrypted captures with implicit IVs must end rather than reuse old local sequence numbers"
         );
     }
 

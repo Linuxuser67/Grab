@@ -154,6 +154,68 @@ mod tests {
     }
 
     #[test]
+    fn static_gap_after_implicit_aes128_key_falls_back() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MEDIA-SEQUENCE:700
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+first.ts
+#EXT-X-GAP
+#EXTINF:4,
+unavailable.ts
+#EXTINF:4,
+last.ts
+#EXT-X-ENDLIST
+"#;
+
+        assert!(
+            matches!(
+                plan_hls_media_playlist(BASE_URL, body),
+                Err(ManifestError::UnsupportedEncryption)
+            ),
+            "removing a gap must not shift the implicit AES-128 IV sequence for later segments"
+        );
+    }
+
+    #[test]
+    fn static_gap_with_explicit_aes128_iv_remains_supported() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MEDIA-SEQUENCE:700
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x000000000000000000000000000002bc
+#EXTINF:4,
+first.ts
+#EXT-X-GAP
+#EXTINF:4,
+unavailable.ts
+#EXTINF:4,
+last.ts
+#EXT-X-ENDLIST
+"#;
+
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("explicit IV does not depend on the compacted local segment position");
+        let local = m3u8_rs::parse_media_playlist_res(
+            &plan
+                .local_playlist_bytes()
+                .expect("serialize local playlist"),
+        )
+        .expect("parse local playlist");
+        assert_eq!(local.segments.len(), 2);
+        assert!(
+            local.segments.iter().all(|segment| {
+                segment.key.as_ref().is_some_and(|key| {
+                    key.iv.as_deref() == Some("0x000000000000000000000000000002bc")
+                })
+            }),
+            "the explicit source IV must be retained on each kept segment"
+        );
+    }
+
+    #[test]
     fn live_playlists_with_gap_markers_fall_back() {
         let body =
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nfirst.ts\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n";

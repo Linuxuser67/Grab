@@ -745,6 +745,9 @@ async fn apply_live_hls_snapshot_step(
     write_live_playlist(&track.directory, &track.accumulator)
         .await
         .map_err(ManifestRunError::Failed)?;
+    // Delta-skip eligibility and the reload-stall grace are based on durable
+    // local state, not on an HTTP response that may not have been committed.
+    track.last_successful_playlist_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
     if let Some(intent) = append_live_hls_destination_part(track, abort).await? {
         return Ok(LiveHlsApplyOutcome::Snapshot(
             LiveHlsSnapshotOutcome::Stopped(intent),
@@ -1058,7 +1061,6 @@ async fn poll_live_hls_track(
         };
         let snapshot_received_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
         track.snapshot_at = snapshot_received_at;
-        track.last_successful_playlist_at = snapshot_received_at;
         if let Err(error) =
             guard_manifest_child_url(source_url, &plan.playlist_url, guarded_child_hosts)
         {
@@ -1913,10 +1915,9 @@ mod destination_part_tests {
             initial_body,
         )
         .expect("initial committed LL-HLS snapshot");
+        let staging = tempfile::tempdir().expect("create LL-HLS staging directory");
         let mut track = live_track_from_plan(&initial, committed_part_accumulator(&initial));
-        track.directory = tempfile::tempdir()
-            .expect("create LL-HLS staging directory")
-            .keep();
+        track.directory = staging.path().to_path_buf();
         track.playlist_url = request_url;
         track.last_successful_playlist_at =
             Instant::now() - Duration::from_millis(5_500);
@@ -1975,9 +1976,6 @@ mod destination_part_tests {
             "the recovery request must be a complete playlist"
         );
         server.await.expect("LL-HLS fixture server task");
-        tokio::fs::remove_dir_all(&track.directory)
-            .await
-            .expect("remove LL-HLS staging directory");
     }
 
     #[tokio::test]

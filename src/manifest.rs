@@ -1634,7 +1634,7 @@ fn hls_attribute_list_contains_name(attributes: &[u8], expected_name: &[u8]) -> 
 
 /// Preserve the distinction between an absent AUTOSELECT and explicit AUTOSELECT=NO.
 fn hls_media_autoselect_attribute_presence(body: &[u8]) -> Vec<bool> {
-    body.split(|byte| *byte == b'\\n')
+    body.split(|byte| *byte == b'\n')
         .filter_map(|raw_line| {
             let line = raw_line.trim_ascii();
             let attributes = line.strip_prefix(b"#EXT-X-MEDIA:")?;

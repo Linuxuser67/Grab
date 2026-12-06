@@ -1092,7 +1092,7 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
 }
 
 /// Build source-page headers shared by native HTTP requests.
-fn source_context_headers(
+pub(crate) fn source_context_headers(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();

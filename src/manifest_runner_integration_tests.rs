@@ -5378,21 +5378,32 @@ segment.m4s\n\
     )
 }
 
-fn source_header_fixture_client() -> reqwest::Client {
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(
-        reqwest::header::REFERER,
-        reqwest::header::HeaderValue::from_static("https://api.redgifs.com/"),
+fn source_header_fixture_clients(
+    resource_base: &str,
+) -> crate::manifest_intake::ManifestAttemptClients {
+    let exported = concat!(
+        "# Netscape HTTP Cookie File\n",
+        "127.0.0.1\tFALSE\t/\tFALSE\t0\tsid\tmanifest-fixture\n",
     );
-    headers.insert(
-        reqwest::header::ORIGIN,
-        reqwest::header::HeaderValue::from_static("https://api.redgifs.com"),
+    let (jar, count) = crate::cookies::jar_from_export(exported);
+    assert_eq!(count, 1, "the fixture jar contains one scoped cookie");
+
+    let target = format!("{resource_base}/segment.m4s");
+    let clients = crate::manifest_intake::build_manifest_attempt_clients(
+        None,
+        Some(jar),
+        Some("Grab-Manifest-Resource-Test"),
+        Some(crate::referrer::RefererContext {
+            source: "http://api.redgifs.com/watch",
+            target: &target,
+        }),
+    )
+    .expect("build primary and headerless resource clients");
+    assert!(
+        clients.resource_retry.is_some(),
+        "valid source headers must provision the fallback client"
     );
-    reqwest::Client::builder()
-        .no_proxy()
-        .default_headers(headers)
-        .build()
-        .expect("build source-header fixture client")
+    clients
 }
 
 fn fixture_request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
@@ -5402,16 +5413,64 @@ fn fixture_request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+fn assert_referer_sensitive_request_pair(requests: &[String]) {
+    assert_eq!(requests.len(), 2, "one primary and one fallback request");
+    assert_eq!(
+        fixture_request_header(&requests[0], "referer"),
+        Some("http://api.redgifs.com/"),
+        "primary request keeps source Referer"
+    );
+    assert_eq!(
+        fixture_request_header(&requests[0], "origin"),
+        Some("http://api.redgifs.com"),
+        "primary request keeps source Origin"
+    );
+    assert_eq!(
+        fixture_request_header(&requests[1], "referer"),
+        None,
+        "fallback omits Referer"
+    );
+    assert_eq!(
+        fixture_request_header(&requests[1], "origin"),
+        None,
+        "fallback omits Origin"
+    );
+    for request in requests {
+        assert_eq!(
+            fixture_request_header(request, "cookie"),
+            Some("sid=manifest-fixture"),
+            "both clients share the attempt cookie jar"
+        );
+        assert_eq!(
+            fixture_request_header(request, "user-agent"),
+            Some("Grab-Manifest-Resource-Test"),
+            "both clients retain the browser User-Agent"
+        );
+        assert_eq!(
+            fixture_request_header(request, "range"),
+            Some("bytes=0-3"),
+            "fallback preserves the requested byte range"
+        );
+    }
+}
+
 #[tokio::test]
 async fn static_hls_resource_fallback_403_is_not_retried_again() {
     let root = TempRoot::new("referer-403-fallback-still-forbidden");
     let (resource_base, server) =
         spawn_referer_sensitive_resource_server_with_limit(false, 3).await;
     let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
-    let primary = source_header_fixture_client();
+    let clients = source_header_fixture_clients(&resource_base);
 
-    let result =
-        run_referer_sensitive_static_hls_transfer(&tracks, &primary, &root, false, 4104).await;
+    let result = run_referer_sensitive_static_hls_transfer(
+        &tracks,
+        &clients.primary,
+        clients.resource_retry.as_ref(),
+        &root,
+        false,
+        4104,
+    )
+    .await;
     let requests = tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("fallback fixture must finish")
@@ -5422,16 +5481,7 @@ async fn static_hls_resource_fallback_403_is_not_retried_again() {
         2,
         "the headerless fallback is attempted once"
     );
-    assert_eq!(
-        fixture_request_header(&requests[1], "referer"),
-        None,
-        "the fallback request omits Referer"
-    );
-    assert_eq!(
-        fixture_request_header(&requests[1], "origin"),
-        None,
-        "the fallback request omits Origin"
-    );
+    assert_referer_sensitive_request_pair(&requests);
     assert!(matches!(
         result,
         Err(ManifestRunError::Unsupported(message)) if message.contains("HTTP 403")
@@ -5441,6 +5491,7 @@ async fn static_hls_resource_fallback_403_is_not_retried_again() {
 async fn run_referer_sensitive_static_hls_transfer(
     tracks: &Tracks,
     primary: &reqwest::Client,
+    resource_retry_client: Option<&reqwest::Client>,
     root: &TempRoot,
     destination_parts: bool,
     item_id: u64,
@@ -5469,6 +5520,7 @@ async fn run_referer_sensitive_static_hls_transfer(
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
     transfer_static_manifest_tracks(ManifestStaticTransfer {
         client: primary,
+        resource_retry_client,
         tracks,
         destination_parts,
         staging: &staging,
@@ -5489,50 +5541,26 @@ async fn static_hls_resource_retries_403_without_source_headers() {
     let root = TempRoot::new("referer-403-static-hls");
     let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;
     let (tracks, filename) = referer_sensitive_hls_tracks(&resource_base);
-    let primary = source_header_fixture_client();
+    let clients = source_header_fixture_clients(&resource_base);
 
-    let result =
-        run_referer_sensitive_static_hls_transfer(&tracks, &primary, &root, false, 4101).await;
+    let result = run_referer_sensitive_static_hls_transfer(
+        &tracks,
+        &clients.primary,
+        clients.resource_retry.as_ref(),
+        &root,
+        false,
+        4101,
+    )
+    .await;
     let requests = tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("resource fixture must finish")
         .expect("resource fixture task must succeed");
 
-    assert_eq!(
-        requests.len(),
-        2,
-        "a 403 with source headers must trigger exactly one fallback request"
-    );
+    assert_referer_sensitive_request_pair(&requests);
     assert!(
         matches!(result, Ok(true)),
         "native static HLS transfer: {result:?}"
-    );
-    assert_eq!(
-        fixture_request_header(&requests[0], "referer"),
-        Some("https://api.redgifs.com/")
-    );
-    assert_eq!(
-        fixture_request_header(&requests[0], "origin"),
-        Some("https://api.redgifs.com")
-    );
-    assert_eq!(
-        fixture_request_header(&requests[1], "referer"),
-        None,
-        "the fallback request must omit Referer"
-    );
-    assert_eq!(
-        fixture_request_header(&requests[1], "origin"),
-        None,
-        "the fallback request must omit Origin"
-    );
-    assert_eq!(
-        fixture_request_header(&requests[0], "range"),
-        Some("bytes=0-3")
-    );
-    assert_eq!(
-        fixture_request_header(&requests[1], "range"),
-        Some("bytes=0-3"),
-        "the fallback must preserve the original byte range"
     );
     assert_eq!(
         tokio::fs::read(root.path().join("staging/video").join(filename))
@@ -5547,20 +5575,23 @@ async fn ordered_hls_fragment_retries_403_without_source_headers() {
     let root = TempRoot::new("referer-403-ordered-hls");
     let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;
     let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
-    let primary = source_header_fixture_client();
+    let clients = source_header_fixture_clients(&resource_base);
 
-    let result =
-        run_referer_sensitive_static_hls_transfer(&tracks, &primary, &root, true, 4102).await;
+    let result = run_referer_sensitive_static_hls_transfer(
+        &tracks,
+        &clients.primary,
+        clients.resource_retry.as_ref(),
+        &root,
+        true,
+        4102,
+    )
+    .await;
     let requests = tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("ordered HLS fixture must finish")
         .expect("ordered HLS fixture task must succeed");
 
-    assert_eq!(
-        requests.len(),
-        2,
-        "the ordered writer must retry the 403 exactly once"
-    );
+    assert_referer_sensitive_request_pair(&requests);
     assert!(
         matches!(result, Ok(true)),
         "ordered HLS transfer: {result:?}"
@@ -5592,7 +5623,7 @@ async fn static_hls_resource_403_without_source_headers_is_not_retried() {
         .expect("build headerless fixture client");
 
     let result =
-        run_referer_sensitive_static_hls_transfer(&tracks, &primary, &root, false, 4103).await;
+        run_referer_sensitive_static_hls_transfer(&tracks, &primary, None, &root, false, 4103).await;
     let requests = tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("no-fallback fixture must finish")

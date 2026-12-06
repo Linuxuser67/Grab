@@ -593,8 +593,9 @@ async fn apply_live_hls_snapshot_step(
     let fetch_outcome = if resources.is_empty() {
         Ok(ResourceFetchOutcome::Complete)
     } else {
-        fetch_resources_with_stop(
+        fetch_resources_with_stop_and_retry(
             client,
+            transfer.resource_retry_client,
             resources,
             &track.directory,
             connections,
@@ -1715,6 +1716,7 @@ mod destination_part_tests {
         let outcome = poll_live_hls_track(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1772,6 +1774,7 @@ mod destination_part_tests {
         let outcome = apply_live_hls_snapshot_step(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1829,6 +1832,7 @@ mod destination_part_tests {
         let outcome = poll_live_hls_track(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1902,6 +1906,7 @@ mod destination_part_tests {
 
         let transfer = LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,

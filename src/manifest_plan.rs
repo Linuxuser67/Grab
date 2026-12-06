@@ -1603,13 +1603,17 @@ segment.ts
             .expect("valid direct HLS media playlist");
         let lookup = ManifestLookup {
             source_url: source_url.to_string(),
-            content_type_identified: false,
+            content_type_identified: true,
             manifest: NativeManifest::HlsMedia(Box::new(plan)),
         };
         let source = lookup
             .selected_source(&ManifestRepresentationKey::from("hls-media"), None, None)
             .expect("direct HLS source");
         assert_eq!(source.output_container, Some(ManifestContainer::Ts));
+        assert!(
+            source.content_type_identified,
+            "a selected queue source must retain MIME-only protocol provenance"
+        );
     }
 
     #[test]

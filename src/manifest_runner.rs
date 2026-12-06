@@ -7939,7 +7939,7 @@ segment-2.ts
                     "-select_streams",
                     "s:0",
                     "-show_entries",
-                    "packet=pts_time",
+                    "packet=pts_time,size",
                     "-of",
                     "csv=p=0",
                 ])
@@ -7952,13 +7952,20 @@ segment-2.ts
                 "ffprobe rejected the embedded WebVTT stream: {}",
                 String::from_utf8_lossy(&probe.stderr)
             );
-            let first_pts = String::from_utf8_lossy(&probe.stdout)
+            let first_cue_pts = String::from_utf8_lossy(&probe.stdout)
                 .lines()
-                .find_map(|line| line.trim().parse::<f64>().ok())
-                .expect("the embedded WebVTT stream must have a packet timestamp");
+                .find_map(|line| {
+                    let mut fields = line.trim().split(',');
+                    let pts = fields.next()?.parse::<f64>().ok()?;
+                    let size = fields.next()?.parse::<u64>().ok()?;
+                    // mov_text emits an empty initial packet at time zero.
+                    // The first packet with actual cue payload is the cue time.
+                    (size > 2).then_some(pts)
+                })
+                .expect("the embedded WebVTT stream must contain a cue packet");
             assert!(
-                (4.9..5.1).contains(&first_pts),
-                "X-TIMESTAMP-MAP MPEGTS:450000 must place the first cue at 5 seconds, got {first_pts}"
+                (4.9..5.1).contains(&first_cue_pts),
+                "X-TIMESTAMP-MAP MPEGTS:450000 must place the first cue packet at 5 seconds, got {first_cue_pts}"
             );
         }
         if native_subtitle_format == Some(SubtitleFormat::Fmp4) {

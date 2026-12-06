@@ -1910,17 +1910,14 @@ mod destination_part_tests {
         fixture_plan_url
             .set_scheme("https")
             .expect("convert fixture URL to planning scheme");
-        let initial = crate::manifest::plan_hls_media_playlist(
-            fixture_plan_url.as_str(),
-            initial_body,
-        )
-        .expect("initial committed LL-HLS snapshot");
+        let initial =
+            crate::manifest::plan_hls_media_playlist(fixture_plan_url.as_str(), initial_body)
+                .expect("initial committed LL-HLS snapshot");
         let staging = tempfile::tempdir().expect("create LL-HLS staging directory");
         let mut track = live_track_from_plan(&initial, committed_part_accumulator(&initial));
         track.directory = staging.path().to_path_buf();
         track.playlist_url = request_url;
-        track.last_successful_playlist_at =
-            Instant::now() - Duration::from_millis(5_500);
+        track.last_successful_playlist_at = Instant::now() - Duration::from_millis(5_500);
         assert_eq!(
             track.can_skip_until(),
             Some(Duration::from_secs(12)),

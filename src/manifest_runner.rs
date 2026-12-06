@@ -85,6 +85,7 @@ const MAX_DASH_LIVE_STATE_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone, Copy)]
 struct LiveManifestTransfer<'a> {
     client: &'a reqwest::Client,
+    resource_retry_client: Option<&'a reqwest::Client>,
     concurrency: usize,
     tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &'a Arc<AtomicU64>,
@@ -417,6 +418,13 @@ struct Resource {
     range: Option<ManifestByteRange>,
     filename: String,
     key: bool,
+}
+
+/// Both request policies for one manifest resource transfer.
+#[derive(Clone, Copy)]
+struct ManifestResourceClients<'a> {
+    primary: &'a reqwest::Client,
+    without_source_headers: Option<&'a reqwest::Client>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -834,6 +842,7 @@ async fn await_manifest_operation_or_stop<T>(
 /// State resolved before any manifest resources are transferred.
 struct ManifestPreparation {
     staging: PathBuf,
+    resource_retry_client: Option<reqwest::Client>,
     dest_dir: PathBuf,
     output_part: PathBuf,
     video_dir: PathBuf,
@@ -1068,6 +1077,7 @@ async fn prepare_manifest_attempt(
     };
     let ResolvedManifestTracks {
         client,
+        resource_retry_client,
         tracks,
         guarded_child_hosts,
         has_audio,
@@ -1133,6 +1143,7 @@ async fn prepare_manifest_attempt(
             finish_requested,
             concurrency,
             downloaded,
+            resource_retry_client,
         },
     )))
 }
@@ -1146,6 +1157,7 @@ struct ResolvedTracks {
 /// Resolved manifest tracks and the network client used to transfer them.
 struct ResolvedManifestTracks {
     client: reqwest::Client,
+    resource_retry_client: Option<reqwest::Client>,
     tracks: Tracks,
     guarded_child_hosts: crate::download_net::PublicResolutionSet,
     has_audio: bool,
@@ -1158,10 +1170,16 @@ async fn resolve_manifest_tracks(
     offline_tracks: &mut Option<Tracks>,
     finish_requested: bool,
 ) -> Result<ResolvedManifestTracks, ManifestRunError> {
-    let (client, force_offline) = if finish_requested {
-        (reqwest::Client::new(), true)
+    let (clients, force_offline) = if finish_requested {
+        (
+            crate::manifest_intake::ManifestAttemptClients {
+                primary: reqwest::Client::new(),
+                resource_retry: None,
+            },
+            true,
+        )
     } else {
-        match crate::manifest_intake::client_for_manifest(
+        match crate::manifest_intake::clients_for_manifest(
             &job.source.url,
             &job.cookies_browser,
             job.proxy.as_ref(),
@@ -1174,14 +1192,20 @@ async fn resolve_manifest_tracks(
         )
         .await
         {
-            Ok(client) => (client, false),
+            Ok(clients) => (clients, false),
             Err(error) if offline_tracks.is_some() => {
                 tracing::warn!(
                     item_id = job.item_id,
                     error = %error,
                     "live stream source is unavailable; finalizing the committed local capture"
                 );
-                (reqwest::Client::new(), true)
+                (
+                    crate::manifest_intake::ManifestAttemptClients {
+                        primary: reqwest::Client::new(),
+                        resource_retry: None,
+                    },
+                    true,
+                )
             }
             Err(error) => {
                 return Err(ManifestRunError::Failed(format!(
@@ -1190,6 +1214,10 @@ async fn resolve_manifest_tracks(
             }
         }
     };
+    let crate::manifest_intake::ManifestAttemptClients {
+        primary: client,
+        resource_retry: resource_retry_client,
+    } = clients;
 
     let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
     let mut skipped_external_subtitles = false;
@@ -1267,6 +1295,7 @@ async fn resolve_manifest_tracks(
     };
     Ok(ResolvedManifestTracks {
         client,
+        resource_retry_client,
         tracks,
         guarded_child_hosts,
         has_audio,
@@ -1277,6 +1306,7 @@ async fn resolve_manifest_tracks(
 /// Inputs for downloading and assembling the selected non-live manifest tracks.
 struct ManifestStaticTransfer<'a> {
     client: &'a reqwest::Client,
+    resource_retry_client: Option<&'a reqwest::Client>,
     tracks: &'a Tracks,
     destination_parts: bool,
     staging: &'a Path,
@@ -1293,6 +1323,7 @@ struct ManifestStaticTransfer<'a> {
 /// Common fields shared by every selected static manifest track transfer.
 struct ManifestStaticTrackContext<'a> {
     client: &'a reqwest::Client,
+    resource_retry_client: Option<&'a reqwest::Client>,
     staging: &'a Path,
     destination: &'a Path,
     item_id: u64,
@@ -1311,6 +1342,7 @@ impl ManifestStaticTrackContext<'_> {
     ) -> ManifestHlsTrackTransfer<'a> {
         ManifestHlsTrackTransfer {
             client: self.client,
+            resource_retry_client: self.resource_retry_client,
             staging: self.staging,
             plan,
             directory,
@@ -1335,6 +1367,7 @@ impl ManifestStaticTrackContext<'_> {
     ) -> ManifestDashTrackTransfer<'a> {
         ManifestDashTrackTransfer {
             client: self.client,
+            resource_retry_client: self.resource_retry_client,
             staging: self.staging,
             plan,
             directory,
@@ -1680,6 +1713,7 @@ async fn transfer_static_manifest_tracks(
 ) -> Result<bool, ManifestRunError> {
     let ManifestStaticTransfer {
         client,
+        resource_retry_client,
         tracks,
         destination_parts,
         staging,
@@ -1694,6 +1728,7 @@ async fn transfer_static_manifest_tracks(
     } = context;
     let track_context = ManifestStaticTrackContext {
         client,
+        resource_retry_client,
         staging,
         destination,
         item_id,
@@ -1751,8 +1786,11 @@ async fn transfer_static_manifest_tracks(
                 if let Some(audio) = audio {
                     let (video_abort_sender, mut video_abort) = tokio::sync::oneshot::channel();
                     let (audio_abort_sender, mut audio_abort) = tokio::sync::oneshot::channel();
-                    let video_transfer = fetch_resources(
-                        client,
+                    let video_transfer = fetch_resources_with_retry(
+                        ManifestResourceClients {
+                            primary: client,
+                            without_source_headers: resource_retry_client,
+                        },
                         hls_resources(video.as_ref()),
                         video_dir,
                         HLS_STATIC_RESOURCE_CONNECTIONS,
@@ -1760,8 +1798,11 @@ async fn transfer_static_manifest_tracks(
                         downloaded,
                         &mut video_abort,
                     );
-                    let audio_transfer = fetch_resources(
-                        client,
+                    let audio_transfer = fetch_resources_with_retry(
+                        ManifestResourceClients {
+                            primary: client,
+                            without_source_headers: resource_retry_client,
+                        },
                         hls_resources(audio.as_ref()),
                         audio_dir,
                         HLS_STATIC_RESOURCE_CONNECTIONS,
@@ -1780,8 +1821,11 @@ async fn transfer_static_manifest_tracks(
                     {
                         return Ok(false);
                     }
-                } else if !fetch_resources(
-                    client,
+                } else if !fetch_resources_with_retry(
+                    ManifestResourceClients {
+                        primary: client,
+                        without_source_headers: resource_retry_client,
+                    },
                     hls_resources(video.as_ref()),
                     video_dir,
                     HLS_STATIC_RESOURCE_CONNECTIONS,
@@ -1802,8 +1846,11 @@ async fn transfer_static_manifest_tracks(
             if let Some(subtitle) = subtitle {
                 let subtitle_dir = staging.join("subtitles");
                 ensure_track_dir(&subtitle_dir).await?;
-                if !fetch_resources(
-                    client,
+                if !fetch_resources_with_retry(
+                    ManifestResourceClients {
+                        primary: client,
+                        without_source_headers: resource_retry_client,
+                    },
                     hls_resources(subtitle),
                     &subtitle_dir,
                     HLS_STATIC_RESOURCE_CONNECTIONS,
@@ -2400,6 +2447,7 @@ pub(crate) async fn run_manifest_download(
         video_dir,
         audio_dir,
         client,
+        resource_retry_client,
         mut tracks,
         mut guarded_child_hosts,
         mut has_audio,
@@ -2451,6 +2499,7 @@ pub(crate) async fn run_manifest_download(
             _ => 1,
         };
         let result = run_incremental_hls_vod(ManifestIncrementalHlsVod {
+            resource_retry_client: resource_retry_client.as_ref(),
             job: &job,
             gate,
             abort,
@@ -2491,6 +2540,7 @@ pub(crate) async fn run_manifest_download(
         match prepare_live_hls_finalization(ManifestLiveHlsFinalization {
             transfer: LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: resource_retry_client.as_ref(),
                 concurrency,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2551,6 +2601,7 @@ pub(crate) async fn run_manifest_download(
             source_url: &job.source.url,
             transfer: LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: resource_retry_client.as_ref(),
                 concurrency,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2588,6 +2639,7 @@ pub(crate) async fn run_manifest_download(
     } else {
         match transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
+            resource_retry_client: resource_retry_client.as_ref(),
             tracks: &tracks,
             destination_parts: static_destination_parts,
             staging: &staging,
@@ -2699,6 +2751,7 @@ pub(crate) async fn run_manifest_download(
 }
 
 struct ManifestIncrementalHlsVod<'a> {
+    resource_retry_client: Option<&'a reqwest::Client>,
     job: &'a ManifestJob,
     gate: Arc<crate::attempt_gate::AttemptGate>,
     abort: tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
@@ -2727,6 +2780,7 @@ fn send_manifest_stop_intent(
 struct ManifestIncrementalHlsTrackFetch {
     index: usize,
     client: reqwest::Client,
+    resource_retry_client: Option<reqwest::Client>,
     plan: Arc<HlsPlan>,
     directory: PathBuf,
     destination_dir: PathBuf,
@@ -2750,6 +2804,7 @@ fn spawn_incremental_hls_track_fetch(
     let ManifestIncrementalHlsTrackFetch {
         index,
         client,
+        resource_retry_client,
         plan,
         directory,
         destination_dir,
@@ -2765,6 +2820,7 @@ fn spawn_incremental_hls_track_fetch(
     fetchers.spawn(async move {
         let result = fetch_hls_resources_incrementally(IncrementalHlsFetch {
             client: &client,
+            resource_retry_client: resource_retry_client.as_ref(),
             plan: &plan,
             directory: &directory,
             destination_dir: &destination_dir,
@@ -2896,6 +2952,7 @@ async fn run_incremental_hls_vod(
         downloaded,
         connections,
         client,
+        resource_retry_client,
     } = context;
     tx.send(EngineMsg::Phase("Downloading HLS VOD…".to_string()))
         .ok();
@@ -2975,6 +3032,7 @@ async fn run_incremental_hls_vod(
             tx: tx.clone(),
             downloaded: Arc::clone(&downloaded),
             connections,
+            resource_retry_client: resource_retry_client.cloned(),
         },
     ));
     if let Some(audio_plan) = audio.as_ref() {
@@ -2992,6 +3050,7 @@ async fn run_incremental_hls_vod(
                 // Keep each rendition sequential. The video and audio tracks
                 // themselves are fetched concurrently.
                 connections: 1,
+                resource_retry_client: resource_retry_client.cloned(),
             },
         ));
     }
@@ -3003,6 +3062,7 @@ async fn run_incremental_hls_vod(
         subtitle_abort_sender = Some(sender);
         subtitle_fetcher.spawn(hls_subtitle::fetch(
             client.clone(),
+            resource_retry_client.cloned(),
             Arc::clone(subtitle_plan),
             staging.to_path_buf(),
             tx.clone(),
@@ -4531,6 +4591,7 @@ async fn sync_staging_directory(directory: &Path) -> Result<(), String> {
 
 struct IncrementalHlsFetch<'fetch> {
     client: &'fetch reqwest::Client,
+    resource_retry_client: Option<&'fetch reqwest::Client>,
     plan: &'fetch HlsPlan,
     directory: &'fetch Path,
     destination_dir: &'fetch Path,
@@ -4548,6 +4609,7 @@ async fn fetch_hls_resources_incrementally(
 ) -> Result<bool, ManifestRunError> {
     let IncrementalHlsFetch {
         client,
+        resource_retry_client,
         plan,
         directory,
         destination_dir,
@@ -4595,9 +4657,16 @@ async fn fetch_hls_resources_incrementally(
     let result = async {
         let jobs = futures_util::stream::iter(resources.into_iter().enumerate().map(
             |(index, resource)| async move {
-                fetch_resource(client, resource, directory, tx, downloaded)
-                    .await
-                    .map(|_| index)
+                fetch_resource_with_retry(
+                    client,
+                    resource_retry_client,
+                    resource,
+                    directory,
+                    tx,
+                    downloaded,
+                )
+                .await
+                .map(|_| index)
             },
         ))
         .buffer_unordered(connections.clamp(1, MAX_RESOURCE_CONNECTIONS));
@@ -4732,8 +4801,8 @@ async fn write_playlist(directory: &Path, plan: &HlsPlan) -> Result<(), String> 
     .await
 }
 
-async fn fetch_resources(
-    client: &reqwest::Client,
+async fn fetch_resources_with_retry(
+    clients: ManifestResourceClients<'_>,
     resources: Vec<Resource>,
     directory: &Path,
     connections: usize,
@@ -4741,8 +4810,8 @@ async fn fetch_resources(
     downloaded: &Arc<AtomicU64>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<bool, ManifestRunError> {
-    match fetch_resources_with_stop(
-        client,
+    match fetch_resources_with_stop_and_retry(
+        clients,
         resources,
         directory,
         connections,
@@ -4757,8 +4826,8 @@ async fn fetch_resources(
     }
 }
 
-async fn fetch_resources_with_stop(
-    client: &reqwest::Client,
+async fn fetch_resources_with_stop_and_retry(
+    clients: ManifestResourceClients<'_>,
     resources: Vec<Resource>,
     directory: &Path,
     connections: usize,
@@ -4766,13 +4835,28 @@ async fn fetch_resources_with_stop(
     downloaded: &Arc<AtomicU64>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<ResourceFetchOutcome, ManifestRunError> {
+    let ManifestResourceClients {
+        primary,
+        without_source_headers,
+    } = clients;
     let result = {
         let jobs = futures_util::stream::iter(resources.into_iter().map(|resource| {
-            let client = client.clone();
+            let client = primary.clone();
+            let resource_retry_client = without_source_headers.cloned();
             let directory = directory.to_path_buf();
             let tx = tx.clone();
             let downloaded = Arc::clone(downloaded);
-            async move { fetch_resource(&client, resource, &directory, &tx, &downloaded).await }
+            async move {
+                fetch_resource_with_retry(
+                    &client,
+                    resource_retry_client.as_ref(),
+                    resource,
+                    &directory,
+                    &tx,
+                    &downloaded,
+                )
+                .await
+            }
         }))
         .buffer_unordered(connections.clamp(1, MAX_RESOURCE_CONNECTIONS));
         tokio::pin!(jobs);
@@ -4864,14 +4948,80 @@ impl Drop for ResourceByteReservation<'_> {
     }
 }
 
-async fn fetch_resource(
+/// Send one manifest-resource request with the existing timeout and safe error text.
+async fn send_manifest_resource_request_once(
     client: &reqwest::Client,
+    resource: &Resource,
+    description: &'static str,
+    timeout_message: &'static str,
+    failure_message: &'static str,
+) -> Result<reqwest::Response, ManifestRunError> {
+    let request = build_resource_request(client, resource, description)?;
+    tokio::time::timeout(RESOURCE_IDLE_TIMEOUT, request.send())
+        .await
+        .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?
+        .map_err(|error| {
+            ManifestRunError::Retryable(format!("{failure_message}: {}", error.without_url()))
+        })
+}
+
+/// Retry once only when the source-header resource request receives HTTP 403.
+/// Building again from Resource preserves its exact URL and Range.
+async fn send_manifest_resource_request(
+    client: &reqwest::Client,
+    resource_retry_client: Option<&reqwest::Client>,
+    resource: &Resource,
+    description: &'static str,
+    timeout_message: &'static str,
+    failure_message: &'static str,
+) -> Result<reqwest::Response, ManifestRunError> {
+    let response = send_manifest_resource_request_once(
+        client,
+        resource,
+        description,
+        timeout_message,
+        failure_message,
+    )
+    .await?;
+    if response.status() != reqwest::StatusCode::FORBIDDEN {
+        return Ok(response);
+    }
+    let Some(retry_client) = resource_retry_client else {
+        return Ok(response);
+    };
+
+    drop(response);
+    tracing::debug!(
+        resource = description,
+        "retrying forbidden manifest resource without source-page headers"
+    );
+    send_manifest_resource_request_once(
+        retry_client,
+        resource,
+        description,
+        timeout_message,
+        failure_message,
+    )
+    .await
+}
+
+async fn fetch_resource_with_retry(
+    client: &reqwest::Client,
+    resource_retry_client: Option<&reqwest::Client>,
     resource: Resource,
     directory: &Path,
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &AtomicU64,
 ) -> Result<u64, ManifestRunError> {
-    let result = fetch_resource_once(client, &resource, directory, tx, downloaded).await;
+    let result = fetch_resource_once(
+        client,
+        resource_retry_client,
+        &resource,
+        directory,
+        tx,
+        downloaded,
+    )
+    .await;
     if result.is_err() {
         // The failed attempt's reservation has been dropped; publish the rolled-back total.
         tx.send(progress_message(downloaded.load(Ordering::Relaxed)))
@@ -4882,6 +5032,7 @@ async fn fetch_resource(
 
 async fn fetch_resource_once(
     client: &reqwest::Client,
+    resource_retry_client: Option<&reqwest::Client>,
     resource: &Resource,
     directory: &Path,
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
@@ -4916,18 +5067,15 @@ async fn fetch_resource_once(
 
     let part = directory.join(format!("{}.part", resource.filename));
     remove_regular_file_if_present(&part).await?;
-    let request = build_resource_request(client, resource, "stream segment")?;
-    let response = tokio::time::timeout(RESOURCE_IDLE_TIMEOUT, request.send())
-        .await
-        .map_err(|_| {
-            ManifestRunError::Retryable("Timed out while requesting a stream segment".to_string())
-        })?
-        .map_err(|error| {
-            ManifestRunError::Retryable(format!(
-                "Could not retrieve a stream segment: {}",
-                error.without_url()
-            ))
-        })?;
+    let response = send_manifest_resource_request(
+        client,
+        resource_retry_client,
+        resource,
+        "stream segment",
+        "Timed out while requesting a stream segment",
+        "Could not retrieve a stream segment",
+    )
+    .await?;
     let content_length = response.content_length();
     validate_resource_response(
         response.status(),
@@ -5276,6 +5424,7 @@ const DASH_LIVE_STATE_VERSION: u32 = 1;
 
 struct ManifestDashTrackTransfer<'a> {
     client: &'a reqwest::Client,
+    resource_retry_client: Option<&'a reqwest::Client>,
     staging: &'a Path,
     plan: &'a DashRepresentationPlan,
     directory: &'a Path,
@@ -5294,8 +5443,9 @@ async fn fetch_and_write_dash_track(
 ) -> Result<bool, ManifestRunError> {
     let ManifestDashTrackTransfer {
         client,
-        staging,
+        resource_retry_client,
         plan,
+        staging,
         directory,
         filename,
         destination,
@@ -5309,6 +5459,7 @@ async fn fetch_and_write_dash_track(
     let resources = dash_resources(plan);
     fetch_and_write_ordered_track(ManifestOrderedTrackTransfer {
         client,
+        resource_retry_client,
         staging,
         resources,
         directory,
@@ -5326,6 +5477,7 @@ async fn fetch_and_write_dash_track(
 
 struct ManifestHlsTrackTransfer<'a> {
     client: &'a reqwest::Client,
+    resource_retry_client: Option<&'a reqwest::Client>,
     staging: &'a Path,
     plan: &'a HlsPlan,
     directory: &'a Path,
@@ -5343,8 +5495,9 @@ async fn fetch_and_write_hls_track(
 ) -> Result<bool, ManifestRunError> {
     let ManifestHlsTrackTransfer {
         client,
-        staging,
+        resource_retry_client,
         plan,
+        staging,
         directory,
         filename,
         destination,
@@ -5383,8 +5536,16 @@ async fn fetch_and_write_hls_track(
     };
 
     for resource in resources.into_iter().skip(writer.next_resource_index()) {
-        match fetch_hls_resource_to_writer(client, &resource, &mut writer, tx, downloaded, abort)
-            .await
+        match fetch_hls_resource_to_writer(
+            client,
+            resource_retry_client,
+            &resource,
+            &mut writer,
+            tx,
+            downloaded,
+            abort,
+        )
+        .await
         {
             Ok(true) => {}
             Ok(false) => return Ok(false),
@@ -5413,6 +5574,7 @@ async fn fetch_and_write_hls_track(
 /// Fetch exactly one static HLS resource into the owned destination part.
 async fn fetch_hls_resource_to_writer(
     client: &reqwest::Client,
+    resource_retry_client: Option<&reqwest::Client>,
     resource: &Resource,
     writer: &mut crate::manifest_writer::OrderedTrackWriter,
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
@@ -5427,21 +5589,17 @@ async fn fetch_hls_resource_to_writer(
             ));
         }
 
-        let request = build_resource_request(client, resource, "HLS fragment")?;
-
         let response = tokio::select! {
             biased;
             _ = &mut *abort => return Ok(false),
-            response = tokio::time::timeout(RESOURCE_IDLE_TIMEOUT, request.send()) => {
-                response
-                    .map_err(|_| ManifestRunError::Retryable(
-                        "Timed out while requesting an HLS fragment".to_string(),
-                    ))?
-                    .map_err(|error| ManifestRunError::Retryable(format!(
-                        "Could not retrieve an HLS fragment: {}",
-                        error.without_url()
-                    )))?
-            }
+            response = send_manifest_resource_request(
+                client,
+                resource_retry_client,
+                resource,
+                "HLS fragment",
+                "Timed out while requesting an HLS fragment",
+                "Could not retrieve an HLS fragment",
+            ) => response?,
         };
         validate_resource_response(
             response.status(),
@@ -5600,6 +5758,7 @@ async fn fetch_hls_resource_to_writer(
 }
 struct ManifestOrderedTrackTransfer<'a> {
     client: &'a reqwest::Client,
+    resource_retry_client: Option<&'a reqwest::Client>,
     staging: &'a Path,
     resources: Vec<Resource>,
     directory: &'a Path,
@@ -5618,6 +5777,7 @@ async fn fetch_and_write_ordered_track(
 ) -> Result<bool, ManifestRunError> {
     let ManifestOrderedTrackTransfer {
         client,
+        resource_retry_client,
         staging,
         resources,
         directory,
@@ -5675,9 +5835,16 @@ async fn fetch_and_write_ordered_track(
             let tx = tx.clone();
             let downloaded = Arc::clone(downloaded);
             async move {
-                fetch_resource(&client, resource, &directory, &tx, &downloaded)
-                    .await
-                    .map(|_| index)
+                fetch_resource_with_retry(
+                    &client,
+                    resource_retry_client,
+                    resource,
+                    &directory,
+                    &tx,
+                    &downloaded,
+                )
+                .await
+                .map(|_| index)
             }
         }))
         .buffer_unordered(window_size);
@@ -6880,6 +7047,7 @@ segment-2.ts
         assert!(
             fetch_and_write_hls_track(ManifestHlsTrackTransfer {
                 client: &client,
+                resource_retry_client: None,
                 staging: staging.path(),
                 plan: &plan,
                 directory: &video_dir,
@@ -7036,6 +7204,7 @@ segment-2.ts
         let fetch_task = tokio::spawn(async move {
             fetch_hls_resources_incrementally(IncrementalHlsFetch {
                 client: &fetch_client,
+                resource_retry_client: None,
                 plan: &fetch_plan,
                 directory: &fetch_directory,
                 destination_dir: &fetch_directory,
@@ -7570,6 +7739,7 @@ segment-2.ts
         let task_downloaded = Arc::clone(&downloaded);
         let download_task = tokio::spawn(async move {
             run_incremental_hls_vod(ManifestIncrementalHlsVod {
+                resource_retry_client: None,
                 job: &job,
                 gate,
                 abort,
@@ -8146,6 +8316,7 @@ segment-2.ts
         let task_downloaded = Arc::clone(&downloaded);
         let download_task = tokio::spawn(async move {
             run_incremental_hls_vod(ManifestIncrementalHlsVod {
+                resource_retry_client: None,
                 job: &job,
                 gate,
                 abort,
@@ -8557,6 +8728,7 @@ segment-2.ts
         let task_downloaded = Arc::clone(&downloaded);
         let download_task = tokio::spawn(async move {
             run_incremental_hls_vod(ManifestIncrementalHlsVod {
+                resource_retry_client: None,
                 job: &job,
                 gate,
                 abort,
@@ -8726,6 +8898,7 @@ segment-2.m4s
         assert!(
             fetch_and_write_hls_track(ManifestHlsTrackTransfer {
                 client: &client,
+                resource_retry_client: None,
                 staging: staging.path(),
                 plan: &plan,
                 directory: &video_dir,
@@ -9122,6 +9295,7 @@ segment-2.m4s
         assert!(
             fetch_and_write_dash_track(ManifestDashTrackTransfer {
                 client: &client,
+                resource_retry_client: None,
                 staging: staging.path(),
                 plan: &plan,
                 directory: &video_dir,
@@ -9688,7 +9862,15 @@ segment-2.m4s
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = AtomicU64::new(0);
-        let result = fetch_resource(&client, resource.clone(), &directory, &tx, &downloaded).await;
+        let result = fetch_resource_with_retry(
+            &client,
+            None,
+            resource.clone(),
+            &directory,
+            &tx,
+            &downloaded,
+        )
+        .await;
 
         server.await.expect("HTTP test server task");
         assert!(matches!(result, Err(ManifestRunError::Retryable(_))));
@@ -9746,7 +9928,15 @@ segment-2.m4s
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = AtomicU64::new(0);
-        let result = fetch_resource(&client, resource.clone(), &directory, &tx, &downloaded).await;
+        let result = fetch_resource_with_retry(
+            &client,
+            None,
+            resource.clone(),
+            &directory,
+            &tx,
+            &downloaded,
+        )
+        .await;
 
         server.await.expect("HTTP test server task");
         assert!(matches!(result, Err(ManifestRunError::Unsupported(_))));
@@ -9903,7 +10093,15 @@ segment-2.m4s
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = AtomicU64::new(0);
-        let result = fetch_resource(&client, resource.clone(), &directory, &tx, &downloaded).await;
+        let result = fetch_resource_with_retry(
+            &client,
+            None,
+            resource.clone(),
+            &directory,
+            &tx,
+            &downloaded,
+        )
+        .await;
 
         server.await.expect("HTTP test server task");
         assert!(matches!(result, Err(ManifestRunError::Retryable(_))));

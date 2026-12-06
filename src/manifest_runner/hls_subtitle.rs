@@ -10,8 +10,8 @@ use crate::engine_msg::EngineMsg;
 use crate::manifest::HlsPlan;
 
 use super::{
-    HLS_STATIC_RESOURCE_CONNECTIONS, ManifestRunError, ensure_track_dir, fetch_resources,
-    hls_resources, write_playlist,
+    HLS_STATIC_RESOURCE_CONNECTIONS, ManifestRunError, ensure_track_dir,
+    fetch_resources_with_retry, hls_resources, write_playlist,
 };
 
 /// A subtitle playlist can join incremental VOD only when it is finite and
@@ -65,6 +65,7 @@ pub(super) fn playlist_path(staging: &Path) -> PathBuf {
 /// continue to arrive through the incremental video/audio workers.
 pub(super) async fn fetch(
     client: reqwest::Client,
+    resource_retry_client: Option<reqwest::Client>,
     plan: Arc<HlsPlan>,
     staging: PathBuf,
     tx: UnboundedSender<EngineMsg>,
@@ -73,8 +74,11 @@ pub(super) async fn fetch(
 ) -> Result<bool, ManifestRunError> {
     let directory = staging.join("subtitles");
     ensure_track_dir(&directory).await?;
-    if !fetch_resources(
-        &client,
+    if !fetch_resources_with_retry(
+        super::ManifestResourceClients {
+            primary: &client,
+            without_source_headers: resource_retry_client.as_ref(),
+        },
         hls_resources(plan.as_ref()),
         &directory,
         HLS_STATIC_RESOURCE_CONNECTIONS,

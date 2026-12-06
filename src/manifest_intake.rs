@@ -555,32 +555,115 @@ pub(crate) async fn lookup_with_hint(
     Ok(lookup)
 }
 
-/// Build an attempt-scoped client, preferring a valid extension handoff jar and
-/// otherwise exporting the configured browser cookies just like the HTTP engine.
-pub(crate) async fn client_for_manifest(
+/// Primary manifest client and the optional source-header-free resource client.
+pub(crate) struct ManifestAttemptClients {
+    pub(crate) primary: reqwest::Client,
+    pub(crate) resource_retry: Option<reqwest::Client>,
+}
+
+/// Build both clients from one authentication context. The fallback exists only
+/// when the primary client would attach source-page headers.
+pub(crate) fn build_manifest_attempt_clients(
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+    jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
+    user_agent: Option<&str>,
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+) -> Result<ManifestAttemptClients, String> {
+    let source_headers = crate::download_net::source_context_headers(referer_context);
+    if !source_headers.is_empty() {
+        let (primary, resource_retry) = crate::download_net::http_clients_with_shared_dns_policy(
+            proxy,
+            jar,
+            user_agent,
+            source_headers,
+        )?;
+        return Ok(ManifestAttemptClients {
+            primary,
+            resource_retry: Some(resource_retry),
+        });
+    }
+
+    let primary = build_manifest_client(proxy, jar, user_agent, referer_context)?;
+    Ok(ManifestAttemptClients {
+        primary,
+        resource_retry: None,
+    })
+}
+
+fn build_manifest_client(
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+    jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
+    user_agent: Option<&str>,
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+) -> Result<reqwest::Client, String> {
+    match (jar, user_agent) {
+        (Some(jar), Some(user_agent)) => crate::download_net::http_client_with_jar_and_user_agent(
+            proxy,
+            jar,
+            user_agent,
+            referer_context,
+        ),
+        (Some(jar), None) => crate::download_net::http_client_with_jar(proxy, jar, referer_context),
+        (None, None) => crate::download_net::http_client_for(proxy, referer_context),
+        (None, Some(_)) => {
+            Err("A browser User-Agent requires its matching manifest cookie jar".to_string())
+        }
+    }
+}
+
+/// Build both clients for one manifest download. A staged extension handoff jar
+/// remains preferred over configured browser cookies, matching the primary
+/// client's existing authentication precedence.
+pub(crate) async fn clients_for_manifest(
     raw_url: &str,
     cookies_browser: &str,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
-) -> Result<reqwest::Client, String> {
+) -> Result<ManifestAttemptClients, String> {
     validate_handoff_proxy(raw_url)?;
-    if let Some(client) = client_with_handoff_jar(
-        raw_url,
-        proxy,
-        referer_context,
-        RedirectHandling::GuardedAutomatic,
-    )
-    .await?
-    {
-        return Ok(client);
+    if let Some(clients) = clients_with_handoff_jar(raw_url, proxy, referer_context).await? {
+        return Ok(clients);
     }
-    if let Some(client) =
+    if let Some(clients) =
         client_with_browser_jar(raw_url, cookies_browser, proxy, referer_context).await?
     {
-        return Ok(client);
+        return Ok(clients);
     }
-    crate::download_net::http_client_for(proxy, referer_context)
+    build_manifest_attempt_clients(proxy, None, None, referer_context)
         .map_err(|_| gettext("The configured proxy could not be used for this manifest"))
+}
+
+/// Read a staged handoff jar once and build the matching primary/fallback pair.
+/// Sharing one jar means Set-Cookie changes from manifest retrieval are visible
+/// to the resource fallback too.
+async fn clients_with_handoff_jar(
+    raw_url: &str,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+) -> Result<Option<ManifestAttemptClients>, String> {
+    let Some((jar, user_agent)) = staged_handoff_jar(raw_url).await else {
+        return Ok(None);
+    };
+    let user_agent = user_agent
+        .as_deref()
+        .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
+    build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context).map(Some)
+}
+
+/// Load the staged handoff jar once for a caller that needs the captured UA too.
+async fn staged_handoff_jar(
+    raw_url: &str,
+) -> Option<(std::sync::Arc<reqwest::cookie::Jar>, Option<String>)> {
+    let (path, user_agent) = crate::extension_server::live_handoff_identity(raw_url)?;
+    let jar = read_handoff_jar(&path).await?;
+    Some((jar, user_agent))
+}
+
+/// Read a staged Netscape cookie jar. An absent or empty export is not a handoff.
+async fn read_handoff_jar(path: &std::path::Path) -> Option<std::sync::Arc<reqwest::cookie::Jar>> {
+    let text = tokio::fs::read_to_string(path).await.ok()?;
+    let (jar, count) = crate::cookies::jar_from_export(&text);
+    (count > 0).then_some(jar)
 }
 
 /// A browser handoff is public-only. An upstream proxy resolves the target
@@ -612,17 +695,17 @@ async fn client_with_handoff_jar(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     redirect_handling: RedirectHandling,
 ) -> Result<Option<reqwest::Client>, String> {
-    let Some((path, user_agent)) = crate::extension_server::live_handoff_identity(raw_url) else {
+    let Some((jar, user_agent)) = staged_handoff_jar(raw_url).await else {
         return Ok(None);
     };
-    client_from_handoff_jar(
-        &path,
+    build_handoff_cookie_client(
+        jar,
         user_agent.as_deref(),
         proxy,
         referer_context,
         redirect_handling,
     )
-    .await
+    .map(Some)
 }
 
 /// Client for one staged handoff jar, with the browser user agent it was
@@ -634,15 +717,23 @@ async fn client_from_handoff_jar(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     redirect_handling: RedirectHandling,
 ) -> Result<Option<reqwest::Client>, String> {
-    let Ok(text) = tokio::fs::read_to_string(path).await else {
+    let Some(jar) = read_handoff_jar(path).await else {
         return Ok(None);
     };
-    let (jar, count) = crate::cookies::jar_from_export(&text);
-    if count == 0 {
-        return Ok(None);
-    }
+    build_handoff_cookie_client(jar, user_agent, proxy, referer_context, redirect_handling)
+        .map(Some)
+}
+
+/// Build a client from an already loaded handoff jar, retaining the caller's redirect policy.
+fn build_handoff_cookie_client(
+    jar: std::sync::Arc<reqwest::cookie::Jar>,
+    user_agent: Option<&str>,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+    redirect_handling: RedirectHandling,
+) -> Result<reqwest::Client, String> {
     let user_agent = user_agent.unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
-    let client = match redirect_handling {
+    match redirect_handling {
         RedirectHandling::GuardedAutomatic => {
             crate::download_net::http_client_with_jar_and_user_agent(
                 proxy,
@@ -656,8 +747,7 @@ async fn client_from_handoff_jar(
                 proxy, jar, user_agent,
             )
         }
-    }?;
-    Ok(Some(client))
+    }
 }
 
 /// Preview client: a live handoff jar when one is staged, otherwise anonymous.
@@ -725,7 +815,7 @@ async fn client_with_browser_jar(
     cookies_browser: &str,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
-) -> Result<Option<reqwest::Client>, String> {
+) -> Result<Option<ManifestAttemptClients>, String> {
     if cookies_browser.is_empty() || cookies_browser == "none" {
         return Ok(None);
     }
@@ -742,7 +832,7 @@ async fn client_with_browser_jar(
     .await
     {
         Ok(Ok(Some(jar))) => {
-            crate::download_net::http_client_with_jar(proxy, jar, referer_context).map(Some)
+            build_manifest_attempt_clients(proxy, Some(jar), None, referer_context).map(Some)
         }
         Ok(Ok(None)) => Ok(None),
         Ok(Err(error)) => {
@@ -3010,9 +3100,10 @@ video/720.m3u8
             Some((jar_path.clone(), Some("Grab-Manifest-Test".to_string()))),
             "the fixture must be visible through the same staged-handoff lookup as production"
         );
-        let client = client_for_manifest(&url, "none", None, Some(referer))
+        let client = clients_for_manifest(&url, "none", None, Some(referer))
             .await
-            .expect("construct client through the manifest download entry point");
+            .expect("construct clients through the manifest download entry point")
+            .primary;
 
         let response =
             match tokio::time::timeout(Duration::from_secs(3), client.get(&url).send()).await {
@@ -3748,5 +3839,51 @@ mod shared_manifest_url_fixture_tests {
             ),
             Err(ManifestIntakeError::Unsupported(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod manifest_attempt_client_tests {
+    use super::{ManifestAttemptClients, build_manifest_attempt_clients};
+
+    fn context<'a>(source: &'a str, target: &'a str) -> crate::referrer::RefererContext<'a> {
+        crate::referrer::RefererContext { source, target }
+    }
+
+    #[test]
+    fn creates_resource_fallback_only_when_source_headers_are_attached() {
+        let clients: ManifestAttemptClients = build_manifest_attempt_clients(
+            None,
+            None,
+            None,
+            Some(context(
+                "https://player.example.test/watch",
+                "https://cdn.example.test/master.m3u8",
+            )),
+        )
+        .expect("build manifest client pair");
+        assert!(
+            clients.resource_retry.is_some(),
+            "source headers require a headerless resource fallback"
+        );
+
+        let without_source = build_manifest_attempt_clients(None, None, None, None)
+            .expect("build anonymous manifest client");
+        assert!(without_source.resource_retry.is_none());
+
+        let downgraded_source = build_manifest_attempt_clients(
+            None,
+            None,
+            None,
+            Some(context(
+                "https://player.example.test/watch",
+                "http://cdn.example.test/master.m3u8",
+            )),
+        )
+        .expect("build client for a target where source headers are suppressed");
+        assert!(
+            downgraded_source.resource_retry.is_none(),
+            "a suppressed HTTPS-to-HTTP source header must not enable fallback"
+        );
     }
 }

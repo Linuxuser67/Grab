@@ -1082,8 +1082,11 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
     };
     let (_complete_abort_tx, mut complete_abort) = tokio::sync::oneshot::channel();
     assert!(
-        fetch_resources(
-            &client,
+        fetch_resources_with_retry(
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             vec![complete_resource.clone()],
             &staging,
             1,
@@ -1127,8 +1130,11 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
     let attempt_resource = slow_resource.clone();
     let attempt = tokio::spawn(async move {
         let mut abort = abort_rx;
-        fetch_resources(
-            &attempt_client,
+        fetch_resources_with_retry(
+            ManifestResourceClients {
+                primary: &attempt_client,
+                without_source_headers: None,
+            },
             vec![attempt_resource],
             &attempt_directory,
             1,
@@ -1193,8 +1199,11 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
     downloaded.store(0, std::sync::atomic::Ordering::Relaxed);
     let (_resume_abort_tx, mut resume_abort) = tokio::sync::oneshot::channel();
     assert!(
-        fetch_resources(
-            &client,
+        fetch_resources_with_retry(
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             vec![complete_resource, slow_resource],
             &staging,
             1,
@@ -1311,6 +1320,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         audio_dir: &audio_dir,
         transfer: LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -1343,6 +1353,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         audio_dir: &audio_dir,
         transfer: LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -1425,6 +1436,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1470,6 +1482,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1598,6 +1611,7 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1624,6 +1638,7 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1713,6 +1728,7 @@ async fn llhls_mapless_parts_are_staged_without_packet_sniffing() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1781,6 +1797,7 @@ async fn llhls_mapless_non_transport_stream_part_is_staged_for_ffmpeg() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1925,6 +1942,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 4,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1942,6 +1960,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 4,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2022,6 +2041,7 @@ async fn live_hls_sequence_gap_preserves_already_committed_media() {
     let outcome = apply_live_hls_snapshot(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2090,6 +2110,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2113,6 +2134,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2159,6 +2181,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
         audio_dir: &audio_dir,
         transfer: LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2243,6 +2266,7 @@ async fn live_hls_runner_returns_paused_without_finalizing() {
         audio_dir: &audio_dir,
         transfer: LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2287,6 +2311,7 @@ async fn live_hls_pause_does_not_commit_an_interrupted_window() {
     let stopped = apply_live_hls_snapshot(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2443,6 +2468,7 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
         apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 3,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2485,6 +2511,7 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
         apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 3,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2674,6 +2701,7 @@ async fn low_latency_dash_fetches_initialization_then_oldest_segments_with_one_r
         let outcome = apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 8,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2815,6 +2843,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
         apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 8,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2858,6 +2887,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
         let outcome = apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &attempt_client,
+                resource_retry_client: None,
                 concurrency: 8,
                 tx: &attempt_tx,
                 downloaded: &attempt_downloaded,
@@ -2947,6 +2977,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
         apply_dash_live_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 8,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -3077,8 +3108,11 @@ async fn hls_fmp4_fixture_downloads_and_finalizes_with_audio_and_video() {
     let downloaded = Arc::new(AtomicU64::new(0));
     let (_abort_tx, mut abort) = tokio::sync::oneshot::channel();
     assert!(
-        fetch_resources(
-            &client,
+        fetch_resources_with_retry(
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             hls_resources(&plan),
             &video_dir,
             3,
@@ -3326,6 +3360,7 @@ segment-001.m4s
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
+            resource_retry_client: None,
             tracks: &task_tracks,
             destination_parts: task_tracks.uses_destination_parts(),
             staging: &task_staging,
@@ -3447,6 +3482,7 @@ segment.m4s
     assert!(
         fetch_and_write_hls_track(ManifestHlsTrackTransfer {
             client: &client,
+            resource_retry_client: None,
             staging: &staging,
             plan: &plan,
             directory: &video_dir,
@@ -3746,8 +3782,11 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
     let (_abort_tx, mut abort) = tokio::sync::oneshot::channel();
 
     assert!(
-        fetch_resources(
-            &client,
+        fetch_resources_with_retry(
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             dash_resources(&video_plan),
             &video_dir,
             3,
@@ -3760,8 +3799,11 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
         "DASH video resource fetch unexpectedly aborted"
     );
     assert!(
-        fetch_resources(
-            &client,
+        fetch_resources_with_retry(
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             dash_resources(&audio_plan),
             &audio_dir,
             3,
@@ -3972,6 +4014,7 @@ async fn dynamic_dash_fmp4_fixture_runs_live_capture_and_finalizes_playable_mp4(
     let capture = run_live_dash_tracks(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 3,
             tx: &tx,
             downloaded: &downloaded,
@@ -4111,6 +4154,7 @@ async fn dynamic_dash_live_runner_pauses_and_retains_committed_window() {
     let capture = run_live_dash_tracks(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 3,
             tx: &tx,
             downloaded: &downloaded,
@@ -4172,6 +4216,7 @@ async fn dynamic_dash_live_runner_pauses_and_retains_committed_window() {
     let finished = run_live_dash_tracks(
         &LiveManifestTransfer {
             client: &client,
+            resource_retry_client: None,
             concurrency: 3,
             tx: &tx,
             downloaded: &downloaded,
@@ -4265,6 +4310,7 @@ async fn live_hls_snapshot_appends_fetched_mpegts_fragments_to_visible_destinati
         apply_live_hls_snapshot(
             &LiveManifestTransfer {
                 client: &client,
+                resource_retry_client: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -4379,8 +4425,11 @@ program-after.ts
     let downloaded = Arc::new(AtomicU64::new(0));
     let (_abort_tx, mut abort) = tokio::sync::oneshot::channel();
     assert!(
-        fetch_resources(
-            &client,
+        fetch_resources_with_retry(
+            ManifestResourceClients {
+                primary: &client,
+                without_source_headers: None,
+            },
             hls_resources(&plan),
             &video_dir,
             2,
@@ -4604,6 +4653,7 @@ combined.mp4
     let destination_parts = tracks.uses_destination_parts();
     let transfer_result = transfer_static_manifest_tracks(ManifestStaticTransfer {
         client: &client,
+        resource_retry_client: None,
         tracks: &tracks,
         destination_parts,
         staging: &staging,
@@ -4783,6 +4833,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
     assert!(
         transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
+            resource_retry_client: None,
             tracks: &tracks,
             destination_parts,
             staging: &staging,
@@ -5195,6 +5246,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
             video_dir,
             audio_dir,
             client: fixture_client(),
+            resource_retry_client: None,
             tracks,
             guarded_child_hosts: crate::download_net::PublicResolutionSet::default(),
             has_audio: false,
@@ -5257,5 +5309,382 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     assert!(
         !staging.join("output.part.ts").exists(),
         "successful publication should consume the FFmpeg output part"
+    );
+}
+
+/// Local resource fixture that rejects the source-page headers and accepts the
+/// exact same byte range when those headers are absent.
+async fn spawn_referer_sensitive_resource_server(
+    accept_headerless: bool,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    spawn_referer_sensitive_resource_server_with_limit(accept_headerless, 2).await
+}
+
+async fn spawn_referer_sensitive_resource_server_with_limit(
+    accept_headerless: bool,
+    max_requests: usize,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::AsyncWriteExt as _;
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind Referer-sensitive resource fixture");
+    let address = listener.local_addr().expect("resource fixture address");
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::with_capacity(max_requests);
+        for request_index in 0..max_requests {
+            let accept_timeout = if request_index == 0 {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(750)
+            };
+            let accepted = tokio::time::timeout(accept_timeout, listener.accept()).await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                break;
+            };
+
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read Referer-sensitive resource request");
+                assert_ne!(read, 0, "resource request ended before its headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+                assert!(
+                    request.len() <= 16 * 1024,
+                    "resource request headers stay bounded"
+                );
+            }
+
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let lower = request.to_ascii_lowercase();
+            let has_source_headers = lower
+                .lines()
+                .any(|line| line.starts_with("referer:") || line.starts_with("origin:"));
+            let response = if has_source_headers || !accept_headerless {
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            } else {
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/4\r\nConnection: close\r\n\r\nDATA"
+                    .to_string()
+            };
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write Referer-sensitive resource response");
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), server)
+}
+
+fn referer_sensitive_hls_tracks(resource_base: &str) -> (Tracks, String) {
+    let playlist = b"#EXTM3U\n\
+#EXT-X-VERSION:4\n\
+#EXT-X-TARGETDURATION:4\n\
+#EXT-X-BYTERANGE:4@0\n\
+#EXTINF:4.0,\n\
+segment.m4s\n\
+#EXT-X-ENDLIST\n";
+    let mut plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.fixture.invalid/master.m3u8",
+        playlist,
+    )
+    .expect("parse Referer-sensitive HLS playlist");
+    assert_eq!(plan.resources.len(), 1, "fixture has one media resource");
+    plan.resources[0].url =
+        Url::parse(&format!("{resource_base}/segment.m4s")).expect("loopback HLS resource URL");
+    plan.resources[0].range = Some(crate::manifest::ManifestByteRange {
+        offset: 0,
+        length: 4,
+    });
+    let resource = hls_resources(&plan)
+        .into_iter()
+        .next()
+        .expect("one planned HLS resource");
+    assert_eq!(
+        resource.range,
+        Some(crate::manifest::ManifestByteRange {
+            offset: 0,
+            length: 4,
+        }),
+        "the transfer fixture exercises the byte-range request path"
+    );
+    let filename = resource.filename;
+    (
+        Tracks::Hls {
+            video: Box::new(plan),
+            audio: None,
+            subtitle: None,
+            subtitle_language: None,
+            subtitle_metadata: None,
+            subtitle_format: SubtitleFormat::Text,
+        },
+        filename,
+    )
+}
+
+fn source_header_fixture_clients(
+    resource_base: &str,
+) -> crate::manifest_intake::ManifestAttemptClients {
+    let exported = concat!(
+        "# Netscape HTTP Cookie File\n",
+        "127.0.0.1\tFALSE\t/\tFALSE\t0\tsid\tmanifest-fixture\n",
+    );
+    let (jar, count) = crate::cookies::jar_from_export(exported);
+    assert_eq!(count, 1, "the fixture jar contains one scoped cookie");
+
+    let target = format!("{resource_base}/segment.m4s");
+    let clients = crate::manifest_intake::build_manifest_attempt_clients(
+        None,
+        Some(jar),
+        Some("Grab-Manifest-Resource-Test"),
+        Some(crate::referrer::RefererContext {
+            source: "http://api.redgifs.com/watch",
+            target: &target,
+        }),
+    )
+    .expect("build primary and headerless resource clients");
+    assert!(
+        clients.resource_retry.is_some(),
+        "valid source headers must provision the fallback client"
+    );
+    clients
+}
+
+fn fixture_request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+    request.lines().find_map(|line| {
+        let (header, value) = line.split_once(':')?;
+        header.eq_ignore_ascii_case(name).then_some(value.trim())
+    })
+}
+
+fn assert_referer_sensitive_request_pair(requests: &[String]) {
+    assert_eq!(requests.len(), 2, "one primary and one fallback request");
+    assert_eq!(
+        fixture_request_header(&requests[0], "referer"),
+        Some("http://api.redgifs.com/"),
+        "primary request keeps source Referer"
+    );
+    assert_eq!(
+        fixture_request_header(&requests[0], "origin"),
+        Some("http://api.redgifs.com"),
+        "primary request keeps source Origin"
+    );
+    assert_eq!(
+        fixture_request_header(&requests[1], "referer"),
+        None,
+        "fallback omits Referer"
+    );
+    assert_eq!(
+        fixture_request_header(&requests[1], "origin"),
+        None,
+        "fallback omits Origin"
+    );
+    for request in requests {
+        assert_eq!(
+            fixture_request_header(request, "cookie"),
+            Some("sid=manifest-fixture"),
+            "both clients share the attempt cookie jar"
+        );
+        assert_eq!(
+            fixture_request_header(request, "user-agent"),
+            Some("Grab-Manifest-Resource-Test"),
+            "both clients retain the browser User-Agent"
+        );
+        assert_eq!(
+            fixture_request_header(request, "range"),
+            Some("bytes=0-3"),
+            "fallback preserves the requested byte range"
+        );
+    }
+}
+
+#[tokio::test]
+async fn static_hls_resource_fallback_403_is_not_retried_again() {
+    let root = TempRoot::new("referer-403-fallback-still-forbidden");
+    let (resource_base, server) =
+        spawn_referer_sensitive_resource_server_with_limit(false, 3).await;
+    let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
+    let clients = source_header_fixture_clients(&resource_base);
+
+    let result = run_referer_sensitive_static_hls_transfer(
+        &tracks,
+        &clients.primary,
+        clients.resource_retry.as_ref(),
+        &root,
+        false,
+        4104,
+    )
+    .await;
+    let requests = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("fallback fixture must finish")
+        .expect("fallback fixture task must succeed");
+
+    assert_eq!(
+        requests.len(),
+        2,
+        "the headerless fallback is attempted once"
+    );
+    assert_referer_sensitive_request_pair(&requests);
+    assert!(matches!(
+        result,
+        Err(ManifestRunError::Unsupported(message)) if message.contains("HTTP 403")
+    ));
+}
+
+async fn run_referer_sensitive_static_hls_transfer(
+    tracks: &Tracks,
+    primary: &reqwest::Client,
+    resource_retry_client: Option<&reqwest::Client>,
+    root: &TempRoot,
+    destination_parts: bool,
+    item_id: u64,
+) -> Result<bool, ManifestRunError> {
+    let staging = root.path().join("staging");
+    let video_dir = staging.join("video");
+    let audio_dir = staging.join("audio");
+    let destination_dir = root.path().join("destination");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create HLS video staging directory");
+    tokio::fs::create_dir_all(&audio_dir)
+        .await
+        .expect("create HLS audio staging directory");
+    tokio::fs::create_dir_all(&destination_dir)
+        .await
+        .expect("create HLS destination directory");
+    let destination = destination_dir.join("recording.mp4");
+    if destination_parts {
+        crate::manifest_destination::ensure_plan(&staging, &destination, item_id, false, false)
+            .expect("persist destination-part ownership plan");
+    }
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_stop_sender, mut abort) = tokio::sync::oneshot::channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    transfer_static_manifest_tracks(ManifestStaticTransfer {
+        client: primary,
+        resource_retry_client,
+        tracks,
+        destination_parts,
+        staging: &staging,
+        destination: &destination,
+        item_id,
+        video_dir: &video_dir,
+        audio_dir: &audio_dir,
+        concurrency: 1,
+        tx: &tx,
+        downloaded: &downloaded,
+        abort: &mut abort,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn static_hls_resource_retries_403_without_source_headers() {
+    let root = TempRoot::new("referer-403-static-hls");
+    let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;
+    let (tracks, filename) = referer_sensitive_hls_tracks(&resource_base);
+    let clients = source_header_fixture_clients(&resource_base);
+
+    let result = run_referer_sensitive_static_hls_transfer(
+        &tracks,
+        &clients.primary,
+        clients.resource_retry.as_ref(),
+        &root,
+        false,
+        4101,
+    )
+    .await;
+    let requests = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("resource fixture must finish")
+        .expect("resource fixture task must succeed");
+
+    assert_referer_sensitive_request_pair(&requests);
+    assert!(
+        matches!(result, Ok(true)),
+        "native static HLS transfer: {result:?}"
+    );
+    assert_eq!(
+        tokio::fs::read(root.path().join("staging/video").join(filename))
+            .await
+            .expect("read staged HLS segment"),
+        b"DATA"
+    );
+}
+
+#[tokio::test]
+async fn ordered_hls_fragment_retries_403_without_source_headers() {
+    let root = TempRoot::new("referer-403-ordered-hls");
+    let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;
+    let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
+    let clients = source_header_fixture_clients(&resource_base);
+
+    let result = run_referer_sensitive_static_hls_transfer(
+        &tracks,
+        &clients.primary,
+        clients.resource_retry.as_ref(),
+        &root,
+        true,
+        4102,
+    )
+    .await;
+    let requests = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("ordered HLS fixture must finish")
+        .expect("ordered HLS fixture task must succeed");
+
+    assert_referer_sensitive_request_pair(&requests);
+    assert!(
+        matches!(result, Ok(true)),
+        "ordered HLS transfer: {result:?}"
+    );
+    let destination = root.path().join("destination/recording.mp4");
+    let part = crate::manifest_destination::part_path(
+        &root.path().join("staging"),
+        &destination,
+        4102,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .expect("resolve destination video part");
+    assert_eq!(
+        tokio::fs::read(part)
+            .await
+            .expect("read ordered HLS destination part"),
+        b"DATA"
+    );
+}
+
+#[tokio::test]
+async fn static_hls_resource_403_without_source_headers_is_not_retried() {
+    let root = TempRoot::new("referer-403-no-fallback");
+    let (resource_base, server) = spawn_referer_sensitive_resource_server(false).await;
+    let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
+    let primary = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build headerless fixture client");
+
+    let result =
+        run_referer_sensitive_static_hls_transfer(&tracks, &primary, None, &root, false, 4103)
+            .await;
+    let requests = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("no-fallback fixture must finish")
+        .expect("no-fallback fixture task must succeed");
+
+    assert_eq!(requests.len(), 1, "no fallback client means no retry");
+    assert!(
+        matches!(&result, Err(ManifestRunError::Unsupported(message)) if message.contains("HTTP 403")),
+        "a 403 without a fallback must retain today's Unsupported classification: {result:?}"
     );
 }

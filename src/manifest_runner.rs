@@ -4975,7 +4975,7 @@ async fn send_manifest_resource_request(
     }
     let Some(retry_client) = resource_retry_client else {
         return Ok(response);
-    }
+    };
 
     drop(response);
     tracing::debug!(

@@ -2742,6 +2742,10 @@ video.m3u8
                 "duplicate playlist type",
                 b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
             ),
+            (
+                "duplicate start",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-START:TIME-OFFSET=0\n#EXT-X-START:TIME-OFFSET=1\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            ),
         ];
 
         for (name, body) in cases {
@@ -2750,6 +2754,20 @@ video.m3u8
                 "{name} must fail parsing"
             );
         }
+    }
+
+    #[test]
+    fn rejects_duplicate_independent_segments_tags_in_master_playlists() {
+        let body = br#"#EXTM3U
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, body).is_err(),
+            "EXT-X-INDEPENDENT-SEGMENTS must occur at most once in either playlist kind"
+        );
     }
 
     #[test]

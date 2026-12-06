@@ -832,8 +832,12 @@ async fn lookup_media_inner(
             OpaqueLookupDecision::Extractors(result) => result,
             OpaqueLookupDecision::Manifest(kind) => {
                 let manifest_hint = match kind {
-                    crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
-                    crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
+                    crate::media_types::ManifestKind::Hls => {
+                        crate::extension_server::ManifestHint::Hls
+                    }
+                    crate::media_types::ManifestKind::Dash => {
+                        crate::extension_server::ManifestHint::Dash
+                    }
                 };
                 let referer_context =
                     referer
@@ -4420,8 +4424,8 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                     let matching_manifest = manifest
                         .as_ref()
                         .filter(|manifest| manifest.source_url == url);
-                    let content_type_identified = matching_manifest
-                        .is_some_and(|manifest| manifest.content_type_identified);
+                    let content_type_identified =
+                        matching_manifest.is_some_and(|manifest| manifest.content_type_identified);
                     let selected_source = matching_manifest.and_then(|manifest| {
                         selected.as_ref().and_then(|key| {
                             let subtitle_key =

@@ -56,6 +56,214 @@ pub(super) fn classify_external_subtitle_selection(
     }
 }
 
+/// Convert one WebVTT segment's local cue clock onto the MPEG-TS timeline
+/// described by its X-TIMESTAMP-MAP header. Returns None for non-WebVTT or
+/// segments without a mapping header.
+fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    const WEBVTT_HEADER: &str = "WEBVTT";
+
+    let Ok(text) = std::str::from_utf8(contents) else {
+        return Ok(None);
+    };
+    let mut lines = text.lines().map(str::to_string).collect::<Vec<_>>();
+    if !lines.first().is_some_and(|line| line.starts_with(WEBVTT_HEADER)) {
+        return Ok(None);
+    }
+
+    let header_end = lines
+        .iter()
+        .position(String::is_empty)
+        .unwrap_or(lines.len());
+    let map_index = lines[..header_end]
+        .iter()
+        .position(|line| line.starts_with("X-TIMESTAMP-MAP="));
+    let Some(map_index) = map_index else {
+        return Ok(None);
+    };
+    let offset_ms = parse_timestamp_map_offset(&lines[map_index])?;
+    lines.remove(map_index);
+
+    let mut mapped_lines = Vec::with_capacity(lines.len());
+    let mut index = 0;
+    while index < lines.len() {
+        let line = &lines[index];
+        let Some((start, end)) = line.split_once("-->") else {
+            mapped_lines.push(line.clone());
+            index += 1;
+            continue;
+        };
+        let start = start.trim();
+        let end = end.trim();
+        let (end_timestamp, settings) = end
+            .split_once(char::is_whitespace)
+            .map_or((end, ""), |(timestamp, settings)| (timestamp, settings));
+        let (Some(start_ms), Some(end_ms)) = (
+            parse_webvtt_timestamp(start),
+            parse_webvtt_timestamp(end_timestamp),
+        ) else {
+            mapped_lines.push(line.clone());
+            index += 1;
+            continue;
+        };
+        let mapped_start = start_ms + offset_ms;
+        let mapped_end = end_ms + offset_ms;
+        if mapped_end <= 0 {
+            // Drop the entire cue block, including an optional identifier.
+            if mapped_lines.last().is_some_and(|previous| !previous.is_empty()) {
+                mapped_lines.pop();
+            }
+            index += 1;
+            while index < lines.len() && !lines[index].is_empty() {
+                index += 1;
+            }
+            if index < lines.len() {
+                mapped_lines.push(String::new());
+                index += 1;
+            }
+            continue;
+        }
+        let mapped_start = mapped_start.max(0);
+        if mapped_start >= mapped_end {
+            mapped_lines.push(line.clone());
+            index += 1;
+            continue;
+        }
+        let mapped_start = format_webvtt_timestamp(mapped_start)?;
+        let mapped_end = format_webvtt_timestamp(mapped_end)?;
+        mapped_lines.push(if settings.is_empty() {
+            format!("{mapped_start} --> {mapped_end}")
+        } else {
+            format!("{mapped_start} --> {mapped_end} {settings}")
+        });
+        index += 1;
+    }
+
+    let mut mapped = mapped_lines.join("\n");
+    if text.ends_with('\n') {
+        mapped.push('\n');
+    }
+    Ok(Some(mapped.into_bytes()))
+}
+
+fn parse_timestamp_map_offset(line: &str) -> Result<i128, String> {
+    const MPEGTS_MODULUS: u64 = 1 << 33;
+
+    let value = line
+        .strip_prefix("X-TIMESTAMP-MAP=")
+        .ok_or_else(|| "Malformed WebVTT X-TIMESTAMP-MAP header".to_string())?;
+    let mut local = None;
+    let mut mpegts = None;
+    for entry in value.split(',') {
+        let Some((key, value)) = entry.trim().split_once(':') else {
+            continue;
+        };
+        match key {
+            "LOCAL" => local = parse_webvtt_timestamp(value),
+            "MPEGTS" => {
+                let parsed = value
+                    .parse::<u64>()
+                    .map_err(|_| "Invalid WebVTT X-TIMESTAMP-MAP MPEGTS value".to_string())?;
+                if parsed >= MPEGTS_MODULUS {
+                    return Err("WebVTT X-TIMESTAMP-MAP MPEGTS value exceeds 33 bits".to_string());
+                }
+                mpegts = Some(parsed);
+            }
+            _ => {}
+        }
+    }
+    let local = local.ok_or_else(|| "Missing WebVTT X-TIMESTAMP-MAP LOCAL value".to_string())?;
+    let mpegts = mpegts.ok_or_else(|| "Missing WebVTT X-TIMESTAMP-MAP MPEGTS value".to_string())?;
+    // MPEGTS is measured in 90 kHz ticks. Cue time is millisecond based;
+    // rounding here is at most half a millisecond and avoids floating point.
+    let mpegts_ms = (i128::from(mpegts) * 1_000 + 45_000) / 90_000;
+    Ok(mpegts_ms - local)
+}
+
+fn parse_webvtt_timestamp(value: &str) -> Option<i128> {
+    let (whole, fraction) = value.trim().split_once('.')?;
+    if fraction.is_empty() || fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let fraction = format!("{fraction:0<3}");
+    let fraction = fraction.parse::<i128>().ok()?;
+    let parts = whole.split(':').collect::<Vec<_>>();
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [minutes, seconds] => (0_i128, minutes.parse::<i128>().ok()?, seconds.parse::<i128>().ok()?),
+        [hours, minutes, seconds] => (
+            hours.parse::<i128>().ok()?,
+            minutes.parse::<i128>().ok()?,
+            seconds.parse::<i128>().ok()?,
+        ),
+        _ => return None,
+    };
+    if minutes >= 60 || seconds >= 60 || hours < 0 || minutes < 0 || seconds < 0 {
+        return None;
+    }
+    Some(((hours * 60 + minutes) * 60 + seconds) * 1_000 + fraction)
+}
+
+fn format_webvtt_timestamp(milliseconds: i128) -> Result<String, String> {
+    if milliseconds < 0 {
+        return Err("Mapped WebVTT timestamp is negative".to_string());
+    }
+    let hours = milliseconds / 3_600_000;
+    let minutes = milliseconds / 60_000 % 60;
+    let seconds = milliseconds / 1_000 % 60;
+    let millis = milliseconds % 1_000;
+    Ok(format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}"))
+}
+
+/// Apply timestamp maps to staged WebVTT resources before FFmpeg opens the
+/// playlist. This keeps synchronization working with FFmpeg releases predating
+/// WebVTT demuxer support for X-TIMESTAMP-MAP.
+async fn map_staged_webvtt_segments(
+    directory: &Path,
+    plan: &HlsPlan,
+) -> Result<(), ManifestRunError> {
+    const MAX_WEBVTT_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+
+    for resource in plan
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == crate::manifest::HlsResourceKind::Segment)
+    {
+        let path = directory.join(&resource.filename);
+        let metadata = tokio::fs::symlink_metadata(&path)
+            .await
+            .map_err(|error| ManifestRunError::Failed(format!(
+                "Could not inspect a staged WebVTT segment: {error}"
+            )))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(ManifestRunError::Failed(
+                "A staged WebVTT segment is not a regular file".to_string(),
+            ));
+        }
+        if metadata.len() > MAX_WEBVTT_SEGMENT_BYTES {
+            return Err(ManifestRunError::Failed(
+                "A WebVTT segment exceeds the timestamp-map processing limit".to_string(),
+            ));
+        }
+        let contents = tokio::fs::read(&path)
+            .await
+            .map_err(|error| ManifestRunError::Failed(format!(
+                "Could not read a staged WebVTT segment: {error}"
+            )))?;
+        let Some(mapped) = apply_timestamp_map(&contents).map_err(ManifestRunError::Failed)? else {
+            continue;
+        };
+        crate::staged_file::write_staged_file_atomic(
+            directory,
+            &format!("{}.timestamp-map.part", resource.filename),
+            &resource.filename,
+            &mapped,
+            crate::staged_file::StagedPublish::Replace,
+        )
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    }
+    Ok(())
+}
+
 /// The local subtitle playlist consumed by FFmpeg after its resources are staged.
 pub(super) fn playlist_path(staging: &Path) -> PathBuf {
     staging.join("subtitles/local.m3u8")
@@ -91,6 +299,7 @@ pub(super) async fn fetch(
         return Ok(false);
     }
 
+    map_staged_webvtt_segments(&directory, plan.as_ref()).await?;
     write_playlist(&directory, plan.as_ref()).await?;
     Ok(true)
 }
@@ -111,6 +320,65 @@ caption.vtt
 
     fn plan(body: &[u8]) -> HlsPlan {
         plan_hls_media_playlist(SUBTITLE_URL, body).expect("parse HLS test playlist")
+    }
+
+    #[test]
+    fn timestamp_map_moves_cues_to_the_mpegts_clock_and_removes_the_header() {
+        let source = b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\n\nintro\n00:00:00.000 --> 00:00:04.000 align:start\nCaption\n";
+        let mapped = super::apply_timestamp_map(source)
+            .expect("valid timestamp map")
+            .expect("timestamp map is present");
+        assert_eq!(
+            String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
+            "WEBVTT\n\nintro\n00:00:05.000 --> 00:00:09.000 align:start\nCaption\n"
+        );
+    }
+
+    #[test]
+    fn timestamp_map_accepts_reversed_fields_and_two_part_local_timestamps() {
+        let source = b"WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:01:02.500\n\n00:01:02.500 --> 00:01:04.000\nCaption\n";
+        let mapped = super::apply_timestamp_map(source)
+            .expect("valid timestamp map")
+            .expect("timestamp map is present");
+        assert_eq!(
+            String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
+            "WEBVTT\n\n00:00:10.000 --> 00:00:11.500\nCaption\n"
+        );
+    }
+
+    #[test]
+    fn timestamp_map_drops_cues_before_the_mapped_timeline_and_clips_crossing_cues() {
+        let source = b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:05.000,MPEGTS:0\n\n00:00:03.000 --> 00:00:04.000\ndropped\n\n00:00:04.000 --> 00:00:06.000\nclipped\n";
+        let mapped = super::apply_timestamp_map(source)
+            .expect("valid timestamp map")
+            .expect("timestamp map is present");
+        assert_eq!(
+            String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
+            "WEBVTT\n\n\n00:00:00.000 --> 00:00:01.000\nclipped\n"
+        );
+    }
+
+    #[test]
+    fn timestamp_map_leaves_non_webvtt_and_unmapped_segments_unchanged() {
+        assert_eq!(
+            super::apply_timestamp_map(b"not a WebVTT segment").expect("ignore binary segment"),
+            None
+        );
+        let source = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nCaption\n";
+        assert_eq!(
+            super::apply_timestamp_map(source).expect("no map needed"),
+            None
+        );
+    }
+
+    #[test]
+    fn timestamp_map_rejects_invalid_mpegts_values() {
+        let source = b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:8589934592\n\n00:00:00.000 --> 00:00:01.000\nCaption\n";
+        assert!(
+            super::apply_timestamp_map(source)
+                .expect_err("MPEGTS is a 33-bit value")
+                .contains("exceeds 33 bits")
+        );
     }
 
     #[test]

@@ -2197,10 +2197,7 @@ mod destination_part_tests {
             live_hls_reload_stall_window(3_600),
             Duration::from_secs(10_800)
         );
-        assert_eq!(
-            live_hls_reload_stall_window(4),
-            Duration::from_secs(12)
-        );
+        assert_eq!(live_hls_reload_stall_window(4), Duration::from_secs(12));
     }
 
     #[test]

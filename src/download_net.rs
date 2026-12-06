@@ -1006,8 +1006,7 @@ impl reqwest::dns::Resolve for GuardedResolver {
 
 /// Create a pair with independently scoped policy, matching the current client-builder behavior.
 #[cfg(test)]
-fn guarded_network_policy_pair(
-) -> (
+fn guarded_network_policy_pair() -> (
     (reqwest::redirect::Policy, GuardedResolver),
     (reqwest::redirect::Policy, GuardedResolver),
 ) {

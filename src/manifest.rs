@@ -4762,6 +4762,42 @@ segment.ts
     }
 
     #[test]
+    fn live_accumulator_falls_back_to_identity_overlap_after_msn_mismatch() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        // The playlist MSN says that the first segment is 201, but its
+        // resource identity says that the retained 202.ts segment overlaps.
+        // A strict MSN mismatch must not prevent the identity fallback.
+        let shifted = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:201\n#EXTINF:4,\n202.ts\n#EXTINF:4,\n203.ts\n",
+        )
+        .expect("shifted live snapshot");
+        let update = accumulator
+            .prepare_update(&shifted)
+            .expect("recover the overlap by stable resource identity");
+
+        assert_eq!(update.new_segments.len(), 1);
+        assert_eq!(update.resources.len(), 1);
+        assert!(
+            update.resources[0].url.path().ends_with("/203.ts"),
+            "only the genuinely new segment should be fetched: {:?}",
+            update.resources
+        );
+    }
+
+    #[test]
     fn live_implicit_aes128_iv_does_not_resync_after_media_sequence_renumbering() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

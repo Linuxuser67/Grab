@@ -183,12 +183,49 @@ fn parse_timestamp_map_offset(line: &str) -> Result<i128, String> {
     }
     let local = local.ok_or_else(|| "Missing WebVTT X-TIMESTAMP-MAP LOCAL value".to_string())?;
     let mpegts = mpegts.ok_or_else(|| "Missing WebVTT X-TIMESTAMP-MAP MPEGTS value".to_string())?;
-    // MPEGTS is measured in 90 kHz ticks. Cue time is millisecond based;
-    // rounding here is at most half a millisecond and avoids floating point.
-    let mpegts_ms = (i128::from(mpegts) * 1_000 + 45_000) / 90_000;
-    mpegts_ms
-        .checked_sub(local)
-        .ok_or_else(|| "WebVTT X-TIMESTAMP-MAP offset overflows".to_string())
+    // MPEGTS is a 33-bit 90 kHz clock. LOCAL WebVTT timestamps do not
+    // wrap, so choose the MPEGTS epoch nearest LOCAL before computing the
+    // offset. This accounts for a PES clock wrap without floating point.
+    const MPEGTS_MODULUS: i128 = 1_i128 << 33;
+    const MPEGTS_TICKS_PER_MILLISECOND: i128 = 90;
+    let local_ticks = local
+        .checked_mul(MPEGTS_TICKS_PER_MILLISECOND)
+        .ok_or_else(|| "WebVTT X-TIMESTAMP-MAP LOCAL timestamp overflows".to_string())?;
+    let raw_mpegts = i128::from(mpegts);
+    let delta = local_ticks
+        .checked_sub(raw_mpegts)
+        .ok_or_else(|| "WebVTT X-TIMESTAMP-MAP offset overflows".to_string())?;
+    let epochs = if delta <= 0 {
+        0
+    } else {
+        let whole = delta / MPEGTS_MODULUS;
+        let remainder = delta % MPEGTS_MODULUS;
+        if remainder >= MPEGTS_MODULUS / 2 {
+            whole
+                .checked_add(1)
+                .ok_or_else(|| "WebVTT X-TIMESTAMP-MAP epoch overflows".to_string())?
+        } else {
+            whole
+        }
+    };
+    let unwrapped_mpegts = epochs
+        .checked_mul(MPEGTS_MODULUS)
+        .and_then(|epoch| raw_mpegts.checked_add(epoch))
+        .ok_or_else(|| "WebVTT X-TIMESTAMP-MAP epoch overflows".to_string())?;
+    let offset_ticks = unwrapped_mpegts
+        .checked_sub(local_ticks)
+        .ok_or_else(|| "WebVTT X-TIMESTAMP-MAP offset overflows".to_string())?;
+    // Convert to cue milliseconds, rounding no more than half a millisecond.
+    if offset_ticks >= 0 {
+        offset_ticks
+            .checked_add(MPEGTS_TICKS_PER_MILLISECOND / 2)
+            .map(|ticks| ticks / MPEGTS_TICKS_PER_MILLISECOND)
+    } else {
+        offset_ticks
+            .checked_sub(MPEGTS_TICKS_PER_MILLISECOND / 2)
+            .map(|ticks| ticks / MPEGTS_TICKS_PER_MILLISECOND)
+    }
+    .ok_or_else(|| "WebVTT X-TIMESTAMP-MAP offset overflows".to_string())
 }
 
 fn parse_webvtt_timestamp(value: &str) -> Option<i128> {
@@ -382,6 +419,18 @@ caption.vtt
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
             "WEBVTT\n\n00:00:10.000 --> 00:00:11.500\nCaption\n"
+        );
+    }
+
+    #[test]
+    fn timestamp_map_unwraps_33_bit_mpegts_near_the_unwrapped_local_clock() {
+        let source = b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:27:00:00.000,MPEGTS:158065408\n\n27:00:00.000 --> 27:00:02.000\nAfter PES wrap\n";
+        let mapped = super::apply_timestamp_map(source)
+            .expect("valid timestamp map after MPEGTS wrap")
+            .expect("timestamp map is present");
+        assert_eq!(
+            String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
+            "WEBVTT\n\n27:00:00.000 --> 27:00:02.000\nAfter PES wrap\n"
         );
     }
 

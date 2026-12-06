@@ -1862,6 +1862,7 @@ async fn transfer_static_manifest_tracks(
                 {
                     return Ok(false);
                 }
+                hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle).await?;
                 write_playlist(&subtitle_dir, subtitle).await?;
             }
         }
@@ -7508,7 +7509,7 @@ segment-2.ts
                 SubtitleFormat::Text => {
                     std::fs::write(
                         subtitle_dir.join("caption.vtt"),
-                        "WEBVTT\n\n00:00:00.000 --> 00:00:04.000\nNative subtitle fixture\n",
+                        "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\n\n00:00:00.000 --> 00:00:04.000\nNative subtitle fixture\n",
                     )
                     .expect("write HLS WebVTT subtitle fixture");
                     b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\ncaption.vtt\n#EXT-X-ENDLIST\n"
@@ -7901,6 +7902,10 @@ segment-2.ts
                 sidecar_text.contains("Native subtitle fixture"),
                 "the TS sidecar must contain the selected native subtitle cues"
             );
+            assert!(
+                sidecar_text.contains("00:00:05,000 -->"),
+                "X-TIMESTAMP-MAP must move the first WebVTT cue onto the MPEG-TS timeline: {sidecar_text}"
+            );
             verification_command.args(["-map", "0:v:0", "-f", "null", "-"]);
         } else if fail_native_subtitle {
             verification_command.args(["-map", "0:v:0", "-f", "null", "-"]);
@@ -7922,6 +7927,47 @@ segment-2.ts
             "decrypted AES-128 output is not readable: {}",
             String::from_utf8_lossy(&verification.stderr)
         );
+        if with_native_subtitle
+            && extension == "mp4"
+            && native_subtitle_format == Some(SubtitleFormat::Text)
+            && !fail_native_subtitle
+        {
+            let probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "s:0",
+                    "-show_entries",
+                    "packet=pts_time,size",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&destination)
+                .output()
+                .await
+                .expect("probe embedded HLS WebVTT packet timestamps");
+            assert!(
+                probe.status.success(),
+                "ffprobe rejected the embedded WebVTT stream: {}",
+                String::from_utf8_lossy(&probe.stderr)
+            );
+            let first_cue_pts = String::from_utf8_lossy(&probe.stdout)
+                .lines()
+                .find_map(|line| {
+                    let mut fields = line.trim().split(',');
+                    let pts = fields.next()?.parse::<f64>().ok()?;
+                    let size = fields.next()?.parse::<u64>().ok()?;
+                    // mov_text emits an empty initial packet at time zero.
+                    // The first packet with actual cue payload is the cue time.
+                    (size > 2).then_some(pts)
+                })
+                .expect("the embedded WebVTT stream must contain a cue packet");
+            assert!(
+                (4.9..5.1).contains(&first_cue_pts),
+                "X-TIMESTAMP-MAP MPEGTS:450000 must place the first cue packet at 5 seconds, got {first_cue_pts}"
+            );
+        }
         if native_subtitle_format == Some(SubtitleFormat::Fmp4) {
             let probe = tokio::process::Command::new("ffprobe")
                 .args([

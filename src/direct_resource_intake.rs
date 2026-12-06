@@ -274,8 +274,8 @@ fn has_download_disposition(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirectResourceOutcome, has_download_disposition, is_direct_resource_metadata,
-        manifest_kind_from_content_type, should_use_head_probe,
+        DirectResourceOutcome, has_download_disposition,
+        is_direct_resource_metadata, manifest_kind_from_content_type, should_use_head_probe,
     };
 
     #[test]
@@ -354,7 +354,7 @@ mod tests {
             .expect("build MIME fixture client");
         let url = format!("http://{address}/playback");
         assert_eq!(
-            inspect_response_headers(&client, &url, false)
+            super::inspect_response_headers(&client, &url, false)
                 .await
                 .expect("inspect HLS response headers"),
             DirectResourceOutcome::Manifest(crate::media_types::ManifestKind::Hls)
@@ -647,8 +647,9 @@ mod tests {
             .await
             .expect("inspect rejected HEAD response");
 
-        assert!(
-            result.is_none(),
+        assert_eq!(
+            result,
+            DirectResourceOutcome::Unknown,
             "HTTP {status} is not direct-resource evidence"
         );
         server.await.expect("HEAD rejection fixture");

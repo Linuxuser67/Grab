@@ -28,8 +28,9 @@ fn should_use_head_probe(url: &url::Url) -> bool {
     url.query().is_some_and(|query| !query.is_empty())
 }
 
-/// Return true when the server response is strong evidence of a downloadable
-/// resource rather than a web page or a stream manifest.
+/// Classify response headers as a direct file, a MIME-identified manifest,
+/// or unknown. Manifest MIME is only a protocol hint; native intake validates
+/// the body signature before accepting it.
 pub(crate) async fn probe(
     raw_url: &str,
     proxy: Option<crate::net_types::ResolvedProxy>,

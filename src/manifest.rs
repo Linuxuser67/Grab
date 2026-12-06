@@ -1446,11 +1446,12 @@ fn standard_live_overlap(
         if retained[overlap_start..overlap_start + overlap_len]
             .iter()
             .zip(identities.iter())
-            .any(|(retained_identity, incoming_identity)| retained_identity != incoming_identity)
+            .all(|(retained_identity, incoming_identity)| retained_identity == incoming_identity)
         {
-            return Err(ManifestError::LiveSequenceGap);
+            return Ok((overlap_start, overlap_len));
         }
-        return Ok((overlap_start, overlap_len));
+        // The MSN position can be stale after an origin renumbers its
+        // sequence space. Try the identity-only matcher below before failing.
     }
 
     // Identity-only recovery may renumber the local playlist while leaving

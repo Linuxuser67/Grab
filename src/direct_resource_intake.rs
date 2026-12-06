@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap, RANGE};
 
-use crate::media_types::ManifestKind;
+use crate::extension_server::ManifestHint;
 
 const DIRECT_RESOURCE_PROBE_BUDGET: Duration = Duration::from_secs(3);
 
@@ -20,7 +20,7 @@ const DIRECT_RESOURCE_PROBE_BUDGET: Duration = Duration::from_secs(3);
 pub(crate) enum DirectResourceOutcome {
     Unknown,
     DirectFile(String),
-    Manifest(ManifestKind),
+    Manifest(ManifestHint),
 }
 
 /// Use HEAD for query-bearing URLs instead of requesting a speculative GET body.
@@ -164,7 +164,7 @@ async fn inspect_response_headers(
 
 /// Identify stream protocols from response MIME without accepting the body.
 /// The native parser remains responsible for validating the manifest signature.
-fn manifest_kind_from_content_type(content_type: Option<&str>) -> Option<ManifestKind> {
+fn manifest_kind_from_content_type(content_type: Option<&str>) -> Option<ManifestHint> {
     let mime = content_type?
         .split(';')
         .next()
@@ -179,8 +179,11 @@ fn manifest_kind_from_content_type(content_type: Option<&str>) -> Option<Manifes
         | "audio/x-mpegurl"
         | "video/mpegurl"
         | "video/vnd.mpegurl"
-        | "video/x-mpegurl" => Some(ManifestKind::Hls),
-        "application/dash+xml" => Some(ManifestKind::Dash),
+        | "video/x-mpegurl" => Some(ManifestHint::Hls),
+        "application/dash+xml" => Some(ManifestHint::Dash),
+        // Generic textual MIME types are only protocol candidates; native intake
+        // must still validate the bounded HLS/DASH body signature.
+        "text/plain" | "application/xml" | "text/xml" => Some(ManifestHint::Auto),
         _ => None,
     }
 }
@@ -282,23 +285,30 @@ mod tests {
     fn identifies_manifest_protocols_from_response_content_type() {
         assert_eq!(
             manifest_kind_from_content_type(Some("application/vnd.apple.mpegurl; charset=utf-8")),
-            Some(crate::media_types::ManifestKind::Hls)
+            Some(ManifestHint::Hls)
         );
         assert_eq!(
             manifest_kind_from_content_type(Some("audio/mpegurl")),
-            Some(crate::media_types::ManifestKind::Hls)
+            Some(ManifestHint::Hls)
         );
         assert_eq!(
             manifest_kind_from_content_type(Some("application/x-mpegurl")),
-            Some(crate::media_types::ManifestKind::Hls)
+            Some(ManifestHint::Hls)
         );
         assert_eq!(
             manifest_kind_from_content_type(Some("application/dash+xml")),
-            Some(crate::media_types::ManifestKind::Dash)
+            Some(ManifestHint::Dash)
+        );
+        assert_eq!(
+            manifest_kind_from_content_type(Some("text/plain; charset=utf-8")),
+            Some(ManifestHint::Auto)
+        );
+        assert_eq!(
+            manifest_kind_from_content_type(Some("application/xml")),
+            Some(ManifestHint::Auto)
         );
         for content_type in [
             None,
-            Some("text/plain"),
             Some("application/octet-stream"),
             Some("application/json"),
             Some("text/html"),

@@ -1242,6 +1242,7 @@ mod tests {
         );
         let lookup = ManifestLookup {
             source_url: source_url.to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -1413,6 +1414,7 @@ video/combined.m3u8
             .expect("Camera B has a stable selection key");
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
         let choices = lookup.choices();
@@ -1468,6 +1470,7 @@ video/720.m3u8
         );
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -1522,6 +1525,7 @@ video/720.m3u8
         let subtitle_key = ManifestSubtitleKey::from(dash.subtitle_representations[0].key.clone());
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(dash),
         };
 
@@ -1551,6 +1555,7 @@ video/720.m3u8
 
         let invalid_lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(
                 crate::manifest::dash::parse_dash_manifest(
                     "https://cdn.example.test/manifest.mpd",
@@ -1598,6 +1603,7 @@ segment.ts
             .expect("valid direct HLS media playlist");
         let lookup = ManifestLookup {
             source_url: source_url.to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMedia(Box::new(plan)),
         };
         let source = lookup
@@ -1630,6 +1636,7 @@ video/720.m3u8
         );
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
         let source = lookup
@@ -1670,6 +1677,7 @@ video/720.m3u8
         .expect("valid HLS master playlist");
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
         let source = ManifestSource {

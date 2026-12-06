@@ -7710,6 +7710,7 @@ segment-2.ts
                 url: "https://cdn.example.test/playlist.m3u8".to_string(),
                 kind: ManifestKind::Hls,
                 authenticated_manifest_hint: false,
+                content_type_identified: false,
                 representation_key: "hls-media".into(),
                 output_container: None,
                 audio_key: None,
@@ -8290,6 +8291,7 @@ segment-2.ts
                 url: "https://cdn.example.test/playlist.m3u8".to_string(),
                 kind: ManifestKind::Hls,
                 authenticated_manifest_hint: false,
+                content_type_identified: false,
                 representation_key: "hls-media".into(),
                 output_container: Some(ManifestContainer::Mp4),
                 audio_key: None,
@@ -8702,6 +8704,7 @@ segment-2.ts
                 url: "https://cdn.example.test/master.m3u8".to_string(),
                 kind: ManifestKind::Hls,
                 authenticated_manifest_hint: false,
+                content_type_identified: false,
                 representation_key: "hls-variant".into(),
                 output_container: Some(ManifestContainer::Mp4),
                 audio_key: Some("hls-audio".into()),
@@ -9405,6 +9408,7 @@ segment-2.m4s
             url: manifest_url.to_string(),
             kind: ManifestKind::Dash,
             authenticated_manifest_hint: false,
+            content_type_identified: false,
             representation_key: video_key.clone().into(),
             output_container: None,
             audio_key: Some(alternate_audio_key.into()),
@@ -9416,6 +9420,7 @@ segment-2.m4s
             &client,
             ManifestLookup {
                 source_url: manifest_url.to_string(),
+                content_type_identified: false,
                 manifest: NativeManifest::Dash(dash.clone()),
             },
             &selected_source,
@@ -9444,6 +9449,7 @@ segment-2.m4s
             &client,
             ManifestLookup {
                 source_url: manifest_url.to_string(),
+                content_type_identified: false,
                 manifest: NativeManifest::Dash(dash),
             },
             &automatic_source,
@@ -9504,6 +9510,7 @@ segment-2.m4s
             url: manifest_url.to_string(),
             kind: ManifestKind::Dash,
             authenticated_manifest_hint: false,
+            content_type_identified: false,
             representation_key: representation_key.clone().into(),
             output_container: None,
             audio_key: None,
@@ -9530,6 +9537,7 @@ segment-2.m4s
             assert_eq!(dash.video_representations[0].live_key, representation_key);
             let lookup = ManifestLookup {
                 source_url: manifest_url.to_string(),
+                content_type_identified: false,
                 manifest: NativeManifest::Dash(dash),
             };
 
@@ -9608,6 +9616,7 @@ segment-2.m4s
                 url: "https://cdn.example.test/master.m3u8".to_string(),
                 kind: ManifestKind::Hls,
                 authenticated_manifest_hint: false,
+                content_type_identified: false,
                 representation_key: "hls-media".into(),
                 output_container: None,
                 audio_key: None,

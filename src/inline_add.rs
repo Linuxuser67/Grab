@@ -393,7 +393,7 @@ struct VideoLookupResult {
 }
 
 enum MediaLookupOutcome {
-    Manifest(Box<crate::manifest_intake::ManifestLookup>),
+    Manifest(Box<crate::manifest_intake::ManifestLookup>, bool),
     DirectFile,
     Gallery(Vec<crate::gallery_probe::GalleryItem>),
     Video(Box<VideoLookupResult>),
@@ -470,14 +470,14 @@ async fn lookup_media(
         url_host = %host,
         total_ms = started.elapsed().as_millis() as u64,
         result = match &result {
-            Ok(MediaLookupOutcome::Manifest(_)) => "manifest",
+            Ok(MediaLookupOutcome::Manifest(..)) => "manifest",
             Ok(MediaLookupOutcome::DirectFile) => "direct_file",
             Ok(MediaLookupOutcome::Gallery(_)) => "gallery",
             Ok(MediaLookupOutcome::Video(_)) => "video",
             Err(_) => "error",
         },
         lookup_winner = match &result {
-            Ok(MediaLookupOutcome::Manifest(_) | MediaLookupOutcome::DirectFile) => "native",
+            Ok(MediaLookupOutcome::Manifest(..) | MediaLookupOutcome::DirectFile) => "native",
             Ok(_) => "extractors",
             Err(_) => "none",
         },
@@ -594,43 +594,56 @@ fn attach_native_fallback_reason(
     }
 }
 
+enum OpaqueLookupDecision {
+    DirectFile,
+    Manifest(crate::media_types::ManifestKind),
+    Extractors(Result<MediaLookupOutcome, MediaLookupFailure>),
+}
+
 /// Race the direct-resource header probe against the established extractors.
 ///
-/// A positive header result wins immediately. If extraction is definitive,
-/// its result is returned and the losing probe is dropped; only an extractor
-/// failure waits for the bounded probe before deciding whether this is a file.
+/// A positive direct-file or manifest MIME result wins. MIME results are only
+/// protocol candidates; the caller must still validate the manifest body.
 async fn arbitrate_opaque_resource_lookup(
-    direct_future: impl std::future::Future<Output = bool>,
+    direct_future: impl std::future::Future<
+        Output = crate::direct_resource_intake::DirectResourceOutcome,
+    >,
     extractor_future: impl std::future::Future<Output = Result<MediaLookupOutcome, MediaLookupFailure>>,
-) -> Result<MediaLookupOutcome, MediaLookupFailure> {
+) -> OpaqueLookupDecision {
+    use crate::direct_resource_intake::DirectResourceOutcome;
+
     tokio::pin!(direct_future);
     tokio::pin!(extractor_future);
 
     tokio::select! {
-        direct_file = &mut direct_future => {
-            if direct_file {
-                Ok(MediaLookupOutcome::DirectFile)
-            } else {
-                extractor_future.await
+        direct = &mut direct_future => match direct {
+            DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
+            DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
+            DirectResourceOutcome::Unknown => {
+                OpaqueLookupDecision::Extractors(extractor_future.await)
             }
-        }
+        },
         extractor_result = &mut extractor_future => {
             match extractor_result {
                 Ok(MediaLookupOutcome::Video(video)) if video.ytdlp_result.is_err() => {
-                    if direct_future.await {
-                        Ok(MediaLookupOutcome::DirectFile)
-                    } else {
-                        Ok(MediaLookupOutcome::Video(video))
+                    match direct_future.await {
+                        DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
+                        DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
+                        DirectResourceOutcome::Unknown => {
+                            OpaqueLookupDecision::Extractors(Ok(MediaLookupOutcome::Video(video)))
+                        }
                     }
                 }
                 Err(error) => {
-                    if direct_future.await {
-                        Ok(MediaLookupOutcome::DirectFile)
-                    } else {
-                        Err(error)
+                    match direct_future.await {
+                        DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
+                        DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
+                        DirectResourceOutcome::Unknown => {
+                            OpaqueLookupDecision::Extractors(Err(error))
+                        }
                     }
                 }
-                other => other,
+                other => OpaqueLookupDecision::Extractors(other),
             }
         }
     }
@@ -638,7 +651,12 @@ async fn arbitrate_opaque_resource_lookup(
 
 #[cfg(test)]
 mod opaque_resource_arbitration_tests {
-    use super::{MediaLookupFailure, MediaLookupOutcome, arbitrate_opaque_resource_lookup};
+    use super::{
+        MediaLookupFailure, MediaLookupOutcome, OpaqueLookupDecision,
+        arbitrate_opaque_resource_lookup,
+    };
+    use crate::direct_resource_intake::DirectResourceOutcome;
+    use crate::media_types::ManifestKind;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -651,11 +669,13 @@ mod opaque_resource_arbitration_tests {
         }
     }
 
-    fn pending_direct_probe(dropped: Arc<AtomicBool>) -> impl std::future::Future<Output = bool> {
+    fn pending_direct_probe(
+        dropped: Arc<AtomicBool>,
+    ) -> impl std::future::Future<Output = DirectResourceOutcome> {
         let drop_flag = DropFlag(dropped);
         async move {
             let _drop_flag = drop_flag;
-            std::future::pending::<bool>().await
+            std::future::pending::<DirectResourceOutcome>().await
         }
     }
 
@@ -666,10 +686,12 @@ mod opaque_resource_arbitration_tests {
             arbitrate_opaque_resource_lookup(pending_direct_probe(dropped.clone()), async {
                 Ok(MediaLookupOutcome::Gallery(Vec::new()))
             })
-            .await
-            .unwrap_or_else(|_| panic!("successful gallery extraction"));
+            .await;
 
-        assert!(matches!(result, MediaLookupOutcome::Gallery(_)));
+        assert!(matches!(
+            result,
+            OpaqueLookupDecision::Extractors(Ok(MediaLookupOutcome::Gallery(_)))
+        ));
         assert!(
             dropped.load(Ordering::SeqCst),
             "the unused direct probe must be cancelled"
@@ -677,18 +699,34 @@ mod opaque_resource_arbitration_tests {
     }
 
     #[tokio::test]
-    async fn extractor_failure_waits_for_a_positive_direct_probe() {
+    async fn extractor_failure_waits_for_a_positive_direct_file_probe() {
         let result = arbitrate_opaque_resource_lookup(
             async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
-                true
+                DirectResourceOutcome::DirectFile("application/octet-stream".to_string())
             },
             async { Err(MediaLookupFailure::Failed("extractor failed".to_string())) },
         )
-        .await
-        .unwrap_or_else(|_| panic!("positive direct-resource result takes precedence"));
+        .await;
 
-        assert!(matches!(result, MediaLookupOutcome::DirectFile));
+        assert!(matches!(result, OpaqueLookupDecision::DirectFile));
+    }
+
+    #[tokio::test]
+    async fn extractor_failure_waits_for_a_manifest_mime_probe() {
+        let result = arbitrate_opaque_resource_lookup(
+            async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                DirectResourceOutcome::Manifest(ManifestKind::Hls)
+            },
+            async { Err(MediaLookupFailure::Failed("extractor failed".to_string())) },
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            OpaqueLookupDecision::Manifest(ManifestKind::Hls)
+        ));
     }
 }
 
@@ -741,7 +779,7 @@ async fn lookup_media_inner(
                     lookup_winner = "native",
                     "protocol-hinted manifest lookup resolved natively"
                 );
-                return Ok(MediaLookupOutcome::Manifest(Box::new(manifest)));
+                return Ok(MediaLookupOutcome::Manifest(Box::new(manifest), false));
             }
             Err(native_error) => {
                 // Keep this path sequential: start extractor discovery only
@@ -761,6 +799,7 @@ async fn lookup_media_inner(
     }
 
     if !crate::manifest_intake::supports(&url) {
+        let host = crate::video_probe::page_host(&url);
         if !plain_fallback_allowed(&url) {
             return lookup_extractors_inner(url, browser, newest_first, proxy, referer).await;
         }
@@ -781,8 +820,70 @@ async fn lookup_media_inner(
                     });
             crate::direct_resource_intake::probe(&direct_url, direct_proxy, referer_context).await
         };
-        let extractor_future = lookup_extractors_inner(url, browser, newest_first, proxy, referer);
-        return arbitrate_opaque_resource_lookup(direct_future, extractor_future).await;
+        let extractor_future = lookup_extractors_inner(
+            url.clone(),
+            browser.clone(),
+            newest_first,
+            proxy.clone(),
+            referer.clone(),
+        );
+        return match arbitrate_opaque_resource_lookup(direct_future, extractor_future).await {
+            OpaqueLookupDecision::DirectFile => Ok(MediaLookupOutcome::DirectFile),
+            OpaqueLookupDecision::Extractors(result) => result,
+            OpaqueLookupDecision::Manifest(kind) => {
+                let manifest_hint = match kind {
+                    crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
+                    crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
+                };
+                let referer_context =
+                    referer
+                        .as_deref()
+                        .map(|source| crate::referrer::RefererContext {
+                            source,
+                            target: &url,
+                        });
+                let native_started = std::time::Instant::now();
+                let native_result = crate::manifest_intake::lookup_with_hint(
+                    &url,
+                    proxy.as_ref(),
+                    referer_context,
+                    Some(manifest_hint),
+                )
+                .await
+                .and_then(|lookup| {
+                    lookup.ok_or_else(|| {
+                        gettext("The MIME-identified URL did not resolve to a supported HLS or DASH manifest")
+                    })
+                });
+                match native_result {
+                    Ok(mut manifest) => {
+                        manifest.content_type_identified = true;
+                        tracing::info!(
+                            url_host = %host,
+                            native_ms = native_started.elapsed().as_millis() as u64,
+                            manifest_kind = ?kind,
+                            lookup_winner = "native",
+                            "MIME-identified manifest resolved natively"
+                        );
+                        Ok(MediaLookupOutcome::Manifest(Box::new(manifest), true))
+                    }
+                    Err(native_error) => {
+                        tracing::info!(
+                            url_host = %host,
+                            native_ms = native_started.elapsed().as_millis() as u64,
+                            manifest_kind = ?kind,
+                            lookup_winner = "yt_dlp_fallback",
+                            reason = %crate::backend_debug::redact_query_tokens(&native_error),
+                            "MIME-identified manifest failed body validation; starting yt-dlp fallback"
+                        );
+                        let fallback =
+                            lookup_ytdlp_only_inner(url, browser, newest_first, proxy, referer)
+                                .await;
+                        attach_native_fallback_reason(fallback, native_error)
+                    }
+                }
+            }
+        };
     }
 
     let host = crate::video_probe::page_host(&url);
@@ -825,7 +926,7 @@ async fn lookup_media_inner(
                 extractor_future_dropped,
                 "concurrent media lookup arbitration"
             );
-            Ok(MediaLookupOutcome::Manifest(Box::new(manifest)))
+            Ok(MediaLookupOutcome::Manifest(Box::new(manifest), false))
         }
         NativePriorityOutcome::Fallback {
             native_error,
@@ -3794,7 +3895,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             }
                             return;
                         }
-                        MediaLookupOutcome::Manifest(manifest) => {
+                        MediaLookupOutcome::Manifest(manifest, content_type_identified) => {
                             let manifest = *manifest;
                             let preferred_quality = settings_b.video_quality();
                             let subtitle_language = settings_b.subtitle_language();
@@ -3802,6 +3903,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 .preferred_source(&preferred_quality, Some(&subtitle_language));
                             if let Some(source) = preferred_source.as_mut() {
                                 source.authenticated_manifest_hint = authenticated_manifest_hint;
+                                source.content_type_identified = content_type_identified;
                             }
                             show_manifest_ready(
                                 &step_b,
@@ -4310,28 +4412,32 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
             let authenticated_manifest_hint =
                 should_fallback_to_ytdlp_on_retryable_failure(&url, manifest_hint.is_some());
             if crate::manifest_intake::supports_with_hint(&url, manifest_hint) {
-                let mut selected_source = {
+                let (mut selected_source, content_type_identified) = {
                     let manifest = step2.manifest.borrow();
                     let selected = step2.manifest_selection.borrow();
                     let selected_audio = step2.manifest_audio_selection.borrow();
                     let subtitle_language = m.settings().subtitle_language();
-                    manifest
+                    let matching_manifest = manifest
                         .as_ref()
-                        .filter(|manifest| manifest.source_url == url)
-                        .and_then(|manifest| {
-                            selected.as_ref().and_then(|key| {
-                                let subtitle_key =
-                                    manifest.preferred_subtitle_key(key, Some(&subtitle_language));
-                                manifest.selected_source(
-                                    key,
-                                    selected_audio.as_ref(),
-                                    subtitle_key.as_ref(),
-                                )
-                            })
+                        .filter(|manifest| manifest.source_url == url);
+                    let content_type_identified = matching_manifest
+                        .is_some_and(|manifest| manifest.content_type_identified);
+                    let selected_source = matching_manifest.and_then(|manifest| {
+                        selected.as_ref().and_then(|key| {
+                            let subtitle_key =
+                                manifest.preferred_subtitle_key(key, Some(&subtitle_language));
+                            manifest.selected_source(
+                                key,
+                                selected_audio.as_ref(),
+                                subtitle_key.as_ref(),
+                            )
                         })
+                    });
+                    (selected_source, content_type_identified)
                 };
                 if let Some(source) = selected_source.as_mut() {
                     source.authenticated_manifest_hint = authenticated_manifest_hint;
+                    source.content_type_identified = content_type_identified;
                 }
                 if let Some(source) = selected_source {
                     let filename = step2.name.text().trim().to_string();

@@ -137,6 +137,10 @@ pub(crate) struct ManifestSource {
     /// This evidence authorizes opaque-source restoration and retry fallback.
     #[serde(default, alias = "fallback_on_retryable_failure")]
     pub(crate) authenticated_manifest_hint: bool,
+    /// The preview response identified this opaque source by its Content-Type.
+    /// The body signature is revalidated whenever the stored source is restored.
+    #[serde(default)]
+    pub(crate) content_type_identified: bool,
     pub(crate) representation_key: ManifestRepresentationKey,
     /// Transient typed container hint from the Add-card preview; never persisted.
     #[serde(skip)]

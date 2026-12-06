@@ -1387,11 +1387,10 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
     let Ok(url) = Url::parse(&source.url) else {
         return false;
     };
-    // Opaque HTTPS endpoints are valid only when the queue row records
-    // that the browser supplied an authenticated protocol hint and the
-    // response was already accepted as a manifest during preview.
-    let expected_hint = source
-        .authenticated_manifest_hint
+    // Opaque HTTPS endpoints are valid only when preview preserved a
+    // protocol identity from an authenticated browser hint or server MIME.
+    // Both paths still revalidate the response body signature on restore.
+    let expected_hint = (source.authenticated_manifest_hint || source.content_type_identified)
         .then_some(match source.kind {
             crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
             crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
@@ -1514,6 +1513,7 @@ video.m3u8
             url: "https://cdn.example.test/api/playback?id=opaque".to_string(),
             kind: crate::media_types::ManifestKind::Hls,
             authenticated_manifest_hint: false,
+            content_type_identified: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -1533,6 +1533,13 @@ video.m3u8
         );
 
         source.authenticated_manifest_hint = false;
+        source.content_type_identified = true;
+        assert!(
+            valid_source(&source),
+            "an opaque URL is restorable when preview verified its response MIME and body signature"
+        );
+
+        source.content_type_identified = false;
         source.url = "https://cdn.example.test/hls/playlist.txt?token=x".to_string();
         assert!(
             valid_source(&source),
@@ -1705,6 +1712,7 @@ video.m3u8
             url: "https://cdn.example.test/hls/playlist.txt?token=x".to_string(),
             kind: ManifestKind::Hls,
             authenticated_manifest_hint: false,
+            content_type_identified: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -1766,6 +1774,7 @@ video.m3u8
             url: "https://cdn.example.test/api/live?id=opaque-hls".to_string(),
             kind: ManifestKind::Hls,
             authenticated_manifest_hint: true,
+            content_type_identified: false,
             representation_key: "hls-media".into(),
             output_container: None,
             audio_key: None,
@@ -2051,6 +2060,7 @@ video.m3u8
         .expect("parse static DASH fixture");
         let child_query_lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(plan.clone()),
         };
         assert!(
@@ -2060,6 +2070,7 @@ video.m3u8
 
         let signed_source_lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd?token=secret".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(plan),
         };
         assert!(
@@ -2287,6 +2298,7 @@ highest.m3u8
         .expect("valid HLS master playlist");
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -2337,6 +2349,7 @@ second.m3u8
         let original_keys = hls_variant_keys(&master.variants);
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -2411,6 +2424,7 @@ video/es.m3u8
         let video_keys = hls_variant_keys(&master.variants);
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -2543,6 +2557,7 @@ video/es.m3u8
         );
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(dash),
         };
 
@@ -2632,6 +2647,7 @@ video/es.m3u8
             url: "https://cdn.example.test/master.m3u8".to_string(),
             kind: crate::media_types::ManifestKind::Hls,
             authenticated_manifest_hint: false,
+            content_type_identified: false,
             representation_key: "hls-variant-0123456789abcdef0123456789abcdef".into(),
             output_container: None,
             audio_key: Some("hls-audio-0123456789abcdef0123456789abcdef".into()),
@@ -2887,6 +2903,7 @@ video/720.m3u8
             .to_string();
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -2991,6 +3008,7 @@ video/720.m3u8
         assert_ne!(keys[0], keys[1], "distinct tracks get distinct keys");
         let lookup = ManifestLookup {
             source_url: "https://video.twimg.com/amplify_video/6/pl/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
         assert_eq!(
@@ -3300,6 +3318,7 @@ segment.ts
         .expect("valid static HLS media playlist");
         let lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/media.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(plan)),
         };
         assert!(is_cacheable_static_manifest(&lookup));
@@ -3331,6 +3350,7 @@ video/720.m3u8
         .expect("valid HLS master");
         let lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMaster(Box::new(master)),
         };
         assert!(is_cacheable_static_manifest(&lookup));
@@ -3350,6 +3370,7 @@ segment.ts
         .expect("valid live HLS media playlist");
         let lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/live.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(plan)),
         };
         assert!(!is_cacheable_static_manifest(&lookup));
@@ -3371,6 +3392,7 @@ segment.ts
                 Instant::now() - MANIFEST_PREVIEW_CACHE_TTL - Duration::from_secs(1),
                 ManifestLookup {
                     source_url: key.url.clone(),
+                    content_type_identified: false,
                     manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(
                         crate::manifest::plan_hls_media_playlist(
                             &key.url,
@@ -3422,6 +3444,7 @@ video/720.m3u8
         .expect("valid HLS master with query-bearing source");
         let source_master_lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/master.m3u8?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMaster(Box::new(source_signed_master)),
         };
         assert!(
@@ -3441,6 +3464,7 @@ segment.ts
         .expect("valid static HLS media playlist with query-bearing source");
         let source_media_lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/media.m3u8?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(source_signed_media)),
         };
         assert!(
@@ -3458,6 +3482,7 @@ video/720.m3u8?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         .expect("valid HLS master");
         let master_lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMaster(Box::new(signed_master)),
         };
         assert!(
@@ -3477,6 +3502,7 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         .expect("valid static HLS media playlist");
         let media_lookup = ManifestLookup {
             source_url: "https://cache-preview.example.test/media.m3u8".to_string(),
+            content_type_identified: false,
             manifest: crate::manifest_types::NativeManifest::HlsMedia(Box::new(signed_media)),
         };
         assert!(

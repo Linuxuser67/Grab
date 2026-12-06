@@ -1175,6 +1175,7 @@ pub(super) async fn run_live_dash_tracks(
                 url: source_url.to_string(),
                 kind: ManifestKind::Dash,
                 authenticated_manifest_hint: false,
+                content_type_identified: false,
                 representation_key: ManifestRepresentationKey::from(selected_video_key.as_str()),
                 output_container: None,
                 audio_key: audio_key

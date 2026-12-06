@@ -253,6 +253,7 @@ mod tests {
             url: "https://origin.example.test/master.m3u8?token=secret".to_string(),
             kind: ManifestKind::Hls,
             authenticated_manifest_hint: false,
+            content_type_identified: false,
             representation_key: "hls-variant-stable".into(),
             output_container: None,
             audio_key: Some("hls-audio-stable".into()),

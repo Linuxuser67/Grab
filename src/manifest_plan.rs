@@ -522,6 +522,7 @@ impl ManifestLookup {
             url: self.source_url.clone(),
             kind,
             authenticated_manifest_hint: false,
+            content_type_identified: self.content_type_identified,
             representation_key: representation_key.clone(),
             output_container,
             audio_key: audio_key.cloned(),
@@ -1241,6 +1242,7 @@ mod tests {
         );
         let lookup = ManifestLookup {
             source_url: source_url.to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -1412,6 +1414,7 @@ video/combined.m3u8
             .expect("Camera B has a stable selection key");
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
         let choices = lookup.choices();
@@ -1467,6 +1470,7 @@ video/720.m3u8
         );
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
 
@@ -1521,6 +1525,7 @@ video/720.m3u8
         let subtitle_key = ManifestSubtitleKey::from(dash.subtitle_representations[0].key.clone());
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(dash),
         };
 
@@ -1550,6 +1555,7 @@ video/720.m3u8
 
         let invalid_lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::Dash(
                 crate::manifest::dash::parse_dash_manifest(
                     "https://cdn.example.test/manifest.mpd",
@@ -1597,12 +1603,17 @@ segment.ts
             .expect("valid direct HLS media playlist");
         let lookup = ManifestLookup {
             source_url: source_url.to_string(),
+            content_type_identified: true,
             manifest: NativeManifest::HlsMedia(Box::new(plan)),
         };
         let source = lookup
             .selected_source(&ManifestRepresentationKey::from("hls-media"), None, None)
             .expect("direct HLS source");
         assert_eq!(source.output_container, Some(ManifestContainer::Ts));
+        assert!(
+            source.content_type_identified,
+            "a selected queue source must retain MIME-only protocol provenance"
+        );
     }
 
     #[test]
@@ -1629,6 +1640,7 @@ video/720.m3u8
         );
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
         let source = lookup
@@ -1669,12 +1681,14 @@ video/720.m3u8
         .expect("valid HLS master playlist");
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/master.m3u8".to_string(),
+            content_type_identified: false,
             manifest: NativeManifest::HlsMaster(Box::new(master)),
         };
         let source = ManifestSource {
             url: lookup.source_url.clone(),
             kind: ManifestKind::Hls,
             authenticated_manifest_hint: false,
+            content_type_identified: false,
             representation_key: "hls-variant-00000000000000000000000000000000".into(),
             output_container: None,
             audio_key: None,

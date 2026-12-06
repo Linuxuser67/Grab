@@ -12,30 +12,40 @@ use std::time::Duration;
 
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap, RANGE};
 
+use crate::media_types::ManifestKind;
+
 const DIRECT_RESOURCE_PROBE_BUDGET: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DirectResourceOutcome {
+    Unknown,
+    DirectFile(String),
+    Manifest(ManifestKind),
+}
 
 /// Use HEAD for query-bearing URLs instead of requesting a speculative GET body.
 fn should_use_head_probe(url: &url::Url) -> bool {
     url.query().is_some_and(|query| !query.is_empty())
 }
 
-/// Return true when the server response is strong evidence of a downloadable
-/// resource rather than a web page or a stream manifest.
+/// Classify response headers as a direct file, a MIME-identified manifest,
+/// or unknown. Manifest MIME is only a protocol hint; native intake validates
+/// the body signature before accepting it.
 pub(crate) async fn probe(
     raw_url: &str,
     proxy: Option<crate::net_types::ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
-) -> bool {
+) -> DirectResourceOutcome {
     let host = crate::video_probe::page_host(raw_url);
     let Ok(parsed_url) = url::Url::parse(raw_url) else {
-        return false;
+        return DirectResourceOutcome::Unknown;
     };
     if !matches!(parsed_url.scheme(), "http" | "https")
         || parsed_url.host_str().is_none()
         || !parsed_url.username().is_empty()
         || parsed_url.password().is_some()
     {
-        return false;
+        return DirectResourceOutcome::Unknown;
     }
     let head_only = should_use_head_probe(&parsed_url);
 
@@ -52,22 +62,30 @@ pub(crate) async fn probe(
     .await;
 
     match result {
-        Ok(Ok(Some(content_type))) => {
+        Ok(Ok(DirectResourceOutcome::DirectFile(content_type))) => {
             tracing::info!(
                 url_host = %host,
                 content_type = %content_type,
                 "opaque URL resolved to a direct resource"
             );
-            true
+            DirectResourceOutcome::DirectFile(content_type)
         }
-        Ok(Ok(None)) => false,
+        Ok(Ok(DirectResourceOutcome::Manifest(kind))) => {
+            tracing::info!(
+                url_host = %host,
+                manifest_kind = ?kind,
+                "opaque URL identified as a native manifest from response MIME"
+            );
+            DirectResourceOutcome::Manifest(kind)
+        }
+        Ok(Ok(DirectResourceOutcome::Unknown)) => DirectResourceOutcome::Unknown,
         Ok(Err(error)) => {
             tracing::debug!(
                 url_host = %host,
                 error = %error,
                 "direct-resource preflight did not classify URL"
             );
-            false
+            DirectResourceOutcome::Unknown
         }
         Err(_) => {
             tracing::debug!(
@@ -75,7 +93,7 @@ pub(crate) async fn probe(
                 budget_ms = DIRECT_RESOURCE_PROBE_BUDGET.as_millis() as u64,
                 "direct-resource preflight timed out"
             );
-            false
+            DirectResourceOutcome::Unknown
         }
     }
 }
@@ -86,7 +104,7 @@ async fn inspect_response_headers(
     client: &reqwest::Client,
     raw_url: &str,
     head_only: bool,
-) -> Result<Option<String>, String> {
+) -> Result<DirectResourceOutcome, String> {
     let request = if head_only {
         client.head(raw_url)
     } else {
@@ -98,7 +116,7 @@ async fn inspect_response_headers(
         .map_err(|error| error.without_url().to_string())?;
 
     if !response.status().is_success() {
-        return Ok(None);
+        return Ok(DirectResourceOutcome::Unknown);
     }
 
     let final_url = response.url();
@@ -106,35 +124,65 @@ async fn inspect_response_headers(
         || final_url.host_str().is_none()
         || !final_url.username().is_empty()
         || final_url.password().is_some()
-        || crate::manifest_intake::supports(final_url.as_str())
-        || crate::video::is_stream_manifest_url(final_url.as_str())
     {
-        return Ok(None);
+        return Ok(DirectResourceOutcome::Unknown);
     }
 
     let headers = response.headers();
-    if !is_direct_resource_headers(headers) {
-        return Ok(None);
-    }
-
     let content_type = headers
         .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map_or_else(
-            || "content-disposition".to_string(),
-            |value| {
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase()
-            },
-        );
+        .and_then(|value| value.to_str().ok());
+    if let Some(kind) = manifest_kind_from_content_type(content_type) {
+        // Content-Type identifies the protocol candidate only. Native intake
+        // fetches the bounded body and still requires the HLS/DASH signature.
+        return Ok(DirectResourceOutcome::Manifest(kind));
+    }
+
+    if crate::manifest_intake::supports(final_url.as_str())
+        || crate::video::is_stream_manifest_url(final_url.as_str())
+        || !is_direct_resource_headers(headers)
+    {
+        return Ok(DirectResourceOutcome::Unknown);
+    }
+
+    let content_type = content_type.map_or_else(
+        || "content-disposition".to_string(),
+        |value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        },
+    );
 
     // Dropping the response here closes the unused body stream; no media bytes
     // are downloaded or buffered by the preflight.
-    Ok(Some(content_type))
+    Ok(DirectResourceOutcome::DirectFile(content_type))
+}
+
+/// Identify stream protocols from response MIME without accepting the body.
+/// The native parser remains responsible for validating the manifest signature.
+fn manifest_kind_from_content_type(content_type: Option<&str>) -> Option<ManifestKind> {
+    let mime = content_type?
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "application/vnd.apple.mpegurl"
+        | "application/mpegurl"
+        | "application/x-mpegurl"
+        | "audio/mpegurl"
+        | "audio/x-mpegurl"
+        | "video/mpegurl"
+        | "video/vnd.mpegurl"
+        | "video/x-mpegurl" => Some(ManifestKind::Hls),
+        "application/dash+xml" => Some(ManifestKind::Dash),
+        _ => None,
+    }
 }
 
 fn is_direct_resource_headers(headers: &HeaderMap) -> bool {
@@ -225,7 +273,94 @@ fn has_download_disposition(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_download_disposition, is_direct_resource_metadata, should_use_head_probe};
+    use super::{
+        DirectResourceOutcome, has_download_disposition, is_direct_resource_metadata,
+        manifest_kind_from_content_type, should_use_head_probe,
+    };
+
+    #[test]
+    fn identifies_manifest_protocols_from_response_content_type() {
+        assert_eq!(
+            manifest_kind_from_content_type(Some("application/vnd.apple.mpegurl; charset=utf-8")),
+            Some(crate::media_types::ManifestKind::Hls)
+        );
+        assert_eq!(
+            manifest_kind_from_content_type(Some("audio/mpegurl")),
+            Some(crate::media_types::ManifestKind::Hls)
+        );
+        assert_eq!(
+            manifest_kind_from_content_type(Some("application/x-mpegurl")),
+            Some(crate::media_types::ManifestKind::Hls)
+        );
+        assert_eq!(
+            manifest_kind_from_content_type(Some("application/dash+xml")),
+            Some(crate::media_types::ManifestKind::Dash)
+        );
+        for content_type in [
+            None,
+            Some("text/plain"),
+            Some("application/octet-stream"),
+            Some("application/json"),
+            Some("text/html"),
+        ] {
+            assert_eq!(
+                manifest_kind_from_content_type(content_type),
+                None,
+                "{content_type:?} is not a protocol identity"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn opaque_header_probe_preserves_manifest_mime_identity() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind MIME manifest fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept MIME probe");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            loop {
+                let read = stream.read(&mut chunk).await.expect("read MIME probe");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request);
+            assert!(
+                request.lines().next().is_some_and(|line| line.starts_with("GET /playback ")),
+                "the MIME probe must be sent for the opaque URL: {request}"
+            );
+            stream
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Range: bytes 0-0/4096\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write HLS MIME headers");
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("build MIME fixture client");
+        let url = format!("http://{address}/playback");
+        assert_eq!(
+            inspect_response_headers(&client, &url, false)
+                .await
+                .expect("inspect HLS response headers"),
+            DirectResourceOutcome::Manifest(crate::media_types::ManifestKind::Hls)
+        );
+        server.await.expect("MIME fixture server task");
+    }
 
     #[test]
     fn uses_head_for_query_bearing_opaque_urls() {
@@ -373,7 +508,10 @@ mod tests {
             .await
             .expect("inspect response headers");
 
-        assert_eq!(result.as_deref(), Some("application/octet-stream"));
+        assert_eq!(
+            result,
+            DirectResourceOutcome::DirectFile("application/octet-stream".to_string())
+        );
         server.await.expect("fixture server task");
     }
 
@@ -436,7 +574,10 @@ mod tests {
             .await
             .expect("inspect HEAD response headers");
 
-        assert_eq!(result.as_deref(), Some("application/octet-stream"));
+        assert_eq!(
+            result,
+            DirectResourceOutcome::DirectFile("application/octet-stream".to_string())
+        );
         server.await.expect("fixture server task");
     }
 

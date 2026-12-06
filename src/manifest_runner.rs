@@ -1862,6 +1862,7 @@ async fn transfer_static_manifest_tracks(
                 {
                     return Ok(false);
                 }
+                hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle).await?;
                 write_playlist(&subtitle_dir, subtitle).await?;
             }
         }

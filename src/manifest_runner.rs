@@ -7345,6 +7345,7 @@ segment-2.ts
         with_browser_caption: bool,
         native_subtitle_format: Option<SubtitleFormat>,
         fail_native_subtitle: bool,
+        implicit_iv: bool,
     ) {
         let with_native_subtitle = native_subtitle_format.is_some();
         assert!(
@@ -7368,45 +7369,46 @@ segment-2.ts
         let key_path = fixture.path().join("key.bin");
         std::fs::write(&key_path, &key).expect("write AES-128 fixture key");
         let key_info = fixture.path().join("key-info.txt");
-        std::fs::write(
-            &key_info,
-            format!(
-                "key.bin\n{}\n0123456789abcdef0123456789abcdef\n",
-                key_path.display()
-            ),
-        )
-        .expect("write AES-128 HLS key info");
+        let mut key_info_contents = format!("key.bin\n{}\n", key_path.display());
+        if !implicit_iv {
+            key_info_contents.push_str("0123456789abcdef0123456789abcdef\n");
+        }
+        std::fs::write(&key_info, key_info_contents).expect("write AES-128 HLS key info");
         let playlist_path = fixture.path().join("playlist.m3u8");
-        let generated = tokio::process::Command::new(&ffmpeg)
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=size=64x64:rate=5",
-                "-t",
-                "12",
-                "-an",
-                "-c:v",
-                "mpeg2video",
-                "-pix_fmt",
-                "yuv420p",
-                "-g",
-                "5",
-                "-sc_threshold",
-                "0",
-                "-f",
-                "hls",
-                "-hls_time",
-                "1",
-                "-hls_list_size",
-                "0",
-                "-hls_playlist_type",
-                "vod",
-                "-hls_key_info_file",
-            ])
+        let mut generator = tokio::process::Command::new(&ffmpeg);
+        generator.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x64:rate=5",
+            "-t",
+            "12",
+            "-an",
+            "-c:v",
+            "mpeg2video",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "5",
+            "-sc_threshold",
+            "0",
+            "-f",
+            "hls",
+            "-hls_time",
+            "1",
+            "-hls_list_size",
+            "0",
+            "-hls_playlist_type",
+            "vod",
+        ]);
+        if implicit_iv {
+            generator.args(["-start_number", "200"]);
+        }
+        let generated = generator
+            .arg("-hls_key_info_file")
             .arg(&key_info)
             .arg("-hls_segment_filename")
             .arg(fixture.path().join("segment%03d.ts"))
@@ -7419,6 +7421,95 @@ segment-2.ts
             "FFmpeg AES-128 fixture generation failed: {}",
             String::from_utf8_lossy(&generated.stderr)
         );
+        if implicit_iv {
+            let source_playlist =
+                std::fs::read_to_string(&playlist_path).expect("read generated source playlist");
+            assert!(
+                source_playlist
+                    .lines()
+                    .any(|line| line == "#EXT-X-MEDIA-SEQUENCE:200"),
+                "the source fixture must use media sequence 200"
+            );
+            let source_key_tags = source_playlist
+                .lines()
+                .filter(|line| line.starts_with("#EXT-X-KEY:"))
+                .collect::<Vec<_>>();
+            assert!(
+                !source_key_tags.is_empty()
+                    && source_key_tags
+                        .iter()
+                        .all(|line| { line.contains("IV=0x000000000000000000000000000000c8") }),
+                "the encrypted source segments must use media-sequence IV 200: {source_key_tags:?}"
+            );
+            // FFmpeg's HLS muxer writes the sequence-derived IV explicitly even
+            // when key_info.txt omits it. Removing that redundant attribute
+            // yields the equivalent RFC 8216 implicit-IV source playlist.
+            let implicit_playlist = source_playlist
+                .lines()
+                .map(|line| {
+                    if line.starts_with("#EXT-X-KEY:") {
+                        line.split_once(",IV=").map_or(line, |(key_tag, _)| key_tag)
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            std::fs::write(&playlist_path, implicit_playlist)
+                .expect("write playlist with implicit media-sequence IVs");
+            let reference_output = fixture.path().join("implicit-iv-reference.ts");
+            let reference = tokio::process::Command::new(&ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-protocol_whitelist",
+                    "file,crypto",
+                    "-allowed_extensions",
+                    "m3u8,ts,bin",
+                    "-i",
+                ])
+                .arg(&playlist_path)
+                .args(["-c", "copy", "-f", "mpegts"])
+                .arg(&reference_output)
+                .output()
+                .await
+                .expect("run FFmpeg against the implicit-IV source playlist");
+            assert!(
+                reference.status.success(),
+                "FFmpeg could not decrypt the source playlist using its implicit media-sequence IV: {}",
+                String::from_utf8_lossy(&reference.stderr)
+            );
+            let reference_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_type",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&reference_output)
+                .output()
+                .await
+                .expect("probe FFmpeg implicit-IV reference output");
+            assert!(
+                reference_probe.status.success()
+                    && String::from_utf8_lossy(&reference_probe.stdout)
+                        .lines()
+                        .any(|line| {
+                            line.split(',')
+                                .next()
+                                .is_some_and(|field| field.trim() == "video")
+                        }),
+                "FFmpeg implicit-IV reference output must contain a video stream: {}",
+                String::from_utf8_lossy(&reference_probe.stderr)
+            );
+        }
         let forced_exit_counter = if force_early_exit {
             use std::os::unix::fs::PermissionsExt as _;
 
@@ -7455,6 +7546,34 @@ segment-2.ts
             "the progressive AES-128 fixture needs enough segments for FFmpeg to probe and mux; found {}",
             plan.segment_count()
         );
+        if implicit_iv {
+            let local_playlist = String::from_utf8(
+                plan.local_playlist_prefix_bytes(
+                    plan.segment_count(),
+                    crate::manifest::HlsPlaylistFinality::Complete,
+                )
+                .expect("serialize the implicit-IV local playlist"),
+            )
+            .expect("local HLS playlist is UTF-8");
+            assert!(
+                local_playlist
+                    .lines()
+                    .any(|line| line == "#EXT-X-MEDIA-SEQUENCE:200"),
+                "the local FFmpeg playlist must preserve the source media sequence"
+            );
+            let key_tags = local_playlist
+                .lines()
+                .filter(|line| line.starts_with("#EXT-X-KEY:"))
+                .collect::<Vec<_>>();
+            assert!(
+                !key_tags.is_empty(),
+                "the local playlist retains AES-128 key tags"
+            );
+            assert!(
+                key_tags.iter().all(|line| !line.contains("IV=")),
+                "the local playlist must preserve implicit per-segment IV derivation: {key_tags:?}"
+            );
+        }
 
         let total_segments = plan.segment_count();
         let segment_paths = plan
@@ -8071,49 +8190,80 @@ segment-2.ts
     }
 
     #[tokio::test]
+    async fn ffmpeg_decrypts_aes128_hls_vod_using_implicit_media_sequence_ivs() {
+        assert_aes128_hls_vod_output("ts", false, false, None, false, true).await;
+    }
+
+    #[tokio::test]
     async fn ffmpeg_decrypts_aes128_hls_vod_into_an_owned_ts_part() {
-        assert_aes128_hls_vod_output("ts", false, false, None, false).await;
+        assert_aes128_hls_vod_output("ts", false, false, None, false, false).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn aes128_vod_remuxes_again_when_ffmpeg_exits_before_playlist_completion() {
-        assert_aes128_hls_vod_output("ts", true, false, None, false).await;
+        assert_aes128_hls_vod_output("ts", true, false, None, false, false).await;
     }
 
     #[tokio::test]
     async fn ffmpeg_decrypts_aes128_hls_vod_into_an_owned_mp4_part() {
-        assert_aes128_hls_vod_output("mp4", false, false, None, false).await;
+        assert_aes128_hls_vod_output("mp4", false, false, None, false, false).await;
     }
 
     #[tokio::test]
     async fn ffmpeg_decrypts_aes128_hls_vod_into_an_owned_mkv_part() {
-        assert_aes128_hls_vod_output("mkv", false, true, None, false).await;
+        assert_aes128_hls_vod_output("mkv", false, true, None, false, false).await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_keeps_destination_part_visible_while_staging() {
-        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), false).await;
+        assert_aes128_hls_vod_output(
+            "mkv",
+            false,
+            false,
+            Some(SubtitleFormat::Text),
+            false,
+            false,
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_is_embedded_in_mp4_output() {
-        assert_aes128_hls_vod_output("mp4", false, false, Some(SubtitleFormat::Text), false).await;
+        assert_aes128_hls_vod_output(
+            "mp4",
+            false,
+            false,
+            Some(SubtitleFormat::Text),
+            false,
+            false,
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn native_hls_fmp4_subtitle_is_stream_copied_into_mp4_output() {
-        assert_aes128_hls_vod_output("mp4", false, false, Some(SubtitleFormat::Fmp4), false).await;
+        assert_aes128_hls_vod_output(
+            "mp4",
+            false,
+            false,
+            Some(SubtitleFormat::Fmp4),
+            false,
+            false,
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_uses_srt_sidecar_for_ts_output() {
-        assert_aes128_hls_vod_output("ts", false, false, Some(SubtitleFormat::Text), false).await;
+        assert_aes128_hls_vod_output("ts", false, false, Some(SubtitleFormat::Text), false, false)
+            .await;
     }
 
     #[tokio::test]
     async fn native_hls_subtitle_fetch_failure_does_not_fail_video_download() {
-        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), true).await;
+        assert_aes128_hls_vod_output("mkv", false, false, Some(SubtitleFormat::Text), true, false)
+            .await;
     }
 
     #[cfg(target_os = "linux")]

@@ -123,35 +123,42 @@ async fn inspect_response_headers(
         || final_url.host_str().is_none()
         || !final_url.username().is_empty()
         || final_url.password().is_some()
-        || crate::manifest_intake::supports(final_url.as_str())
-        || crate::video::is_stream_manifest_url(final_url.as_str())
     {
-        return Ok(None);
+        return Ok(DirectResourceOutcome::Unknown);
     }
 
     let headers = response.headers();
-    if !is_direct_resource_headers(headers) {
-        return Ok(None);
-    }
-
     let content_type = headers
         .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map_or_else(
-            || "content-disposition".to_string(),
-            |value| {
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase()
-            },
-        );
+        .and_then(|value| value.to_str().ok());
+    if let Some(kind) = manifest_kind_from_content_type(content_type) {
+        // Content-Type identifies the protocol candidate only. Native intake
+        // fetches the bounded body and still requires the HLS/DASH signature.
+        return Ok(DirectResourceOutcome::Manifest(kind));
+    }
+
+    if crate::manifest_intake::supports(final_url.as_str())
+        || crate::video::is_stream_manifest_url(final_url.as_str())
+        || !is_direct_resource_headers(headers)
+    {
+        return Ok(DirectResourceOutcome::Unknown);
+    }
+
+    let content_type = content_type.map_or_else(
+        || "content-disposition".to_string(),
+        |value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        },
+    );
 
     // Dropping the response here closes the unused body stream; no media bytes
     // are downloaded or buffered by the preflight.
-    Ok(Some(content_type))
+    Ok(DirectResourceOutcome::DirectFile(content_type))
 }
 
 /// Identify stream protocols from response MIME without accepting the body.
@@ -210,7 +217,7 @@ fn is_direct_resource_metadata(
             | "video/x-mpegurl"
             | "application/dash+xml"
     ) {
-        return DirectResourceOutcome::Unknown;
+        return false;
     }
 
     if content_disposition.is_some_and(has_download_disposition) {

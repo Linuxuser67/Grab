@@ -1,10 +1,10 @@
 //! Queue file persistence and immutable queue snapshots for the download manager.
 
+use super::queue_restore::MAX_QUEUE_BYTES;
 use super::{
     DownloadManager, DownloadStatus, QUEUE_TMP_COUNTER, QUEUE_VERSION, RestoreState, StoredItem,
     StoredQueue,
 };
-use super::queue_restore::MAX_QUEUE_BYTES;
 #[cfg(not(test))]
 use crate::runtime::tokio_rt;
 use gtk4::glib;

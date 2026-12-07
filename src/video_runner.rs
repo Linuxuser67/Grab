@@ -1227,7 +1227,8 @@ fn discover_dash_parts(
         if digits == 0 || !after_f[digits..].starts_with('.') {
             continue;
         }
-        if let Ok(metadata) = std::fs::metadata(&path)
+        if let Ok(metadata) = std::fs::symlink_metadata(&path)
+            && metadata.file_type().is_file()
             && metadata.len() > 1024
         {
             parts.push((path, metadata.len()));

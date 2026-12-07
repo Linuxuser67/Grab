@@ -2105,14 +2105,17 @@ pub(crate) fn discover_unified_output(
     }
     std::fs::read_dir(staging)
         .ok()?
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|name| owned_unified_candidate(name, staging_prefix))
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let metadata = std::fs::symlink_metadata(&path).ok()?;
+            if !metadata.file_type().is_file() {
+                return None;
+            }
+            let name = path.file_name()?.to_str()?;
+            owned_unified_candidate(name, staging_prefix).then_some((path, metadata.len()))
         })
-        .max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+        .max_by_key(|(_, size)| *size)
+        .map(|(path, _)| path)
 }
 
 #[cfg(test)]

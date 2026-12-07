@@ -695,8 +695,8 @@ mod tests {
   </Period>
 </MPD>"#;
 
-        let metadata = representation_metadata(body, 2)
-            .expect("each Period must be bounded independently");
+        let metadata =
+            representation_metadata(body, 2).expect("each Period must be bounded independently");
         assert_eq!(metadata.periods.len(), 2);
         assert_eq!(metadata.periods[0].len(), 2);
         assert_eq!(metadata.periods[1].len(), 2);

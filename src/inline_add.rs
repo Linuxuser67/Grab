@@ -638,10 +638,32 @@ async fn arbitrate_opaque_resource_lookup(
         extractor_result = &mut extractor_future => {
             if matches!(extractor_result, Ok(MediaLookupOutcome::Gallery(_))) {
                 // A definitive gallery result does not need a direct-resource
-                // probe. A video result can still be an opaque HLS/DASH URL:
-                // wait for its bounded MIME probe so native intake keeps priority.
+                // probe.
                 OpaqueLookupDecision::Extractors(extractor_result)
+            } else if matches!(&extractor_result, Ok(MediaLookupOutcome::Video(_))) {
+                // Keep native MIME identification first when the probe is
+                // already close, but do not hold a successful extractor result
+                // for the entire three-second probe budget.
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(250),
+                    &mut direct_future,
+                )
+                .await
+                {
+                    Ok(crate::direct_resource_intake::DirectResourceOutcome::DirectFile(_)) => {
+                        OpaqueLookupDecision::DirectFile
+                    }
+                    Ok(crate::direct_resource_intake::DirectResourceOutcome::Manifest(kind)) => {
+                        OpaqueLookupDecision::Manifest(kind)
+                    }
+                    Ok(crate::direct_resource_intake::DirectResourceOutcome::Unknown) | Err(_) => {
+                        OpaqueLookupDecision::Extractors(extractor_result)
+                    }
+                }
             } else {
+                // An extractor failure is not enough evidence to prefer the
+                // page URL. Give the bounded direct probe its full opportunity
+                // to identify a direct file or native manifest.
                 match direct_future.await {
                     DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
                     DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
@@ -699,6 +721,58 @@ mod opaque_resource_arbitration_tests {
         assert!(
             dropped.load(Ordering::SeqCst),
             "the unused direct probe must be cancelled"
+        );
+    }
+
+    #[tokio::test]
+    async fn successful_video_extractor_is_not_held_for_the_full_mime_probe_budget() {
+        let video = VideoLookupResult {
+            probe_json_key: (
+                "https://cdn.example.test/playback".to_string(),
+                "firefox".to_string(),
+                None,
+                crate::referrer::SourceIdentity::Absent,
+            ),
+            ytdlp_result: Ok((
+                crate::video::ProbeResult::Single(crate::video::VideoInfo {
+                    title: "fixture".into(),
+                    page_url: "https://cdn.example.test/playback".into(),
+                    formats: Vec::new().into_boxed_slice(),
+                    is_live: false,
+                    fetchable: true,
+                }),
+                None,
+            )),
+            gallery_error: None,
+            native_fallback_reason: None,
+        };
+        let dropped = Arc::new(AtomicBool::new(false));
+        let direct_drop = DropFlag(Arc::clone(&dropped));
+        let started = tokio::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_millis(500),
+            arbitrate_opaque_resource_lookup(
+                async move {
+                    let _drop = direct_drop;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    DirectResourceOutcome::Unknown
+                },
+                async { Ok(MediaLookupOutcome::Video(Box::new(video))) },
+            ),
+        )
+        .await;
+
+        assert!(
+            matches!(result, Ok(OpaqueLookupDecision::Extractors(Ok(_)))),
+            "a successful video extraction must finish without waiting for the full MIME probe"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the extractor result should stay within the shorter direct-probe grace window"
+        );
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the abandoned MIME probe must be cancelled"
         );
     }
 

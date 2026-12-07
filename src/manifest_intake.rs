@@ -3761,8 +3761,7 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         let directory = tempfile::tempdir().expect("temporary cookie directory");
         let line = ".example.test\tTRUE\t/\tFALSE\t0\tsid\tv\n";
         let valid = directory.path().join("valid.jar");
-        std::fs::write(&valid, format!("# Netscape HTTP Cookie File\n{line}"))
-            .expect("valid jar");
+        std::fs::write(&valid, format!("# Netscape HTTP Cookie File\n{line}")).expect("valid jar");
         assert!(read_handoff_jar(&valid).await.is_some());
 
         #[cfg(unix)]

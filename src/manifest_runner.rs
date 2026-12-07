@@ -7639,44 +7639,47 @@ segment-2.ts
             resource.url = Url::parse(&format!("http://{address}/{name}"))
                 .expect("set local AES-128 fixture resource URL");
         }
-        let mapped_subtitle_mpegts = if extension == "mp4"
-            && native_subtitle_format == Some(SubtitleFormat::Text)
-        {
-            let source_probe = tokio::process::Command::new("ffprobe")
-                .args([
-                    "-v",
-                    "error",
-                    "-protocol_whitelist",
-                    "file,crypto",
-                    "-allowed_extensions",
-                    "m3u8,ts,bin",
-                    "-select_streams",
-                    "v:0",
-                    "-show_entries",
-                    "packet=pts",
-                    "-of",
-                    "csv=p=0",
-                ])
-                .arg(&playlist_path)
-                .output()
-                .await
-                .expect("probe the nonzero source HLS video timestamps");
-            assert!(
-                source_probe.status.success(),
-                "ffprobe rejected the shifted AES-128 HLS fixture: {}",
-                String::from_utf8_lossy(&source_probe.stderr)
-            );
-            let first_video_pts = String::from_utf8_lossy(&source_probe.stdout)
-                .lines()
-                .find_map(|line| line.trim().parse::<u64>().ok())
-                .expect("the shifted HLS source must contain a video packet PTS");
-            first_video_pts
-                .checked_add(90_000)
-                .expect("one second of MPEG-TS ticks fits the fixture clock")
-                % (1_u64 << 33)
-        } else {
-            450_000
-        };
+        let mapped_subtitle_mpegts =
+            if extension == "mp4" && native_subtitle_format == Some(SubtitleFormat::Text) {
+                let source_probe = tokio::process::Command::new("ffprobe")
+                    .args([
+                        "-v",
+                        "error",
+                        "-protocol_whitelist",
+                        "file,crypto",
+                        "-allowed_extensions",
+                        "m3u8,ts,bin",
+                        "-select_streams",
+                        "v:0",
+                        "-show_entries",
+                        "packet=pts",
+                        "-of",
+                        "csv=p=0",
+                    ])
+                    .arg(&playlist_path)
+                    .output()
+                    .await
+                    .expect("probe the nonzero source HLS video timestamps");
+                assert!(
+                    source_probe.status.success(),
+                    "ffprobe rejected the shifted AES-128 HLS fixture: {}",
+                    String::from_utf8_lossy(&source_probe.stderr)
+                );
+                let first_video_pts = String::from_utf8_lossy(&source_probe.stdout)
+                    .lines()
+                    .find_map(|line| line.trim().parse::<u64>().ok())
+                    .expect("the shifted HLS source must contain a video packet PTS");
+                assert!(
+                    first_video_pts >= 900_000,
+                    "the HLS fixture must retain its ten-second source offset, got PTS {first_video_pts}"
+                );
+                first_video_pts
+                    .checked_add(90_000)
+                    .expect("one second of MPEG-TS ticks fits the fixture clock")
+                    % (1_u64 << 33)
+            } else {
+                450_000
+            };
         let subtitle_plan = if let Some(format) = native_subtitle_format {
             let subtitle_dir = fixture.path().join("subtitles");
             std::fs::create_dir(&subtitle_dir).expect("create HLS subtitle fixture directory");

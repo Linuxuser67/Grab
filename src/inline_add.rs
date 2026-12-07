@@ -741,17 +741,17 @@ mod opaque_resource_arbitration_tests {
         .await;
 
         assert!(
-            matches!(
-                result,
-                Ok(OpaqueLookupDecision::Extractors(Ok(_)))
-            ),
+            matches!(result, Ok(OpaqueLookupDecision::Extractors(Ok(_)))),
             "a successful video extraction must finish without waiting for the full MIME probe"
         );
         assert!(
             started.elapsed() < Duration::from_millis(500),
             "the extractor result should stay within the shorter direct-probe grace window"
         );
-        assert!(dropped.load(Ordering::SeqCst), "the abandoned MIME probe must be cancelled");
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the abandoned MIME probe must be cancelled"
+        );
     }
 
     #[tokio::test]

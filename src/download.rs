@@ -3568,10 +3568,7 @@ impl DownloadManager {
                     Err(error) => failures.push((filename, error)),
                 },
                 Some(Err(error)) => failures.push((filename, error.clone())),
-                None => failures.push((
-                    filename,
-                    gettext("destination listing was not available"),
-                )),
+                None => failures.push((filename, gettext("destination listing was not available"))),
             }
         }
 

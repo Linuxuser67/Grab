@@ -999,6 +999,17 @@ mod tests {
     }
 
     #[test]
+    fn caption_timestamp_map_detection_preserves_source_clock_alignment() {
+        let relative_vtt = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nRelative\n";
+        let mapped_vtt = b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:1026000\n\n00:00:01.000 --> 00:00:02.000\nMapped\n";
+        let srt = b"1\n00:00:01,000 --> 00:00:02,000\nRelative\n";
+
+        assert!(caption_requires_video_start_offset(relative_vtt, "vtt"));
+        assert!(!caption_requires_video_start_offset(mapped_vtt, "vtt"));
+        assert!(caption_requires_video_start_offset(srt, "srt"));
+    }
+
+    #[test]
     fn rejects_non_webvtt_bodies() {
         assert!(!valid_vtt(b"<html>not a caption</html>"));
         assert!(!valid_vtt(b"WEBVTTX\n"));

@@ -6560,7 +6560,7 @@ async fn run_ffmpeg_with_offsets_timeout(
                 // The MPEG-TS muxer adds an initial PTS delay unless
                 // mpegts_copyts is enabled. Preserve mode already applies
                 // the source-clock rebase explicitly via -output_ts_offset.
-                command.args(["-mpegts_copyts", "1"]);
+                command.args(["-mpegts_copyts", "1", "-avoid_negative_ts", "disabled"]);
             }
         }
     }
@@ -6908,11 +6908,27 @@ printf '11.400000000\n'
             .lines()
             .map(str::to_string)
             .collect::<Vec<_>>();
-        assert!(args.windows(2).any(|pair| pair == ["-mpegts_copyts", "1"]));
+        let mpegts_format_index = args
+            .windows(2)
+            .position(|pair| pair == ["-f", "mpegts"])
+            .expect("MPEG-TS output format");
+        let copyts_index = args
+            .windows(2)
+            .position(|pair| pair == ["-mpegts_copyts", "1"])
+            .expect("MPEG-TS source timestamps must be preserved");
+        let negative_ts_index = args
+            .windows(2)
+            .position(|pair| pair == ["-avoid_negative_ts", "disabled"])
+            .expect("MPEG-TS must not shift a zero-origin PTS to hide negative DTS");
+        let output_index = args
+            .iter()
+            .position(|argument| argument == output.to_string_lossy().as_ref())
+            .expect("MPEG-TS output path");
         assert!(
-            args.windows(2)
-                .any(|pair| pair == ["-avoid_negative_ts", "disabled"]),
-            "MPEG-TS must retain a negative decode timestamp when the first presentation timestamp is rebased to zero: {args:?}"
+            mpegts_format_index < copyts_index
+                && copyts_index < negative_ts_index
+                && negative_ts_index < output_index,
+            "MPEG-TS timestamp options must apply to the primary output: {args:?}"
         );
         assert!(
             args.windows(2)

@@ -768,7 +768,12 @@ fn validate_caption_redirect(
 
 /// Convert WebVTT cue timestamps onto the MPEG-TS timeline in X-TIMESTAMP-MAP.
 /// Returns None for non-WebVTT or files without a mapping header.
-pub(crate) fn apply_webvtt_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
+/// Trust the persisted applied-map marker only for Grab-owned staged HLS resources.
+/// Captions fetched from pages are untrusted and must be mapped from their own header.
+pub(crate) fn apply_webvtt_timestamp_map(
+    contents: &[u8],
+    allow_persisted_marker: bool,
+) -> Result<Option<Vec<u8>>, String> {
     const WEBVTT_HEADER: &str = "WEBVTT";
 
     let Ok(text) = std::str::from_utf8(contents) else {
@@ -808,9 +813,10 @@ pub(crate) fn apply_webvtt_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u
         .skip(header_start)
         .find_map(|(index, line)| line.is_empty().then_some(index))
         .unwrap_or(lines.len());
-    if lines
-        .get(header_end + 1)
-        .is_some_and(|line| line == APPLIED_TIMESTAMP_MAP_NOTE)
+    if allow_persisted_marker
+        && lines
+            .get(header_end + 1)
+            .is_some_and(|line| line == APPLIED_TIMESTAMP_MAP_NOTE)
         && lines.get(header_end + 2).is_some_and(String::is_empty)
     {
         // The NOTE is persisted with the segment, so a resumed run can tell
@@ -1046,7 +1052,7 @@ fn prepare_caption_timestamps(bytes: &[u8], format: &str) -> Result<(Vec<u8>, bo
     if format != "vtt" {
         return Ok((bytes.to_vec(), false));
     }
-    match apply_webvtt_timestamp_map(bytes)? {
+    match apply_webvtt_timestamp_map(bytes, false)? {
         Some(mapped) => Ok((mapped, true)),
         None => Ok((bytes.to_vec(), false)),
     }

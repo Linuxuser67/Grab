@@ -64,7 +64,7 @@ pub(super) fn classify_external_subtitle_selection(
 
 /// Shared transform for native HLS segments and browser-supplied WebVTT.
 fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    crate::caption_intake::apply_webvtt_timestamp_map(contents)
+    crate::caption_intake::apply_webvtt_timestamp_map(contents, true)
 }
 
 /// Match the WebVTT file signature, with or without its optional UTF-8 BOM.

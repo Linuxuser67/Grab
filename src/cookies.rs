@@ -52,7 +52,10 @@ fn parse_netscape_line(line: &str) -> Option<(String, String)> {
     if !path.is_empty() && !path.starts_with('/') {
         return None;
     }
-    if [name, path, value].iter().any(|field| field.chars().any(char::is_control)) {
+    if [name, path, value]
+        .iter()
+        .any(|field| field.chars().any(char::is_control))
+    {
         return None;
     }
     if url::Host::parse(domain.trim_start_matches('.')).is_err() {

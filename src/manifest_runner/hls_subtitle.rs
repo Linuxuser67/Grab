@@ -41,6 +41,12 @@ pub(super) enum ExternalSubtitleSelection {
     SkipForLiveMedia,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FetchOutcome {
+    Paused,
+    Completed { timestamp_map_applied: bool },
+}
+
 /// Classify a selected external subtitle before fetching its child playlist.
 pub(super) fn classify_external_subtitle_selection(
     selected_url: Option<Url>,
@@ -85,10 +91,20 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     }
 
+    const APPLIED_TIMESTAMP_MAP_NOTE: &str = "NOTE GRAB-SOURCE-CLOCK-APPLIED";
     let header_end = lines
         .iter()
         .position(String::is_empty)
         .unwrap_or(lines.len());
+    if lines
+        .get(header_end + 1)
+        .is_some_and(|line| line == APPLIED_TIMESTAMP_MAP_NOTE)
+        && lines.get(header_end + 2).is_some_and(String::is_empty)
+    {
+        // The NOTE is persisted with the segment, so a resumed run can tell
+        // that the source timestamp map was already applied.
+        return Ok(Some(contents.to_vec()));
+    }
     let map_index = lines[..header_end]
         .iter()
         .position(|line| line.starts_with("X-TIMESTAMP-MAP="));
@@ -97,6 +113,24 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
     };
     let offset_ms = parse_timestamp_map_offset(&lines[map_index])?;
     lines.remove(map_index);
+
+    // FFmpeg ignores WebVTT NOTE blocks. Keep this marker in the rewritten
+    // segment so timestamp preservation remains correct after a resume.
+    let mapped_header_end = lines
+        .iter()
+        .position(String::is_empty)
+        .unwrap_or(lines.len());
+    if mapped_header_end < lines.len() {
+        lines.insert(
+            mapped_header_end + 1,
+            APPLIED_TIMESTAMP_MAP_NOTE.to_string(),
+        );
+        lines.insert(mapped_header_end + 2, String::new());
+    } else {
+        lines.push(String::new());
+        lines.push(APPLIED_TIMESTAMP_MAP_NOTE.to_string());
+        lines.push(String::new());
+    }
 
     let mut mapped_lines = Vec::with_capacity(lines.len());
     let mut index = 0;
@@ -296,13 +330,15 @@ fn has_webvtt_signature(bytes: &[u8]) -> bool {
 }
 
 /// Apply timestamp maps to staged WebVTT resources before FFmpeg opens the
-/// playlist. This keeps synchronization working with FFmpeg releases predating
-/// WebVTT demuxer support for X-TIMESTAMP-MAP.
+/// playlist. Returns whether at least one segment has an applied timestamp map.
+/// This keeps synchronization working with FFmpeg releases predating WebVTT
+/// demuxer support for X-TIMESTAMP-MAP.
 pub(super) async fn map_staged_webvtt_segments(
     directory: &Path,
     plan: &HlsPlan,
-) -> Result<(), ManifestRunError> {
+) -> Result<bool, ManifestRunError> {
     const MAX_WEBVTT_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+    let mut timestamp_map_applied = false;
 
     for resource in plan
         .resources
@@ -347,6 +383,10 @@ pub(super) async fn map_staged_webvtt_segments(
         let Some(mapped) = apply_timestamp_map(&contents).map_err(ManifestRunError::Failed)? else {
             continue;
         };
+        timestamp_map_applied = true;
+        if mapped == contents {
+            continue;
+        }
         crate::staged_file::write_staged_file_atomic(
             directory,
             ".webvtt-timestamp-map.part",
@@ -357,7 +397,7 @@ pub(super) async fn map_staged_webvtt_segments(
         .await
         .map_err(ManifestRunError::Failed)?;
     }
-    Ok(())
+    Ok(timestamp_map_applied)
 }
 
 /// The local subtitle playlist consumed by FFmpeg after its resources are staged.
@@ -375,7 +415,7 @@ pub(super) async fn fetch(
     tx: UnboundedSender<EngineMsg>,
     downloaded: Arc<AtomicU64>,
     mut abort: oneshot::Receiver<crate::video::StopIntent>,
-) -> Result<bool, ManifestRunError> {
+) -> Result<FetchOutcome, ManifestRunError> {
     let directory = staging.join("subtitles");
     ensure_track_dir(&directory).await?;
     if !fetch_resources_with_retry(
@@ -392,12 +432,14 @@ pub(super) async fn fetch(
     )
     .await?
     {
-        return Ok(false);
+        return Ok(FetchOutcome::Paused);
     }
 
-    map_staged_webvtt_segments(&directory, plan.as_ref()).await?;
+    let timestamp_map_applied = map_staged_webvtt_segments(&directory, plan.as_ref()).await?;
     write_playlist(&directory, plan.as_ref()).await?;
-    Ok(true)
+    Ok(FetchOutcome::Completed {
+        timestamp_map_applied,
+    })
 }
 
 #[cfg(test)]
@@ -426,7 +468,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\nintro\n00:00:05.000 --> 00:00:09.000 align:start\nCaption\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\nintro\n00:00:05.000 --> 00:00:09.000 align:start\nCaption\n"
         );
     }
 
@@ -444,17 +486,32 @@ caption.vtt
             .await
             .expect("write BOM-prefixed WebVTT segment");
 
-        super::map_staged_webvtt_segments(directory.path(), &plan)
-            .await
-            .expect("map staged BOM-prefixed WebVTT segment");
+        assert!(
+            super::map_staged_webvtt_segments(directory.path(), &plan)
+                .await
+                .expect("map staged BOM-prefixed WebVTT segment")
+        );
+
+        assert!(
+            super::map_staged_webvtt_segments(directory.path(), &plan)
+                .await
+                .expect("recognize a mapped segment after resume"),
+            "the persisted NOTE marker must retain the source-clock requirement"
+        );
 
         let mapped = tokio::fs::read(&path)
             .await
             .expect("read mapped WebVTT segment");
         let mapped = std::str::from_utf8(&mapped).expect("mapped WebVTT is UTF-8");
         assert!(mapped.starts_with("\u{feff}WEBVTT"));
+        assert!(mapped.contains("NOTE GRAB-SOURCE-CLOCK-APPLIED"));
         assert!(mapped.contains("00:00:05.000 --> 00:00:09.000"));
-        assert!(!mapped.contains("X-TIMESTAMP-MAP"));
+        assert!(
+            !mapped
+                .lines()
+                .any(|line| line.starts_with("X-TIMESTAMP-MAP=")),
+            "the original X-TIMESTAMP-MAP header must be removed"
+        );
     }
 
     #[test]
@@ -465,7 +522,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\n00:00:05.000 --> 00:00:09.000\nCaption\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n00:00:05.000 --> 00:00:09.000\nCaption\n"
         );
     }
 
@@ -477,7 +534,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\n00:00:10.000 --> 00:00:11.500\nCaption\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n00:00:10.000 --> 00:00:11.500\nCaption\n"
         );
     }
 
@@ -489,7 +546,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\n27:00:00.000 --> 27:00:02.000\nAfter PES wrap\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n27:00:00.000 --> 27:00:02.000\nAfter PES wrap\n"
         );
     }
 
@@ -501,7 +558,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\n\n00:00:00.000 --> 00:00:01.000\nclipped\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n\n00:00:00.000 --> 00:00:01.000\nclipped\n"
         );
     }
 

@@ -1326,6 +1326,7 @@ struct ManifestStaticTransfer<'a> {
     concurrency: usize,
     tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &'a Arc<AtomicU64>,
+    mapped_webvtt_timestamp_map_applied: &'a mut bool,
     abort: &'a mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 }
 
@@ -1733,6 +1734,7 @@ async fn transfer_static_manifest_tracks(
         concurrency,
         tx,
         downloaded,
+        mapped_webvtt_timestamp_map_applied,
         abort,
     } = context;
     let track_context = ManifestStaticTrackContext {
@@ -1871,7 +1873,8 @@ async fn transfer_static_manifest_tracks(
                 {
                     return Ok(false);
                 }
-                hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle).await?;
+                *mapped_webvtt_timestamp_map_applied |=
+                    hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle).await?;
                 write_playlist(&subtitle_dir, subtitle).await?;
             }
         }
@@ -2496,6 +2499,7 @@ pub(crate) async fn run_manifest_download(
             .next()
         });
     }
+    let mut mapped_webvtt_timestamp_map_applied = false;
     if !live_hls && !live_dash && tracks.uses_incremental_hls_vod() {
         // Native subtitle renditions and browser captions are staged alongside
         // the media fetch and become FFmpeg inputs to the first mux. Keep the
@@ -2660,6 +2664,7 @@ pub(crate) async fn run_manifest_download(
             concurrency,
             tx: &tx,
             downloaded: &downloaded,
+            mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
             abort: &mut abort,
         })
         .await
@@ -2738,6 +2743,8 @@ pub(crate) async fn run_manifest_download(
                 output_part,
             )
         };
+    let preserve_mapped_webvtt_timestamp_clock =
+        mapped_webvtt_timestamp_map_applied && pre_staged_caption.is_none();
     finalize_manifest_download(ManifestFinalization {
         job: &job,
         destination_parts: finalization_destination_parts,
@@ -2754,6 +2761,7 @@ pub(crate) async fn run_manifest_download(
         precreated_subtitle_sidecar: None,
         tracks,
         has_audio,
+        mapped_webvtt_timestamp_map_applied: preserve_mapped_webvtt_timestamp_clock,
         ffmpeg,
         downloaded: &downloaded,
     })
@@ -3021,13 +3029,6 @@ async fn run_incremental_hls_vod(
     let mut subtitle = subtitle.map(Arc::from);
     let video_playlist = video_dir.join("local.m3u8");
     let audio_playlist = audio.as_ref().map(|_| audio_dir.join("local.m3u8"));
-    let timestamp_policy = if audio.is_some() {
-        // Separate HLS renditions share a source presentation timestamp clock.
-        InputTimestampPolicy::Preserve
-    } else {
-        InputTimestampPolicy::Normalize
-    };
-
     let mut fetchers = tokio::task::JoinSet::<(usize, Result<bool, ManifestRunError>)>::new();
     let mut workers = Vec::with_capacity(if audio.is_some() { 2 } else { 1 });
     workers.push(spawn_incremental_hls_track_fetch(
@@ -3065,7 +3066,8 @@ async fn run_incremental_hls_vod(
         ));
     }
 
-    let mut subtitle_fetcher = tokio::task::JoinSet::<Result<bool, ManifestRunError>>::new();
+    let mut subtitle_fetcher =
+        tokio::task::JoinSet::<Result<hls_subtitle::FetchOutcome, ManifestRunError>>::new();
     let mut subtitle_abort_sender = None;
     if let Some(subtitle_plan) = subtitle.as_ref() {
         let (sender, subtitle_abort) = tokio::sync::oneshot::channel();
@@ -3111,6 +3113,7 @@ async fn run_incremental_hls_vod(
     let mut ffmpeg_abort_tx = Some(ffmpeg_abort_sender);
     let mut abort_done = false;
     let mut stop_intent = None;
+    let mut subtitle_timestamp_map_applied = false;
 
     // Do not start FFmpeg until every media rendition has published a
     // complete first segment and its growing local playlist snapshot. A native
@@ -3161,8 +3164,12 @@ async fn run_incremental_hls_vod(
                 subtitle_pending = false;
                 let _ = subtitle_abort_sender.take();
                 match joined {
-                    Some(Ok(Ok(true))) => {}
-                    Some(Ok(Ok(false))) => {
+                    Some(Ok(Ok(hls_subtitle::FetchOutcome::Completed {
+                        timestamp_map_applied,
+                    }))) => {
+                        subtitle_timestamp_map_applied = timestamp_map_applied;
+                    }
+                    Some(Ok(Ok(hls_subtitle::FetchOutcome::Paused))) => {
                         stop_intent.get_or_insert(crate::video::StopIntent::Pause);
                     }
                     Some(Ok(Err(error))) => {
@@ -3236,6 +3243,16 @@ async fn run_incremental_hls_vod(
             crate::video::StopIntent::Finish => unreachable!(),
         });
     }
+
+    // Browser captions take precedence over a native rendition and do not
+    // require preservation of the native WebVTT source clock.
+    let mapped_webvtt_timestamp_map_applied =
+        subtitle_timestamp_map_applied && external_caption.is_none();
+    let timestamp_policy = if audio.is_some() || mapped_webvtt_timestamp_map_applied {
+        InputTimestampPolicy::Preserve
+    } else {
+        InputTimestampPolicy::Normalize
+    };
 
     let output_container = manifest_output_container(&job.dest)?;
     let subtitle_input = external_caption
@@ -3489,11 +3506,7 @@ async fn run_incremental_hls_vod(
                     item_id: job.item_id,
                     part_path: &part_path,
                     container: output_container,
-                    timestamp_policy: if audio.is_some() {
-                        InputTimestampPolicy::Preserve
-                    } else {
-                        InputTimestampPolicy::Normalize
-                    },
+                    timestamp_policy,
                     subtitles: remux_subtitles,
                     abort: &mut finish_abort,
                 })
@@ -3508,11 +3521,7 @@ async fn run_incremental_hls_vod(
                     item_id: job.item_id,
                     part_path: &part_path,
                     container: output_container,
-                    timestamp_policy: if audio.is_some() {
-                        InputTimestampPolicy::Preserve
-                    } else {
-                        InputTimestampPolicy::Normalize
-                    },
+                    timestamp_policy,
                     subtitles: remux_subtitles,
                     abort: &mut abort,
                 })
@@ -3582,6 +3591,7 @@ async fn run_incremental_hls_vod(
             subtitle_format,
         },
         has_audio,
+        mapped_webvtt_timestamp_map_applied,
         ffmpeg,
         downloaded: downloaded.as_ref(),
     })
@@ -3626,6 +3636,7 @@ struct ManifestFinalization<'a> {
     precreated_subtitle_sidecar: Option<PathBuf>,
     tracks: Tracks,
     has_audio: bool,
+    mapped_webvtt_timestamp_map_applied: bool,
     ffmpeg: PathBuf,
     downloaded: &'a AtomicU64,
 }
@@ -3810,6 +3821,7 @@ async fn finalize_manifest_download(
         precreated_subtitle_sidecar,
         tracks,
         has_audio,
+        mapped_webvtt_timestamp_map_applied,
         ffmpeg,
         downloaded,
     } = context;
@@ -3833,9 +3845,8 @@ async fn finalize_manifest_download(
             "The staged HLS audio or video rendition playlist is missing".to_string(),
         ));
     }
-    // Separate HLS rendition inputs must retain their common source PTS clock.
-    // The same applies to raw destination parts assembled from those renditions.
-    let timestamp_policy = if has_separate_hls_audio {
+    // Separate HLS renditions and mapped WebVTT cues share the source PTS clock.
+    let timestamp_policy = if has_separate_hls_audio || mapped_webvtt_timestamp_map_applied {
         InputTimestampPolicy::Preserve
     } else {
         InputTimestampPolicy::Normalize
@@ -7389,6 +7400,13 @@ segment-2.ts
         std::fs::write(&key_info, key_info_contents).expect("write AES-128 HLS key info");
         let playlist_path = fixture.path().join("playlist.m3u8");
         let mut generator = tokio::process::Command::new(&ffmpeg);
+        let shifted_webvtt_fixture =
+            extension == "mp4" && native_subtitle_format == Some(SubtitleFormat::Text);
+        if shifted_webvtt_fixture {
+            // Keep the output duration at twelve seconds after shifting the
+            // source timestamps, rather than stopping at timestamp twelve.
+            generator.arg("-copyts").arg("-itsoffset").arg("10");
+        }
         generator.args([
             "-hide_banner",
             "-loglevel",
@@ -7398,7 +7416,7 @@ segment-2.ts
             "-i",
             "testsrc=size=64x64:rate=5",
             "-t",
-            "12",
+            if shifted_webvtt_fixture { "22" } else { "12" },
             "-an",
             "-c:v",
             "mpeg2video",
@@ -7634,6 +7652,52 @@ segment-2.ts
             resource.url = Url::parse(&format!("http://{address}/{name}"))
                 .expect("set local AES-128 fixture resource URL");
         }
+        let mapped_subtitle_mpegts = if extension == "mp4"
+            && native_subtitle_format == Some(SubtitleFormat::Text)
+        {
+            let source_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,crypto",
+                    "-allowed_extensions",
+                    "m3u8,ts,bin",
+                    "-select_streams",
+                    "v:0",
+                    "-show_packets",
+                    "-show_entries",
+                    "packet=pts_time",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&playlist_path)
+                .output()
+                .await
+                .expect("probe the nonzero source HLS video timestamps");
+            assert!(
+                source_probe.status.success(),
+                "ffprobe rejected the shifted AES-128 HLS fixture: {}",
+                String::from_utf8_lossy(&source_probe.stderr)
+            );
+            let first_video_pts_seconds = String::from_utf8_lossy(&source_probe.stdout)
+                .lines()
+                .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+                .expect("the shifted HLS source must contain a video packet PTS");
+            assert!(
+                first_video_pts_seconds >= 9.9,
+                "the HLS fixture must retain its ten-second source offset, got PTS {first_video_pts_seconds}s; stdout={} stderr={}",
+                String::from_utf8_lossy(&source_probe.stdout),
+                String::from_utf8_lossy(&source_probe.stderr)
+            );
+            let first_video_pts = (first_video_pts_seconds * 90_000.0).round() as u64;
+            first_video_pts
+                .checked_add(90_000)
+                .expect("one second of MPEG-TS ticks fits the fixture clock")
+                % (1_u64 << 33)
+        } else {
+            450_000
+        };
         let subtitle_plan = if let Some(format) = native_subtitle_format {
             let subtitle_dir = fixture.path().join("subtitles");
             std::fs::create_dir(&subtitle_dir).expect("create HLS subtitle fixture directory");
@@ -7641,7 +7705,9 @@ segment-2.ts
                 SubtitleFormat::Text => {
                     std::fs::write(
                         subtitle_dir.join("caption.vtt"),
-                        "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\n\n00:00:00.000 --> 00:00:04.000\nNative subtitle fixture\n",
+                        format!(
+                            "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{mapped_subtitle_mpegts}\n\n00:00:00.000 --> 00:00:04.000\nNative subtitle fixture\n"
+                        ),
                     )
                     .expect("write HLS WebVTT subtitle fixture");
                     b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\ncaption.vtt\n#EXT-X-ENDLIST\n"
@@ -8096,9 +8162,34 @@ segment-2.ts
                     (size > 2).then_some(pts)
                 })
                 .expect("the embedded WebVTT stream must contain a cue packet");
+            let video_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "packet=pts_time",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&destination)
+                .output()
+                .await
+                .expect("probe the first muxed video timestamp");
             assert!(
-                (4.9..5.1).contains(&first_cue_pts),
-                "X-TIMESTAMP-MAP MPEGTS:450000 must place the first cue packet at 5 seconds, got {first_cue_pts}"
+                video_probe.status.success(),
+                "ffprobe rejected the output video stream: {}",
+                String::from_utf8_lossy(&video_probe.stderr)
+            );
+            let first_video_pts = String::from_utf8_lossy(&video_probe.stdout)
+                .lines()
+                .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+                .expect("the muxed video must contain a packet timestamp");
+            let cue_offset = first_cue_pts - first_video_pts;
+            assert!(
+                (0.9..1.1).contains(&cue_offset),
+                "the WebVTT cue must remain one second after the nonzero video start, got cue={first_cue_pts}s video={first_video_pts}s offset={cue_offset}s"
             );
         }
         if native_subtitle_format == Some(SubtitleFormat::Fmp4) {

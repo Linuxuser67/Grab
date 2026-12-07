@@ -4,6 +4,7 @@ use super::{
     DownloadManager, DownloadStatus, QUEUE_TMP_COUNTER, QUEUE_VERSION, RestoreState, StoredItem,
     StoredQueue,
 };
+use super::queue_restore::MAX_QUEUE_BYTES;
 #[cfg(not(test))]
 use crate::runtime::tokio_rt;
 use gtk4::glib;
@@ -273,14 +274,58 @@ impl DownloadManager {
         Self::serialize_snapshot(queue)
     }
 
-    pub(super) fn serialize_snapshot(queue: StoredQueue) -> Option<String> {
-        match serde_json::to_string(&queue) {
+    pub(super) fn serialize_snapshot(mut queue: StoredQueue) -> Option<String> {
+        let encode = |queue: &StoredQueue| match serde_json::to_string(queue) {
             Ok(text) => Some(text),
             Err(error) => {
                 tracing::error!("could not serialize download queue: {error}");
                 None
             }
+        };
+        let text = encode(&queue)?;
+        if text.len() as u64 <= MAX_QUEUE_BYTES {
+            return Some(text);
         }
+        Self::prune_done_history_to_size_budget(&mut queue);
+        encode(&queue)
+    }
+
+    /// Drop the oldest completed history until the queue fits restore's soft
+    /// byte cap. Pending rows always survive: their intent cannot be recovered
+    /// after a restart, and restore already truncates history the same way.
+    fn prune_done_history_to_size_budget(queue: &mut StoredQueue) {
+        let envelope = serde_json::to_string(&StoredQueue {
+            version: queue.version,
+            items: Vec::new(),
+        })
+        .map_or(64, |text| text.len());
+        // One sizing pass, then one final serialization: re-encoding the whole
+        // queue per dropped row would be quadratic on a full history.
+        let sizes: Vec<usize> = queue
+            .items
+            .iter()
+            .map(|item| serde_json::to_string(item).map_or(0, |text| text.len() + 1))
+            .collect();
+        let mut total = envelope + sizes.iter().sum::<usize>();
+        if total as u64 <= MAX_QUEUE_BYTES {
+            return;
+        }
+        let mut keep = vec![true; queue.items.len()];
+        for (index, item) in queue.items.iter().enumerate() {
+            if total as u64 <= MAX_QUEUE_BYTES {
+                break;
+            }
+            if item.status == DownloadStatus::Done {
+                keep[index] = false;
+                total -= sizes[index];
+            }
+        }
+        let mut index = 0;
+        queue.items.retain(|_| {
+            let keep = keep[index];
+            index += 1;
+            keep
+        });
     }
 
     /// Write the serialized queue atomically: temp file + sync_all + rename +
@@ -472,6 +517,65 @@ mod seeding_persistence_tests {
         assert!(
             !serialized.contains(r#""status":"seeding""#),
             "new runtime-only status must not be persisted as an unknown enum variant"
+        );
+    }
+}
+
+#[cfg(test)]
+mod queue_size_budget_tests {
+    use super::{DownloadManager, MAX_QUEUE_BYTES};
+    use crate::download_pieces::SegmentState;
+    use crate::download_store::{DownloadStatus, QUEUE_VERSION, StoredItem, StoredQueue};
+
+    fn segmented_item(index: usize, status: &str) -> StoredItem {
+        let mut item: StoredItem = serde_json::from_value(serde_json::json!({
+            "url": format!("https://example.test/{index}.iso"),
+            "dest_dir": "/tmp/grab-queue-budget",
+            "filename": format!("{index}.iso"),
+            "status": status,
+        }))
+        .expect("valid stored item");
+        item.segments = Some(SegmentState {
+            total: 1 << 40,
+            done: vec![false; 65_536],
+        });
+        item
+    }
+
+    #[test]
+    fn persist_prunes_old_done_history_but_keeps_pending_rows() {
+        let mut items = vec![segmented_item(0, "paused")];
+        items.extend((1..=30).map(|index| segmented_item(index, "done")));
+        let queue = StoredQueue {
+            version: QUEUE_VERSION,
+            items,
+        };
+
+        let text = DownloadManager::serialize_snapshot(queue).expect("queue serializes");
+
+        assert!(
+            text.len() as u64 <= MAX_QUEUE_BYTES,
+            "written queue must stay within restore's soft cap"
+        );
+        let restored: StoredQueue = serde_json::from_str(&text).expect("queue round-trips");
+        assert!(restored.items.len() < 31, "old history must be pruned");
+        let names: Vec<&str> = restored
+            .items
+            .iter()
+            .map(|item| item.filename.as_str())
+            .collect();
+        assert!(names.contains(&"0.iso"), "pending row must survive");
+        assert!(!names.contains(&"1.iso"), "oldest history is pruned first");
+        assert_eq!(restored.items[0].filename, "0.iso");
+        assert_eq!(restored.items[0].status, DownloadStatus::Paused);
+        assert_eq!(
+            restored.items[0]
+                .segments
+                .as_ref()
+                .expect("pending segment bitmap survives")
+                .done
+                .len(),
+            65_536
         );
     }
 }

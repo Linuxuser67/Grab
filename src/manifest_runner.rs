@@ -7639,8 +7639,9 @@ segment-2.ts
             resource.url = Url::parse(&format!("http://{address}/{name}"))
                 .expect("set local AES-128 fixture resource URL");
         }
-        let mapped_subtitle_mpegts =
-            if extension == "mp4" && native_subtitle_format == Some(SubtitleFormat::Text) {
+        let mapped_subtitle_mpegts = if extension == "mp4"
+            && native_subtitle_format == Some(SubtitleFormat::Text)
+        {
                 let source_probe = tokio::process::Command::new("ffprobe")
                     .args([
                         "-v",

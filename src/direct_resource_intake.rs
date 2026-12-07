@@ -167,7 +167,7 @@ fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
     let content_disposition = headers
         .get(CONTENT_DISPOSITION)
         .and_then(|value| value.to_str().ok());
-    if content_disposition.is_some_and(has_download_disposition) {
+    if content_disposition.is_some_and(has_attachment_disposition) {
         return None;
     }
 
@@ -223,14 +223,14 @@ fn is_direct_resource_metadata(
         .trim()
         .to_ascii_lowercase();
 
-    // An explicit download disposition overrides even a manifest MIME. This
-    // lets downloadable M3U channel lists reach the ordinary file path.
-    if content_disposition.is_some_and(has_download_disposition) {
+    // An explicit attachment overrides even a manifest MIME. Inline
+    // filenames alone do not override protocol identification.
+    if content_disposition.is_some_and(has_attachment_disposition) {
         return true;
     }
 
-    // Without an explicit download disposition, keep opaque manifest endpoints
-    // on native intake so their bounded body validation can identify the format.
+    // Without an explicit attachment, keep manifest MIME types on native
+    // intake so bounded body validation can identify the format.
     if matches!(
         mime.as_str(),
         "application/vnd.apple.mpegurl"
@@ -244,6 +244,11 @@ fn is_direct_resource_metadata(
             | "application/dash+xml"
     ) {
         return false;
+    }
+
+    // Preserve filename-based file classification for non-manifest responses.
+    if content_disposition.is_some_and(has_download_disposition) {
+        return true;
     }
 
     if mime.starts_with("audio/")
@@ -284,11 +289,15 @@ fn is_direct_resource_metadata(
     )
 }
 
-fn has_download_disposition(value: &str) -> bool {
+fn has_attachment_disposition(value: &str) -> bool {
     value
         .split(';')
         .next()
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+}
+
+fn has_download_disposition(value: &str) -> bool {
+    has_attachment_disposition(value)
         || crate::download_fetch::filename_from_content_disposition(value).is_some()
 }
 

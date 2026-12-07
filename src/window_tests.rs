@@ -401,7 +401,6 @@ fn download_row_is_released_after_leaving_the_ui() {
     );
 }
 
-
 fn drain_gtk_events() {
     let context = gtk4::glib::MainContext::default();
     for _ in 0..50 {

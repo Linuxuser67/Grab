@@ -359,13 +359,12 @@ fn queue_row_resynced_after_picker_returns_to_form() {
 }
 
 /// Regression: handlers that captured their own widget kept the download row
-/// and the gallery picker page alive forever. Named under the existing
-/// `picker_grid` Xvfb filter so the CI UI step runs it (ci.yml is outside this
-/// module). Restoring any of the strong captures makes the matching
-/// `upgrade()` below return `Some`.
+/// and the gallery picker page alive forever. Restoring any of the strong
+/// captures makes the matching `upgrade()` below return `Some`. ci.yml runs it
+/// in its own process (GTK init is thread-bound).
 #[test]
 #[ignore = "needs a display; run under Xvfb (see ci.yml)"]
-fn picker_grid_page_and_download_row_are_released_after_leaving_the_ui() {
+fn picker_page_and_download_row_are_released_after_leaving_the_ui() {
     // SAFETY: UI tests run serially; no other thread reads these variables
     // while this process-global setup runs.
     unsafe {

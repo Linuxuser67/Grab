@@ -774,6 +774,7 @@ fn local_dash_part_demuxer(path: &Path) -> &'static str {
         "data"
     }
 }
+
 /// ffmpeg muxer for a live remux target. The target wears the `.part` crash-debris suffix,
 /// which maps to no container, so the real extension is read from underneath it. Anything
 /// unrecognized falls back to mp4: live captures are mp4/m4a by construction. Pure.
@@ -1116,6 +1117,7 @@ mod local_ffmpeg_input_hardening_tests {
         );
         assert_input_options(&unknown_args, "video.f137.bin.part", "data");
     }
+
     #[test]
     fn dash_merge_pins_each_mp4_family_input_and_denies_network_protocols() {
         let args = dash_merge_argv(

@@ -162,7 +162,7 @@ async fn inspect_response_headers(
     Ok(DirectResourceOutcome::DirectFile(content_type))
 }
 
-/// Prefer an explicit downloadable attachment over generic text/XML protocol sniffing.
+/// Preserve explicit HLS/DASH MIME while treating named generic text/XML responses as files.
 fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
     let content_disposition = headers
         .get(CONTENT_DISPOSITION)
@@ -229,14 +229,13 @@ fn is_direct_resource_metadata(
         .trim()
         .to_ascii_lowercase();
 
-    // An explicit attachment overrides even a manifest MIME. Inline
-    // filenames alone do not override protocol identification.
+    // Inline filenames do not override explicit HLS/DASH protocol identity.
     if content_disposition.is_some_and(has_attachment_disposition) {
         return true;
     }
 
-    // Without an explicit attachment, keep manifest MIME types on native
-    // intake so bounded body validation can identify the format.
+    // Without an attachment, keep explicit HLS/DASH MIME on native intake
+    // so bounded body validation can identify the format.
     if matches!(
         mime.as_str(),
         "application/vnd.apple.mpegurl"

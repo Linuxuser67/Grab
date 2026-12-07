@@ -234,15 +234,25 @@ impl DownloadManager {
                         Some(state) => {
                             // Drop an invalid bitmap and stale partial together. Do both on
                             // the worker so resume validation does not block GTK.
-                            let len = std::fs::metadata(&worker_dest)
-                                .map(|metadata| metadata.len())
-                                .ok();
+                            let existing_len = match std::fs::metadata(&worker_dest) {
+                                Ok(metadata) => Some(metadata.len()),
+                                // Only a missing file means there is nothing to
+                                // resume. Other errors must not widen the
+                                // destructive fresh path: the file may exist
+                                // and only the inspection failed.
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                                Err(error) => {
+                                    let detail = gettext("Cannot inspect file: {error}")
+                                        .replace("{error}", &error.to_string());
+                                    return Err(detail);
+                                }
+                            };
                             // A bitmap with an empty completed prefix can predate the
                             // engine's preallocation. With no file there is nothing to
                             // resume, and a Resume attempt would fail as Disappeared.
                             let missing_with_empty_prefix =
-                                len.is_none() && state.prefix_len() == 0;
-                            let len = len.unwrap_or_default();
+                                existing_len.is_none() && state.prefix_len() == 0;
+                            let len = existing_len.unwrap_or_default();
                             if missing_with_empty_prefix
                                 || len < state.prefix_len()
                                 || len > state.total

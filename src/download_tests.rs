@@ -4142,18 +4142,18 @@ fn expand_playlist_rows_use_titled_subfolder() {
     let _ = std::fs::remove_dir_all(&dest);
 }
 
-#[test]
-fn pump_keeps_expanded_playlist_owner_queued() {
-    // The carrier becomes a playlist owner whose children are projections.
-    // Retiring it Done leaves them unscheduled because start_next only
-    // schedules Queued owners.
-    let (_q, _l) = test_locks();
-    let _qf = test_queue_file("pump-expand-playlist");
+/// Drive one ExpandPlaylist message through a carrier's pump. `dispatch`
+/// controls whether the pump tail may schedule the expanded owner.
+fn pump_expand_playlist(
+    tag: &str,
+    dispatch: bool,
+) -> (Rc<DownloadManager>, DownloadItem, std::path::PathBuf) {
+    let _qf = test_queue_file(tag);
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
-    // The pump tail dispatches the owner; keep the scheduler from spawning a
-    // real yt-dlp worker in this test.
-    manager.shutdown_started.set(true);
-    let dest = std::env::temp_dir().join(format!("grab-pump-pl-{}", std::process::id()));
+    if !dispatch {
+        manager.shutdown_started.set(true);
+    }
+    let dest = std::env::temp_dir().join(format!("grab-pl-pump-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     let id = 921_600 + std::process::id() as u64;
@@ -4204,7 +4204,17 @@ fn pump_keeps_expanded_playlist_owner_queued() {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
     tx.send(EngineMsg::ExpandPlaylist(Box::new(pl))).expect("send playlist expansion");
+    (manager, item, dest)
+}
 
+#[test]
+fn pump_keeps_expanded_playlist_owner_queued() {
+    // The carrier becomes a playlist owner whose children are projections.
+    // Retiring it Done leaves them unscheduled because start_next only
+    // schedules Queued owners.
+    let (_q, _l) = test_locks();
+    let (manager, item, dest) = pump_expand_playlist("pump-expand-queued", false);
+    let id = item.id();
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
@@ -4226,6 +4236,31 @@ fn pump_keeps_expanded_playlist_owner_queued() {
         item.detail()
     );
     quiesce(&context);
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
+fn pump_dispatches_expanded_playlist_owner() {
+    // The tail's start_next is what makes the expanded entries download:
+    // the owner must leave Queued and its worker must actually run.
+    let (_q, _l) = test_locks();
+    let (manager, item, dest) = pump_expand_playlist("pump-expand-dispatch", true);
+    // No video tools: the dispatched playlist worker fails fast instead of
+    // invoking a real yt-dlp.
+    let _notools = NoVideoTools::apply();
+    let id = item.id();
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while item.status() != DownloadStatus::Failed && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        item.status(),
+        DownloadStatus::Failed,
+        "the pump tail must dispatch the expanded owner; without start_next it stays Queued"
+    );
+    drain_engine(&manager, id);
     let _ = std::fs::remove_dir_all(&dest);
 }
 
@@ -4853,7 +4888,10 @@ fn preempt_excess_ignores_seeding_rows() {
     let active = DownloadItem::new(92, "https://example.com/a.bin", "a.bin", "/tmp/dl");
     active.set_status(DownloadStatus::Downloading);
     manager.store().append(&active);
-    for id in [91, 92] {
+    let spare = DownloadItem::new(93, "https://example.com/b.bin", "b.bin", "/tmp/dl");
+    spare.set_status(DownloadStatus::Downloading);
+    manager.store().append(&spare);
+    for id in [91, 92, 93] {
         let holder = tokio_rt().spawn(async {
             tokio::time::sleep(Duration::from_secs(3600)).await;
         });
@@ -4867,8 +4905,22 @@ fn preempt_excess_ignores_seeding_rows() {
         DownloadStatus::Seeding,
         "a seeding session does not consume a download slot"
     );
-    assert_eq!(active.status(), DownloadStatus::Downloading);
+    assert!(
+        manager.running.borrow().contains_key(&91),
+        "the seeding worker must keep running"
+    );
+    assert_eq!(
+        active.status(),
+        DownloadStatus::Downloading,
+        "the lowest-id download keeps the only slot"
+    );
     assert!(manager.running.borrow().contains_key(&92));
+    assert_eq!(
+        spare.status(),
+        DownloadStatus::Queued,
+        "the second download must still be parked"
+    );
+    assert!(!manager.running.borrow().contains_key(&93));
     manager.cancel_all();
     assert!(manager.running.borrow().is_empty());
     settings.set_int("max-concurrent", 3).unwrap();

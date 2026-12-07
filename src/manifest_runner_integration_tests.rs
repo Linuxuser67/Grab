@@ -3357,6 +3357,7 @@ segment-001.m4s
         let client = fixture_client();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut mapped_webvtt_timestamp_map_applied = false;
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
@@ -3371,6 +3372,7 @@ segment-001.m4s
             concurrency: 2,
             tx: &tx,
             downloaded: &downloaded,
+            mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
             abort: &mut abort,
         })
         .await
@@ -4649,6 +4651,7 @@ combined.mp4
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut mapped_webvtt_timestamp_map_applied = false;
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
     let destination_parts = tracks.uses_destination_parts();
     let transfer_result = transfer_static_manifest_tracks(ManifestStaticTransfer {
@@ -4664,6 +4667,7 @@ combined.mp4
         concurrency: 1,
         tx: &tx,
         downloaded: &downloaded,
+        mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
         abort: &mut abort,
     })
     .await;
@@ -4829,6 +4833,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut mapped_webvtt_timestamp_map_applied = false;
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
     assert!(
         transfer_static_manifest_tracks(ManifestStaticTransfer {
@@ -4844,6 +4849,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
             concurrency: 2,
             tx: &tx,
             downloaded: &downloaded,
+            mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
             abort: &mut abort,
         })
         .await
@@ -4914,6 +4920,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
         precreated_subtitle_sidecar: None,
         tracks,
         has_audio: false,
+        mapped_webvtt_timestamp_map_applied: false,
         // The direct-publication path must not need to launch FFmpeg.
         ffmpeg: PathBuf::from("ffmpeg"),
         downloaded: &downloaded,
@@ -5572,6 +5579,7 @@ async fn run_referer_sensitive_static_hls_transfer(
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let (_stop_sender, mut abort) = tokio::sync::oneshot::channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut mapped_webvtt_timestamp_map_applied = false;
     transfer_static_manifest_tracks(ManifestStaticTransfer {
         client: primary,
         resource_retry_client,
@@ -5585,6 +5593,7 @@ async fn run_referer_sensitive_static_hls_transfer(
         concurrency: 1,
         tx: &tx,
         downloaded: &downloaded,
+        mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
         abort: &mut abort,
     })
     .await

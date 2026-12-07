@@ -544,7 +544,12 @@ impl OrderedTrackWriter {
                     )
                     .await
                 }
-                None => remove_regular_file_if_present(&part).await,
+                None => match remove_regular_file_if_present(&part).await {
+                    // Keep the unlink durable: a resurrected short part would
+                    // fail the checkpoint length check on the next attempt.
+                    Ok(()) => sync_directory(directory).await,
+                    Err(error) => Err(error),
+                },
             };
             return match cleanup {
                 Ok(()) => Err(error),

@@ -3244,10 +3244,12 @@ async fn run_incremental_hls_vod(
         });
     }
 
-    // Browser captions take precedence over a native rendition and do not
-    // require preservation of the native WebVTT source clock.
-    let mapped_webvtt_timestamp_map_applied =
-        subtitle_timestamp_map_applied && external_caption.is_none();
+    // Browser captions take precedence over a native rendition. A mapped
+    // browser VTT carries the source clock; relative captions are shifted onto
+    // it only when the selected mux policy preserves source timestamps.
+    let mapped_webvtt_timestamp_map_applied = external_caption
+        .as_ref()
+        .map_or(subtitle_timestamp_map_applied, |caption| caption.timestamp_map_applied);
     let timestamp_policy = if audio.is_some() || mapped_webvtt_timestamp_map_applied {
         InputTimestampPolicy::Preserve
     } else {
@@ -3306,9 +3308,12 @@ async fn run_incremental_hls_vod(
     } else {
         None
     };
-    let align_subtitles_to_video_start = external_caption
-        .as_ref()
-        .is_some_and(|caption| caption.align_to_video_start);
+    let align_subtitles_to_video_start = subtitle_input.is_some()
+        && output_subtitle_format == SubtitleFormat::Text
+        && match external_caption.as_ref() {
+            Some(caption) => !caption.timestamp_map_applied,
+            None => subtitle.is_some() && !subtitle_timestamp_map_applied,
+        };
     let remux_subtitles = SubtitleOutput {
         input: subtitle_input.as_deref(),
         embed: embed_subtitles,
@@ -3850,7 +3855,13 @@ async fn finalize_manifest_download(
             "The staged HLS audio or video rendition playlist is missing".to_string(),
         ));
     }
-    // Separate HLS renditions and mapped WebVTT cues share the source PTS clock.
+    // Browser captions are fetched before media transfer and retained as a
+    // staged file until the selected tracks are finalized.
+    let external_caption = pre_staged_caption;
+    let mapped_webvtt_timestamp_map_applied = external_caption
+        .as_ref()
+        .map_or(mapped_webvtt_timestamp_map_applied, |caption| caption.timestamp_map_applied);
+    // Separate HLS renditions and already-mapped WebVTT cues share the source PTS clock.
     let timestamp_policy = if has_separate_hls_audio || mapped_webvtt_timestamp_map_applied {
         InputTimestampPolicy::Preserve
     } else {
@@ -3896,7 +3907,6 @@ async fn finalize_manifest_download(
     };
     // Browser captions are fetched before media transfer and retained as a
     // staged file until the selected tracks are finalized.
-    let external_caption = pre_staged_caption;
     let subtitle_input = if let Some(caption) = external_caption.as_ref() {
         Some(caption.path.clone())
     } else {
@@ -4009,9 +4019,15 @@ async fn finalize_manifest_download(
         }
     };
     let output_container = manifest_output_container(&job.dest)?;
-    let align_subtitles_to_video_start = external_caption
-        .as_ref()
-        .is_some_and(|caption| caption.align_to_video_start);
+    let align_subtitles_to_video_start = subtitle_input.is_some()
+        && subtitle_format == SubtitleFormat::Text
+        && match external_caption.as_ref() {
+            Some(caption) => !caption.timestamp_map_applied,
+            None => {
+                matches!(&tracks, Tracks::Hls { subtitle: Some(_), .. })
+                    && !mapped_webvtt_timestamp_map_applied
+            }
+        };
     // Text WebVTT playlists can be normalized to the destination container.
     // fMP4 subtitle playlists retain their source codec in MP4 instead of
     // being decoded to SRT or converted to mov_text.
@@ -8070,6 +8086,7 @@ segment-2.ts
                 Some(crate::caption_intake::StagedCaption {
                     path: caption_path,
                     language: "en".to_string(),
+                    timestamp_map_applied: false,
                 })
             });
         }

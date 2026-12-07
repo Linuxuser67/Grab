@@ -1941,9 +1941,7 @@ async fn transfer_static_manifest_tracks(
                 {
                     return Ok(false);
                 }
-                Some(
-                    hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle_plan).await?,
-                )
+                Some(hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle_plan).await?)
             } else {
                 None
             };

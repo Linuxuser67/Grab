@@ -1043,6 +1043,30 @@ mod tests {
     }
 
     #[test]
+    fn prepare_caption_timestamps_maps_external_webvtt_onto_source_clock() {
+        let mapped_source = b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:1026000\n\n00:00:01.000 --> 00:00:02.000\nMapped\n";
+        let (mapped, timestamp_map_applied) =
+            prepare_caption_timestamps(mapped_source, "vtt").expect("valid timestamp map");
+        assert!(timestamp_map_applied);
+        let mapped_text = std::str::from_utf8(&mapped).expect("mapped VTT is UTF-8");
+        assert!(mapped_text.contains("NOTE GRAB-SOURCE-CLOCK-APPLIED"));
+        assert!(mapped_text.contains("00:00:12.400 --> 00:00:13.400"));
+        assert!(!mapped_text.contains("X-TIMESTAMP-MAP="));
+
+        let unmapped_source = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nRelative\n";
+        let (unmapped, timestamp_map_applied) =
+            prepare_caption_timestamps(unmapped_source, "vtt").expect("unmapped VTT");
+        assert!(!timestamp_map_applied);
+        assert_eq!(unmapped, unmapped_source);
+
+        let srt_source = b"1\n00:00:01,000 --> 00:00:02,000\nRelative\n";
+        let (srt, timestamp_map_applied) =
+            prepare_caption_timestamps(srt_source, "srt").expect("relative SRT");
+        assert!(!timestamp_map_applied);
+        assert_eq!(srt, srt_source);
+    }
+
+    #[test]
     fn rejects_non_webvtt_bodies() {
         assert!(!valid_vtt(b"<html>not a caption</html>"));
         assert!(!valid_vtt(b"WEBVTTX\n"));

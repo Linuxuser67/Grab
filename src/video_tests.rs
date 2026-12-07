@@ -9051,6 +9051,36 @@ fn resolve_subtitle_lang_probe_json_without_subtitle_info_falls_through() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn resolve_subtitle_lang_probes_when_probe_json_subtitle_maps_are_empty() {
+    // A sanitized probe JSON carries empty subtitle maps. Key presence alone
+    // must not conclude "no subtitles": the fresh probe still finds them.
+    let dir = std::env::temp_dir().join(format!("grab-probe-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = fake_ytdlp_probe(
+        &dir,
+        r#"{"subtitles":{"en":[{"url":"http://x/en","ext":"vtt"}]}}"#,
+        false,
+    );
+    let mut job = probe_test_job(Some("en"));
+    job.info_json = Some(serde_json::json!({
+        "id": "abc",
+        "subtitles": {},
+        "automatic_captions": {},
+        "chapters": [],
+    }));
+    let (_abort_tx, mut abort_rx) = tokio::sync::oneshot::channel::<crate::video::StopIntent>();
+    let res = crate::runtime::tokio_rt().block_on(resolve_subtitle_lang(
+        &fake,
+        &job,
+        &mut abort_rx,
+        None,
+    ));
+    assert_eq!(res, Ok(Some("en".to_string())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Fake yt-dlp for the subtitle probe that emits an info JSON larger than the
 /// OS pipe buffer (>64 KiB): real `--dump-json` output gets there on videos
 /// with many subtitle tracks.

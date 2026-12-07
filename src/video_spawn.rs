@@ -303,6 +303,20 @@ pub(crate) async fn fetch_video_page(
 /// its child — probing on detached.
 struct AbortOnDrop(tokio::task::AbortHandle);
 
+/// Split a probe dump into the raw JSON kept for `--load-info-json` and the
+/// sanitized value parsed into the crate model. The raw copy is taken first:
+/// sanitizing resets subtitle, caption and chapter maps that the media leg
+/// still needs from the loaded JSON.
+fn split_probe_dump(value: serde_json::Value) -> (serde_json::Value, Result<Video, VideoError>) {
+    let raw_json = value.clone();
+    let mut sanitized = value;
+    sanitize_video_json(&mut sanitized);
+    (
+        raw_json,
+        serde_json::from_value(sanitized).map_err(VideoError::fetch),
+    )
+}
+
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
@@ -447,12 +461,8 @@ pub async fn fetch_video_infos(
                 parse_ms = phase_started.elapsed().as_millis() as u64;
                 return Ok((ProbeResult::Playlist(playlist), None));
             }
-            sanitize_video_json(&mut value);
-            // Clone for --load-info-json: the parse below consumes `value`.
-            // The JSON is ~100KB; one clone per probe is acceptable.
-            let raw_json = value.clone();
-            let parsed_video: Result<Video, VideoError> =
-                serde_json::from_value(value).map_err(VideoError::fetch);
+            // The raw JSON is ~100KB; one clone per probe is acceptable.
+            let (raw_json, parsed_video) = split_probe_dump(value);
             parse_ms = phase_started.elapsed().as_millis() as u64;
             let video = parsed_video?;
             if let Some(key) = cache_key.as_deref() {
@@ -1256,6 +1266,25 @@ mod tests {
             matches!(r, Err(VideoError::Cancelled)),
             "a pre-cancelled probe must report Cancelled, got {r:?}"
         );
+    }
+
+    #[test]
+    fn raw_probe_json_keeps_subtitle_and_chapter_maps_for_load_info_json() {
+        // sanitize_video_json resets these maps for the typed parse, but the
+        // media leg loads the raw JSON (--load-info-json) and resolves the
+        // subtitle language from it.
+        let dump = serde_json::json!({
+            "id": "abc",
+            "subtitles": {"en": [{"url": "http://x/en", "ext": "vtt"}]},
+            "automatic_captions": {"fr": [{"url": "http://x/fr", "ext": "vtt"}]},
+            "chapters": [{"title": "intro", "start_time": 0.0, "end_time": 1.0}],
+        });
+        let (raw, parsed) = split_probe_dump(dump);
+        let video = parsed.expect("sanitized dump must parse");
+        assert_eq!(video.id, "abc");
+        assert_eq!(raw["subtitles"]["en"][0]["ext"], "vtt");
+        assert_eq!(raw["automatic_captions"]["fr"][0]["ext"], "vtt");
+        assert_eq!(raw["chapters"][0]["title"], "intro");
     }
 
     #[test]

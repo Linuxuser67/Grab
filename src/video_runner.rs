@@ -2373,19 +2373,20 @@ pub(crate) async fn resolve_subtitle_lang(
     };
     // Fast path: the media leg is about to load this same probe JSON
     // (--load-info-json), so its subtitle maps are what the download will
-    // use — deciding from them spares a second extraction. Key presence
-    // only: no maps at all means the JSON cannot answer, keep the probe.
-    if let Some(json) = job.info_json.as_ref()
-        && (json.get("subtitles").is_some() || json.get("automatic_captions").is_some())
-    {
+    // use — deciding from them spares a second extraction. Only a non-empty
+    // map answers: an empty one (a sanitized or blank extraction) says
+    // nothing about the tracks, so keep the probe.
+    if let Some(json) = job.info_json.as_ref() {
         let available = available_subtitle_langs(json);
-        let lang = pick_subtitle_lang(&available, &[&pref, "en"]);
-        if lang.is_none() {
-            tracing::debug!("video offers no subtitles in the preferred language or English");
-        } else {
-            tracing::debug!("subtitle resolve: reused the probe info JSON, skipping the probe");
+        if !available.is_empty() {
+            let lang = pick_subtitle_lang(&available, &[&pref, "en"]);
+            if lang.is_none() {
+                tracing::debug!("video offers no subtitles in the preferred language or English");
+            } else {
+                tracing::debug!("subtitle resolve: reused the probe info JSON, skipping the probe");
+            }
+            return Ok(lang);
         }
-        return Ok(lang);
     }
     let mut argv = vec!["--ignore-config".to_string()];
     // A picked row probes the collection URL: scope to its entry, or the

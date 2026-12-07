@@ -6688,37 +6688,61 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn hls_timestamp_probe_snapshot_is_finite_and_preserves_relative_segments() {
-        let directory = tempfile::tempdir().expect("create HLS probe snapshot directory");
+    async fn hls_timestamp_probe_uses_a_finite_snapshot_without_mutating_the_playlist() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().expect("create HLS probe test directory");
+        let ffmpeg = directory.path().join("ffmpeg");
+        let ffprobe = directory.path().join("ffprobe");
         let playlist = directory.path().join("local.m3u8");
+        std::fs::write(directory.path().join("segment-0001.bin"), b"staged-segment")
+            .expect("write first staged segment");
         std::fs::write(
             &playlist,
             "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment-0001.bin\n",
         )
-        .expect("write growing HLS playlist");
+        .expect("write growing local HLS playlist");
+        std::fs::write(
+            &ffprobe,
+            r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    *.m3u8)
+      grep -q '^#EXT-X-ENDLIST$' "$arg" || exit 8
+      grep -q '^segment-0001.bin$' "$arg" || exit 9
+      ;;
+  esac
+done
+printf '11.400000000\n'
+"#,
+        )
+        .expect("write finite-snapshot-checking fake ffprobe");
+        std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o700))
+            .expect("make fake ffprobe executable");
 
-        let snapshot = create_hls_probe_snapshot(&playlist)
-            .await
-            .expect("create finite probe snapshot");
-        assert_eq!(snapshot.parent(), Some(directory.path()));
-
+        assert_eq!(
+            probe_first_video_pts(&ffmpeg, &playlist)
+                .await
+                .expect("ffprobe should read the finite playlist snapshot"),
+            11.4
+        );
         let original = tokio::fs::read_to_string(&playlist)
             .await
-            .expect("read original growing playlist");
-        let probe = tokio::fs::read_to_string(&snapshot)
-            .await
-            .expect("read finite probe playlist");
+            .expect("read unchanged growing playlist");
         assert!(!original.contains("#EXT-X-ENDLIST"));
-        assert!(probe.ends_with("#EXT-X-ENDLIST\n"));
-        assert!(probe.contains("segment-0001.bin"));
-        assert_eq!(
-            tokio::fs::read(&playlist).await.expect("original playlist bytes"),
-            original.as_bytes()
+        assert!(original.contains("segment-0001.bin"));
+        assert!(
+            tokio::fs::symlink_metadata(directory.path().join("timestamp-probe.m3u8"))
+                .await
+                .is_err(),
+            "temporary probe snapshot must be removed after ffprobe exits"
         );
-
-        tokio::fs::remove_file(snapshot)
-            .await
-            .expect("remove test probe snapshot");
+        assert!(
+            tokio::fs::symlink_metadata(directory.path().join("timestamp-probe.m3u8.next"))
+                .await
+                .is_err(),
+            "atomic-write temporary file must not be left behind"
+        );
     }
 
     #[cfg(unix)]

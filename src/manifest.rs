@@ -758,7 +758,10 @@ pub(crate) const MAX_HLS_LIVE_SEGMENTS: usize = crate::manifest_types::MAX_MANIF
 
 /// Ad-insertion markers that never remove or retime media in native planning.
 fn is_inert_hls_ad_marker(tag: &str) -> bool {
-    matches!(tag, "X-CUE-OUT" | "X-CUE-OUT-CONT" | "X-CUE-IN" | "OATCLS-SCTE35" | "X-ASSET")
+    matches!(
+        tag,
+        "X-CUE-OUT" | "X-CUE-OUT-CONT" | "X-CUE-IN" | "OATCLS-SCTE35" | "X-ASSET"
+    )
 }
 
 /// LL-HLS parts are finer-grained than media segments, so give them a separate unit ceiling.
@@ -2638,7 +2641,9 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         }
         // RFC 8216, Section 6.3.1: ignore unrecognized segment tags.
         // Retain only the known ad markers as inert metadata; they never remove media.
-        segment.unknown_tags.retain(|tag| is_inert_hls_ad_marker(&tag.tag));
+        segment
+            .unknown_tags
+            .retain(|tag| is_inert_hls_ad_marker(&tag.tag));
 
         // Preserve the first METHOD=NONE reset on the next kept program
         // segment if its original boundary was inside an omitted gap.

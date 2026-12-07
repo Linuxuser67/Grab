@@ -24,6 +24,9 @@ jobs:
   bundle:
     permissions:
       contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -112,6 +115,12 @@ jobs:
 
       - name: Bundle
         run: flatpak build-bundle flatpak-repo Grab.flatpak io.github.linuxuser67.Grab
+
+      - name: Attest release Flatpak bundle
+        if: inputs.release-tag != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: Grab.flatpak
 
       - name: Upload build artifact for the caller
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

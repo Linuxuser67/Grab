@@ -17,6 +17,9 @@ jobs:
   bundle:
     permissions:
       contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     uses: ./.github/workflows/flatpak-build.yml
     with:
       ref: ${{ github.event.release.tag_name || inputs.tag }}

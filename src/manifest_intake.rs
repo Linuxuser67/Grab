@@ -532,11 +532,16 @@ pub(crate) async fn lookup_with_hint(
 
     let request_url = raw_url.to_string();
     let (auth, lookup) = tokio::time::timeout(MANIFEST_LOOKUP_BUDGET, async move {
-        let (client, auth) =
+        let (clients, auth) =
             client_for_preview(&request_url, proxy, handoff_identity, referer_context).await?;
-        let lookup = lookup_preview_with_client_and_hint(&client, &request_url, manifest_hint)
-            .await
-            .map_err(|error| error.to_string())?;
+        let lookup = lookup_preview_with_client_and_hint(
+            &clients.primary,
+            clients.without_source_headers.as_ref(),
+            &request_url,
+            manifest_hint,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
         Ok::<_, String>((auth, lookup))
     })
     .await
@@ -555,10 +560,10 @@ pub(crate) async fn lookup_with_hint(
     Ok(lookup)
 }
 
-/// Primary manifest client and the optional source-header-free resource client.
+/// Primary manifest client and its optional source-header-free alternate.
 pub(crate) struct ManifestAttemptClients {
     pub(crate) primary: reqwest::Client,
-    pub(crate) resource_retry: Option<reqwest::Client>,
+    pub(crate) without_source_headers: Option<reqwest::Client>,
 }
 
 /// Build both clients from one authentication context. The fallback exists only
@@ -571,22 +576,23 @@ pub(crate) fn build_manifest_attempt_clients(
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_context_headers(referer_context);
     if !source_headers.is_empty() {
-        let (primary, resource_retry) = crate::download_net::http_clients_with_shared_dns_policy(
-            proxy,
-            jar,
-            user_agent,
-            source_headers,
-        )?;
+        let (primary, without_source_headers) =
+            crate::download_net::http_clients_with_shared_dns_policy(
+                proxy,
+                jar,
+                user_agent,
+                source_headers,
+            )?;
         return Ok(ManifestAttemptClients {
             primary,
-            resource_retry: Some(resource_retry),
+            without_source_headers: Some(without_source_headers),
         });
     }
 
     let primary = build_manifest_client(proxy, jar, user_agent, referer_context)?;
     Ok(ManifestAttemptClients {
         primary,
-        resource_retry: None,
+        without_source_headers: None,
     })
 }
 
@@ -682,72 +688,21 @@ fn validate_handoff_proxy(raw_url: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum RedirectHandling {
-    GuardedAutomatic,
-    Manual,
-}
-
-/// Client carrying a live extension handoff jar, when one is staged for the URL.
+/// Client for caption handoff downloads, which handle redirects explicitly.
 async fn client_with_handoff_jar(
     raw_url: &str,
     proxy: Option<&crate::net_types::ResolvedProxy>,
-    referer_context: Option<crate::referrer::RefererContext<'_>>,
-    redirect_handling: RedirectHandling,
 ) -> Result<Option<reqwest::Client>, String> {
     let Some((jar, user_agent)) = staged_handoff_jar(raw_url).await else {
         return Ok(None);
     };
-    build_handoff_cookie_client(
-        jar,
-        user_agent.as_deref(),
-        proxy,
-        referer_context,
-        redirect_handling,
+    let user_agent = user_agent
+        .as_deref()
+        .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
+    crate::download_net::http_client_with_jar_and_user_agent_manual_redirects(
+        proxy, jar, user_agent,
     )
     .map(Some)
-}
-
-/// Client for one staged handoff jar, with the browser user agent it was
-/// captured with: `cf_clearance` is user-agent bound.
-async fn client_from_handoff_jar(
-    path: &std::path::Path,
-    user_agent: Option<&str>,
-    proxy: Option<&crate::net_types::ResolvedProxy>,
-    referer_context: Option<crate::referrer::RefererContext<'_>>,
-    redirect_handling: RedirectHandling,
-) -> Result<Option<reqwest::Client>, String> {
-    let Some(jar) = read_handoff_jar(path).await else {
-        return Ok(None);
-    };
-    build_handoff_cookie_client(jar, user_agent, proxy, referer_context, redirect_handling)
-        .map(Some)
-}
-
-/// Build a client from an already loaded handoff jar, retaining the caller's redirect policy.
-fn build_handoff_cookie_client(
-    jar: std::sync::Arc<reqwest::cookie::Jar>,
-    user_agent: Option<&str>,
-    proxy: Option<&crate::net_types::ResolvedProxy>,
-    referer_context: Option<crate::referrer::RefererContext<'_>>,
-    redirect_handling: RedirectHandling,
-) -> Result<reqwest::Client, String> {
-    let user_agent = user_agent.unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
-    match redirect_handling {
-        RedirectHandling::GuardedAutomatic => {
-            crate::download_net::http_client_with_jar_and_user_agent(
-                proxy,
-                jar,
-                user_agent,
-                referer_context,
-            )
-        }
-        RedirectHandling::Manual => {
-            crate::download_net::http_client_with_jar_and_user_agent_manual_redirects(
-                proxy, jar, user_agent,
-            )
-        }
-    }
 }
 
 /// Preview client: a live handoff jar when one is staged, otherwise anonymous.
@@ -758,22 +713,20 @@ async fn client_for_preview(
     proxy: Option<&crate::net_types::ResolvedProxy>,
     handoff_identity: Option<(PathBuf, Option<String>)>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
-) -> Result<(reqwest::Client, ManifestClientAuth), String> {
+) -> Result<(ManifestAttemptClients, ManifestClientAuth), String> {
     validate_handoff_proxy(raw_url)?;
     if let Some((path, user_agent)) = handoff_identity
-        && let Some(client) = client_from_handoff_jar(
-            &path,
-            user_agent.as_deref(),
-            proxy,
-            referer_context,
-            RedirectHandling::GuardedAutomatic,
-        )
-        .await?
+        && let Some(jar) = read_handoff_jar(&path).await
     {
-        return Ok((client, ManifestClientAuth::Handoff));
+        let user_agent = user_agent
+            .as_deref()
+            .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
+        let clients =
+            build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context)?;
+        return Ok((clients, ManifestClientAuth::Handoff));
     }
-    crate::download_net::http_client_for(proxy, referer_context)
-        .map(|client| (client, ManifestClientAuth::Anonymous))
+    build_manifest_attempt_clients(proxy, None, None, referer_context)
+        .map(|clients| (clients, ManifestClientAuth::Anonymous))
         .map_err(|_| gettext("The configured proxy could not be used for this manifest"))
 }
 
@@ -788,7 +741,7 @@ pub(crate) async fn client_for_direct_resource_probe(
     let handoff_identity = crate::extension_server::live_handoff_identity(raw_url);
     client_for_preview(raw_url, proxy, handoff_identity, referer_context)
         .await
-        .map(|(client, _)| client)
+        .map(|(clients, _)| clients.primary)
 }
 
 /// Client for browser-supplied caption tracks attached to a handoff.
@@ -798,9 +751,7 @@ pub(crate) async fn client_for_caption_handoff(
     proxy: Option<&crate::net_types::ResolvedProxy>,
 ) -> Result<reqwest::Client, String> {
     validate_handoff_proxy(raw_url)?;
-    if let Some(client) =
-        client_with_handoff_jar(raw_url, proxy, None, RedirectHandling::Manual).await?
-    {
+    if let Some(client) = client_with_handoff_jar(raw_url, proxy).await? {
         return Ok(client);
     }
     crate::download_net::http_client_for_manual_redirects(proxy)
@@ -851,14 +802,17 @@ async fn client_with_browser_jar(
 /// Resolve a persisted manifest URL using its saved protocol identity. This is
 /// required for opaque URLs whose response MIME, rather than the path, revealed
 /// HLS or DASH during the Add-card preview. The response signature is checked
-/// again, so persisted metadata never bypasses body validation.
+/// again, so persisted metadata never bypasses body validation. The alternate
+/// client is used once only when the primary response is HTTP 403.
 pub(crate) async fn lookup_with_client_and_hint(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
     manifest_hint: crate::extension_server::ManifestHint,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
+        source_header_fallback,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Download,
@@ -870,11 +824,13 @@ pub(crate) async fn lookup_with_client_and_hint(
 /// Resolve an Add-card preview within its shorter budget, preserving protocol hints.
 async fn lookup_preview_with_client_and_hint(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
+        source_header_fallback,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Preview,
@@ -994,6 +950,7 @@ fn inherit_hls_master_query_parameters(
 
 async fn lookup_with_client_policy(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
     transport_policy: ManifestTransportPolicy,
     fetch_mode: ManifestFetchMode,
@@ -1009,11 +966,22 @@ async fn lookup_with_client_policy(
     let original_request_url = requested_url.clone();
     let (final_url, body, server_now) = match fetch_mode {
         ManifestFetchMode::Preview => {
-            fetch_bounded_preview_manifest_with_policy(client, requested_url, transport_policy)
-                .await?
+            fetch_bounded_preview_manifest_with_policy(
+                client,
+                source_header_fallback,
+                requested_url,
+                transport_policy,
+            )
+            .await?
         }
         ManifestFetchMode::Download => {
-            fetch_bounded_manifest_with_policy(client, requested_url, transport_policy).await?
+            fetch_bounded_manifest_with_policy(
+                client,
+                source_header_fallback,
+                requested_url,
+                transport_policy,
+            )
+            .await?
         }
     };
     let playlist_received_at = Instant::now();
@@ -1078,8 +1046,18 @@ async fn lookup_with_http_fixture_client(
     client: &reqwest::Client,
     raw_url: &str,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
+    lookup_with_http_fixture_client_and_fallback(client, None, raw_url).await
+}
+
+#[cfg(test)]
+async fn lookup_with_http_fixture_client_and_fallback(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
+    raw_url: &str,
+) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
+        source_header_fallback,
         raw_url,
         ManifestTransportPolicy::HttpFixture,
         ManifestFetchMode::Preview,
@@ -1088,15 +1066,18 @@ async fn lookup_with_http_fixture_client(
     .await
 }
 
-/// Fetch and parse an HLS child media playlist with explicit parent variable imports.
+/// Fetch and parse an HLS child media playlist with parent variables, allowing
+/// one source-header-free alternate only when the primary response is HTTP 403.
 pub(crate) async fn lookup_hls_media_with_variables(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
     inherited_variables: &[(String, String)],
 ) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
-    let (mut final_url, body, _) = fetch_bounded_manifest(client, requested_url.clone()).await?;
+    let (mut final_url, body, _) =
+        fetch_bounded_manifest(client, source_header_fallback, requested_url.clone()).await?;
     let playlist_received_at = Instant::now();
     crate::manifest::inherit_query_parameters_same_origin_on_redirect(
         &requested_url,
@@ -1113,10 +1094,11 @@ pub(crate) async fn lookup_hls_media_with_variables(
     Ok(plan)
 }
 
-/// Poll one live HLS playlist snapshot. Blocking reloads use a single request:
-/// transient failures return to the live-capture state machine without retries.
+/// Poll one live HLS playlist snapshot, allowing one source-header-free
+/// alternate only when the primary response is HTTP 403.
 pub(crate) async fn lookup_hls_live_media(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
     blocking_reload: Option<(u64, Option<u64>)>,
     can_skip_until: Option<Duration>,
@@ -1127,6 +1109,7 @@ pub(crate) async fn lookup_hls_live_media(
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
+        source_header_fallback,
         &requested_url,
         ManifestFetchOptions::download(transport_policy),
     )
@@ -1201,10 +1184,12 @@ fn strip_hls_blocking_reload_query(url: &Url) -> Url {
 
 async fn fetch_bounded_manifest(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     requested_url: Url,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     fetch_manifest_with_options(
         client,
+        source_header_fallback,
         requested_url,
         ManifestFetchOptions::download(ManifestTransportPolicy::HttpsOnly),
     )
@@ -1213,11 +1198,13 @@ async fn fetch_bounded_manifest(
 
 async fn fetch_bounded_manifest_with_policy(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     requested_url: Url,
     transport_policy: ManifestTransportPolicy,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     fetch_manifest_with_options(
         client,
+        source_header_fallback,
         requested_url,
         ManifestFetchOptions::download(transport_policy),
     )
@@ -1226,11 +1213,13 @@ async fn fetch_bounded_manifest_with_policy(
 
 async fn fetch_bounded_preview_manifest_with_policy(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     requested_url: Url,
     transport_policy: ManifestTransportPolicy,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     fetch_bounded_preview_manifest_with_options(
         client,
+        source_header_fallback,
         requested_url,
         MANIFEST_LOOKUP_BUDGET,
         ManifestFetchOptions::preview(transport_policy),
@@ -1240,13 +1229,14 @@ async fn fetch_bounded_preview_manifest_with_policy(
 
 async fn fetch_bounded_preview_manifest_with_options(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     requested_url: Url,
     preview_budget: Duration,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     tokio::time::timeout(
         preview_budget,
-        fetch_manifest_with_options(client, requested_url, options),
+        fetch_manifest_with_options(client, source_header_fallback, requested_url, options),
     )
     .await
     .unwrap_or_else(|_| {
@@ -1259,6 +1249,7 @@ async fn fetch_bounded_preview_manifest_with_options(
 
 async fn fetch_manifest_with_options(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     requested_url: Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
@@ -1271,7 +1262,14 @@ async fn fetch_manifest_with_options(
     let mut attempt = 0_u32;
     loop {
         attempt += 1;
-        match fetch_manifest_once_with_options(client, &requested_url, options).await {
+        match fetch_manifest_once_with_options(
+            client,
+            source_header_fallback,
+            &requested_url,
+            options,
+        )
+        .await
+        {
             Err(ManifestIntakeError::Retryable(error)) if attempt < options.max_attempts => {
                 let delay = MANIFEST_RETRY_BASE_DELAY * attempt;
                 tracing::debug!(
@@ -1342,17 +1340,42 @@ fn manifest_status_error(
     }
 }
 
+async fn send_manifest_request_once(
+    client: &reqwest::Client,
+    requested_url: &Url,
+    request_timeout: Duration,
+) -> Result<reqwest::Response, ManifestIntakeError> {
+    client
+        .get(requested_url.clone())
+        .timeout(request_timeout)
+        .send()
+        .await
+        .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))
+}
+
 async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     requested_url: &Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
-    let response = client
-        .get(requested_url.clone())
-        .timeout(options.request_timeout)
-        .send()
-        .await
-        .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))?;
+    let response =
+        send_manifest_request_once(client, requested_url, options.request_timeout).await?;
+    let response = if response.status() == reqwest::StatusCode::FORBIDDEN {
+        if let Some(fallback_client) = source_header_fallback {
+            drop(response);
+            tracing::debug!(
+                host = %requested_url.host_str().unwrap_or_default(),
+                "retrying forbidden manifest request without source-page headers"
+            );
+            send_manifest_request_once(fallback_client, requested_url, options.request_timeout)
+                .await?
+        } else {
+            response
+        }
+    } else {
+        response
+    };
     let status = response.status();
     if !status.is_success() {
         return Err(manifest_status_error(status, options.mode));
@@ -2191,8 +2214,10 @@ video.m3u8
 
         let url = Url::parse(&format!("http://127.0.0.1:{port}/master.m3u8"))
             .expect("fixture manifest URL");
+        let client = reqwest::Client::new();
         let result = fetch_manifest_with_options(
-            &reqwest::Client::new(),
+            &client,
+            Some(&client),
             url,
             ManifestFetchOptions::download(ManifestTransportPolicy::HttpFixture),
         )
@@ -2202,6 +2227,136 @@ video.m3u8
             !server.await.expect("manifest fixture task"),
             "a download-time transient status must return after one request"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn manifest_request_retries_access_denial_without_source_headers_once() {
+        use reqwest::header::{HeaderMap, HeaderValue, ORIGIN, REFERER};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let count = socket.read(&mut chunk).await.expect("read HTTP request");
+                assert_ne!(count, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    return String::from_utf8(request).expect("HTTP headers are UTF-8");
+                }
+                assert!(request.len() <= 16 * 1024, "request headers stay bounded");
+            }
+        }
+
+        fn request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+            request.lines().find_map(|line| {
+                let (header, value) = line.split_once(':')?;
+                header.eq_ignore_ascii_case(name).then_some(value.trim())
+            })
+        }
+
+        const HLS_BODY: &str =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind source-header fallback fixture");
+        let port = listener.local_addr().expect("fixture address").port();
+        let server = tokio::spawn(async move {
+            let (mut primary, _) = listener.accept().await.expect("accept primary request");
+            let primary_request = read_request_headers(&mut primary).await;
+            primary
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("deny source-header request");
+            drop(primary);
+
+            let Ok(Ok((mut fallback, _))) =
+                tokio::time::timeout(Duration::from_millis(800), listener.accept()).await
+            else {
+                return vec![primary_request];
+            };
+            let fallback_request = read_request_headers(&mut fallback).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                HLS_BODY.len(),
+                HLS_BODY
+            );
+            fallback
+                .write_all(response.as_bytes())
+                .await
+                .expect("serve HLS manifest without source headers");
+            vec![primary_request, fallback_request]
+        });
+
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/master.m3u8"))
+            .expect("fixture manifest URL");
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        jar.add_cookie_str("sid=shared; Path=/", &url);
+        let mut source_headers = HeaderMap::new();
+        source_headers.insert(ORIGIN, HeaderValue::from_static("https://source.example"));
+        source_headers.insert(
+            REFERER,
+            HeaderValue::from_static("https://source.example/watch"),
+        );
+        let primary = reqwest::Client::builder()
+            .no_proxy()
+            .cookie_provider(std::sync::Arc::clone(&jar))
+            .user_agent("Grab-Manifest-Test/1.0")
+            .default_headers(source_headers)
+            .build()
+            .expect("build source-context client");
+        let fallback = reqwest::Client::builder()
+            .no_proxy()
+            .cookie_provider(jar)
+            .user_agent("Grab-Manifest-Test/1.0")
+            .build()
+            .expect("build source-header-free client");
+
+        let result =
+            lookup_with_http_fixture_client_and_fallback(&primary, Some(&fallback), url.as_str())
+                .await;
+        let requests = server.await.expect("source-header fixture task");
+
+        let lookup = result
+            .expect("manifest lookup with source-header fallback")
+            .expect("header-free response should parse as native HLS");
+        assert_eq!(lookup.kind(), crate::media_types::ManifestKind::Hls);
+        assert_eq!(requests.len(), 2, "only one fallback request is allowed");
+        assert_eq!(
+            request_header(&requests[0], "origin"),
+            Some("https://source.example"),
+            "the primary attempt keeps source Origin"
+        );
+        assert_eq!(
+            request_header(&requests[0], "referer"),
+            Some("https://source.example/watch"),
+            "the primary attempt keeps source Referer"
+        );
+        assert_eq!(
+            request_header(&requests[1], "origin"),
+            None,
+            "the fallback omits Origin"
+        );
+        assert_eq!(
+            request_header(&requests[1], "referer"),
+            None,
+            "the fallback omits Referer"
+        );
+        for request in &requests {
+            assert_eq!(
+                request_header(request, "cookie"),
+                Some("sid=shared"),
+                "both attempts retain the same cookie jar"
+            );
+            assert_eq!(
+                request_header(request, "user-agent"),
+                Some("Grab-Manifest-Test/1.0"),
+                "both attempts retain the browser User-Agent"
+            );
+        }
     }
 
     #[test]
@@ -2235,6 +2390,7 @@ video.m3u8
 
         let result = fetch_bounded_preview_manifest_with_options(
             &reqwest::Client::new(),
+            None,
             url,
             Duration::from_millis(20),
             ManifestFetchOptions {
@@ -3565,6 +3721,35 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
     }
 
     #[tokio::test]
+    async fn preview_client_builds_a_headerless_alternate_for_source_context() {
+        let source = "https://source.example/watch";
+        let target = "https://manifest.example/master.m3u8";
+        let (clients, auth) = client_for_preview(
+            target,
+            None,
+            None,
+            Some(crate::referrer::RefererContext { source, target }),
+        )
+        .await
+        .expect("source-context preview clients");
+
+        assert_eq!(auth, ManifestClientAuth::Anonymous);
+        assert!(
+            clients.without_source_headers.is_some(),
+            "source Origin/Referer require a headerless alternate"
+        );
+
+        let (anonymous, auth) = client_for_preview(target, None, None, None)
+            .await
+            .expect("anonymous preview client");
+        assert_eq!(auth, ManifestClientAuth::Anonymous);
+        assert!(
+            anonymous.without_source_headers.is_none(),
+            "no alternate is needed when source headers are absent"
+        );
+    }
+
+    #[tokio::test]
     async fn preview_client_is_anonymous_without_a_staged_handoff() {
         let (_, auth) =
             client_for_preview("https://preview.example.test/master.m3u8", None, None, None)
@@ -3587,18 +3772,23 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         );
         std::fs::write(&path, contents).expect("write handoff jar");
 
-        let client = client_from_handoff_jar(
-            &path,
-            Some("Grab-Test-UA"),
+        let identity = (path, Some("Grab-Test-UA".to_string()));
+        let (clients, auth) = client_for_preview(
+            "https://preview-handoff.example.test/master.m3u8",
             None,
+            Some(identity),
             None,
-            RedirectHandling::GuardedAutomatic,
         )
         .await
-        .expect("handoff preview client");
-        assert!(
-            client.is_some(),
+        .expect("handoff preview clients");
+        assert_eq!(
+            auth,
+            ManifestClientAuth::Handoff,
             "a staged handoff jar must authenticate the preview"
+        );
+        assert!(
+            clients.without_source_headers.is_none(),
+            "without source-page headers, a second client is unnecessary"
         );
     }
 
@@ -3890,13 +4080,13 @@ mod manifest_attempt_client_tests {
         )
         .expect("build manifest client pair");
         assert!(
-            clients.resource_retry.is_some(),
+            clients.without_source_headers.is_some(),
             "source headers require a headerless resource fallback"
         );
 
         let without_source = build_manifest_attempt_clients(None, None, None, None)
             .expect("build anonymous manifest client");
-        assert!(without_source.resource_retry.is_none());
+        assert!(without_source.without_source_headers.is_none());
 
         let downgraded_source = build_manifest_attempt_clients(
             None,
@@ -3909,7 +4099,7 @@ mod manifest_attempt_client_tests {
         )
         .expect("build client for a target where source headers are suppressed");
         assert!(
-            downgraded_source.resource_retry.is_none(),
+            downgraded_source.without_source_headers.is_none(),
             "a suppressed HTTPS-to-HTTP source header must not enable fallback"
         );
     }

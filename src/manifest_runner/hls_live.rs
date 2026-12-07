@@ -1003,6 +1003,7 @@ async fn poll_live_hls_track(
             }
             result = crate::manifest_intake::lookup_hls_live_media(
                 client,
+                transfer.resource_retry_client,
                 track.playlist_url.as_str(),
                 track.blocking_reload(),
                 can_skip_until,

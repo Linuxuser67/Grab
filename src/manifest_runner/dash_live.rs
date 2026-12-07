@@ -1140,6 +1140,7 @@ pub(super) async fn run_live_dash_tracks(
             }
             result = crate::manifest_intake::lookup_with_client_and_hint(
                 client,
+                transfer.resource_retry_client,
                 source_url,
                 crate::extension_server::ManifestHint::Dash,
             ) => result,
@@ -1168,8 +1169,9 @@ pub(super) async fn run_live_dash_tracks(
                 });
             }
         };
-        let refreshed = resolve_tracks(
+        let refreshed = resolve_tracks_with_fallback(
             client,
+            transfer.resource_retry_client,
             lookup,
             &ManifestSource {
                 url: source_url.to_string(),

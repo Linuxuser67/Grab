@@ -8186,10 +8186,14 @@ segment-2.ts
                 .lines()
                 .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
                 .expect("the muxed video must contain a packet timestamp");
+            assert!(
+                first_video_pts.abs() < 0.01,
+                "the mapped WebVTT output must rebase the first video PTS to zero, got {first_video_pts}s"
+            );
             let cue_offset = first_cue_pts - first_video_pts;
             assert!(
                 (0.9..1.1).contains(&cue_offset),
-                "the WebVTT cue must remain one second after the nonzero video start, got cue={first_cue_pts}s video={first_video_pts}s offset={cue_offset}s"
+                "the WebVTT cue must remain one second after the rebased video start, got cue={first_cue_pts}s video={first_video_pts}s offset={cue_offset}s"
             );
         }
         if native_subtitle_format == Some(SubtitleFormat::Fmp4) {

@@ -1133,24 +1133,15 @@ mod local_ffmpeg_input_hardening_tests {
         let audio_part = Path::new("audio.f140.m4a.part");
         let expected = ["0:v:0?", "1:v:0?", "0:a:0?", "1:a:0?"];
 
-        for (first_part, second_part) in [
-            (video_part, audio_part),
-            (audio_part, video_part),
-        ] {
-            let args = dash_merge_argv(
-                first_part,
-                second_part,
-                Path::new("merged.mp4"),
-                "",
-            );
+        for (first_part, second_part) in [(video_part, audio_part), (audio_part, video_part)] {
+            let args = dash_merge_argv(first_part, second_part, Path::new("merged.mp4"), "");
             let maps = args
                 .windows(2)
                 .filter(|pair| pair[0] == "-map")
                 .map(|pair| pair[1].as_str())
                 .collect::<Vec<_>>();
             assert_eq!(
-                maps,
-                expected,
+                maps, expected,
                 "DASH part size order must not determine media stream identity"
             );
         }

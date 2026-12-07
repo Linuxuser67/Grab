@@ -45,11 +45,11 @@ use crate::video_spawn::{
 };
 use crate::video_staging::{
     ResumePlan, ResumeQuery, VideoManifest, clean_staging, collect_sidecar, dest_part_path,
-    dir_file_names, discover_unified_output, ensure_staging_dir_in, is_grab_part, is_sparse_shell,
-    is_ytdlp_fragment, manifest_path, read_manifest, release_remux_lease, reserve_remux_temp,
-    resume_plan, sidecar_path_for, staging_root, stem_reserved_in, sweep_partial_remuxes,
-    sweep_staging_preserving_recordings, unified_candidate, unified_temp_limit,
-    ytdlp_output_template,
+    dir_file_names, discover_unified_output, ensure_staging_dir_in, hls_staging_prefix,
+    is_grab_part, is_sparse_shell, is_ytdlp_fragment, manifest_path, read_manifest,
+    release_remux_lease, reserve_remux_temp, resume_plan, sidecar_path_for, staging_root,
+    stem_reserved_in, sweep_partial_remuxes, sweep_staging_preserving_recordings,
+    unified_candidate, unified_temp_limit, ytdlp_output_template,
 };
 use crate::video_tools::VideoError;
 use crate::video_tools::{
@@ -761,6 +761,7 @@ fn test_query<'a>(
         manifest,
         dest,
         staging,
+        staging_prefix: "media.",
         page_url: "https://vimeo.com/99",
         quality: "720p",
         video: Some(("137", "mp4")),
@@ -867,6 +868,26 @@ fn resume_plan_fresh_on_sparse_temp() {
     assert!(is_sparse_shell(&temp));
     let m = test_manifest();
     let q = test_query(Some(&m), &dest, &staging);
+    assert_eq!(resume_plan(&q), ResumePlan::Fresh);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resume_plan_ignores_foreign_media_in_staging() {
+    // Staging is the user's destination dir: only this attempt's prefix may
+    // drive the oversize restart decision.
+    const OVERLONG: usize = 8_388_800;
+    let dir = test_manifest_dir("foreign-media");
+    let dest = dir.join("Clip.mp4");
+    let staging = test_staging(&dir);
+    std::fs::write(staging.join("user-video.mp4"), vec![0u8; OVERLONG]).unwrap();
+    std::fs::write(staging.join("media.42.mp4"), vec![0u8; 60]).unwrap();
+    let mut m = test_manifest();
+    m.staging_prefix = Some("media.42.".to_string());
+    let q = test_query(Some(&m), &dest, &staging);
+    assert_eq!(resume_plan(&q), ResumePlan::Resume);
+    // The same oversize temp under our prefix still restarts.
+    std::fs::write(staging.join("media.42.mp4"), vec![0u8; OVERLONG]).unwrap();
     assert_eq!(resume_plan(&q), ResumePlan::Fresh);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -6637,6 +6658,14 @@ fn format_lines_survive_split_reads() {
     assert!(pending.is_empty(), "complete lines drain: {pending:?}");
     trace_format_lines(&mut pending, b"");
     assert!(pending.is_empty());
+    // A newline-less stream cannot grow the carried buffer without bound.
+    let long_line = vec![b'x'; 128 * 1024];
+    trace_format_lines(&mut pending, &long_line);
+    assert!(
+        pending.len() <= 64 * 1024,
+        "pending stays capped: {}",
+        pending.len()
+    );
 }
 
 #[test]
@@ -7308,6 +7337,22 @@ fn dest_part_path_keeps_literal_percent_for_real_paths() {
         dest_part_path(dest, "hls", "%(ext)s"),
         std::path::Path::new("/tmp/dl/100%.hls.%(ext)s")
     );
+}
+
+#[test]
+fn hls_staging_prefix_owns_every_hls_part_name() {
+    let dest = std::path::Path::new("/tmp/dl/100%.mp4");
+    let prefix = hls_staging_prefix(dest);
+    assert_eq!(prefix, "100%.hls.");
+    for ext in ["mp4", "mp4.part", "ts", "en.srt"] {
+        let name = dest_part_path(dest, "hls", ext);
+        assert!(
+            name.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix)),
+            "{name:?} must be owned by {prefix}"
+        );
+    }
 }
 
 #[test]
@@ -10114,39 +10159,84 @@ fn is_ytdlp_fragment_names_merge_temps() {
 
 #[test]
 fn discover_unified_output_prefers_after_move_and_excludes() {
-    // after_move wins when valid; otherwise the largest non-excluded
-    // temp wins the scan, whatever else litters staging.
+    // after_move wins when valid; otherwise the largest owned temp wins the
+    // scan, whatever else litters staging.
     let dir = std::env::temp_dir().join(format!("grab-discover-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let staging = dir.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
-    std::fs::write(staging.join("media.f399.mp4"), b"fragment").unwrap();
-    std::fs::write(staging.join("media.mp4.part"), b"partial").unwrap();
+    let prefix = "media.42.";
+    std::fs::write(staging.join("media.42.f399.mp4"), b"fragment").unwrap();
+    std::fs::write(staging.join("media.42.mp4.part"), b"partial").unwrap();
     std::fs::write(staging.join("media.en.srt"), b"subs").unwrap();
-    std::fs::write(staging.join("media.mp4"), b"output12").unwrap();
-    let out = staging.join("media.mp4");
+    // A user's own media file, larger than ours: never claimed by the scan.
+    std::fs::write(staging.join("media.mp4"), vec![b'x'; 64]).unwrap();
+    std::fs::write(staging.join("media.42.mp4"), b"output12").unwrap();
+    let out = staging.join("media.42.mp4");
     assert_eq!(
-        discover_unified_output(&staging, Some(out.to_str().unwrap())),
+        discover_unified_output(&staging, prefix, Some(out.to_str().unwrap())),
         Some(out.clone())
     );
-    // after_move pointing outside staging (or at an excluded name)
-    // falls back to the scan instead of claiming foreign bytes.
+    // after_move pointing outside staging, at an excluded name, or at a file
+    // outside this attempt's prefix falls back to the scoped scan instead of
+    // claiming foreign bytes.
     assert_eq!(
-        discover_unified_output(&staging, Some("/tmp/elsewhere.mp4")),
+        discover_unified_output(&staging, prefix, Some("/tmp/elsewhere.mp4")),
         Some(out.clone())
     );
     assert_eq!(
         discover_unified_output(
             &staging,
-            Some(staging.join("media.en.srt").to_str().unwrap().to_string()).as_deref(),
+            prefix,
+            Some(staging.join("media.en.srt").to_str().unwrap()),
         ),
         Some(out.clone())
     );
-    // Nothing claimable at all: no output.
-    let empty = dir.join("empty");
-    std::fs::create_dir_all(&empty).unwrap();
-    std::fs::write(empty.join("media.f1.mp4"), b"frag").unwrap();
-    assert_eq!(discover_unified_output(&empty, None), None);
+    assert_eq!(
+        discover_unified_output(
+            &staging,
+            prefix,
+            Some(staging.join("media.mp4").to_str().unwrap()),
+        ),
+        Some(out.clone())
+    );
+    // A symlink with this row's prefix is still not a file this attempt owns.
+    // A bigger target makes an unsafe follow in the fallback scan observable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let external = dir.join("foreign-large.mp4");
+        std::fs::write(&external, vec![b'x'; 4096]).unwrap();
+        let link = staging.join("media.42.foreign.mp4");
+        symlink(&external, &link).unwrap();
+        assert_eq!(
+            discover_unified_output(&staging, prefix, None),
+            Some(out.clone()),
+            "the fallback scan must ignore symlinked output candidates"
+        );
+
+        // The after_move fast path must reject the link itself before
+        // canonicalizing it. A target inside a nested staging directory has
+        // a matching basename but is not a direct output candidate.
+        let nested = staging.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let nested_target = nested.join("media.42.foreign-target.mp4");
+        std::fs::write(&nested_target, vec![b'x'; 8192]).unwrap();
+        let after_move_link = staging.join("media.42.foreign-link.mp4");
+        symlink(&nested_target, &after_move_link).unwrap();
+        assert_eq!(
+            discover_unified_output(&staging, prefix, Some(after_move_link.to_str().unwrap()),),
+            Some(out.clone()),
+            "after_move must not adopt a symlink target from a nested directory"
+        );
+    }
+
+    // Nothing owned at all: no output, even with foreign media present.
+    let foreign_only = dir.join("foreign");
+    std::fs::create_dir_all(&foreign_only).unwrap();
+    std::fs::write(foreign_only.join("media.mp4"), b"user media").unwrap();
+    std::fs::write(foreign_only.join("media.f1.mp4"), b"frag").unwrap();
+    assert_eq!(discover_unified_output(&foreign_only, prefix, None), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -10569,8 +10659,8 @@ fn an_hls_leg_honours_a_discard_before_its_commit() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let fake = fake_ytdlp_hls(&dir);
-    let staging = dir.join("staging");
-    std::fs::create_dir_all(&staging).unwrap();
+    // Production staging is the destination dir itself: parts land beside dest.
+    let staging = dir.clone();
     let mut job = direct_test_job();
     job.dest = dir.join("v.mkv");
     let dest = job.dest.clone();
@@ -10598,6 +10688,14 @@ fn an_hls_leg_honours_a_discard_before_its_commit() {
         "a discarded HLS attempt must not deliver: {res:?}"
     );
     assert!(!dest.exists(), "a discarded HLS attempt was delivered");
+    assert!(
+        std::fs::read_dir(&staging).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("v.hls.")),
+        "a discarded HLS attempt must reclaim its parts"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

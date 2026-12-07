@@ -365,10 +365,18 @@ const FLATPAK_RUNTIME_BIN: &str = "/usr/bin";
 /// `/app/bin` (Flatpak), then PATH. A stale user copy cannot pin old tools — the
 /// version floor refuses it. FFmpeg uses [`ffmpeg_search_dirs`] instead: under
 /// Flatpak a user copy must not shadow the runtime.
+/// PATH entries safe to search for an executable: absolute only. A relative
+/// entry resolves against the cwd, where a planted binary could win.
+fn tool_path_dirs_from(path: &std::ffi::OsStr) -> Vec<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|directory| directory.is_absolute())
+        .collect()
+}
+
 pub(crate) fn tool_search_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![user_lib_dir(), PathBuf::from(FLATPAK_APP_BIN)];
     if let Some(path) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path).filter(|d| !d.as_os_str().is_empty()));
+        dirs.extend(tool_path_dirs_from(&path));
     }
     dirs
 }
@@ -924,8 +932,14 @@ pub(crate) const MERGER_FASTSTART_ARGS: &str = "Merger+ffmpeg:-movflags +faststa
 const YTDLP_MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 pub async fn install_ytdlp() -> Result<PathBuf, VideoError> {
-    let _guard = ytdlp_install_lock().lock().await;
-    install_ytdlp_locked().await
+    let task = crate::runtime::tokio_rt().spawn(async move {
+        let _guard = ytdlp_install_lock().lock().await;
+        install_ytdlp_locked().await
+    });
+    match task.await {
+        Ok(result) => result,
+        Err(error) => Err(VideoError::runtime(&error)),
+    }
 }
 
 fn ytdlp_install_lock() -> &'static tokio::sync::Mutex<()> {
@@ -3034,6 +3048,18 @@ mod tests {
             system_ffmpeg_search_dirs_from(&path),
             vec![PathBuf::from("/usr/bin")]
         );
+    }
+
+    #[test]
+    fn tool_search_paths_ignore_relative_entries() {
+        let path = std::env::join_paths([
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("."),
+            PathBuf::from("bin"),
+        ])
+        .expect("PATH should accept these entries");
+
+        assert_eq!(tool_path_dirs_from(&path), vec![PathBuf::from("/usr/bin")]);
     }
 
     #[test]

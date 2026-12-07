@@ -27,10 +27,10 @@ use crate::video_spawn::{
 };
 use crate::video_staging::{
     ResumePlan, ResumeQuery, VideoManifest, clean_staging_files, collect_sidecar, dest_part_path,
-    discover_unified_output, ensure_staging_dir_in, file_len, info_json_path, live_info_json_path,
-    read_manifest, release_remux_lease, reserve_remux_temp, resume_plan, sidecar_path_for,
-    staging_location_for_dest, sweep_partial_remuxes, sweep_staging_preserving_recordings,
-    write_private,
+    discover_unified_output, ensure_staging_dir_in, file_len, hls_staging_prefix, info_json_path,
+    live_info_json_path, read_manifest, release_remux_lease, reserve_remux_temp, resume_plan,
+    sidecar_path_for, staging_location_for_dest, sweep_partial_remuxes,
+    sweep_staging_preserving_recordings, write_private,
 };
 use crate::video_tools::{VideoError, ensure_tool_versions, resolve_libraries_off_thread};
 use crate::video_types::{FetchedVideo, VideoOutcome, yt_dlp_reports_currently_live};
@@ -969,10 +969,12 @@ async fn run_video_download_inner(
     let manifest = read_manifest(&staging, job.item_id);
     // Split rows merge video+audio (both sizes known or neither trusted); an adopted single's extractor size is the whole file. Anything else leaves the total unknown rather than understating it.
     let single = video_sel.is_none();
+    let staging_prefix = unified_staging_prefix(&job.dest, job.item_id);
     let query = ResumeQuery {
         manifest: manifest.as_ref(),
         dest: &job.dest,
         staging: &staging,
+        staging_prefix: staging_prefix.as_str(),
         page_url: &job.page_url,
         quality: &job.quality,
         video: video_sel
@@ -1194,8 +1196,13 @@ fn create_private_merge_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir(path)
 }
 
-/// Enumerate DASH format fragments and their sizes on a blocking worker.
-fn discover_dash_parts(staging: &Path) -> std::io::Result<Vec<(PathBuf, u64)>> {
+/// Enumerate this attempt's DASH format fragments and their sizes on a blocking worker.
+/// Only names under `staging_prefix` are ours: staging is the user's destination
+/// directory, so a foreign `.f<id>.` file is never merged or deleted.
+fn discover_dash_parts(
+    staging: &Path,
+    staging_prefix: &str,
+) -> std::io::Result<Vec<(PathBuf, u64)>> {
     let mut parts = Vec::new();
     for entry in std::fs::read_dir(staging)? {
         let Ok(entry) = entry else {
@@ -1206,16 +1213,22 @@ fn discover_dash_parts(staging: &Path) -> std::io::Result<Vec<(PathBuf, u64)>> {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("");
-        // Match .f<id>.ext or .f<id>.ext.part (DASH format files).
-        let is_dash_part = name.contains(".f")
-            && name
-                .split(".f")
-                .nth(1)
-                .is_some_and(|suffix| suffix.chars().next().is_some_and(|c| c.is_ascii_digit()));
-        if !is_dash_part {
+        // Match {prefix}f<id>.<ext> or {prefix}f<id>.<ext>.part (DASH format files).
+        let Some(rest) = name.strip_prefix(staging_prefix) else {
+            continue;
+        };
+        let Some(after_f) = rest.strip_prefix('f') else {
+            continue;
+        };
+        let digits = after_f.len()
+            - after_f
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .len();
+        if digits == 0 || !after_f[digits..].starts_with('.') {
             continue;
         }
-        if let Ok(metadata) = std::fs::metadata(&path)
+        if let Ok(metadata) = std::fs::symlink_metadata(&path)
+            && metadata.file_type().is_file()
             && metadata.len() > 1024
         {
             parts.push((path, metadata.len()));
@@ -1308,17 +1321,21 @@ async fn try_merge_dash_partials(
     ffmpeg_bin: &Path,
     staging: &Path,
     dest: &Path,
+    item_id: u64,
     page_url: &str,
     gate: &std::sync::Arc<AttemptGate>,
 ) -> Option<u64> {
-    // Find DASH format files in staging: both in-progress (.part) and
-    // completed (.f137.mp4 without .part). yt-dlp renames completed formats,
-    // so a Stop after video finished leaves a mix.
+    // Find this attempt's DASH format files in staging: both in-progress
+    // (.part) and completed (.f137.mp4 without .part). yt-dlp renames completed
+    // formats, so a Stop after video finished leaves a mix. The staging prefix
+    // is the ownership proof: foreign files in the destination dir are ignored.
     let staging_dir = staging.to_path_buf();
-    let mut parts = tokio::task::spawn_blocking(move || discover_dash_parts(&staging_dir))
-        .await
-        .ok()?
-        .ok()?;
+    let staging_prefix = unified_staging_prefix(dest, item_id);
+    let mut parts =
+        tokio::task::spawn_blocking(move || discover_dash_parts(&staging_dir, &staging_prefix))
+            .await
+            .ok()?
+            .ok()?;
     if parts.is_empty() {
         return None;
     }
@@ -1464,6 +1481,7 @@ pub(crate) async fn run_unified_ytdlp(
     let merge_ext = video_ext.map(merge_output_ext).unwrap_or_default();
     // Named after `job.dest`, which is fixed for the row: a title that changes between
     // attempts cannot rename the `.part` file and break resume.
+    let staging_prefix = unified_staging_prefix(&job.dest, job.item_id);
     let out_template = unified_output_template(staging, &job.dest, job.item_id);
     // Resolve the subtitle language against what the video actually offers
     // (preferred, else English, else none) before the media argv is built.
@@ -1563,14 +1581,21 @@ pub(crate) async fn run_unified_ytdlp(
         // User abort: on Finish, try merging partial DASH parts into a
         // single file instead of abandoning them.
         if should_merge_dash_partials(abort_intent)
-            && let Some(merged) =
-                try_merge_dash_partials(ffmpeg_bin, staging, &job.dest, &job.page_url, gate).await
+            && let Some(merged) = try_merge_dash_partials(
+                ffmpeg_bin,
+                staging,
+                &job.dest,
+                job.item_id,
+                &job.page_url,
+                gate,
+            )
+            .await
         {
             return Ok(Some(merged));
         }
         return Ok(None);
     };
-    let final_tmp = discover_unified_output(staging, after_move.as_deref());
+    let final_tmp = discover_unified_output(staging, &staging_prefix, after_move.as_deref());
     let Some(final_tmp) = final_tmp else {
         return Err(VideoError::part_failed("no output file produced"));
     };
@@ -1897,8 +1922,8 @@ async fn run_ytdlp_attempt(
             return Err(VideoError::part_failed("merge timed out"));
         }
     };
-    let after_move = progress.await.unwrap_or_default();
-    let log_tail = logs.await.unwrap_or_default();
+    let after_move = join_drain(progress).await.unwrap_or_default();
+    let log_tail = join_drain(logs).await.unwrap_or_default();
     if !status.success() {
         let detail = ytdlp_failure_detail(&log_tail);
         return Err(VideoError::part_failed(detail));
@@ -3400,6 +3425,26 @@ pub(crate) async fn run_hls_ytdlp(
             Ok(language) => language,
             Err(()) => return Ok(None),
         };
+    // Record the HLS part namespace (`{stem}.hls.*`) before any bytes land:
+    // without a manifest the discard/startup sweep has no ownership proof and
+    // cannot reclaim the parts. The VOD path below never writes one itself.
+    write_manifest(
+        staging,
+        job.item_id,
+        &VideoManifest {
+            page_url: job.page_url.clone(),
+            quality: job.quality.clone(),
+            video_format_id: Some(hls_format_id.to_string()),
+            video_ext: String::new(),
+            audio_format_id: String::new(),
+            audio_ext: String::new(),
+            final_bytes: None,
+            staging_name: None,
+            staging_prefix: Some(hls_staging_prefix(&job.dest)),
+            dest_dir: None,
+        },
+    )
+    .await?;
     let argv = hls_download_argv_with_subtitles(
         job,
         hls_format_id,
@@ -3509,8 +3554,8 @@ pub(crate) async fn run_hls_ytdlp(
             return Err(VideoError::part_failed("merge timed out"));
         }
     };
-    let after_move = progress.await.unwrap_or_default();
-    let log_tail = logs.await.unwrap_or_default();
+    let after_move = join_drain(progress).await.unwrap_or_default();
+    let log_tail = join_drain(logs).await.unwrap_or_default();
     if !status.success() {
         let detail = ytdlp_failure_detail(&log_tail);
         return Err(VideoError::part_failed(detail));

@@ -43,6 +43,24 @@ fn parse_netscape_line(line: &str) -> Option<(String, String)> {
     if domain.is_empty() || name.is_empty() {
         return None;
     }
+    // Fields are spliced into `${name}=${value}; Domain=${domain}; Path=${path}`
+    // and the domain into `https://{domain}/`: each must stay in its own slot.
+    if name.contains('=') || name.contains(';') || path.contains(';') {
+        return None;
+    }
+    // Empty path is allowed (no Path attribute); a present one must be rooted.
+    if !path.is_empty() && !path.starts_with('/') {
+        return None;
+    }
+    if [name, path, value]
+        .iter()
+        .any(|field| field.chars().any(char::is_control))
+    {
+        return None;
+    }
+    if url::Host::parse(domain.trim_start_matches('.')).is_err() {
+        return None;
+    }
     // Set-Cookie shape; skip `;` values rather than truncating, keep Secure https-only.
     if value.contains(';') {
         return None;
@@ -270,7 +288,8 @@ async fn export_cookies(
     timeout: Duration,
 ) -> Option<String> {
     let staged = stage_cookie_file(youtube_bin, cookies_browser, page_url, timeout).await?;
-    std::fs::read_to_string(staged.path()).ok()
+    // A full profile dump can be large: read it on the blocking pool, not a worker.
+    tokio::fs::read_to_string(staged.path()).await.ok()
 }
 
 /// Stage cookies to a secure temp file. The RAII owner is created immediately
@@ -552,6 +571,82 @@ mod tests {
         let line = "example.com\tFALSE\t/api\tFALSE\t0\ttok\txyz";
         let (_, cookie) = parse_netscape_line(line).unwrap();
         assert!(cookie.contains("Path=/api"), "path kept: {cookie}");
+    }
+
+    #[test]
+    fn netscape_rejects_domain_that_is_not_a_host() {
+        // Domain is spliced into `https://{domain}/` and into Domain=: only a
+        // bare URL host is safe. Mutation: drop the Host validation → parses.
+        for domain in ["not a host", "example.com/evil", "example.com:8080"] {
+            let line = format!("{domain}\tFALSE\t/\tFALSE\t0\tsid\tabc123");
+            assert!(
+                parse_netscape_line(&line).is_none(),
+                "must reject non-host domain: {domain}"
+            );
+        }
+    }
+
+    #[test]
+    fn netscape_accepts_leading_dot_domain() {
+        // Domain cookies export as `.example.com`; validation trims the dot
+        // like url_for_domain does, so this must still parse.
+        let line = ".example.com\tTRUE\t/\tFALSE\t0\tsid\tabc123";
+        assert!(parse_netscape_line(line).is_some());
+    }
+
+    #[test]
+    fn netscape_rejects_path_that_cannot_be_a_path_attr() {
+        // Path is emitted verbatim as `; Path=...`: no leading slash or an
+        // embedded `;` would escape the cookie's scope or inject an attribute.
+        for path in ["api", "/; Domain=evil.example"] {
+            let line = format!("example.com\tFALSE\t{path}\tFALSE\t0\tsid\tabc123");
+            assert!(
+                parse_netscape_line(&line).is_none(),
+                "must reject unsafe path: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn netscape_rejects_cookie_name_with_separators() {
+        // `name=value` is concatenated: `=`/`;` in the name would forge or
+        // split the pair.
+        for name in ["na=me", "na;me"] {
+            let line = format!("example.com\tFALSE\t/\tFALSE\t0\t{name}\tabc123");
+            assert!(
+                parse_netscape_line(&line).is_none(),
+                "must reject unsafe cookie name: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn netscape_empty_path_omits_path_attr() {
+        // Empty path = "no Path attribute" (old behavior): the jar then
+        // defaults to the directory of `https://{domain}/`, i.e. "/".
+        // Mutation: reject empty paths → None.
+        let line = "example.com\tFALSE\t\tFALSE\t0\tsid\tabc123";
+        let (_, cookie) = parse_netscape_line(line).unwrap();
+        assert!(
+            !cookie.contains("Path="),
+            "empty path must omit Path: {cookie}"
+        );
+    }
+
+    #[test]
+    fn netscape_rejects_control_characters() {
+        // Set-Cookie is a header value: CR/LF/NUL and friends must not pass.
+        let lines = [
+            "example.com\tFALSE\t/\tFALSE\t0\tsid\tabc\rdef",
+            "example.com\tFALSE\t/\tFALSE\t0\tsi\u{1}d\tabc123",
+            "example.com\tFALSE\t/\u{1}api\tFALSE\t0\tsid\tabc123",
+        ];
+        for line in lines {
+            assert!(
+                parse_netscape_line(line).is_none(),
+                "must reject control chars: {line:?}"
+            );
+        }
     }
 
     #[test]

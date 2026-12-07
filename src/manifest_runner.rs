@@ -567,6 +567,43 @@ mod pre_muxed_hls_ts_tests {
     }
 
     #[test]
+    fn untrusted_optional_hls_subtitle_is_removed_without_dropping_media_tracks() {
+        let video = plain_plan();
+        let audio = plain_plan();
+        let subtitle = plain_plan();
+        let mut tracks = Tracks::Hls {
+            video: Box::new(video.clone()),
+            audio: Some(Box::new(audio.clone())),
+            subtitle: Some(Box::new(subtitle)),
+            subtitle_language: Some("en".to_string()),
+            subtitle_metadata: Some(ManifestSubtitleMetadata {
+                language: Some("en".to_string()),
+                name: Some("English".to_string()),
+                is_default: true,
+                is_forced: false,
+            }),
+            subtitle_format: SubtitleFormat::Text,
+        };
+
+        assert!(
+            clear_untrusted_optional_hls_subtitle(&mut tracks),
+            "an untrusted optional subtitle must be reported as removed"
+        );
+        assert!(matches!(
+            &tracks,
+            Tracks::Hls {
+                video: selected_video,
+                audio: Some(selected_audio),
+                subtitle: None,
+                subtitle_language: None,
+                subtitle_metadata: None,
+                ..
+            } if selected_video.resources.len() == video.resources.len()
+                && selected_audio.resources.len() == audio.resources.len()
+        ));
+    }
+
+    #[test]
     fn only_single_rendition_completed_plain_ts_can_be_published_unchanged() {
         let plan = plain_plan();
         let single_rendition = tracks(plan.clone(), None, None);

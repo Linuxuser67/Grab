@@ -3748,11 +3748,62 @@ fn restored_unstarted_row_refuses_existing_dest() {
     ));
     assert_eq!(item.status(), DownloadStatus::Failed);
     assert_eq!(item.detail(), crate::engine_msg::DEST_EXISTS);
+    let queue_text = std::fs::read_to_string(&_qf).expect("read persisted queue");
+    let persisted: StoredQueue = serde_json::from_str(&queue_text).expect("parse persisted queue");
+    assert_eq!(
+        persisted.items[0].status,
+        DownloadStatus::Failed,
+        "a terminal preparation failure must be persisted, not left Queued for auto-retry"
+    );
     assert_eq!(
         std::fs::read(dest.join("foreign.bin")).unwrap(),
         b"not ours"
     );
     let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
+fn restored_empty_bitmap_without_destination_restarts_fresh() {
+    // SegmentsInit persists the bitmap before the engine preallocates its
+    // file, so a crash in between restores an all-empty bitmap with no
+    // destination. That is not a resumable partial: Resume would fail as
+    // Disappeared and clear the bitmap. It must start fresh and download.
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("restored-empty-bitmap");
+    let Fixture {
+        dir,
+        dl,
+        payload,
+        port,
+        server,
+    } = spawn_fixture("emptybitmap", "t.bin", 300_000, "0", &[], 47);
+    let settings = test_settings();
+    settings.set_boolean("show-notifications", false).unwrap();
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let dest_s = dl.to_string_lossy().into_owned();
+    let url = format!("http://127.0.0.1:{port}/t.bin");
+    let mut stored = stored_row(&url, &dest_s, "t.bin", DownloadStatus::Failed);
+    stored.started = Some(true);
+    stored.segments = Some(SegmentState::new(payload.len() as u64));
+    let item = manager.restore_existing(&stored).expect("restore");
+    assert!(!dl.join("t.bin").exists(), "fixture must have no destination");
+    item.set_status(DownloadStatus::Queued);
+    manager.start_next();
+
+    assert!(
+        wait_for_status(
+            &manager,
+            item.id(),
+            DownloadStatus::Done,
+            Duration::from_secs(30)
+        ),
+        "an empty-prefix bitmap with no destination must restart fresh, got {:?}: {}",
+        item.status(),
+        item.detail()
+    );
+    assert_eq!(std::fs::read(dl.join("t.bin")).unwrap(), payload);
+    drain_engine(&manager, item.id());
+    cleanup(&server, &dir);
 }
 
 #[test]
@@ -4088,6 +4139,93 @@ fn expand_playlist_rows_use_titled_subfolder() {
     for id in ids {
         drain_engine(&manager, id);
     }
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
+fn pump_keeps_expanded_playlist_owner_queued() {
+    // The carrier becomes a playlist owner whose children are projections.
+    // Retiring it Done leaves them unscheduled because start_next only
+    // schedules Queued owners.
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("pump-expand-playlist");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    // The pump tail dispatches the owner; keep the scheduler from spawning a
+    // real yt-dlp worker in this test.
+    manager.shutdown_started.set(true);
+    let dest = std::env::temp_dir().join(format!("grab-pump-pl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::create_dir_all(&dest).unwrap();
+    let id = 921_600 + std::process::id() as u64;
+    let item = DownloadItem::new(
+        id,
+        "https://www.youtube.com/playlist?list=PLx",
+        "parent.mp4",
+        &dest.to_string_lossy(),
+    );
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+    manager.video_sources.borrow_mut().insert(
+        id,
+        crate::media_types::VideoSource::Page {
+            page_url: "https://www.youtube.com/playlist?list=PLx".to_string(),
+            media_url: None,
+            expires_at: None,
+            quality: "1080p".to_string(),
+            audio_only: false,
+            is_live: false,
+            video_format_id: None,
+            playlist_item_id: None,
+            backend: None,
+        },
+    );
+    let pl = crate::media_types::PlaylistInfo {
+        title: "Pump Mix".into(),
+        page_url: "https://www.youtube.com/playlist?list=PLx".into(),
+        kind: crate::media_types::PlaylistKind::Playlist,
+        total: 2,
+        items: vec![
+            crate::media_types::PlaylistItem {
+                id: "a".into(),
+                title: "First".into(),
+                page_url: "https://www.youtube.com/watch?v=aaa".into(),
+                playlist_index: 1,
+            },
+            crate::media_types::PlaylistItem {
+                id: "b".into(),
+                title: "Second".into(),
+                page_url: "https://www.youtube.com/watch?v=bbb".into(),
+                playlist_index: 2,
+            },
+        ]
+        .into_boxed_slice(),
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::ExpandPlaylist(Box::new(pl))).expect("send playlist expansion");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        item.is_collection_owner(),
+        "expansion should convert the carrier into a playlist owner"
+    );
+    assert_eq!(
+        item.status(),
+        DownloadStatus::Queued,
+        "an expanded owner must stay schedulable instead of retiring Done"
+    );
+    assert!(
+        item.detail().contains("Expanded into 2 of 2 items"),
+        "unexpected detail: {}",
+        item.detail()
+    );
+    quiesce(&context);
     let _ = std::fs::remove_dir_all(&dest);
 }
 
@@ -4697,6 +4835,40 @@ fn lowering_max_concurrent_parks_newest() {
     assert!(manager.running.borrow().contains_key(&81));
     assert!(!manager.running.borrow().contains_key(&82));
     // Leave no queued row behind or the backend restore spawns a real engine for it.
+    manager.cancel_all();
+    assert!(manager.running.borrow().is_empty());
+    settings.set_int("max-concurrent", 3).unwrap();
+}
+
+#[test]
+fn preempt_excess_ignores_seeding_rows() {
+    let _lock = lock_queue_file();
+    let _qf = test_queue_file("preempt-seeding");
+    let settings = test_settings();
+    settings.set_int("max-concurrent", 1).unwrap();
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let seeding = DownloadItem::new(91, "https://example.com/seed.bin", "seed.bin", "/tmp/dl");
+    seeding.set_status(DownloadStatus::Seeding);
+    manager.store().append(&seeding);
+    let active = DownloadItem::new(92, "https://example.com/a.bin", "a.bin", "/tmp/dl");
+    active.set_status(DownloadStatus::Downloading);
+    manager.store().append(&active);
+    for id in [91, 92] {
+        let holder = tokio_rt().spawn(async {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        });
+        manager.running.borrow_mut().insert(id, holder);
+    }
+
+    manager.preempt_excess();
+
+    assert_eq!(
+        seeding.status(),
+        DownloadStatus::Seeding,
+        "a seeding session does not consume a download slot"
+    );
+    assert_eq!(active.status(), DownloadStatus::Downloading);
+    assert!(manager.running.borrow().contains_key(&92));
     manager.cancel_all();
     assert!(manager.running.borrow().is_empty());
     settings.set_int("max-concurrent", 3).unwrap();

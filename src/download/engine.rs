@@ -236,8 +236,17 @@ impl DownloadManager {
                             // the worker so resume validation does not block GTK.
                             let len = std::fs::metadata(&worker_dest)
                                 .map(|metadata| metadata.len())
-                                .unwrap_or(0);
-                            if len < state.prefix_len() || len > state.total {
+                                .ok();
+                            // A bitmap with an empty completed prefix can predate the
+                            // engine's preallocation. With no file there is nothing to
+                            // resume, and a Resume attempt would fail as Disappeared.
+                            let missing_with_empty_prefix =
+                                len.is_none() && state.prefix_len() == 0;
+                            let len = len.unwrap_or_default();
+                            if missing_with_empty_prefix
+                                || len < state.prefix_len()
+                                || len > state.total
+                            {
                                 let _ = std::fs::remove_file(&worker_dest);
                                 drop_segments = true;
                                 StartMode::Fresh
@@ -295,6 +304,9 @@ impl DownloadManager {
                     Ok(Err(detail)) => {
                         current.set_detail(detail.clone());
                         current.set_status(DownloadStatus::Failed);
+                        // Persist the terminal status: a kill before the next queue
+                        // write would otherwise restore the row Queued and auto-retry.
+                        manager.persist_queue();
                         manager.changed();
                         manager.notify_finished(&current, Err(detail));
                         manager.start_next();
@@ -305,6 +317,7 @@ impl DownloadManager {
                             .replace("{error}", &format!("{error:?}"));
                         current.set_detail(detail.clone());
                         current.set_status(DownloadStatus::Failed);
+                        manager.persist_queue();
                         manager.changed();
                         manager.notify_finished(&current, Err(detail));
                         manager.start_next();
@@ -1173,7 +1186,6 @@ impl DownloadManager {
                         } else if item.status() != DownloadStatus::Cancelled
                             && item.status() != DownloadStatus::Paused
                         {
-                            item.set_status(DownloadStatus::Done);
                             let detail = ngettext(
                                 "Expanded into {added} of {total} item",
                                 "Expanded into {added} of {total} items",
@@ -1186,7 +1198,16 @@ impl DownloadManager {
                             } else {
                                 detail
                             });
-                            item.set_progress(1.0);
+                            // The carrier is now a playlist owner whose children are
+                            // projections: start_next only schedules Queued owners, so
+                            // retiring it Done would strand the expanded entries. The
+                            // pump tail dispatches it.
+                            if item.is_collection_owner() {
+                                item.set_status(DownloadStatus::Queued);
+                            } else {
+                                item.set_status(DownloadStatus::Done);
+                                item.set_progress(1.0);
+                            }
                             this.pending_names.borrow_mut().remove(&id);
                             this.server_mtime.borrow_mut().remove(&id);
                         }
@@ -1805,14 +1826,11 @@ impl DownloadManager {
                 }
                 this.persist_queue();
                 this.changed();
-                this.start_next();
-            }
-            // Pump exiting: remove the handle so `drain_engine` knows it's done.
-            // (Stale pumps return early above without removing: a stale pump
-            // implies a successor overwrote the entry, so removing by id would
-            // delete the successor's handle.)
-            if let Some(this) = weak.upgrade() {
+                // Remove this pump's handle before dispatching: an expanded
+                // playlist owner re-enters the queue synchronously and installs
+                // its successor pump, which must stay tracked.
                 this.pump_handles.borrow_mut().remove(&id);
+                this.start_next();
             }
         });
         // Abort-after-insert: a superseded handle lingers until its next message

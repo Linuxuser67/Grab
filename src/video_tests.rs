@@ -10195,11 +10195,7 @@ fn discover_unified_output_prefers_after_move_and_excludes() {
         let after_move_link = staging.join("media.42.foreign-link.mp4");
         symlink(&nested_target, &after_move_link).unwrap();
         assert_eq!(
-            discover_unified_output(
-                &staging,
-                prefix,
-                Some(after_move_link.to_str().unwrap()),
-            ),
+            discover_unified_output(&staging, prefix, Some(after_move_link.to_str().unwrap()),),
             Some(out.clone()),
             "after_move must not adopt a symlink target from a nested directory"
         );

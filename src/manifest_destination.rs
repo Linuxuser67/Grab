@@ -277,6 +277,7 @@ pub(crate) async fn part_path_async(
 ///
 /// A file created without a durable owner record is deliberately treated as a
 /// conflict. It is never adopted, truncated, or removed automatically.
+#[cfg(test)]
 pub(crate) fn open_owned_part(
     staging: &Path,
     destination: &Path,

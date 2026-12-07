@@ -118,7 +118,8 @@ async fn timestamp_map_state_matches(
             "Could not read staged WebVTT timestamp state: {error}"
         ))
     })?;
-    Ok(recorded == sha256_hex(contents).as_bytes())
+    let expected = sha256_hex(contents);
+    Ok(recorded.as_slice() == expected.as_bytes())
 }
 
 /// Persist the digest before replacing the staged resource. If the process

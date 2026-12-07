@@ -18,6 +18,11 @@ const MAX_TRACK_BYTES: u64 = 1 << 40;
 pub(crate) const MAX_RESOURCE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 1024 * 1024;
 
+#[cfg(test)]
+thread_local! {
+    static DROP_PART_BEFORE_REOPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[path = "manifest_writer_journal.rs"]
 mod journal;
 
@@ -467,28 +472,90 @@ impl OrderedTrackWriter {
             )
             .await?;
         }
+        #[cfg(test)]
+        if DROP_PART_BEFORE_REOPEN.with(std::cell::Cell::get) {
+            remove_regular_file_if_present(&part).await?;
+        }
+
+        let (mut output, output_created) = match destination_part.as_ref() {
+            Some(destination_part) => {
+                crate::manifest_destination::claim_owned_part_async(
+                    destination_part.staging.clone(),
+                    destination_part.destination.clone(),
+                    destination_part.item_id,
+                    destination_part.track,
+                )
+                .await?
+            }
+            None => {
+                let output = tokio::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&part)
+                    .await
+                    .map_err(|error| {
+                        format!("Could not open the ordered manifest track: {error}")
+                    })?;
+                (output, false)
+            }
+        };
+
+        // load_checkpoint verified the committed prefix in this file. If the
+        // part vanished or was truncated before this reopen, extending it would
+        // silently zero-fill that prefix. Discard the unverified part so the
+        // next attempt can rebuild from the still-present source resources.
+        let unverified = if migration_source.is_none() && committed_offset > 0 {
+            if output_created {
+                Some(
+                    "The destination manifest part disappeared after its committed prefix was verified; refusing to resume"
+                        .to_string(),
+                )
+            } else {
+                let output_length = output
+                    .metadata()
+                    .await
+                    .map_err(|error| {
+                        format!("Could not inspect the reopened manifest track: {error}")
+                    })?
+                    .len();
+                if output_length < committed_offset {
+                    Some(
+                        "The reopened manifest track is shorter than its verified checkpoint; refusing to resume"
+                            .to_string(),
+                    )
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(error) = unverified {
+            drop(output);
+            let cleanup = match destination_part.as_ref() {
+                Some(destination_part) => {
+                    crate::manifest_destination::remove_owned_part_async(
+                        destination_part.staging.clone(),
+                        destination_part.destination.clone(),
+                        destination_part.item_id,
+                        destination_part.track,
+                    )
+                    .await
+                }
+                None => remove_regular_file_if_present(&part).await,
+            };
+            return match cleanup {
+                Ok(()) => Err(error),
+                Err(cleanup_error) => Err(format!("{error}; {cleanup_error}")),
+            };
+        }
+
         if checkpoint_policy == CheckpointPolicy::RetainAfterPublish {
             remove_committed_source_files(&resources, directory, &committed_resources).await?;
         }
 
-        let mut output = if let Some(destination_part) = destination_part.as_ref() {
-            crate::manifest_destination::open_owned_part_async(
-                destination_part.staging.clone(),
-                destination_part.destination.clone(),
-                destination_part.item_id,
-                destination_part.track,
-            )
-            .await?
-        } else {
-            tokio::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&part)
-                .await
-                .map_err(|error| format!("Could not open the ordered manifest track: {error}"))?
-        };
         if let Some(migration_source) = migration_source {
             let migration = async {
                 let mut input = open_regular_file_no_follow_async(&migration_source)

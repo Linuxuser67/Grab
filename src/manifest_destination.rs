@@ -283,6 +283,19 @@ pub(crate) fn open_owned_part(
     item_id: u64,
     track: TrackKind,
 ) -> Result<File, String> {
+    claim_owned_part(staging, destination, item_id, track).map(|(file, _)| file)
+}
+
+/// Open the planned part and report whether it had to be created.
+///
+/// A caller holding a checkpoint must not extend a recreated empty part when
+/// that checkpoint still claims committed bytes.
+pub(crate) fn claim_owned_part(
+    staging: &Path,
+    destination: &Path,
+    item_id: u64,
+    track: TrackKind,
+) -> Result<(File, bool), String> {
     let path = part_path(staging, destination, item_id, track)?;
     let file_name = path
         .file_name()
@@ -326,21 +339,19 @@ pub(crate) fn open_owned_part(
                     {
                         return Err("The manifest part changed while it was being opened; existing data was preserved".to_string());
                     }
-                    Ok(file)
+                    Ok((file, false))
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    let file = create_part_file(&path)?;
-                    let identity = file_identity(&file)?;
-                    let replacement = PartOwner {
-                        version: 1,
+                    let file = create_owned_part(
+                        staging,
+                        &path,
+                        &owner_path,
                         item_id,
-                        destination_key,
-                        file_name: file_name.to_string(),
-                        device: identity.device,
-                        inode: identity.inode,
-                    };
-                    write_part_owner(staging, &owner_path, &replacement, true)?;
-                    Ok(file)
+                        &destination_key,
+                        file_name,
+                        true,
+                    )?;
+                    Ok((file, true))
                 }
                 Err(error) => Err(format!(
                     "Could not inspect destination manifest part: {error}"
@@ -348,18 +359,16 @@ pub(crate) fn open_owned_part(
             }
         }
         None => {
-            let file = create_part_file(&path)?;
-            let identity = file_identity(&file)?;
-            let owner = PartOwner {
-                version: 1,
+            let file = create_owned_part(
+                staging,
+                &path,
+                &owner_path,
                 item_id,
-                destination_key,
-                file_name: file_name.to_string(),
-                device: identity.device,
-                inode: identity.inode,
-            };
-            write_part_owner(staging, &owner_path, &owner, false)?;
-            Ok(file)
+                &destination_key,
+                file_name,
+                false,
+            )?;
+            Ok((file, true))
         }
     }
 }
@@ -414,12 +423,24 @@ pub(crate) async fn open_owned_part_async(
     item_id: u64,
     track: TrackKind,
 ) -> Result<tokio::fs::File, String> {
-    let file = tokio::task::spawn_blocking(move || {
-        open_owned_part(&staging, &destination, item_id, track)
+    claim_owned_part_async(staging, destination, item_id, track)
+        .await
+        .map(|(file, _)| file)
+}
+
+/// Claim a destination part on a blocking worker, reporting whether it was created.
+pub(crate) async fn claim_owned_part_async(
+    staging: PathBuf,
+    destination: PathBuf,
+    item_id: u64,
+    track: TrackKind,
+) -> Result<(tokio::fs::File, bool), String> {
+    let (file, created) = tokio::task::spawn_blocking(move || {
+        claim_owned_part(&staging, &destination, item_id, track)
     })
     .await
     .map_err(|error| format!("Destination part open task failed: {error}"))??;
-    Ok(tokio::fs::File::from_std(file))
+    Ok((tokio::fs::File::from_std(file), created))
 }
 
 /// Remove a destination part only while its inode still matches Grab's
@@ -670,6 +691,89 @@ fn metadata_identity(_metadata: &fs::Metadata) -> Result<FileIdentity, String> {
     Err("Destination manifest part ownership requires Unix file identities".to_string())
 }
 
+/// Create a missing part and durably record its identity.
+///
+/// A failed ownership write removes the just-created part again, after proving
+/// it is still the same file, so a retry is not blocked by an unowned part.
+///
+/// A hard process crash between creating the part and persisting its ownership
+/// record can still leave an unowned part behind. That file is deliberately
+/// preserved because it cannot be proven to be ours, so the download stays
+/// blocked until the user removes it; only an ownership-write error is rolled
+/// back here.
+fn create_owned_part(
+    staging: &Path,
+    path: &Path,
+    owner_path: &Path,
+    item_id: u64,
+    destination_key: &str,
+    file_name: &str,
+    replace_existing: bool,
+) -> Result<File, String> {
+    let file = create_part_file(path)?;
+    let identity = file_identity(&file)?;
+    let owner = PartOwner {
+        version: 1,
+        item_id,
+        destination_key: destination_key.to_string(),
+        file_name: file_name.to_string(),
+        device: identity.device,
+        inode: identity.inode,
+    };
+    if let Err(error) = write_part_owner(staging, owner_path, &owner, replace_existing) {
+        return match remove_created_part(path, identity) {
+            Ok(()) => Err(error),
+            Err(cleanup_error) => Err(format!("{error}; {cleanup_error}")),
+        };
+    }
+    Ok(file)
+}
+
+/// Remove a part whose ownership record could not be persisted.
+fn remove_created_part(path: &Path, expected: FileIdentity) -> Result<(), String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!("Could not inspect the unowned manifest part: {error}"));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("The unowned manifest part changed; existing data was preserved".to_string());
+    }
+    let identity = metadata_identity(&metadata)?;
+    if identity.device != expected.device || identity.inode != expected.inode {
+        return Err(
+            "The unowned manifest part was replaced; existing data was preserved".to_string(),
+        );
+    }
+    let opened = open_part_no_follow(path)?;
+    let opened_identity = file_identity(&opened)?;
+    if opened_identity.device != expected.device || opened_identity.inode != expected.inode {
+        return Err(
+            "The unowned manifest part changed during cleanup; existing data was preserved"
+                .to_string(),
+        );
+    }
+    drop(opened);
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "Could not remove the unowned manifest part {}: {error}",
+                path.display()
+            ));
+        }
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "The manifest part has no parent directory".to_string())?;
+    File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("Could not sync the destination directory: {error}"))
+}
+
 fn create_part_file(path: &Path) -> Result<File, String> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
@@ -730,12 +834,21 @@ fn read_part_owner(path: &Path) -> Result<Option<PartOwner>, String> {
         .map_err(|error| format!("Manifest part ownership record is invalid: {error}"))
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_PART_OWNER_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn write_part_owner(
     staging: &Path,
     path: &Path,
     owner: &PartOwner,
     replace_existing: bool,
 ) -> Result<(), String> {
+    #[cfg(test)]
+    if FAIL_PART_OWNER_WRITE.with(std::cell::Cell::get) {
+        return Err("injected manifest part ownership write failure".to_string());
+    }
     let bytes = serde_json::to_vec(owner)
         .map_err(|error| format!("Could not encode manifest part ownership: {error}"))?;
     let mut temporary = tempfile::NamedTempFile::new_in(staging)
@@ -1079,6 +1192,82 @@ mod tests {
         assert_eq!(recreated.metadata().expect("part metadata").len(), 0);
         drop(recreated);
         assert_eq!(fs::metadata(part).expect("inspect recreated part").len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_owner_write_removes_the_created_part_and_allows_a_retry() {
+        let destination_dir = tempfile::tempdir().expect("create destination");
+        let staging = tempfile::tempdir().expect("create staging");
+        let destination = destination_dir.path().join("Example.mp4");
+        ensure_plan(staging.path(), &destination, 47, false, false).expect("write plan");
+        let part = part_path(staging.path(), &destination, 47, TrackKind::Video)
+            .expect("resolve part path");
+        let file_name = part
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("part filename");
+        let owner_path = staging.path().join(format!("{file_name}.owner.json"));
+
+        FAIL_PART_OWNER_WRITE.with(|fail| fail.set(true));
+        let error = open_owned_part(staging.path(), &destination, 47, TrackKind::Video)
+            .expect_err("an ownership write failure must fail the open");
+        FAIL_PART_OWNER_WRITE.with(|fail| fail.set(false));
+
+        assert!(
+            error.contains("injected manifest part ownership write failure"),
+            "unexpected error: {error}"
+        );
+        assert!(!part.exists(), "the unowned part must be removed");
+        assert!(!owner_path.exists(), "no ownership record was persisted");
+
+        let file = open_owned_part(staging.path(), &destination, 47, TrackKind::Video)
+            .expect("retry after the unowned part was removed");
+        drop(file);
+        assert!(part.exists(), "the retry recreates the part");
+        assert!(owner_path.exists(), "the retry persists ownership");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_owner_rewrite_removes_the_recreated_part_and_allows_a_retry() {
+        let destination_dir = tempfile::tempdir().expect("create destination");
+        let staging = tempfile::tempdir().expect("create staging");
+        let destination = destination_dir.path().join("Example.mp4");
+        ensure_plan(staging.path(), &destination, 48, false, false).expect("write plan");
+        let part = part_path(staging.path(), &destination, 48, TrackKind::Video)
+            .expect("resolve part path");
+        let file_name = part
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("part filename");
+        let owner_path = staging.path().join(format!("{file_name}.owner.json"));
+
+        let file = open_owned_part(staging.path(), &destination, 48, TrackKind::Video)
+            .expect("claim part");
+        drop(file);
+        fs::remove_file(&part).expect("simulate a missing owned part");
+
+        FAIL_PART_OWNER_WRITE.with(|fail| fail.set(true));
+        let error = open_owned_part(staging.path(), &destination, 48, TrackKind::Video)
+            .expect_err("an ownership rewrite failure must fail the open");
+        FAIL_PART_OWNER_WRITE.with(|fail| fail.set(false));
+
+        assert!(
+            error.contains("injected manifest part ownership write failure"),
+            "unexpected error: {error}"
+        );
+        assert!(!part.exists(), "the recreated part must be removed");
+        assert!(
+            owner_path.exists(),
+            "the previous ownership record remains when its rewrite fails"
+        );
+
+        let file = open_owned_part(staging.path(), &destination, 48, TrackKind::Video)
+            .expect("retry after the recreated part was removed");
+        drop(file);
+        assert!(part.exists(), "the retry recreates the part");
+        assert!(owner_path.exists(), "the retry persists ownership");
     }
 
     #[test]

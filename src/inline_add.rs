@@ -217,6 +217,22 @@ fn take_next_pending(
     pending.borrow_mut().pop_front()
 }
 
+/// The drained handoff is written into the entry and activated one idle later.
+/// If the entry moved on meanwhile (the card closed, or a newer handoff was
+/// opened), activating would no-op or submit the wrong URL: put the popped
+/// handoff back at the front of the queue instead.
+fn activate_drained_handoff(
+    pending: &RefCell<VecDeque<PendingUrl>>,
+    entry_text: &str,
+    popped: PendingUrl,
+) -> bool {
+    if entry_text.trim() == popped.0 {
+        return true;
+    }
+    pending.borrow_mut().push_front(popped);
+    false
+}
+
 impl Drop for DrainPending {
     fn drop(&mut self) {
         if self.pending.borrow().is_empty() {
@@ -2605,9 +2621,10 @@ fn push_playlist_items_page(
         if !add_btn.is_sensitive() {
             return;
         }
-        // Weak captures for everything parented under the picker page: the
-        // handler lives on its Add button, so strong refs would keep the whole
-        // page (and the streamed grid model) alive after it closes.
+        // Weak captures where the handler would otherwise keep the picker
+        // page alive: it lives on the page's Add button. The grid stays
+        // strong, but it holds only a weak Add button (wire_selection_bar),
+        // so it is released together with this handler.
         let Some(format_picker) = format_picker_for_import.upgrade() else {
             return;
         };
@@ -3868,24 +3885,29 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         let source_referer = Rc::clone(&step_b.source_referer);
                         let handoff_captions = Rc::clone(&step_b.handoff_captions);
                         let handoff_manifest_hint = Rc::clone(&step_b.handoff_manifest_hint);
-                        Rc::new(
-                            move |(next, referer, captions, manifest_hint): PendingUrl| {
-                                url_entry.set_text(&next);
-                                *source_referer.borrow_mut() =
-                                    referer.map(|referer| (next.clone(), referer));
-                                *handoff_captions.borrow_mut() = Some((next.clone(), captions));
-                                *handoff_manifest_hint.borrow_mut() =
-                                    manifest_hint.map(|hint| (next.clone(), hint));
-                                // Submit one idle later: the changed handler settles
-                                // on a 0 ms timeout, and submitting in this turn reads
-                                // the previous URL's state while the deferred edit
-                                // aborts the kick.
-                                let entry = url_entry.clone();
-                                glib::idle_add_local_once(move || {
+                        let pending = Rc::clone(&pending_b);
+                        Rc::new(move |popped: PendingUrl| {
+                            let (next, referer, captions, manifest_hint) = popped.clone();
+                            url_entry.set_text(&next);
+                            *source_referer.borrow_mut() =
+                                referer.map(|referer| (next.clone(), referer));
+                            *handoff_captions.borrow_mut() = Some((next.clone(), captions));
+                            *handoff_manifest_hint.borrow_mut() =
+                                manifest_hint.map(|hint| (next.clone(), hint));
+                            // Submit one idle later: the changed handler settles
+                            // on a 0 ms timeout, and submitting in this turn reads
+                            // the previous URL's state while the deferred edit
+                            // aborts the kick. Re-queue if the entry moved on in
+                            // between instead of losing the handoff.
+                            let entry = url_entry.clone();
+                            let pending = Rc::clone(&pending);
+                            glib::idle_add_local_once(move || {
+                                let text = entry.text();
+                                if activate_drained_handoff(&pending, text.as_str(), popped) {
                                     entry.activate();
-                                });
-                            },
-                        )
+                                }
+                            });
+                        })
                     },
                 };
                 // Owns the in-flight marker: every exit below clears it for
@@ -6849,6 +6871,35 @@ mod tests {
         let next = take_next_pending(&pending, false, true).expect("open idle card drains");
         assert_eq!(next.0, "https://example.test/watch");
         assert!(pending.borrow().is_empty());
+    }
+
+    #[test]
+    fn drained_handoff_is_requeued_when_the_entry_moved_on() {
+        let pending: RefCell<VecDeque<PendingUrl>> = RefCell::new(VecDeque::new());
+        let handoff = || ("https://example.test/a".to_string(), None, Vec::new(), None);
+
+        // The entry still holds the popped URL: activate it, queue untouched.
+        assert!(activate_drained_handoff(&pending, "https://example.test/a", handoff()));
+        assert!(pending.borrow().is_empty());
+
+        // Card closed (close_card clears the entry) before the activate idle:
+        // a bare activate would be a no-op and the popped URL lost, so it goes
+        // back to the front of the queue.
+        assert!(!activate_drained_handoff(&pending, "", handoff()));
+        let first = pending.borrow().front().map(|p| p.0.clone());
+        assert_eq!(first.as_deref(), Some("https://example.test/a"));
+        // Reopened with a newer handoff: re-queue ahead of what already waits,
+        // and never activate the newer URL as if it were the popped one.
+        pending.borrow_mut().clear();
+        pending.borrow_mut().push_back((
+            "https://example.test/c".to_string(),
+            None,
+            Vec::new(),
+            None,
+        ));
+        assert!(!activate_drained_handoff(&pending, "https://example.test/b", handoff()));
+        let queued: Vec<String> = pending.borrow().iter().map(|p| p.0.clone()).collect();
+        assert_eq!(queued, vec!["https://example.test/a", "https://example.test/c"]);
     }
 
     #[test]

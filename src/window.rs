@@ -601,8 +601,8 @@ pub fn build_window(
         Rc::new(RefCell::new(HashMap::new()));
     // Lets an expander ask for a sync once it is expanded; filled after the
     // closure exists so the handler holds no strong reference back to it.
-    let sync_self: Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>> =
-        Rc::new(RefCell::new(None));
+    type SyncSelf = Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>>;
+    let sync_self: SyncSelf = Rc::new(RefCell::new(None));
     let sync: Rc<dyn Fn()> = {
         let m = Rc::clone(&manager);
         let t = Rc::clone(&toasts);
@@ -1062,10 +1062,9 @@ pub fn build_window(
     };
     {
         let inhibit = Rc::clone(&sync_inhibit);
-        settings.connect_changed(
-            Some(crate::settings::key::INHIBIT_SUSPEND),
-            move |_, _| inhibit(),
-        );
+        settings.connect_changed(Some(crate::settings::key::INHIBIT_SUSPEND), move |_, _| {
+            inhibit()
+        });
     }
 
     let toolbar = adw::ToolbarView::new();

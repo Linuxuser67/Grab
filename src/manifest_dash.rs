@@ -2852,7 +2852,7 @@ fn substitute_template(
                     .filter(|id| {
                         id.chars().all(|character| {
                             character.is_ascii_alphanumeric()
-                                || matches!(character, '-' | '_' | '.' | '~')
+                                || matches!(character, '-' | '_' | '.' | '~' | '=' | ',' | '+')
                         })
                     })
                     .ok_or(DashError::InvalidSegment)?;

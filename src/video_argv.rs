@@ -1122,6 +1122,25 @@ mod local_ffmpeg_input_hardening_tests {
     }
 
     #[test]
+    fn dash_merge_maps_media_streams_from_either_input_order() {
+        let args = dash_merge_argv(
+            Path::new("video.f137.mp4.part"),
+            Path::new("audio.f140.m4a.part"),
+            Path::new("merged.mp4"),
+            "",
+        );
+        let maps = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-map")
+            .map(|pair| pair[1].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            maps,
+            vec!["0:v:0?", "1:v:0?", "0:a:0?", "1:a:0?"],
+            "DASH part size order must not determine media stream identity"
+        );
+    }
+    #[test]
     fn dash_merge_pins_each_mp4_family_input_and_denies_network_protocols() {
         let args = dash_merge_argv(
             Path::new("video.f137.mp4.part"),

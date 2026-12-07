@@ -91,7 +91,7 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     }
 
-    const APPLIED_TIMESTAMP_MAP_NOTE: &str = "NOTE GRAB-X-TIMESTAMP-MAP-APPLIED";
+    const APPLIED_TIMESTAMP_MAP_NOTE: &str = "NOTE GRAB-SOURCE-CLOCK-APPLIED";
     let header_end = lines
         .iter()
         .position(String::is_empty)
@@ -468,7 +468,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\nNOTE GRAB-X-TIMESTAMP-MAP-APPLIED\n\nintro\n00:00:05.000 --> 00:00:09.000 align:start\nCaption\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\nintro\n00:00:05.000 --> 00:00:09.000 align:start\nCaption\n"
         );
     }
 
@@ -504,9 +504,14 @@ caption.vtt
             .expect("read mapped WebVTT segment");
         let mapped = std::str::from_utf8(&mapped).expect("mapped WebVTT is UTF-8");
         assert!(mapped.starts_with("\u{feff}WEBVTT"));
-        assert!(mapped.contains("NOTE GRAB-X-TIMESTAMP-MAP-APPLIED"));
+        assert!(mapped.contains("NOTE GRAB-SOURCE-CLOCK-APPLIED"));
         assert!(mapped.contains("00:00:05.000 --> 00:00:09.000"));
-        assert!(!mapped.contains("X-TIMESTAMP-MAP"));
+        assert!(
+            !mapped
+                .lines()
+                .any(|line| line.starts_with("X-TIMESTAMP-MAP=")),
+            "the original X-TIMESTAMP-MAP header must be removed"
+        );
     }
 
     #[test]
@@ -517,7 +522,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\nNOTE GRAB-X-TIMESTAMP-MAP-APPLIED\n\n00:00:05.000 --> 00:00:09.000\nCaption\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n00:00:05.000 --> 00:00:09.000\nCaption\n"
         );
     }
 
@@ -529,7 +534,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\nNOTE GRAB-X-TIMESTAMP-MAP-APPLIED\n\n00:00:10.000 --> 00:00:11.500\nCaption\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n00:00:10.000 --> 00:00:11.500\nCaption\n"
         );
     }
 
@@ -541,7 +546,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\nNOTE GRAB-X-TIMESTAMP-MAP-APPLIED\n\n27:00:00.000 --> 27:00:02.000\nAfter PES wrap\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n27:00:00.000 --> 27:00:02.000\nAfter PES wrap\n"
         );
     }
 
@@ -553,7 +558,7 @@ caption.vtt
             .expect("timestamp map is present");
         assert_eq!(
             String::from_utf8(mapped).expect("mapped WebVTT is UTF-8"),
-            "WEBVTT\n\nNOTE GRAB-X-TIMESTAMP-MAP-APPLIED\n\n\n00:00:00.000 --> 00:00:01.000\nclipped\n"
+            "WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n\n00:00:00.000 --> 00:00:01.000\nclipped\n"
         );
     }
 

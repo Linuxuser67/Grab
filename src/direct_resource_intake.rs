@@ -174,7 +174,17 @@ fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
     let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    manifest_hint_from_content_type(content_type)
+    let hint = manifest_hint_from_content_type(content_type)?;
+    match hint {
+        ManifestHint::Auto
+            if content_disposition.is_some_and(|value| {
+                crate::download_fetch::filename_from_content_disposition(value).is_some()
+            }) =>
+        {
+            None
+        }
+        hint => Some(hint),
+    }
 }
 
 /// Identify stream protocols from response MIME without accepting the body.

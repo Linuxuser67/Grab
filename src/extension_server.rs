@@ -4455,7 +4455,10 @@ mod tests {
         store_handoff_cookies(url, path, Some("\u{0}\u{1}".to_string()));
         let (_, user_agent) =
             live_handoff_identity_at(url, SystemTime::now()).expect("staged identity");
-        assert_eq!(user_agent, None, "a UA made only of control characters is dropped");
+        assert_eq!(
+            user_agent, None,
+            "a UA made only of control characters is dropped"
+        );
         clear_handoff_cookies();
     }
 

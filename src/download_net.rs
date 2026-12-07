@@ -204,9 +204,13 @@ fn system_proxy() -> Option<ResolvedProxy> {
     }
     if valid(&https, port(&https_settings, "port")) {
         proxies.push(
-            reqwest::Proxy::https(format!("http://{}:{}", https, port(&https_settings, "port")))
-                .ok()?
-                .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
+            reqwest::Proxy::https(format!(
+                "http://{}:{}",
+                https,
+                port(&https_settings, "port")
+            ))
+            .ok()?
+            .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
         );
     }
     if proxies.is_empty() {
@@ -1437,7 +1441,11 @@ mod tests {
         let proxy = system_proxy().expect("manual system proxy with a valid HTTP leg");
         let entries: Vec<&str> = proxy.no_proxy_env.split(',').collect();
         for expected in ["localhost", "127.0.0.1", "::1"] {
-            assert!(entries.contains(&expected), "missing {expected} in {}", proxy.no_proxy_env);
+            assert!(
+                entries.contains(&expected),
+                "missing {expected} in {}",
+                proxy.no_proxy_env
+            );
         }
         s.set_string("mode", "none").unwrap();
         http.reset("host");

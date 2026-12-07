@@ -1174,7 +1174,7 @@ async fn resolve_manifest_tracks(
         (
             crate::manifest_intake::ManifestAttemptClients {
                 primary: reqwest::Client::new(),
-                without_source_headers: None
+                without_source_headers: None,
             },
             true,
         )
@@ -1202,7 +1202,7 @@ async fn resolve_manifest_tracks(
                 (
                     crate::manifest_intake::ManifestAttemptClients {
                         primary: reqwest::Client::new(),
-                        without_source_headers: None
+                        without_source_headers: None,
                     },
                     true,
                 )
@@ -4271,13 +4271,14 @@ async fn resolve_tracks_with_fallback(
             guard_hls_resources(&source.url, &video, guarded_child_hosts)?;
             let audio = match audio_url {
                 Some(url) => {
-                    let plan = crate::manifest_intake::lookup_hls_media_with_variables_with_fallback(
-                        client,
-                        source_header_fallback,
-                        url.as_str(),
-                        &inherited_variables,
-                    )
-                    .await?;
+                    let plan =
+                        crate::manifest_intake::lookup_hls_media_with_variables_with_fallback(
+                            client,
+                            source_header_fallback,
+                            url.as_str(),
+                            &inherited_variables,
+                        )
+                        .await?;
                     guard_hls_resources(&source.url, &plan, guarded_child_hosts)?;
                     Some(plan)
                 }
@@ -4299,13 +4300,14 @@ async fn resolve_tracks_with_fallback(
                 }
                 hls_subtitle::ExternalSubtitleSelection::Fetch(url) => {
                     guard_manifest_child_url(&source.url, &url, guarded_child_hosts)?;
-                    let plan = crate::manifest_intake::lookup_hls_media_with_variables_with_fallback(
-                        client,
-                        source_header_fallback,
-                        url.as_str(),
-                        &inherited_variables,
-                    )
-                    .await?;
+                    let plan =
+                        crate::manifest_intake::lookup_hls_media_with_variables_with_fallback(
+                            client,
+                            source_header_fallback,
+                            url.as_str(),
+                            &inherited_variables,
+                        )
+                        .await?;
                     if hls_subtitle::supports_incremental_vod(&plan) {
                         guard_hls_resources(&source.url, &plan, guarded_child_hosts)?;
                         Some(Box::new(plan))

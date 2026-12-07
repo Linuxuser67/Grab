@@ -576,7 +576,8 @@ pub(crate) fn build_manifest_attempt_clients(
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_context_headers(referer_context);
     if !source_headers.is_empty() {
-        let (primary, without_source_headers) = crate::download_net::http_clients_with_shared_dns_policy(
+        let (primary, without_source_headers) =
+            crate::download_net::http_clients_with_shared_dns_policy(
             proxy,
             jar,
             user_agent,
@@ -2313,12 +2314,9 @@ video.m3u8
             .build()
             .expect("build source-header-free client");
 
-        let result = lookup_with_http_fixture_client_and_fallback(
-            &primary,
-            Some(&fallback),
-            url.as_str(),
-        )
-        .await;
+        let result =
+            lookup_with_http_fixture_client_and_fallback(&primary, Some(&fallback), url.as_str())
+                .await;
         let requests = server.await.expect("source-header fixture task");
 
         let lookup = result

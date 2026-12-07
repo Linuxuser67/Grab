@@ -771,12 +771,8 @@ async fn client_for_preview(
         let user_agent = user_agent
             .as_deref()
             .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
-        let clients = build_manifest_attempt_clients(
-            proxy,
-            Some(jar),
-            Some(user_agent),
-            referer_context,
-        )?;
+        let clients =
+            build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context)?;
         return Ok((clients, ManifestClientAuth::Handoff));
     }
     build_manifest_attempt_clients(proxy, None, None, referer_context)

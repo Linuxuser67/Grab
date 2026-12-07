@@ -162,7 +162,7 @@ async fn inspect_response_headers(
     Ok(DirectResourceOutcome::DirectFile(content_type))
 }
 
-/// Prefer an explicit downloadable attachment over generic text/XML protocol sniffing.
+/// Preserve explicit HLS/DASH MIME while treating named generic text/XML responses as files.
 fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
     let content_disposition = headers
         .get(CONTENT_DISPOSITION)
@@ -174,7 +174,11 @@ fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
     let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    manifest_hint_from_content_type(content_type)
+    let hint = manifest_hint_from_content_type(content_type)?;
+    match hint {
+        ManifestHint::Auto if content_disposition.is_some_and(has_download_disposition) => None,
+        hint => Some(hint),
+    }
 }
 
 /// Identify stream protocols from response MIME without accepting the body.
@@ -223,14 +227,13 @@ fn is_direct_resource_metadata(
         .trim()
         .to_ascii_lowercase();
 
-    // An explicit attachment overrides even a manifest MIME. Inline
-    // filenames alone do not override protocol identification.
+    // Inline filenames do not override explicit HLS/DASH protocol identity.
     if content_disposition.is_some_and(has_attachment_disposition) {
         return true;
     }
 
-    // Without an explicit attachment, keep manifest MIME types on native
-    // intake so bounded body validation can identify the format.
+    // Without an attachment, keep explicit HLS/DASH MIME on native intake
+    // so bounded body validation can identify the format.
     if matches!(
         mime.as_str(),
         "application/vnd.apple.mpegurl"
@@ -543,6 +546,29 @@ mod tests {
                 manifest_hint_from_headers(&headers),
                 manifest_hint_from_content_type(Some(mime)),
                 "{mime} with inline filename must retain its manifest hint"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_filename_suppresses_generic_manifest_signature_sniffing() {
+        for mime in ["text/plain", "application/xml", "text/xml"] {
+            let disposition = "inline; filename=\"opaque.txt\"";
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, mime.parse().expect("valid generic MIME"));
+            headers.insert(
+                CONTENT_DISPOSITION,
+                disposition.parse().expect("valid inline disposition"),
+            );
+
+            assert_eq!(
+                manifest_hint_from_headers(&headers),
+                None,
+                "{mime} with an inline filename must not enter generic manifest sniffing"
+            );
+            assert!(
+                is_direct_resource_metadata(Some(mime), Some(disposition)),
+                "{mime} with an inline filename should keep its filename-based file classification"
             );
         }
     }

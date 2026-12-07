@@ -10,7 +10,17 @@ use crate::runtime::tokio_rt;
 #[cfg(not(test))]
 use gtk4::glib;
 use std::collections::{HashMap, HashSet};
+use std::io::Read as _;
 use std::rc::Rc;
+
+/// Target queue size. A valid queue can exceed it (segment bitmaps for large
+/// resumable entries), so restore only warns above it.
+pub(super) const MAX_QUEUE_BYTES: u64 = 10_000_000;
+/// Absolute read ceiling: beyond this the file is more likely damaged than a
+/// real queue, and reading it could exhaust memory at launch.
+const MAX_QUEUE_READ_BYTES: u64 = 100_000_000;
+/// Maximum entries restored from one queue file.
+const MAX_QUEUE_ITEMS: usize = 1000;
 
 struct RestoreSweepPlan {
     referenced: HashSet<String>,
@@ -474,23 +484,38 @@ impl DownloadManager {
             ));
         }
 
-        const MAX_QUEUE_BYTES: u64 = 10_000_000;
-        const MAX_QUEUE_ITEMS: usize = 1000;
-        if metadata.len() > MAX_QUEUE_BYTES {
-            tracing::warn!("quarantining oversized download queue");
-            Self::quarantine_queue_at(&queue_file)?;
-            return Ok(None);
-        }
-        let text = match std::fs::read_to_string(&queue_file) {
-            Ok(text) => text,
-            // Invalid UTF-8 is damaged serialized data. Other read errors are
-            // transient filesystem failures: preserve the queue for the next launch.
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                tracing::warn!(error = %error, "quarantining non-UTF-8 download queue");
+        // Bound the read itself: the file can grow after the metadata check,
+        // and an unbounded read would allocate all of it before the item cap
+        // applies. One byte past the ceiling distinguishes "at limit" from
+        // "over limit".
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(&queue_file)
+            .and_then(|file| file.take(MAX_QUEUE_READ_BYTES + 1).read_to_end(&mut bytes));
+        match read {
+            Ok(_) if bytes.len() as u64 > MAX_QUEUE_READ_BYTES => {
+                tracing::warn!(
+                    "quarantining download queue larger than {MAX_QUEUE_READ_BYTES} bytes"
+                );
                 Self::quarantine_queue_at(&queue_file)?;
                 return Ok(None);
             }
+            Ok(_) => {}
+            // Transient filesystem failures: preserve the queue for the next launch.
             Err(error) => return Err(error),
+        }
+        if bytes.len() as u64 > MAX_QUEUE_BYTES {
+            // Keep the queue: the item cap below bounds what is applied, and
+            // quarantining would silently drop every pending entry.
+            tracing::warn!("restoring oversized download queue ({} bytes)", bytes.len());
+        }
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            // Invalid UTF-8 is damaged serialized data.
+            Err(_) => {
+                tracing::warn!("quarantining non-UTF-8 download queue");
+                Self::quarantine_queue_at(&queue_file)?;
+                return Ok(None);
+            }
         };
         let queue = match serde_json::from_str::<StoredQueue>(&text) {
             Ok(queue) => queue,
@@ -691,7 +716,9 @@ mod path_validation_tests {
 
 #[cfg(test)]
 mod queue_read_tests {
-    use super::DownloadManager;
+    use super::{DownloadManager, MAX_QUEUE_BYTES, MAX_QUEUE_READ_BYTES};
+    use crate::download_pieces::SegmentState;
+    use crate::download_store::{QUEUE_VERSION, StoredItem, StoredQueue};
 
     #[test]
     fn non_utf8_queue_is_quarantined_as_corrupt_data() {
@@ -701,6 +728,72 @@ mod queue_read_tests {
 
         let restored = DownloadManager::load_restore_queue(queue_file.clone())
             .expect("corrupt serialized data is quarantined");
+
+        assert!(restored.is_none());
+        assert!(!queue_file.exists());
+        assert!(queue_file.with_extension("json.bak").is_file());
+    }
+
+    #[test]
+    fn oversized_queue_is_restored_instead_of_quarantined() {
+        // Resumable entries with segment bitmaps can push a perfectly valid
+        // queue past MAX_QUEUE_BYTES (30 such entries here). Quarantining it
+        // loses the user's whole pending queue, so it must still restore.
+        let directory = tempfile::tempdir().expect("create queue directory");
+        let queue_file = directory.path().join("queue.json");
+        let items: Vec<StoredItem> = (0..30)
+            .map(|index| {
+                let mut item: StoredItem = serde_json::from_value(serde_json::json!({
+                    "url": format!("https://example.test/{index}.iso"),
+                    "dest_dir": "/tmp/grab-oversized-queue",
+                    "filename": format!("{index}.iso"),
+                    "status": "paused",
+                }))
+                .expect("valid stored item");
+                item.segments = Some(SegmentState {
+                    total: 1 << 40,
+                    done: vec![false; 65_536],
+                });
+                item
+            })
+            .collect();
+        let queue = StoredQueue {
+            version: QUEUE_VERSION,
+            items,
+        };
+        let text = serde_json::to_string(&queue).expect("serialize queue");
+        assert!(
+            text.len() as u64 > MAX_QUEUE_BYTES,
+            "fixture must exceed the soft byte cap"
+        );
+        std::fs::write(&queue_file, text).expect("write oversized queue");
+
+        let restored = DownloadManager::load_restore_queue(queue_file.clone())
+            .expect("oversized queue read succeeds")
+            .expect("oversized queue is restored, not quarantined");
+
+        assert_eq!(restored.len(), 30);
+        let segments = restored[0]
+            .segments
+            .as_ref()
+            .expect("segment bitmap survives restore");
+        assert_eq!(segments.total, 1 << 40);
+        assert_eq!(segments.done.len(), 65_536);
+        assert!(queue_file.is_file());
+        assert!(!queue_file.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn queue_above_the_read_limit_is_still_quarantined() {
+        let directory = tempfile::tempdir().expect("create queue directory");
+        let queue_file = directory.path().join("queue.json");
+        let file = std::fs::File::create(&queue_file).expect("create queue file");
+        file.set_len(MAX_QUEUE_READ_BYTES + 1)
+            .expect("grow queue past the read limit");
+        drop(file);
+
+        let restored = DownloadManager::load_restore_queue(queue_file.clone())
+            .expect("read-limit quarantine succeeds");
 
         assert!(restored.is_none());
         assert!(!queue_file.exists());

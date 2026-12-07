@@ -3204,6 +3204,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_dot_segment_representation_ids() {
+        let template = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$RepresentationID$/$Number$.m4s" duration="2"/><Representation id="SAFE_ID" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#;
+        for dot_segment in [".", ".."] {
+            let mpd = template.replace("SAFE_ID", dot_segment);
+            let manifest =
+                parse_dash_manifest(BASE_URL, &mpd).expect("manifest structure is valid");
+            let representation = manifest
+                .video_representations
+                .first()
+                .expect("video representation");
+            assert!(
+                plan_dash_representation(&manifest, &representation.key).is_err(),
+                "dot-segment RepresentationID {dot_segment:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn supported_static_and_dynamic_fixtures_have_no_ignored_element_warnings() {
         let (static_result, static_logs) = capture_dash_warnings(|| {
             parse_dash_manifest(

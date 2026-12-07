@@ -233,11 +233,19 @@ pub fn build_window(
     gtk4::ToggleButton,
     crate::inline_add::AddCard,
 ) {
+    // Clamp the stored size before binding: bind() syncs the raw value over
+    // any builder-side clamp, so the minimum has to live in the setting.
+    if settings.window_width() < 400 {
+        let _ = settings.set_int(crate::settings::key::WINDOW_WIDTH, 400);
+    }
+    if settings.window_height() < 300 {
+        let _ = settings.set_int(crate::settings::key::WINDOW_HEIGHT, 300);
+    }
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Grab")
-        .default_width(settings.window_width().max(400))
-        .default_height(settings.window_height().max(300))
+        .default_width(settings.window_width())
+        .default_height(settings.window_height())
         .width_request(360)
         .height_request(300)
         .build();
@@ -586,12 +594,17 @@ pub fn build_window(
     > = Rc::new(RefCell::new(HashMap::new()));
     let row_placements: Rc<RefCell<HashMap<u64, RowPlacement>>> =
         Rc::new(RefCell::new(HashMap::new()));
+    // Lets an expander ask for a sync once it is expanded; filled after the
+    // closure exists so the handler holds no strong reference back to it.
+    let sync_self: Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>> =
+        Rc::new(RefCell::new(None));
     let sync: Rc<dyn Fn()> = {
         let m = Rc::clone(&manager);
         let t = Rc::clone(&toasts);
         let r = Rc::clone(&rows);
         let groups = Rc::clone(&group_rows);
         let placements = Rc::clone(&row_placements);
+        let sync_self = Rc::clone(&sync_self);
         let add = add_btn.clone();
         let search_btn = search_toggle.clone();
         let s = content_stack.clone();
@@ -754,7 +767,18 @@ pub fn build_window(
                     groups
                         .entry(*key)
                         .or_insert_with(|| {
-                            crate::window_rows::build_download_group_row(&title, &m, &t)
+                            let group =
+                                crate::window_rows::build_download_group_row(&title, &m, &t);
+                            // Child rows are only materialized while expanded
+                            // (see the placement loop), so expansion re-syncs.
+                            let sync_self = Rc::clone(&sync_self);
+                            group.row.connect_expanded_notify(move |_| {
+                                let sync = sync_self.borrow().clone();
+                                if let Some(sync) = sync.and_then(|sync| sync.upgrade()) {
+                                    sync();
+                                }
+                            });
+                            group
                         })
                         .clone()
                 };
@@ -789,6 +813,16 @@ pub fn build_window(
                     section: bucket,
                     group_id: group_key.map(|(group_id, _)| group_id),
                 };
+
+                // A collapsed collection can hold thousands of file rows;
+                // materialize each on first expansion instead of eagerly.
+                if item.is_collection_child()
+                    && !r.borrow().contains_key(&item.id())
+                    && let Some(key) = group_key
+                    && groups.borrow().get(&key).is_some_and(|group| !group.row.is_expanded())
+                {
+                    continue;
+                }
 
                 let row = if let Some(row) = r.borrow().get(&item.id()).cloned() {
                     row
@@ -877,6 +911,7 @@ pub fn build_window(
             s.set_visible_child_name(if has_items { "list" } else { "empty" });
         })
     };
+    *sync_self.borrow_mut() = Some(Rc::downgrade(&sync));
 
     {
         let sync = Rc::clone(&sync);
@@ -981,7 +1016,7 @@ pub fn build_window(
         let s = settings.clone();
         let st = Rc::clone(&inhibit);
         Rc::new(move || {
-            let want = s.boolean("inhibit-suspend") && m.has_transferring();
+            let want = s.inhibit_suspend() && m.has_transferring();
             // Claim the in-flight marker synchronously: without it, every sync
             // during the D-Bus round trip would fire a duplicate request whose
             // path the later reply overwrites and never closes.
@@ -1019,7 +1054,10 @@ pub fn build_window(
     };
     {
         let inhibit = Rc::clone(&sync_inhibit);
-        settings.connect_changed(Some("inhibit-suspend"), move |_, _| inhibit());
+        settings.connect_changed(
+            Some(crate::settings::key::INHIBIT_SUSPEND),
+            move |_, _| inhibit(),
+        );
     }
 
     let toolbar = adw::ToolbarView::new();

@@ -90,6 +90,17 @@ fn multifile_torrents_get_name_subfolder() {
 }
 
 #[test]
+fn first_add_overwrites_only_when_data_is_owned() {
+    // A magnet's payload names are unknown at intake: a first add must not
+    // truncate user files, but restored session entries must reopen theirs.
+    assert!(!overwrite_on_add(false, false, true));
+    assert!(overwrite_on_add(true, false, true));
+    // File torrents keep the intake collision-dedup policy.
+    assert!(!overwrite_on_add(false, true, false));
+    assert!(overwrite_on_add(false, false, false));
+}
+
+#[test]
 fn intake_plan_mirrors_engine_layout() {
     fn torrent_bytes(info: &str) -> Vec<u8> {
         // `info` leaves both dicts open; the two `e` close info then outer.

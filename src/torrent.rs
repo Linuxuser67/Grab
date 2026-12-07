@@ -1878,6 +1878,15 @@ fn claim_slot(active: &mut HashMap<u64, Active>, id: u64, hash_hex: &str) -> Res
     }
 }
 
+/// Whether the add may overwrite files already in the output folder.
+/// Resume/restored data must reopen its files; a first add must not truncate
+/// unrelated user files that share a payload name. Magnet payload names are
+/// unknown at intake, so they only overwrite when the session already owns
+/// the torrent; file torrents keep the intake collision-dedup guarantee.
+fn overwrite_on_add(session_owns: bool, dest_is_final: bool, is_magnet: bool) -> bool {
+    session_owns || (!dest_is_final && !is_magnet)
+}
+
 pub(crate) async fn run_torrent(job: TorrentJob) {
     let TorrentJob {
         id,
@@ -2038,12 +2047,12 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     }
     // Cloned before opts takes ownership (see the filter-match arm below).
     let want_files = only_files.clone();
+    // shortcut: partial data left on disk by a cancelled add is not detected;
+    // revisit when librqbit exposes a resume-aware open.
+    let session_owns = session.get(TorrentIdOrHash::Hash(hash_id)).is_some();
     let opts = AddTorrentOptions {
         output_folder: Some(folder.to_string_lossy().into_owned()),
-        // The intake collision-dedup path guarantees a fresh folder, so nothing
-        // existing can be clobbered; others keep overwrite:true (resume data
-        // must open).
-        overwrite: !dest_is_final,
+        overwrite: overwrite_on_add(session_owns, dest_is_final, cache_magnet_metadata),
         // Current preference at add time: running torrents keep theirs.
         peer_limit,
         // Extra trackers from preferences (same live-at-add rule).

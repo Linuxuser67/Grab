@@ -213,9 +213,13 @@ pub(crate) fn picker_header(
         .build();
     back.update_property(&[gtk4::accessible::Property::Label(&gettext("Back"))]);
     {
-        let nav = nav.clone();
+        // Weak: the view owns this page, so a strong nav here keeps the whole
+        // picker page alive after it is popped.
+        let nav = nav.downgrade();
         back.connect_clicked(move |_| {
-            nav.pop();
+            if let Some(nav) = nav.upgrade() {
+                nav.pop();
+            }
         });
     }
     let title_label = gtk4::Label::builder()
@@ -1426,10 +1430,15 @@ pub(crate) fn build_row(
     pop.set_parent(&row);
     {
         let m = Rc::clone(manager);
-        let anchor = row.clone();
+        // Weak: the row owns this action group, so a strong row here is a
+        // cycle that leaks the whole row for the process lifetime.
+        let anchor = row.downgrade();
         let actions = gio::SimpleActionGroup::new();
         let act = gio::SimpleAction::new("rename", None);
         act.connect_activate(move |_, _| {
+            let Some(anchor) = anchor.upgrade() else {
+                return;
+            };
             if let Some(it) = m.find(id) {
                 show_rename_dialog(m.clone(), id, it.filename(), &anchor);
             }
@@ -1880,13 +1889,17 @@ fn show_rename_dialog(
         let dialog = dialog.downgrade();
         let error_label = error_label.clone();
         let name_row = name_row.clone();
-        let rename_button = rename_btn.clone();
+        // Weak: the button owns this handler, so a strong button here is a
+        // cycle that leaks the dialog's widgets on every rename.
+        let rename_btn_weak = rename_btn.downgrade();
         rename_btn.connect_clicked(move |_| {
+            let Some(rename_button) = rename_btn_weak.upgrade() else {
+                return;
+            };
             let manager = m.clone();
             let dialog = dialog.clone();
             let error_label = error_label.clone();
             let name_row = name_row.clone();
-            let rename_button = rename_button.clone();
             let new_name = name_row.text().to_string();
             rename_button.set_sensitive(false);
             glib::MainContext::default().spawn_local(async move {

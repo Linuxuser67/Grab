@@ -449,10 +449,14 @@ pub(crate) fn push_gallery_picker_page(
     {
         let grid = grid.clone();
         let error_caption = error_caption.clone();
-        let add_btn_click = add_btn.clone();
-        let add_btn_guard = add_btn.clone();
-        add_btn_click.connect_clicked(move |_| {
-            if !add_btn_guard.is_sensitive() {
+        // Weak: the button owns this handler, so a strong button here is a
+        // cycle that leaks the page (and the grid's streamed titles) forever.
+        let add_btn_weak = add_btn.downgrade();
+        add_btn.connect_clicked(move |_| {
+            let Some(add_btn) = add_btn_weak.upgrade() else {
+                return;
+            };
+            if !add_btn.is_sensitive() {
                 return;
             }
             // Selection is positional: the indices are computed against the
@@ -475,7 +479,7 @@ pub(crate) fn push_gallery_picker_page(
                 }
             };
             // Disable while the enqueue runs: a second click would enqueue duplicates.
-            add_btn_guard.set_sensitive(false);
+            add_btn.set_sensitive(false);
             let settings = manager.settings();
             let base_job = crate::gallery_argv::GalleryJob {
                 item_id: 0, // enqueue_gallery assigns the real row ID.
@@ -494,7 +498,7 @@ pub(crate) fn push_gallery_picker_page(
             let dest_dir = Rc::clone(&dest_dir);
             let close_card = Rc::clone(&close_card);
             let error_caption = error_caption.clone();
-            let add_btn_guard = add_btn_guard.clone();
+            let add_btn_weak = add_btn_weak.clone();
             gtk4::glib::spawn_future_local(async move {
                 let mut job = base_job;
                 job.dest_dir = std::path::PathBuf::from(dest_dir.borrow().clone());
@@ -509,7 +513,9 @@ pub(crate) fn push_gallery_picker_page(
                     Err(e) => {
                         error_caption.set_text(&e);
                         error_caption.set_visible(true);
-                        add_btn_guard.set_sensitive(true);
+                        if let Some(add_btn) = add_btn_weak.upgrade() {
+                            add_btn.set_sensitive(true);
+                        }
                     }
                 }
             });

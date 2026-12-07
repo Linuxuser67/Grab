@@ -6057,14 +6057,12 @@ fn add_hls_staging_options(command: &mut tokio::process::Command) {
 async fn create_hls_probe_snapshot(input: &Path) -> Result<PathBuf, ManifestRunError> {
     const SNAPSHOT_NAME: &str = "timestamp-probe.m3u8";
     const TEMPORARY_NAME: &str = "timestamp-probe.m3u8.next";
-    let metadata = tokio::fs::symlink_metadata(input)
-        .await
-        .map_err(|error| {
-            ManifestRunError::Failed(format!(
-                "Could not inspect staged HLS playlist {}: {error}",
-                input.display()
-            ))
-        })?;
+    let metadata = tokio::fs::symlink_metadata(input).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not inspect staged HLS playlist {}: {error}",
+            input.display()
+        ))
+    })?;
     if metadata.file_type().is_symlink()
         || !metadata.is_file()
         || metadata.len() == 0
@@ -6086,12 +6084,15 @@ async fn create_hls_probe_snapshot(input: &Path) -> Result<PathBuf, ManifestRunE
     let playlist_limit = crate::manifest::MAX_HLS_LOCAL_PLAYLIST_BYTES;
     let mut bounded_reader = playlist_file.take(playlist_limit as u64 + 1);
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    bounded_reader.read_to_end(&mut bytes).await.map_err(|error| {
-        ManifestRunError::Failed(format!(
-            "Could not read staged HLS playlist {}: {error}",
-            input.display()
-        ))
-    })?;
+    bounded_reader
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not read staged HLS playlist {}: {error}",
+                input.display()
+            ))
+        })?;
     if bytes.is_empty() || bytes.len() > playlist_limit {
         return Err(ManifestRunError::Failed(
             "The staged HLS playlist exceeds its size limit".to_string(),
@@ -6222,7 +6223,6 @@ async fn probe_first_video_pts(ffmpeg: &Path, input: &Path) -> Result<f64, Manif
     }
     probe_result
 }
-
 
 fn add_hls_incremental_reload_options(command: &mut tokio::process::Command) {
     // The local playlist intentionally remains open until Grab has fetched every

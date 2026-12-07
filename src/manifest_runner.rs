@@ -7389,6 +7389,11 @@ segment-2.ts
         std::fs::write(&key_info, key_info_contents).expect("write AES-128 HLS key info");
         let playlist_path = fixture.path().join("playlist.m3u8");
         let mut generator = tokio::process::Command::new(&ffmpeg);
+        if extension == "mp4" && native_subtitle_format == Some(SubtitleFormat::Text) {
+            // Give the HLS video a nonzero source timestamp so the WebVTT map
+            // must be checked relative to the video, not against an assumed zero.
+            generator.arg("-itsoffset").arg("10");
+        }
         generator.args([
             "-hide_banner",
             "-loglevel",
@@ -7634,6 +7639,44 @@ segment-2.ts
             resource.url = Url::parse(&format!("http://{address}/{name}"))
                 .expect("set local AES-128 fixture resource URL");
         }
+        let mapped_subtitle_mpegts = if extension == "mp4"
+            && native_subtitle_format == Some(SubtitleFormat::Text)
+        {
+            let source_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,crypto",
+                    "-allowed_extensions",
+                    "m3u8,ts,bin",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "packet=pts",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&playlist_path)
+                .output()
+                .await
+                .expect("probe the nonzero source HLS video timestamps");
+            assert!(
+                source_probe.status.success(),
+                "ffprobe rejected the shifted AES-128 HLS fixture: {}",
+                String::from_utf8_lossy(&source_probe.stderr)
+            );
+            let first_video_pts = String::from_utf8_lossy(&source_probe.stdout)
+                .lines()
+                .find_map(|line| line.trim().parse::<u64>().ok())
+                .expect("the shifted HLS source must contain a video packet PTS");
+            first_video_pts
+                .checked_add(90_000)
+                .expect("one second of MPEG-TS ticks fits the fixture clock")
+                % (1_u64 << 33)
+        } else {
+            450_000
+        };
         let subtitle_plan = if let Some(format) = native_subtitle_format {
             let subtitle_dir = fixture.path().join("subtitles");
             std::fs::create_dir(&subtitle_dir).expect("create HLS subtitle fixture directory");
@@ -7641,7 +7684,9 @@ segment-2.ts
                 SubtitleFormat::Text => {
                     std::fs::write(
                         subtitle_dir.join("caption.vtt"),
-                        "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\n\n00:00:00.000 --> 00:00:04.000\nNative subtitle fixture\n",
+                        format!(
+                            "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{mapped_subtitle_mpegts}\n\n00:00:00.000 --> 00:00:04.000\nNative subtitle fixture\n"
+                        ),
                     )
                     .expect("write HLS WebVTT subtitle fixture");
                     b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\ncaption.vtt\n#EXT-X-ENDLIST\n"
@@ -8096,9 +8141,34 @@ segment-2.ts
                     (size > 2).then_some(pts)
                 })
                 .expect("the embedded WebVTT stream must contain a cue packet");
+            let video_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "packet=pts_time",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&destination)
+                .output()
+                .await
+                .expect("probe the first muxed video timestamp");
             assert!(
-                (4.9..5.1).contains(&first_cue_pts),
-                "X-TIMESTAMP-MAP MPEGTS:450000 must place the first cue packet at 5 seconds, got {first_cue_pts}"
+                video_probe.status.success(),
+                "ffprobe rejected the output video stream: {}",
+                String::from_utf8_lossy(&video_probe.stderr)
+            );
+            let first_video_pts = String::from_utf8_lossy(&video_probe.stdout)
+                .lines()
+                .find_map(|line| line.trim().parse::<f64>().ok())
+                .expect("the muxed video must contain a packet timestamp");
+            let cue_offset = first_cue_pts - first_video_pts;
+            assert!(
+                (0.9..1.1).contains(&cue_offset),
+                "the WebVTT cue must remain one second after the nonzero video start, got cue={first_cue_pts}s video={first_video_pts}s offset={cue_offset}s"
             );
         }
         if native_subtitle_format == Some(SubtitleFormat::Fmp4) {

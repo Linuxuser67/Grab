@@ -2283,7 +2283,7 @@ video.m3u8
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn redgifs_api_hls_manifest_uses_temporary_token_and_redgifs_request_headers() {
+    async fn redgifs_api_hls_manifest_authenticates_before_fetching_and_keeps_handoff_context() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
@@ -2294,7 +2294,7 @@ video.m3u8
                     .await
                     .expect("HTTP request read timed out")
                     .expect("read HTTP request");
-                assert_ne!(read, 0, "HTTP request ended before its headers");
+                assert_ne!(read, 0, "request ended before HTTP headers");
                 request.extend_from_slice(&chunk[..read]);
                 assert!(request.len() <= 16 * 1024, "HTTP headers stay bounded");
                 if request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -2313,34 +2313,43 @@ video.m3u8
         let cdn_address = cdn_listener.local_addr().expect("CDN fixture address");
 
         let api_server = tokio::spawn(async move {
-            let (mut token_socket, _) = tokio::time::timeout(
-                Duration::from_secs(3),
-                api_listener.accept(),
-            )
-            .await
-            .expect("temporary-token request timed out")
-            .expect("accept temporary-token request");
-            let token_request = read_request(&mut token_socket).await;
+            let (mut first_socket, _) =
+                tokio::time::timeout(Duration::from_secs(3), api_listener.accept())
+                    .await
+                    .expect("first Redgifs API request timed out")
+                    .expect("accept first Redgifs API request");
+            let token_request = read_request(&mut first_socket).await;
+            if token_request.lines().next() != Some("GET /v2/auth/temporary HTTP/1.1") {
+                first_socket
+                    .write_all(
+                        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .expect("reject an unauthenticated first manifest request");
+                return (token_request, None);
+            }
+
             let token_body = r#"{"token":"fixture-redgifs-bearer"}"#;
             let token_response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 token_body.len(),
                 token_body
             );
-            token_socket
+            first_socket
                 .write_all(token_response.as_bytes())
                 .await
                 .expect("return temporary token");
 
-            let (mut manifest_socket, _) = tokio::time::timeout(
-                Duration::from_secs(3),
-                api_listener.accept(),
-            )
-            .await
-            .expect("Redgifs playlist request timed out")
-            .expect("accept Redgifs playlist request");
+            let (mut manifest_socket, _) =
+                tokio::time::timeout(Duration::from_secs(3), api_listener.accept())
+                    .await
+                    .expect("Redgifs playlist request timed out")
+                    .expect("accept Redgifs playlist request");
             let manifest_request = read_request(&mut manifest_socket).await;
-            let cdn_url = format!("http://cdn.example.test:{}/resolved.m3u8", cdn_address.port());
+            let cdn_url = format!(
+                "http://cdn.example.test:{}/resolved.m3u8",
+                cdn_address.port()
+            );
             let redirect = format!(
                 "HTTP/1.1 302 Found\r\nLocation: {cdn_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
@@ -2348,17 +2357,15 @@ video.m3u8
                 .write_all(redirect.as_bytes())
                 .await
                 .expect("redirect playlist request to CDN");
-            (token_request, manifest_request)
+            (token_request, Some(manifest_request))
         });
 
         let cdn_server = tokio::spawn(async move {
-            let (mut socket, _) = tokio::time::timeout(
-                Duration::from_secs(3),
-                cdn_listener.accept(),
-            )
-            .await
-            .expect("CDN playlist request timed out")
-            .expect("accept CDN playlist request");
+            let accepted =
+                tokio::time::timeout(Duration::from_secs(3), cdn_listener.accept()).await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                return None;
+            };
             let request = read_request(&mut socket).await;
             let body = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
             let response = format!(
@@ -2370,7 +2377,7 @@ video.m3u8
                 .write_all(response.as_bytes())
                 .await
                 .expect("write CDN playlist response");
-            request
+            Some(request)
         });
 
         let manifest_url = Url::parse(&format!(
@@ -2378,16 +2385,20 @@ video.m3u8
             api_address.port()
         ))
         .expect("Redgifs fixture URL");
-        let source_headers = crate::download_net::source_context_headers(Some(
-            crate::referrer::RefererContext {
+        let source_headers =
+            crate::download_net::source_context_headers(Some(crate::referrer::RefererContext {
                 source: "https://www.reddit.com/",
                 target: manifest_url.as_str(),
-            },
-        ));
+            }));
+        let cookie_jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let api_origin = Url::parse(&format!("http://api.redgifs.com:{}/", api_address.port()))
+            .expect("Redgifs cookie origin");
+        cookie_jar.add_cookie_str("handoff_session=fixture-cookie", &api_origin);
         let client = reqwest::Client::builder()
             .no_proxy()
             .user_agent(crate::download_net::DEFAULT_USER_AGENT)
             .default_headers(source_headers)
+            .cookie_provider(cookie_jar)
             .resolve("api.redgifs.com", api_address)
             .resolve("cdn.example.test", cdn_address)
             .build()
@@ -2401,7 +2412,16 @@ video.m3u8
         .await;
         let (token_request, manifest_request) =
             api_server.await.expect("Redgifs API fixture task");
+
+        assert_eq!(
+            token_request.lines().next(),
+            Some("GET /v2/auth/temporary HTTP/1.1"),
+            "the token endpoint must be the first request; got: {token_request}"
+        );
+        let manifest_request =
+            manifest_request.expect("the authenticated API request should follow token issuance");
         let cdn_request = cdn_server.await.expect("CDN fixture task");
+        let cdn_request = cdn_request.expect("authenticated manifest should redirect to CDN");
 
         assert!(
             result.is_ok(),
@@ -2409,46 +2429,47 @@ video.m3u8
         );
         let (_, body, _) = result.expect("authenticated Redgifs HLS manifest");
         assert!(body.starts_with(b"#EXTM3U"));
-        assert_eq!(
-            token_request.lines().next(),
-            Some("GET /v2/auth/temporary HTTP/1.1")
-        );
-        assert!(
-            token_request.lines().any(|line| {
-                line.eq_ignore_ascii_case(&format!(
-                    "user-agent: {}",
-                    crate::download_net::DEFAULT_USER_AGENT
-                ))
-            }),
-            "temporary token must use the same User-Agent: {token_request}"
-        );
-        assert!(
-            token_request.lines().any(|line| {
-                line.eq_ignore_ascii_case("referer: https://www.redgifs.com/")
-            }),
-            "temporary token request must use the Redgifs Referer: {token_request}"
-        );
-        assert!(
-            token_request.lines().any(|line| {
-                line.eq_ignore_ascii_case("origin: https://www.redgifs.com")
-            }),
-            "temporary token request must use the Redgifs Origin: {token_request}"
-        );
-        assert!(
-            token_request.lines().any(|line| {
-                line.eq_ignore_ascii_case("accept: application/json, text/plain, */*")
-            }),
-            "temporary token request must use the Redgifs API Accept header: {token_request}"
-        );
-        assert!(
-            !token_request.to_ascii_lowercase().contains("reddit.com"),
-            "temporary token request must not inherit Reddit source headers: {token_request}"
-        );
 
-        assert_eq!(
-            manifest_request.lines().next(),
-            Some("GET /v2/gifs/gregariouscontentwidowspider/hd.m3u8 HTTP/1.1")
-        );
+        for (request_name, request) in [
+            ("temporary-token request", token_request.as_str()),
+            ("manifest request", manifest_request.as_str()),
+        ] {
+            assert!(
+                request.lines().any(|line| {
+                    line.eq_ignore_ascii_case(&format!(
+                        "user-agent: {}",
+                        crate::download_net::DEFAULT_USER_AGENT
+                    ))
+                }),
+                "{request_name} must retain the browser User-Agent: {request}"
+            );
+            assert!(
+                request
+                    .lines()
+                    .any(|line| { line.eq_ignore_ascii_case("cookie: handoff_session=fixture-cookie") }),
+                "{request_name} must reuse the extension handoff cookie jar: {request}"
+            );
+            assert!(
+                !request.to_ascii_lowercase().contains("reddit.com"),
+                "{request_name} must replace source-page Referer/Origin: {request}"
+            );
+        }
+
+        for header in [
+            "referer: https://www.redgifs.com/",
+            "origin: https://www.redgifs.com",
+            "accept: application/json, text/plain, */*",
+        ] {
+            assert!(
+                token_request.lines().any(|line| line.eq_ignore_ascii_case(header)),
+                "temporary-token request must send {header}: {token_request}"
+            );
+            assert!(
+                manifest_request.lines().any(|line| line.eq_ignore_ascii_case(header)),
+                "Redgifs manifest request must send {header}: {manifest_request}"
+            );
+        }
+
         assert!(
             manifest_request.lines().any(|line| {
                 line.eq_ignore_ascii_case("authorization: Bearer fixture-redgifs-bearer")
@@ -2456,31 +2477,28 @@ video.m3u8
             "manifest request must carry the temporary bearer token: {manifest_request}"
         );
         assert!(
-            manifest_request.lines().any(|line| {
-                line.eq_ignore_ascii_case("referer: https://www.redgifs.com/")
-            }),
-            "Redgifs manifest request must use the API Referer: {manifest_request}"
-        );
-        assert!(
-            manifest_request.lines().any(|line| {
-                line.eq_ignore_ascii_case("origin: https://www.redgifs.com")
-            }),
-            "Redgifs manifest request must use the API Origin: {manifest_request}"
-        );
-        assert!(
-            !manifest_request.to_ascii_lowercase().contains("reddit.com"),
-            "Redgifs manifest request must not inherit Reddit source headers: {manifest_request}"
-        );
-
-        let cdn_request = cdn_server.await.expect("CDN fixture task");
-        assert!(
-            !cdn_request
+            manifest_request
                 .lines()
-                .any(|line| line.to_ascii_lowercase().starts_with("authorization:")),
+                .any(|line| { line.eq_ignore_ascii_case("content-type: application/json") }),
+            "Redgifs API request must use its JSON Content-Type: {manifest_request}"
+        );
+        assert!(
+            manifest_request.lines().any(|line| {
+                line.eq_ignore_ascii_case(
+                    "x-customheader: https://www.redgifs.com/watch/gregariouscontentwidowspider",
+                )
+            }),
+            "Redgifs API request must identify the requested watch page: {manifest_request}"
+        );
+        assert!(
+            !cdn_request.to_ascii_lowercase().contains("authorization:"),
             "the bearer token must not follow a cross-origin CDN redirect: {cdn_request}"
         );
+        assert!(
+            !cdn_request.to_ascii_lowercase().contains("cookie:"),
+            "the API handoff cookie must not follow a cross-origin CDN redirect: {cdn_request}"
+        );
     }
-
 
     #[test]
     fn preferred_source_selects_the_configured_hls_representation() {

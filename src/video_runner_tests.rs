@@ -133,7 +133,6 @@ fn dash_preserve_ignores_foreign_parts_in_destination() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-
 /// A fragment-shaped symlink is not an owned DASH file. The scanner must not
 /// follow it or publish the link as the completed download.
 #[cfg(unix)]
@@ -141,10 +140,8 @@ fn dash_preserve_ignores_foreign_parts_in_destination() {
 fn dash_preserve_ignores_symlinked_parts() {
     use std::os::unix::fs::symlink;
 
-    let base = std::env::temp_dir().join(format!(
-        "grab-dash-preserve-symlink-{}",
-        std::process::id()
-    ));
+    let base =
+        std::env::temp_dir().join(format!("grab-dash-preserve-symlink-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let staging = base.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
@@ -168,7 +165,12 @@ fn dash_preserve_ignores_symlinked_parts() {
 
     assert_eq!(result, None);
     assert!(!dest.exists());
-    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(std::fs::read(&foreign).unwrap(), foreign_content);
     let _ = std::fs::remove_dir_all(&base);
 }

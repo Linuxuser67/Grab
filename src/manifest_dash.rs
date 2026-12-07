@@ -3160,6 +3160,24 @@ mod tests {
     }
 
     #[test]
+    fn accepts_safe_representation_ids_used_by_common_packagers() {
+        let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="2"/><Representation id="video=2400000,main+0" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#;
+        let manifest = parse_dash_manifest(BASE_URL, mpd).expect("valid DASH manifest");
+        let representation = manifest
+            .video_representations
+            .first()
+            .expect("video representation");
+        let track = plan_dash_representation(&manifest, &representation.key)
+            .expect("safe RepresentationID characters must be substituted");
+        assert!(
+            track.resources.iter().any(|resource| {
+                resource.url.path().contains("video=2400000,main+0-")
+            }),
+            "the RepresentationID must be preserved in the media URL"
+        );
+    }
+
+    #[test]
     fn supported_static_and_dynamic_fixtures_have_no_ignored_element_warnings() {
         let (static_result, static_logs) = capture_dash_warnings(|| {
             parse_dash_manifest(

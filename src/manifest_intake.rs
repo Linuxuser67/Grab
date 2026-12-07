@@ -687,72 +687,21 @@ fn validate_handoff_proxy(raw_url: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum RedirectHandling {
-    GuardedAutomatic,
-    Manual,
-}
-
-/// Client carrying a live extension handoff jar, when one is staged for the URL.
+/// Client for caption handoff downloads, which handle redirects explicitly.
 async fn client_with_handoff_jar(
     raw_url: &str,
     proxy: Option<&crate::net_types::ResolvedProxy>,
-    referer_context: Option<crate::referrer::RefererContext<'_>>,
-    redirect_handling: RedirectHandling,
 ) -> Result<Option<reqwest::Client>, String> {
     let Some((jar, user_agent)) = staged_handoff_jar(raw_url).await else {
         return Ok(None);
     };
-    build_handoff_cookie_client(
-        jar,
-        user_agent.as_deref(),
-        proxy,
-        referer_context,
-        redirect_handling,
+    let user_agent = user_agent
+        .as_deref()
+        .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
+    crate::download_net::http_client_with_jar_and_user_agent_manual_redirects(
+        proxy, jar, user_agent,
     )
     .map(Some)
-}
-
-/// Client for one staged handoff jar, with the browser user agent it was
-/// captured with: `cf_clearance` is user-agent bound.
-async fn client_from_handoff_jar(
-    path: &std::path::Path,
-    user_agent: Option<&str>,
-    proxy: Option<&crate::net_types::ResolvedProxy>,
-    referer_context: Option<crate::referrer::RefererContext<'_>>,
-    redirect_handling: RedirectHandling,
-) -> Result<Option<reqwest::Client>, String> {
-    let Some(jar) = read_handoff_jar(path).await else {
-        return Ok(None);
-    };
-    build_handoff_cookie_client(jar, user_agent, proxy, referer_context, redirect_handling)
-        .map(Some)
-}
-
-/// Build a client from an already loaded handoff jar, retaining the caller's redirect policy.
-fn build_handoff_cookie_client(
-    jar: std::sync::Arc<reqwest::cookie::Jar>,
-    user_agent: Option<&str>,
-    proxy: Option<&crate::net_types::ResolvedProxy>,
-    referer_context: Option<crate::referrer::RefererContext<'_>>,
-    redirect_handling: RedirectHandling,
-) -> Result<reqwest::Client, String> {
-    let user_agent = user_agent.unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
-    match redirect_handling {
-        RedirectHandling::GuardedAutomatic => {
-            crate::download_net::http_client_with_jar_and_user_agent(
-                proxy,
-                jar,
-                user_agent,
-                referer_context,
-            )
-        }
-        RedirectHandling::Manual => {
-            crate::download_net::http_client_with_jar_and_user_agent_manual_redirects(
-                proxy, jar, user_agent,
-            )
-        }
-    }
 }
 
 /// Preview client: a live handoff jar when one is staged, otherwise anonymous.
@@ -801,9 +750,7 @@ pub(crate) async fn client_for_caption_handoff(
     proxy: Option<&crate::net_types::ResolvedProxy>,
 ) -> Result<reqwest::Client, String> {
     validate_handoff_proxy(raw_url)?;
-    if let Some(client) =
-        client_with_handoff_jar(raw_url, proxy, None, RedirectHandling::Manual).await?
-    {
+    if let Some(client) = client_with_handoff_jar(raw_url, proxy).await? {
         return Ok(client);
     }
     crate::download_net::http_client_for_manual_redirects(proxy)

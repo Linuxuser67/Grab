@@ -164,17 +164,17 @@ async fn inspect_response_headers(
 
 /// Prefer an explicit downloadable attachment over generic text/XML protocol sniffing.
 fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
-    let content_type = headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok());
-    let hint = manifest_hint_from_content_type(content_type)?;
     let content_disposition = headers
         .get(CONTENT_DISPOSITION)
         .and_then(|value| value.to_str().ok());
-    if hint == ManifestHint::Auto && content_disposition.is_some_and(has_download_disposition) {
+    if content_disposition.is_some_and(has_download_disposition) {
         return None;
     }
-    Some(hint)
+
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    manifest_hint_from_content_type(content_type)
 }
 
 /// Identify stream protocols from response MIME without accepting the body.
@@ -223,7 +223,14 @@ fn is_direct_resource_metadata(
         .trim()
         .to_ascii_lowercase();
 
-    // Never turn an opaque manifest endpoint into a plain file download.
+    // An explicit download disposition overrides even a manifest MIME. This
+    // lets downloadable M3U channel lists reach the ordinary file path.
+    if content_disposition.is_some_and(has_download_disposition) {
+        return true;
+    }
+
+    // Without an explicit download disposition, keep opaque manifest endpoints
+    // on native intake so their bounded body validation can identify the format.
     if matches!(
         mime.as_str(),
         "application/vnd.apple.mpegurl"
@@ -237,10 +244,6 @@ fn is_direct_resource_metadata(
             | "application/dash+xml"
     ) {
         return false;
-    }
-
-    if content_disposition.is_some_and(has_download_disposition) {
-        return true;
     }
 
     if mime.starts_with("audio/")

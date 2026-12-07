@@ -3181,9 +3181,17 @@ mod tests {
     #[test]
     fn rejects_representation_ids_that_can_change_the_media_url() {
         let template = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="2"/><Representation id="SAFE_ID" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#;
-        for unsafe_id in ["../escape", "video/segment", "video?query", "video#fragment", "video%2fsegment", r"video\segment"] {
+        for unsafe_id in [
+            "../escape",
+            "video/segment",
+            "video?query",
+            "video#fragment",
+            "video%2fsegment",
+            r"video\segment",
+        ] {
             let mpd = template.replace("SAFE_ID", unsafe_id);
-            let manifest = parse_dash_manifest(BASE_URL, &mpd).expect("manifest structure is valid");
+            let manifest =
+                parse_dash_manifest(BASE_URL, &mpd).expect("manifest structure is valid");
             let representation = manifest
                 .video_representations
                 .first()

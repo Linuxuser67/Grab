@@ -1020,7 +1020,6 @@ mod live_remux_argv_tests {
     }
 }
 
-
 #[cfg(test)]
 mod local_ffmpeg_input_hardening_tests {
     use super::{dash_merge_argv, live_remux_argv};

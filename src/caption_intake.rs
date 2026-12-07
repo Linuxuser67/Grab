@@ -1306,6 +1306,17 @@ mod tests {
         assert!(!timestamp_map_applied);
         assert_eq!(unmapped, unmapped_source);
 
+        let spoofed_marker_source =
+            b"WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n00:00:01.000 --> 00:00:02.000\nSpoofed\n";
+        let (spoofed_marker, timestamp_map_applied) =
+            prepare_caption_timestamps(spoofed_marker_source, "vtt")
+                .expect("external VTT with an internal-looking NOTE remains valid");
+        assert!(
+            !timestamp_map_applied,
+            "browser-supplied VTT must not be allowed to claim Grab already applied its timestamp map"
+        );
+        assert_eq!(spoofed_marker, spoofed_marker_source);
+
         let srt_source = b"1\n00:00:01,000 --> 00:00:02,000\nRelative\n";
         let (srt, timestamp_map_applied) =
             prepare_caption_timestamps(srt_source, "srt").expect("relative SRT");

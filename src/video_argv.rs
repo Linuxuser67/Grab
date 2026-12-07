@@ -685,7 +685,7 @@ pub(crate) fn live_remux_argv(
     if !audio_only {
         argv.extend(["-bsf:v".to_string(), LIVE_REMUX_PTS_DTS_BSF.to_string()]);
     }
-    argv.extend(["-i".to_string(), ts_path.to_string_lossy().into_owned()]);
+    append_local_ffmpeg_input(&mut argv, ts_path, "mpegts");
     if audio_only {
         argv.extend(["-map".to_string(), "0:a?".to_string()]);
     } else if repair_timestamps {
@@ -730,6 +730,50 @@ pub(crate) fn live_remux_argv(
     argv
 }
 
+/// Add an input-scoped protocol allowlist and demuxer for a local FFmpeg file.
+/// This prevents a media file with a playlist-like body from opening network
+/// resources through nested protocols.
+fn append_local_ffmpeg_input(argv: &mut Vec<String>, path: &Path, demuxer: &str) {
+    argv.extend([
+        "-protocol_whitelist".to_string(),
+        "file".to_string(),
+        "-f".to_string(),
+        demuxer.to_string(),
+        "-i".to_string(),
+        path.to_string_lossy().into_owned(),
+    ]);
+}
+
+/// yt-dlp names DASH fragments with the media extension followed by .part.
+/// Pin only containers whose format is known; data is deliberately fail-closed
+/// for unknown extensions rather than asking FFmpeg to probe.
+fn local_dash_part_demuxer(path: &Path) -> &'static str {
+    let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let filename = filename.strip_suffix(".part").unwrap_or(filename);
+    let extension = Path::new(filename)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("");
+
+    if ["mp4", "m4a", "m4v", "mov", "3gp", "3g2"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    {
+        "mov"
+    } else if ["webm", "mkv", "mka"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    {
+        "matroska"
+    } else if ["ts", "m2ts", "mts"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    {
+        "mpegts"
+    } else {
+        "data"
+    }
+}
 /// ffmpeg muxer for a live remux target. The target wears the `.part` crash-debris suffix,
 /// which maps to no container, so the real extension is read from underneath it. Anything
 /// unrecognized falls back to mp4: live captures are mp4/m4a by construction. Pure.
@@ -894,10 +938,10 @@ pub(crate) fn dash_merge_argv(
         "-loglevel".to_string(),
         "warning".to_string(),
         "-nostats".to_string(),
-        "-i".to_string(),
-        video_part.to_string_lossy().into_owned(),
-        "-i".to_string(),
-        audio_part.to_string_lossy().into_owned(),
+    ];
+    append_local_ffmpeg_input(&mut argv, video_part, local_dash_part_demuxer(video_part));
+    append_local_ffmpeg_input(&mut argv, audio_part, local_dash_part_demuxer(audio_part));
+    argv.extend([
         "-map".to_string(),
         "0:v:0".to_string(),
         "-map".to_string(),
@@ -906,7 +950,7 @@ pub(crate) fn dash_merge_argv(
         "copy".to_string(),
         "-movflags".to_string(),
         "+faststart".to_string(),
-    ];
+    ]);
     let page_url = page_url.trim();
     if !page_url.is_empty() {
         argv.extend(["-metadata".to_string(), format!("comment={page_url}")]);
@@ -1054,6 +1098,24 @@ mod local_ffmpeg_input_hardening_tests {
         assert_input_options(&args, "capture.mp4.part", "mpegts");
     }
 
+    #[test]
+    fn dash_merge_pins_webm_and_fails_closed_for_unknown_extensions() {
+        let webm_args = dash_merge_argv(
+            Path::new("video.f137.webm.part"),
+            Path::new("audio.f140.m4a.part"),
+            Path::new("merged.mp4"),
+            "",
+        );
+        assert_input_options(&webm_args, "video.f137.webm.part", "matroska");
+
+        let unknown_args = dash_merge_argv(
+            Path::new("video.f137.bin.part"),
+            Path::new("audio.f140.m4a.part"),
+            Path::new("merged.mp4"),
+            "",
+        );
+        assert_input_options(&unknown_args, "video.f137.bin.part", "data");
+    }
     #[test]
     fn dash_merge_pins_each_mp4_family_input_and_denies_network_protocols() {
         let args = dash_merge_argv(

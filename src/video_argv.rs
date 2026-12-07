@@ -946,17 +946,10 @@ pub(crate) fn dash_merge_argv(
     append_local_ffmpeg_input(&mut argv, video_part, local_dash_part_demuxer(video_part));
     append_local_ffmpeg_input(&mut argv, audio_part, local_dash_part_demuxer(audio_part));
     argv.extend([
-        // yt-dlp's DASH fragments may be discovered in either size order:
-        // select the first video and audio stream from either local input.
-        // Optional maps allow an input to contain only one track type.
         "-map".to_string(),
-        "0:v:0?".to_string(),
+        "0:v:0".to_string(),
         "-map".to_string(),
-        "1:v:0?".to_string(),
-        "-map".to_string(),
-        "0:a:0?".to_string(),
-        "-map".to_string(),
-        "1:a:0?".to_string(),
+        "1:a:0".to_string(),
         "-c".to_string(),
         "copy".to_string(),
         "-movflags".to_string(),

@@ -2565,7 +2565,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         Some(MediaPlaylistType::Other(value)) => {
             return Err(ManifestError::UnsupportedPlaylistFeature(format!(
                 "#EXT-X-PLAYLIST-TYPE:{}",
-                elide_hls_error_value(&value)
+                elide_hls_error_value(value)
             )));
         }
         Some(MediaPlaylistType::Vod) | Some(MediaPlaylistType::Event) | None => {}

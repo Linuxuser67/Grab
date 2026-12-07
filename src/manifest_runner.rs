@@ -7652,6 +7652,7 @@ segment-2.ts
                     "m3u8,ts,bin",
                     "-select_streams",
                     "v:0",
+                    "-show_packets",
                     "-show_entries",
                     "packet=pts",
                     "-of",

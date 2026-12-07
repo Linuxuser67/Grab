@@ -1439,14 +1439,23 @@ impl VideoManifest {
     }
 }
 
+/// Stem shared by the dest-dir part names (`<stem>.<kind>.<ext>`).
+fn dest_part_stem(dest: &Path) -> String {
+    dest.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "part".to_string())
+}
+
 /// Dest-dir part names (`<stem>.<kind>.<ext>`): deterministic across attempts; feed yt-dlp via `ytdlp_output_template`.
 pub(crate) fn dest_part_path(dest: &Path, kind: &str, ext: &str) -> PathBuf {
     let dir = dest.parent().unwrap_or_else(|| Path::new(""));
-    let stem = dest
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "part".to_string());
-    dir.join(format!("{stem}.{kind}.{ext}"))
+    dir.join(format!("{}.{kind}.{ext}", dest_part_stem(dest)))
+}
+
+/// Ownership prefix for HLS parts (`<stem>.hls.`), matching every
+/// `dest_part_path(dest, "hls", ..)` name (media, `.part`, subtitles).
+pub(crate) fn hls_staging_prefix(dest: &Path) -> String {
+    format!("{}.hls.", dest_part_stem(dest))
 }
 
 /// Render a literal path as a yt-dlp `-o` template: every `%` is doubled except the trailing `%(ext)s` field.
@@ -2002,6 +2011,9 @@ pub(crate) struct ResumeQuery<'a> {
     pub manifest: Option<&'a VideoManifest>,
     pub dest: &'a Path,
     pub staging: &'a Path,
+    /// This attempt's staging ownership prefix (`{stem}.{item_id}.`), used when
+    /// the manifest predates `staging_prefix`.
+    pub staging_prefix: &'a str,
     pub page_url: &'a str,
     pub quality: &'a str,
     pub video: Option<(&'a str, &'a str)>,
@@ -2024,7 +2036,9 @@ pub(crate) fn resume_plan(q: &ResumeQuery) -> ResumePlan {
         return ResumePlan::Finished;
     }
     // Oversize temps and sparse shells wipe and restart; anything else lets yt-dlp resume or download fresh.
-    if let Some(temp) = discover_unified_output(q.staging, None) {
+    // Scope the scan to this attempt's prefix: staging is the user's destination dir.
+    let prefix = m.staging_prefix.as_deref().unwrap_or(q.staging_prefix);
+    if let Some(temp) = discover_unified_output(q.staging, prefix, None) {
         let len = file_len(&temp);
         if q.total
             .is_some_and(|t| len.is_some_and(|n| n > unified_temp_limit(t)))
@@ -2065,14 +2079,27 @@ pub(crate) fn is_ytdlp_fragment(file_name: &str) -> bool {
     digits > 0 && after_f[digits..].starts_with('.')
 }
 
-/// Locate the unified download's output in staging: `after_move` print when trustworthy, else scan. Both use `unified_candidate`.
-pub(crate) fn discover_unified_output(staging: &Path, after_move: Option<&str>) -> Option<PathBuf> {
+/// Whether `file_name` is a media output this attempt owns: the staging prefix
+/// is the ownership proof (staging is the user's destination directory).
+fn owned_unified_candidate(file_name: &str, staging_prefix: &str) -> bool {
+    file_name.starts_with(staging_prefix) && unified_candidate(file_name)
+}
+
+/// Locate the unified download's output in staging: `after_move` print when
+/// trustworthy, else the largest media file under this attempt's
+/// `staging_prefix`. Staging is the user's destination directory, so the
+/// prefix is the ownership proof: a media file without it is never claimed.
+pub(crate) fn discover_unified_output(
+    staging: &Path,
+    staging_prefix: &str,
+    after_move: Option<&str>,
+) -> Option<PathBuf> {
     if let Some(path) = after_move
         && let Ok(canonical) = std::fs::canonicalize(path)
         && canonical.starts_with(staging)
         && canonical.is_file()
         && let Some(name) = canonical.file_name().and_then(|n| n.to_str())
-        && unified_candidate(name)
+        && owned_unified_candidate(name, staging_prefix)
     {
         return Some(canonical);
     }
@@ -2083,7 +2110,7 @@ pub(crate) fn discover_unified_output(staging: &Path, after_move: Option<&str>) 
             p.is_file()
                 && p.file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(unified_candidate)
+                    .is_some_and(|name| owned_unified_candidate(name, staging_prefix))
         })
         .max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
 }

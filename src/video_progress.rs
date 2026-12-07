@@ -302,9 +302,13 @@ impl HlsProgress {
     }
 }
 
+/// Cap on the carried partial line: a child can stream without newlines, and
+/// this buffer only feeds debug logging.
+const MAX_PENDING_TRACE_BYTES: usize = 64 * 1024;
+
 /// Trace yt-dlp's selected-format line as it streams past, to audit our pick
 /// against yt-dlp's own sort and id aliasing. `pending` carries a line split
-/// across 4 KiB reads.
+/// across 4 KiB reads, bounded so a newline-less stream cannot grow it forever.
 pub(crate) fn trace_format_lines(pending: &mut String, chunk: &[u8]) {
     pending.push_str(&String::from_utf8_lossy(chunk));
     while let Some(pos) = pending.find('\n') {
@@ -313,6 +317,10 @@ pub(crate) fn trace_format_lines(pending: &mut String, chunk: &[u8]) {
         if is_format_selection_line(line) {
             tracing::debug!("{line}");
         }
+    }
+    if pending.len() > MAX_PENDING_TRACE_BYTES {
+        let keep_from = pending.floor_char_boundary(pending.len() - MAX_PENDING_TRACE_BYTES);
+        pending.replace_range(..keep_from, "");
     }
 }
 

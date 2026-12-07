@@ -32,7 +32,7 @@ fn dash_preserve_does_not_deliver_after_discard_wins() {
     let staging = base.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
 
-    let part = staging.join("video.f137.mp4");
+    let part = staging.join("video.7.f137.mp4");
     let part_content = vec![b'p'; 2048];
     std::fs::write(&part, &part_content).unwrap();
     let dest = base.join("video.mp4");
@@ -43,6 +43,7 @@ fn dash_preserve_does_not_deliver_after_discard_wins() {
         std::path::Path::new("unused-ffmpeg"),
         &staging,
         &dest,
+        7,
         "https://example.com/video",
         &gate,
     ));
@@ -65,7 +66,7 @@ fn dash_preserve_success_marks_delivery() {
     let staging = base.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
 
-    let part = staging.join("video.f137.mp4");
+    let part = staging.join("video.7.f137.mp4");
     let part_content = vec![b'p'; 2048];
     std::fs::write(&part, &part_content).unwrap();
     let dest = base.join("video.mp4");
@@ -76,6 +77,7 @@ fn dash_preserve_success_marks_delivery() {
             std::path::Path::new("unused-ffmpeg"),
             &staging,
             &dest,
+            7,
             "https://example.com/video",
             &gate,
         )
@@ -91,6 +93,46 @@ fn dash_preserve_success_marks_delivery() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A leftover from another row (or the user) sharing the destination dir is
+/// never merged, renamed or deleted: only this item's staging prefix is ours.
+#[test]
+fn dash_preserve_ignores_foreign_parts_in_destination() {
+    let base =
+        std::env::temp_dir().join(format!("grab-dash-preserve-foreign-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let staging = base.join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+
+    let owned = staging.join("video.7.f137.mp4");
+    let owned_content = vec![b'o'; 2048];
+    std::fs::write(&owned, &owned_content).unwrap();
+    // Bigger than ours, so an unscoped scan would pick it first.
+    let foreign = staging.join("video.f140.m4a");
+    let foreign_content = vec![b'f'; 4096];
+    std::fs::write(&foreign, &foreign_content).unwrap();
+
+    let dest = base.join("video.mp4");
+    let gate = AttemptGate::new();
+    let result = crate::runtime::tokio_rt().block_on(try_merge_dash_partials(
+        std::path::Path::new("unused-ffmpeg"),
+        &staging,
+        &dest,
+        7,
+        "https://example.com/video",
+        &gate,
+    ));
+
+    assert_eq!(result, Some(owned_content.len() as u64));
+    assert_eq!(std::fs::read(&dest).unwrap(), owned_content);
+    assert!(!owned.exists());
+    assert_eq!(
+        std::fs::read(&foreign).unwrap(),
+        foreign_content,
+        "a foreign part must survive untouched"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A destination created after download preflight must never be replaced when
 /// preserving a single completed DASH part on Stop.
 #[test]
@@ -101,7 +143,7 @@ fn dash_preserve_single_part_does_not_clobber_existing_destination() {
     let staging = base.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
 
-    let part = staging.join("video.f137.mp4");
+    let part = staging.join("video.7.f137.mp4");
     let part_content = vec![b'p'; 2048];
     std::fs::write(&part, &part_content).unwrap();
     let dest = base.join("video.mp4");
@@ -113,6 +155,7 @@ fn dash_preserve_single_part_does_not_clobber_existing_destination() {
         std::path::Path::new("unused-ffmpeg"),
         &staging,
         &dest,
+        7,
         "https://example.com/video",
         &gate,
     ));
@@ -136,8 +179,8 @@ fn dash_preserve_merge_does_not_clobber_existing_destination() {
     let staging = base.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
 
-    let video_part = staging.join("video.f137.mp4");
-    let audio_part = staging.join("audio.f140.m4a");
+    let video_part = staging.join("video.7.f137.mp4");
+    let audio_part = staging.join("video.7.f140.m4a");
     std::fs::write(&video_part, vec![b'v'; 2048]).unwrap();
     std::fs::write(&audio_part, vec![b'a'; 2048]).unwrap();
 
@@ -161,6 +204,7 @@ fn dash_preserve_merge_does_not_clobber_existing_destination() {
         &fake_ffmpeg,
         &staging,
         &dest,
+        7,
         "https://example.com/video",
         &gate,
     ));

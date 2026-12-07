@@ -451,7 +451,7 @@ pub async fn fetch_video_infos(
             )
             .await;
             metadata_lookup_ms = phase_started.elapsed().as_millis() as u64;
-            let mut value = fetch_result?;
+            let value = fetch_result?;
             let phase_started = std::time::Instant::now();
             if let Some(mut playlist) = parse_playlist_json(&value, &url) {
                 retarget_story_items(&url, &mut playlist);

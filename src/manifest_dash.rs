@@ -2849,6 +2849,7 @@ fn substitute_template(
                     .representation_id
                     .as_deref()
                     .filter(|id| !id.is_empty())
+                    .filter(|id| !matches!(*id, "." | ".."))
                     .filter(|id| {
                         id.chars().all(|character| {
                             character.is_ascii_alphanumeric()

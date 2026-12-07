@@ -7678,9 +7678,9 @@ segment-2.ts
                 .checked_add(90_000)
                 .expect("one second of MPEG-TS ticks fits the fixture clock")
                 % (1_u64 << 33)
-            } else {
+        } else {
             450_000
-            };
+        };
         let subtitle_plan = if let Some(format) = native_subtitle_format {
             let subtitle_dir = fixture.path().join("subtitles");
             std::fs::create_dir(&subtitle_dir).expect("create HLS subtitle fixture directory");

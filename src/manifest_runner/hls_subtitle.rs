@@ -361,7 +361,9 @@ caption.vtt
             "a remote NOTE must not be trusted as proof that Grab already mapped timestamps"
         );
         assert_eq!(
-            tokio::fs::read(&path).await.expect("read untouched remote VTT"),
+            tokio::fs::read(&path)
+                .await
+                .expect("read untouched remote VTT"),
             unmapped_with_spoofed_marker,
             "unverified source bytes must not be marked as a Grab-transformed segment"
         );

@@ -341,6 +341,51 @@ caption.vtt
         );
     }
 
+    #[tokio::test]
+    async fn remote_webvtt_cannot_spoof_the_persisted_timestamp_map_marker() {
+        let directory = tempfile::tempdir().expect("create WebVTT staging directory");
+        let plan = plan(FINITE_VOD);
+        let resource = plan
+            .resources
+            .first()
+            .expect("finite VOD plan contains a subtitle segment");
+        let path = directory.path().join(&resource.filename);
+        let unmapped_with_spoofed_marker = b"WEBVTT\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n00:00:01.000 --> 00:00:02.000\nRelative\n";
+        tokio::fs::write(&path, unmapped_with_spoofed_marker)
+            .await
+            .expect("write remote WebVTT containing a spoofed marker");
+
+        let result = super::map_staged_webvtt_segments(directory.path(), &plan).await;
+        assert!(
+            result.is_err(),
+            "a remote NOTE must not be trusted as proof that Grab already mapped timestamps"
+        );
+        assert_eq!(
+            tokio::fs::read(&path).await.expect("read untouched remote VTT"),
+            unmapped_with_spoofed_marker,
+            "unverified source bytes must not be marked as a Grab-transformed segment"
+        );
+
+        let mapped_with_spoofed_marker = b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:1026000\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n00:00:01.000 --> 00:00:02.000\nMapped\n";
+        tokio::fs::write(&path, mapped_with_spoofed_marker)
+            .await
+            .expect("write mapped remote WebVTT containing a spoofed marker");
+        assert!(
+            super::map_staged_webvtt_segments(directory.path(), &plan)
+                .await
+                .expect("the timestamp map should be applied to remote content"),
+            "a source timestamp map must be applied even when remote cue text contains Grab's marker"
+        );
+        let mapped = tokio::fs::read_to_string(&path)
+            .await
+            .expect("read transformed remote VTT");
+        assert!(!mapped.contains("X-TIMESTAMP-MAP="));
+        assert!(
+            mapped.contains("00:00:12.400 --> 00:00:13.400"),
+            "the cue must be mapped from the source header, not left on its spoofed local clock"
+        );
+    }
+
     #[test]
     fn accepts_finite_end_list_vod_with_resources() {
         assert!(supports_incremental_vod(&plan(FINITE_VOD)));

@@ -58,6 +58,19 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.8~beta.4" type="development" date="2026-12-07">
+      <description>
+        <ul>
+          <li>Manifests: harden HLS parsing and restore ad-marked captures, close destination-part crash windows, make live finalization resumable and stop-safe, and preserve rebased output timestamps.</li>
+          <li>Downloads: keep expanded playlists queued, restore oversized queues instead of losing them, and refresh the UI after a successful Trash.</li>
+          <li>Rename and Undo: never adopt or truncate another row's file.</li>
+          <li>Video: keep subtitle and chapter metadata for --load-info-json, scope staging discovery and cleanup to the item, and restrict local FFmpeg inputs.</li>
+          <li>Add card: keep queued handoffs and public-only DNS leases tied to the card, and release row and picker widgets.</li>
+          <li>Network: keep loopback out of the system proxy, validate exported cookie fields, and bound the handoff cookie jar.</li>
+          <li>Security: redact native lookup errors in logs.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.8~beta.3" type="development" date="2026-12-06">
       <description>
         <ul>

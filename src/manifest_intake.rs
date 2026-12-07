@@ -2251,10 +2251,10 @@ video.m3u8
         let url = Url::parse(&format!("http://127.0.0.1:{port}/master.m3u8"))
             .expect("fixture manifest URL");
         let client = reqwest::Client::new();
-        let result = fetch_manifest_once_with_options(
+        let result = fetch_manifest_with_options(
             &client,
             Some(&client),
-            &url,
+            url,
             ManifestFetchOptions::download(ManifestTransportPolicy::HttpFixture),
         )
         .await;

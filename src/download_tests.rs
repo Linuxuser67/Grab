@@ -3186,6 +3186,57 @@ fn delete_download_removes_file_and_row() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A successful Trash must refresh the UI like every other removal path:
+/// queued count, action sensitivity and the auto-quit hook all read from
+/// `changed()`, and the async completion used to skip it.
+#[test]
+fn trash_completion_refreshes_the_ui() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("trash-notify");
+    let settings = test_settings();
+    let dir = glib::user_data_dir().join(format!("grab-trash-notify-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = format!("notify-{}.bin", std::process::id());
+    let file = dir.join(&name);
+    std::fs::write(&file, b"bye").unwrap();
+
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings);
+    let item = DownloadItem::new(
+        7,
+        "https://example.com/notify.bin",
+        &name,
+        &dir.to_string_lossy(),
+    );
+    item.set_status(DownloadStatus::Done);
+    store.append(&item);
+
+    let refreshes = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let seen = std::rc::Rc::clone(&refreshes);
+    manager.set_on_change(move || seen.set(seen.get() + 1));
+
+    let guard = manager.begin_trash(7).unwrap();
+    assert_eq!(refreshes.get(), 1, "claiming the row refreshes the UI");
+    glib::MainContext::default()
+        .block_on(manager.delete_download_with_guard(7, guard))
+        .unwrap();
+    // Claim (1) + completion (2) + the lease-release refresh (3) queued as
+    // the last OperationLockLease clone is consumed. Without the completion
+    // refresh this reads 2.
+    assert_eq!(
+        refreshes.get(),
+        3,
+        "committing the Trash must refresh the UI, not just remove the row"
+    );
+    quiesce(&glib::MainContext::default());
+    assert_eq!(store.n_items(), 0);
+    // Undo the test's own Trash litter.
+    let trash = glib::user_data_dir().join("Trash");
+    let _ = std::fs::remove_file(trash.join("files").join(&name));
+    let _ = std::fs::remove_file(trash.join("info").join(format!("{name}.trashinfo")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn finish_cleans_untoggled_placeholders() {
     // Two-file archive ("a.txt", "sub/b.txt"), only the first kept.

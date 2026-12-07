@@ -748,7 +748,10 @@ fn append_local_ffmpeg_input(argv: &mut Vec<String>, path: &Path, demuxer: &str)
 /// Pin only containers whose format is known; data is deliberately fail-closed
 /// for unknown extensions rather than asking FFmpeg to probe.
 fn local_dash_part_demuxer(path: &Path) -> &'static str {
-    let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
     let filename = filename.strip_suffix(".part").unwrap_or(filename);
     let extension = Path::new(filename)
         .extension()

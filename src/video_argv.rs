@@ -1020,6 +1020,54 @@ mod live_remux_argv_tests {
     }
 }
 
+
+#[cfg(test)]
+mod local_ffmpeg_input_hardening_tests {
+    use super::{dash_merge_argv, live_remux_argv};
+    use std::path::Path;
+
+    fn assert_input_options(args: &[String], path: &str, demuxer: &str) {
+        let input = args
+            .windows(2)
+            .position(|pair| pair[0] == "-i" && pair[1] == path)
+            .expect("input path is present");
+        let options = args[input - 4..input]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            options,
+            vec!["-protocol_whitelist", "file", "-f", demuxer],
+            "local FFmpeg inputs must deny network protocols and pin their demuxer"
+        );
+    }
+
+    #[test]
+    fn stopped_live_capture_is_read_only_local_mpegts() {
+        let args = live_remux_argv(
+            Path::new("capture.mp4.part"),
+            Path::new("finished.mp4.part"),
+            false,
+            true,
+            false,
+            "",
+        );
+        assert_input_options(&args, "capture.mp4.part", "mpegts");
+    }
+
+    #[test]
+    fn dash_merge_pins_each_mp4_family_input_and_denies_network_protocols() {
+        let args = dash_merge_argv(
+            Path::new("video.f137.mp4.part"),
+            Path::new("audio.f140.m4a.part"),
+            Path::new("merged.mp4"),
+            "",
+        );
+        assert_input_options(&args, "video.f137.mp4.part", "mov");
+        assert_input_options(&args, "audio.f140.m4a.part", "mov");
+    }
+}
+
 #[cfg(test)]
 mod hls_protocol_family_tests {
     use super::{hls_format_spec, live_hls_format_spec};

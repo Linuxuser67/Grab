@@ -2799,7 +2799,7 @@ fn push_torrent_picker_page(
     });
 
     {
-        let close_card = Rc::downgrade(close_card);
+        let close_card = Rc::downgrade(&close_card);
         let grid = grid.clone();
         let error_caption = error_caption.downgrade();
         add_btn.connect_clicked(move |add_btn| {
@@ -6879,7 +6879,11 @@ mod tests {
         let handoff = || ("https://example.test/a".to_string(), None, Vec::new(), None);
 
         // The entry still holds the popped URL: activate it, queue untouched.
-        assert!(activate_drained_handoff(&pending, "https://example.test/a", handoff()));
+        assert!(activate_drained_handoff(
+            &pending,
+            "https://example.test/a",
+            handoff()
+        ));
         assert!(pending.borrow().is_empty());
 
         // Card closed (close_card clears the entry) before the activate idle:
@@ -6897,9 +6901,16 @@ mod tests {
             Vec::new(),
             None,
         ));
-        assert!(!activate_drained_handoff(&pending, "https://example.test/b", handoff()));
+        assert!(!activate_drained_handoff(
+            &pending,
+            "https://example.test/b",
+            handoff()
+        ));
         let queued: Vec<String> = pending.borrow().iter().map(|p| p.0.clone()).collect();
-        assert_eq!(queued, vec!["https://example.test/a", "https://example.test/c"]);
+        assert_eq!(
+            queued,
+            vec!["https://example.test/a", "https://example.test/c"]
+        );
     }
 
     #[test]

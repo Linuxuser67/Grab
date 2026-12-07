@@ -26,7 +26,7 @@ pub struct DownloadOptions {
 }
 
 /// Default UA for native HTTP requests and plain downloads (fixed; some hosts refuse bot-like UAs).
-pub(crate) const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub(crate) const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 
 pub const PROXY_MODE_SYSTEM: &str = "system";
 pub const PROXY_MODE_MANUAL: &str = "manual";

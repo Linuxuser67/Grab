@@ -381,12 +381,8 @@ fn picker_grid_page_and_download_row_are_released_after_leaving_the_ui() {
 
     // The rename action group is stored on the row, so a strong row capture in
     // its callback left the row (widgets, popover, controllers) alive forever.
-    let item = crate::download::DownloadItem::new(
-        1,
-        "https://example.com/file",
-        "file.bin",
-        "/tmp",
-    );
+    let item =
+        crate::download::DownloadItem::new(1, "https://example.com/file", "file.bin", "/tmp");
     manager.store().append(&item);
     let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
     let row_weak = {

@@ -599,6 +599,16 @@ fn dash_next_refresh_deadline(
     }
 }
 
+/// How long a dynamic MPD may fail to reload before the capture is finalized.
+///
+/// Mirrors the HLS poller: three update periods, with a floor so a very short
+/// MPD update period does not end an otherwise healthy capture immediately.
+fn dash_live_reload_stall_window(minimum_update_period: Duration) -> Duration {
+    minimum_update_period
+        .saturating_mul(3)
+        .max(Duration::from_secs(30))
+}
+
 async fn dash_live_resource_needs_fetch(
     directory: &Path,
     resource: &DashResource,
@@ -1105,6 +1115,7 @@ pub(super) async fn run_live_dash_tracks(
             }
         }
     }
+    let mut last_successful_refresh_at = Instant::now();
     loop {
         if dash_presentation_ended(&current_video_plan.presentation) {
             finish_capture!(DashLiveCaptureOutcome::Ended);
@@ -1158,7 +1169,33 @@ pub(super) async fn run_live_dash_tracks(
                 });
             }
             Err(crate::manifest_intake::ManifestIntakeError::Retryable(error)) => {
-                return Err(ManifestRunError::Retryable(error));
+                // Mirror the HLS poller: keep the capture alive through a
+                // short MPD outage, then preserve committed media on a stall.
+                let now = Instant::now();
+                let minimum_update_period = match &current_video_plan.presentation {
+                    DashPresentation::Dynamic(dynamic) => dynamic.minimum_update_period,
+                    DashPresentation::Static => Duration::ZERO,
+                };
+                let stall_window = dash_live_reload_stall_window(minimum_update_period);
+                if now.saturating_duration_since(last_successful_refresh_at) >= stall_window {
+                    tracing::warn!(
+                        error = %error,
+                        stall_ms = stall_window.as_millis() as u64,
+                        "dynamic DASH MPD refresh stalled; preserving committed media"
+                    );
+                    finish_capture!(if video.state.segments.is_empty() {
+                        DashLiveCaptureOutcome::Discard
+                    } else {
+                        DashLiveCaptureOutcome::Unrecoverable
+                    });
+                }
+                next_refresh_at =
+                    now.checked_add(minimum_update_period.max(Duration::from_secs(1)));
+                tracing::debug!(
+                    error = %error,
+                    "transient DASH MPD refresh failure; preserving capture and retrying"
+                );
+                continue;
             }
             Err(error) => {
                 tracing::warn!(error = %error, "dynamic DASH MPD refresh failed; preserving committed media");
@@ -1214,6 +1251,7 @@ pub(super) async fn run_live_dash_tracks(
         current_video_plan = refreshed.0;
         current_audio_plan = refreshed.1;
         next_refresh_at = dash_next_refresh_deadline(&current_video_plan.presentation)?;
+        last_successful_refresh_at = Instant::now();
         let current_audio_bytes = match audio.as_ref() {
             Some((track, _)) => {
                 dash_live_track_bytes(
@@ -1367,6 +1405,18 @@ pub(super) async fn run_live_dash_tracks(
 #[cfg(test)]
 mod dash_live_segment_index_tests {
     use super::*;
+
+    #[test]
+    fn reload_stall_window_uses_three_update_periods_with_a_floor() {
+        assert_eq!(
+            dash_live_reload_stall_window(Duration::from_secs(2)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            dash_live_reload_stall_window(Duration::from_secs(20)),
+            Duration::from_secs(60)
+        );
+    }
 
     #[test]
     fn segment_index_preserves_first_match_and_tracks_unique_numbers() {

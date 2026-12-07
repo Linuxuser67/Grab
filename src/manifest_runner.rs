@@ -1449,14 +1449,25 @@ where
                 if let Some(sender) = audio_abort.take() {
                     let _ = sender.send(intent);
                 }
-                if video_finished {
-                    let _ = (&mut audio).await;
+                // Draining after a stop must not hide a real transfer error
+                // that raced the intent: a failed track still fails the pair.
+                let (video_result, audio_result): (
+                    Result<bool, ManifestRunError>,
+                    Result<bool, ManifestRunError>,
+                ) = if video_finished {
+                    (Ok(true), (&mut audio).await)
                 } else if audio_finished {
-                    let _ = (&mut video).await;
+                    ((&mut video).await, Ok(true))
                 } else {
-                    let _ = tokio::join!(&mut video, &mut audio);
-                }
-                return Ok(false);
+                    tokio::join!(&mut video, &mut audio)
+                };
+                return match (video_result.err(), audio_result.err()) {
+                    (Some(video_error), Some(audio_error)) => {
+                        Err(combine_parallel_track_errors(video_error, audio_error))
+                    }
+                    (Some(error), None) | (None, Some(error)) => Err(error),
+                    (None, None) => Ok(false),
+                };
             }
             result = &mut video, if !video_finished => {
                 video_finished = true;
@@ -1590,6 +1601,43 @@ mod parallel_manifest_track_tests {
 
         assert!(sent.is_ok(), "the manager stop signal should be accepted");
         assert!(!result.expect("stopped track transfers should not fail"));
+    }
+
+    #[tokio::test]
+    async fn static_track_pair_keeps_track_errors_that_race_a_stop_intent() {
+        let (stop_sender, mut abort) = tokio::sync::oneshot::channel();
+        let (video_abort, video_abort_receiver) = tokio::sync::oneshot::channel();
+        let (audio_abort, audio_abort_receiver) = tokio::sync::oneshot::channel();
+        let video = async move {
+            video_abort_receiver
+                .await
+                .expect("video stop should be forwarded");
+            Err(ManifestRunError::Failed(
+                "video staging write failed".to_string(),
+            ))
+        };
+        let audio = async move {
+            audio_abort_receiver
+                .await
+                .expect("audio stop should be forwarded");
+            Err(ManifestRunError::Retryable(
+                "audio request timed out".to_string(),
+            ))
+        };
+
+        let transfer =
+            transfer_parallel_manifest_tracks(video, audio, &mut abort, video_abort, audio_abort);
+        let (result, sent) = tokio::join!(transfer, async move {
+            stop_sender.send(crate::video::StopIntent::Finish)
+        });
+
+        assert!(sent.is_ok(), "the manager stop signal should be accepted");
+        assert!(matches!(
+            result,
+            Err(ManifestRunError::Failed(message))
+                if message.contains("video staging write failed")
+                    && message.contains("audio request timed out")
+        ));
     }
 
     #[tokio::test]
@@ -2319,7 +2367,10 @@ async fn prepare_live_hls_finalization(
         }
     }
 
-    ensure_live_finish_marker(staging, transfer.downloaded.load(Ordering::Relaxed))
+    let staged_bytes =
+        hls_live::staged_live_hls_bytes(source_url, video_dir, has_audio.then_some(audio_dir))
+            .await?;
+    ensure_live_finish_marker(staging, staged_bytes)
         .await
         .map_err(ManifestRunError::Failed)?;
     transfer.tx.send(EngineMsg::LiveFinalizing).ok();
@@ -3641,10 +3692,7 @@ struct ManifestFinalization<'a> {
     downloaded: &'a AtomicU64,
 }
 
-/// Mux the staged tracks, validate the output, and publish it without clobbering.
-///
-/// The staging data is retained on every failure before publication so the queue
-/// can retry without downloading already completed resources.
+/// Take a queued stop intent so finalization can honor it before muxing.
 fn pending_manifest_stop_intent(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Option<crate::video::StopIntent> {
@@ -4577,13 +4625,26 @@ async fn read_live_finish_marker(directory: &Path) -> Result<Option<u64>, String
 }
 
 /// Persist the finish decision before finalization so retries never resume capture.
+///
+/// The byte count is a progress and space-preflight estimate, not an integrity
+/// check: a retry re-derives it from staged state and may legitimately differ
+/// from the count written by an interrupted attempt. Keep the larger estimate
+/// so a stale marker can never block finalizing an intact recording.
 async fn ensure_live_finish_marker(directory: &Path, staged_bytes: u64) -> Result<(), String> {
     if let Some(existing_bytes) = read_live_finish_marker(directory).await? {
-        return if existing_bytes == staged_bytes {
-            Ok(())
-        } else {
-            Err("The live finish marker byte count changed between attempts".to_string())
-        };
+        if existing_bytes >= staged_bytes {
+            return Ok(());
+        }
+        let contents = format!("{LIVE_FINISH_MARKER_VERSION}\n{staged_bytes}\n");
+        crate::staged_file::write_staged_file_atomic(
+            directory,
+            "live-capture.finished.part",
+            LIVE_FINISH_MARKER_NAME,
+            contents.as_bytes(),
+            crate::staged_file::StagedPublish::Replace,
+        )
+        .await?;
+        return sync_staging_directory(directory).await;
     }
 
     let contents = format!("{LIVE_FINISH_MARKER_VERSION}\n{staged_bytes}\n");
@@ -4682,7 +4743,7 @@ async fn fetch_hls_resources_incrementally(
     let result = async {
         let jobs = futures_util::stream::iter(resources.into_iter().enumerate().map(
             |(index, resource)| async move {
-                fetch_resource_with_retry(
+                fetch_resource(
                     client,
                     resource_retry_client,
                     resource,
@@ -4872,7 +4933,7 @@ async fn fetch_resources_with_stop_and_retry(
             let tx = tx.clone();
             let downloaded = Arc::clone(downloaded);
             async move {
-                fetch_resource_with_retry(
+                fetch_resource(
                     &client,
                     resource_retry_client.as_ref(),
                     resource,
@@ -5030,7 +5091,11 @@ async fn send_manifest_resource_request(
     .await
 }
 
-async fn fetch_resource_with_retry(
+/// Fetch one manifest resource and publish the rolled-back progress on failure.
+///
+/// This makes one attempt; the only request-level retry (a 403 without source
+/// headers) lives in [`send_manifest_resource_request`].
+async fn fetch_resource(
     client: &reqwest::Client,
     resource_retry_client: Option<&reqwest::Client>,
     resource: Resource,
@@ -5860,7 +5925,7 @@ async fn fetch_and_write_ordered_track(
             let tx = tx.clone();
             let downloaded = Arc::clone(downloaded);
             async move {
-                fetch_resource_with_retry(
+                fetch_resource(
                     &client,
                     resource_retry_client,
                     resource,
@@ -6359,11 +6424,16 @@ async fn run_ffmpeg_with_offsets_timeout(
         }
         tail.into_iter().collect::<Vec<_>>().join("\n")
     });
+    let mux_deadline = options.timeout.map(|timeout| Instant::now() + timeout);
     let status = tokio::select! {
         biased;
         stop = &mut *abort => match crate::video::stop_intent_or_pause(stop) {
             crate::video::StopIntent::Finish => {
-                wait_for_manifest_mux(&mut child, options.timeout).await
+                // Finish only stops waiting for new input; the mux keeps the
+                // deadline already started above instead of restarting it.
+                let remaining = mux_deadline
+                    .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+                wait_for_manifest_mux(&mut child, remaining).await
             },
             crate::video::StopIntent::Pause => {
                 return Ok(stop_ffmpeg_for_intent(
@@ -9260,7 +9330,7 @@ segment-2.m4s
     }
 
     #[tokio::test]
-    async fn live_finish_marker_is_idempotent_and_preserves_committed_bytes() {
+    async fn live_finish_marker_is_monotonic_and_never_blocks_a_resume() {
         let directory = tempfile::tempdir().expect("create live finish marker directory");
         assert_eq!(
             read_live_finish_marker(directory.path())
@@ -9281,11 +9351,24 @@ segment-2.m4s
         ensure_live_finish_marker(directory.path(), 123_456)
             .await
             .expect("repeated finish marker write is idempotent");
-        assert!(
-            ensure_live_finish_marker(directory.path(), 123_457)
+        ensure_live_finish_marker(directory.path(), 123_457)
+            .await
+            .expect("a larger re-derived byte count must not fail the resume");
+        assert_eq!(
+            read_live_finish_marker(directory.path())
                 .await
-                .is_err(),
-            "a retry must not silently change the committed byte count"
+                .expect("read raised finish marker"),
+            Some(123_457)
+        );
+        ensure_live_finish_marker(directory.path(), 123_000)
+            .await
+            .expect("a smaller re-derived byte count must not fail the resume");
+        assert_eq!(
+            read_live_finish_marker(directory.path())
+                .await
+                .expect("read preserved finish marker"),
+            Some(123_457),
+            "the marker must keep the largest estimate across attempts"
         );
     }
 
@@ -10181,7 +10264,7 @@ segment-2.m4s
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = AtomicU64::new(0);
-        let result = fetch_resource_with_retry(
+        let result = fetch_resource(
             &client,
             None,
             resource.clone(),
@@ -10247,7 +10330,7 @@ segment-2.m4s
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = AtomicU64::new(0);
-        let result = fetch_resource_with_retry(
+        let result = fetch_resource(
             &client,
             None,
             resource.clone(),
@@ -10412,7 +10495,7 @@ segment-2.m4s
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = AtomicU64::new(0);
-        let result = fetch_resource_with_retry(
+        let result = fetch_resource(
             &client,
             None,
             resource.clone(),

@@ -1651,6 +1651,8 @@ pub(super) fn prepare_live_update(
         new_segments: delta.new_segments,
         referenced_resources: delta.referenced_resources,
         new_resource_names,
+        // LL-HLS staging names encode the media sequence, so the local
+        // playlist does not need a separate EXT-X-MEDIA-SEQUENCE base.
         media_sequence: 0,
         target_duration: snapshot.source_target_duration,
         kind: HlsLiveUpdateKind::LowLatency {

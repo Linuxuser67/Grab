@@ -2095,9 +2095,16 @@ pub(crate) fn discover_unified_output(
     after_move: Option<&str>,
 ) -> Option<PathBuf> {
     if let Some(path) = after_move
+        // Inspect the supplied path before canonicalize: canonicalize follows
+        // symlinks, which would otherwise turn a planted link into a regular
+        // file candidate.
+        && let Ok(metadata) = std::fs::symlink_metadata(path)
+        && metadata.file_type().is_file()
+        && let Ok(canonical_staging) = std::fs::canonicalize(staging)
         && let Ok(canonical) = std::fs::canonicalize(path)
-        && canonical.starts_with(staging)
-        && canonical.is_file()
+        // after_move must identify a direct child produced by this attempt,
+        // not a nested file that happens to carry the expected prefix.
+        && canonical.parent() == Some(canonical_staging.as_path())
         && let Some(name) = canonical.file_name().and_then(|n| n.to_str())
         && owned_unified_candidate(name, staging_prefix)
     {

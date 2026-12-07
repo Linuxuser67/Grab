@@ -8056,49 +8056,49 @@ segment-2.ts
             resource.url = Url::parse(&format!("http://{address}/{name}"))
                 .expect("set local AES-128 fixture resource URL");
         }
-        let source_first_video_pts_seconds =
-            if native_subtitle_format == Some(SubtitleFormat::Text) {
-                let source_probe = tokio::process::Command::new("ffprobe")
-                    .args([
-                        "-v",
-                        "error",
-                        "-protocol_whitelist",
-                        "file,crypto",
-                        "-allowed_extensions",
-                        "m3u8,ts,bin",
-                        "-select_streams",
-                        "v:0",
-                        "-show_packets",
-                        "-show_entries",
-                        "packet=pts_time",
-                        "-of",
-                        "csv=p=0",
-                    ])
-                    .arg(&playlist_path)
-                    .output()
-                    .await
-                    .expect("probe the source HLS video timestamp");
+        let source_first_video_pts_seconds = if native_subtitle_format == Some(SubtitleFormat::Text)
+        {
+            let source_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,crypto",
+                    "-allowed_extensions",
+                    "m3u8,ts,bin",
+                    "-select_streams",
+                    "v:0",
+                    "-show_packets",
+                    "-show_entries",
+                    "packet=pts_time",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&playlist_path)
+                .output()
+                .await
+                .expect("probe the source HLS video timestamp");
+            assert!(
+                source_probe.status.success(),
+                "ffprobe rejected the AES-128 HLS fixture: {}",
+                String::from_utf8_lossy(&source_probe.stderr)
+            );
+            let first_video_pts_seconds = String::from_utf8_lossy(&source_probe.stdout)
+                .lines()
+                .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+                .expect("the HLS source must contain a video packet PTS");
+            if shifted_webvtt_fixture {
                 assert!(
-                    source_probe.status.success(),
-                    "ffprobe rejected the AES-128 HLS fixture: {}",
+                    first_video_pts_seconds >= 9.9,
+                    "the shifted HLS fixture must retain its ten-second source offset, got PTS {first_video_pts_seconds}s; stdout={} stderr={}",
+                    String::from_utf8_lossy(&source_probe.stdout),
                     String::from_utf8_lossy(&source_probe.stderr)
                 );
-                let first_video_pts_seconds = String::from_utf8_lossy(&source_probe.stdout)
-                    .lines()
-                    .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
-                    .expect("the HLS source must contain a video packet PTS");
-                if shifted_webvtt_fixture {
-                    assert!(
-                        first_video_pts_seconds >= 9.9,
-                        "the shifted HLS fixture must retain its ten-second source offset, got PTS {first_video_pts_seconds}s; stdout={} stderr={}",
-                        String::from_utf8_lossy(&source_probe.stdout),
-                        String::from_utf8_lossy(&source_probe.stderr)
-                    );
-                }
-                Some(first_video_pts_seconds)
-            } else {
-                None
-            };
+            }
+            Some(first_video_pts_seconds)
+        } else {
+            None
+        };
         let mapped_subtitle_mpegts = if shifted_webvtt_fixture {
             let first_video_pts_seconds = source_first_video_pts_seconds
                 .expect("shifted WebVTT fixture must have a measured video PTS");

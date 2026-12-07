@@ -703,6 +703,58 @@ mod opaque_resource_arbitration_tests {
     }
 
     #[tokio::test]
+    async fn successful_video_extractor_is_not_held_for_the_full_mime_probe_budget() {
+        let video = VideoLookupResult {
+            probe_json_key: (
+                "https://cdn.example.test/playback".to_string(),
+                "firefox".to_string(),
+                None,
+                crate::referrer::SourceIdentity::Absent,
+            ),
+            ytdlp_result: Ok((
+                crate::video::ProbeResult::Single(crate::video::VideoInfo {
+                    title: "fixture".into(),
+                    page_url: "https://cdn.example.test/playback".into(),
+                    formats: Vec::new().into_boxed_slice(),
+                    is_live: false,
+                    fetchable: true,
+                }),
+                None,
+            )),
+            gallery_error: None,
+            native_fallback_reason: None,
+        };
+        let dropped = Arc::new(AtomicBool::new(false));
+        let direct_drop = DropFlag(Arc::clone(&dropped));
+        let started = tokio::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_millis(500),
+            arbitrate_opaque_resource_lookup(
+                async move {
+                    let _drop = direct_drop;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    DirectResourceOutcome::Unknown
+                },
+                async { Ok(MediaLookupOutcome::Video(Box::new(video))) },
+            ),
+        )
+        .await;
+
+        assert!(
+            matches!(
+                result,
+                Ok(OpaqueLookupDecision::Extractors(Ok(_)))
+            ),
+            "a successful video extraction must finish without waiting for the full MIME probe"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the extractor result should stay within the shorter direct-probe grace window"
+        );
+        assert!(dropped.load(Ordering::SeqCst), "the abandoned MIME probe must be cancelled");
+    }
+
+    #[tokio::test]
     async fn extractor_failure_waits_for_a_positive_direct_file_probe() {
         let result = arbitrate_opaque_resource_lookup(
             async {

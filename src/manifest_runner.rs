@@ -3306,12 +3306,14 @@ async fn run_incremental_hls_vod(
     } else {
         None
     };
+    let align_subtitles_to_video_start = external_caption.is_some();
     let remux_subtitles = SubtitleOutput {
         input: subtitle_input.as_deref(),
         embed: embed_subtitles,
         sidecar: subtitle_sidecar.as_deref(),
         format: output_subtitle_format,
         metadata: selected_subtitle_metadata,
+        align_to_video_start: align_subtitles_to_video_start,
     };
     let ffmpeg_subtitle_input = subtitle_input.clone();
     let ffmpeg_subtitle_sidecar = subtitle_sidecar.clone();
@@ -3328,6 +3330,7 @@ async fn run_incremental_hls_vod(
             sidecar: ffmpeg_subtitle_sidecar.as_deref(),
             format: output_subtitle_format,
             metadata: ffmpeg_subtitle_metadata.as_ref(),
+            align_to_video_start: align_subtitles_to_video_start,
         };
         run_ffmpeg_with_offsets_timeout(
             &ffmpeg_path,
@@ -4004,6 +4007,7 @@ async fn finalize_manifest_download(
         }
     };
     let output_container = manifest_output_container(&job.dest)?;
+    let align_subtitles_to_video_start = external_caption.is_some();
     // Text WebVTT playlists can be normalized to the destination container.
     // fMP4 subtitle playlists retain their source codec in MP4 instead of
     // being decoded to SRT or converted to mov_text.
@@ -4069,6 +4073,7 @@ async fn finalize_manifest_download(
                 sidecar: subtitle_sidecar.as_deref(),
                 format: subtitle_format,
                 metadata: subtitle_output_metadata,
+                align_to_video_start: align_subtitles_to_video_start,
             },
             &output_part,
             &mut abort,
@@ -6020,6 +6025,66 @@ fn add_hls_staging_options(command: &mut tokio::process::Command) {
     ]);
 }
 
+/// Probe only the first video packet from the staged input. Incremental HLS
+/// starts this mux only after the first complete segment has been published.
+async fn probe_first_video_pts(ffmpeg: &Path, input: &Path) -> Result<f64, ManifestRunError> {
+    let ffprobe = ffmpeg.with_file_name("ffprobe");
+    let mut command = tokio::process::Command::new(&ffprobe);
+    if is_hls_playlist_input(input) {
+        add_hls_staging_options(&mut command);
+    }
+    command.kill_on_drop(true);
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        command
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_packets",
+                "-show_entries",
+                "packet=pts_time",
+                "-read_intervals",
+                "%+#1",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(input)
+            .output(),
+    )
+    .await
+    .map_err(|_| {
+        ManifestRunError::Failed(format!(
+            "ffprobe timed out while reading the first video packet from {}",
+            input.display()
+        ))
+    })?
+    .map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not start ffprobe {}: {error}",
+            ffprobe.display()
+        ))
+    })?;
+    if !output.status.success() {
+        return Err(ManifestRunError::Failed(format!(
+            "ffprobe could not read the first video packet from {}: {}",
+            input.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+        .filter(|timestamp| timestamp.is_finite())
+        .ok_or_else(|| {
+            ManifestRunError::Failed(format!(
+                "ffprobe returned no finite first video packet timestamp for {}",
+                input.display()
+            ))
+        })
+}
+
 fn add_hls_incremental_reload_options(command: &mut tokio::process::Command) {
     // The local playlist intentionally remains open until Grab has fetched every
     // segment. Do not let FFmpeg's default reload counters mistake a slow fetch
@@ -6040,6 +6105,8 @@ struct SubtitleOutput<'a> {
     sidecar: Option<&'a Path>,
     format: SubtitleFormat,
     metadata: Option<&'a ManifestSubtitleMetadata>,
+    /// Align zero-origin text captions with the video source clock when preserving timestamps.
+    align_to_video_start: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -6086,7 +6153,7 @@ struct ManifestMuxOptions {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InputTimestampPolicy {
-    /// Preserve the shared source PTS clock across separate HLS renditions.
+    /// Preserve relative source timestamps, then rebase the first video packet to zero.
     Preserve,
     /// Let FFmpeg apply its normal output timestamp handling.
     Normalize,
@@ -6219,6 +6286,31 @@ async fn run_ffmpeg_with_offsets_timeout(
         return Err(mpegts_embedded_subtitle_error());
     }
 
+    let preserved_video_start_pts = if options.timestamp_policy == InputTimestampPolicy::Preserve {
+        let first_video_pts = probe_first_video_pts(ffmpeg, video_input.path).await?;
+        let video_input_offset = video_input
+            .timestamp_offset
+            .unwrap_or("0")
+            .parse::<f64>()
+            .map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "The video input has an invalid timestamp offset: {error}"
+                ))
+            })?;
+        let effective_start = first_video_pts + video_input_offset;
+        if !effective_start.is_finite() {
+            return Err(ManifestRunError::Failed(
+                "The first video timestamp is not finite after applying its input offset"
+                    .to_string(),
+            ));
+        }
+        Some(effective_start)
+    } else {
+        None
+    };
+    let output_timestamp_offset =
+        preserved_video_start_pts.map(|timestamp| format!("{:.9}", -timestamp));
+
     tracing::debug!(
         output = %output_label.display(),
         output_container = ?output_container,
@@ -6260,6 +6352,15 @@ async fn run_ffmpeg_with_offsets_timeout(
         if is_hls_playlist_input(subtitle_input) {
             add_hls_staging_options(&mut command);
         }
+        if subtitles.align_to_video_start {
+            if let Some(video_start_pts) = preserved_video_start_pts {
+                // Browser-supplied captions are relative to playback zero.
+                // Align them to the source clock before the common output rebase.
+                command
+                    .arg("-itsoffset")
+                    .arg(format!("{video_start_pts:.9}"));
+            }
+        }
         command.arg("-i").arg(subtitle_input);
     }
     // -map is an output option: it must follow every -i. FFmpeg treats an
@@ -6269,6 +6370,10 @@ async fn run_ffmpeg_with_offsets_timeout(
         command.arg("-map").arg("0:v:0?").arg("-map").arg("1:a:0?");
     } else {
         command.arg("-map").arg("0:v:0?").arg("-map").arg("0:a:0?");
+    }
+    if let Some(offset) = output_timestamp_offset.as_deref() {
+        // Shift mapped streams together while preserving their relative timestamps.
+        command.arg("-output_ts_offset").arg(offset);
     }
     command.args(["-c", "copy"]);
     if overwrite_output {
@@ -6323,6 +6428,9 @@ async fn run_ffmpeg_with_offsets_timeout(
         } else {
             "1:s:0"
         });
+        if let Some(offset) = output_timestamp_offset.as_deref() {
+            command.arg("-output_ts_offset").arg(offset);
+        }
         if subtitles.format == SubtitleFormat::Fmp4 {
             // Preserve the source subtitle codec through stream-copy.
             command.args(["-c:s", "copy", "-movflags", "+faststart", "-f", "mp4"]);
@@ -6471,6 +6579,91 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn fake_ffprobe_reporting_pts(directory: &Path, pts: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = directory.join("ffprobe");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\nprintf '%s\\n' '{pts}'\n"),
+        )
+        .expect("write fake ffprobe executable");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .expect("make fake ffprobe executable");
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preserved_timestamps_rebase_video_and_align_relative_subtitle_sidecars() {
+        let directory = tempfile::tempdir().expect("create FFmpeg timestamp test directory");
+        let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+        let _ffprobe = fake_ffprobe_reporting_pts(directory.path(), "11.400000000");
+        let output = directory.path().join("output.mp4");
+        let sidecar = directory.path().join("output.en.srt");
+        let (finish_sender, mut abort) = tokio::sync::oneshot::channel();
+        finish_sender
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue FFmpeg Finish intent");
+
+        run_ffmpeg_with_offsets(
+            &ffmpeg,
+            FfmpegInput {
+                path: Path::new("video.m3u8"),
+                timestamp_offset: None,
+            },
+            None,
+            InputTimestampPolicy::Preserve,
+            SubtitleOutput {
+                input: Some(Path::new("external-captions.srt")),
+                embed: false,
+                sidecar: Some(&sidecar),
+                format: SubtitleFormat::Text,
+                metadata: None,
+                align_to_video_start: true,
+            },
+            &output,
+            &mut abort,
+        )
+        .await
+        .expect("FFmpeg should finalize with a shared rebased timeline");
+
+        let args = std::fs::read_to_string(ffmpeg.with_extension("args"))
+            .expect("read recorded FFmpeg arguments")
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        assert!(args.iter().any(|argument| argument == "-copyts"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-itsoffset", "11.400000000"]),
+            "zero-origin browser captions must be shifted onto the video source clock: {args:?}"
+        );
+        let rebase_positions = args
+            .windows(2)
+            .enumerate()
+            .filter_map(|(index, pair)| {
+                (pair == ["-output_ts_offset", "-11.400000000"]).then_some(index)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rebase_positions.len(),
+            2,
+            "media and subtitle sidecar outputs must use the same timestamp rebase: {args:?}"
+        );
+        let media_output_index = args
+            .iter()
+            .position(|argument| argument == output.to_string_lossy().as_ref())
+            .expect("primary media output path");
+        let sidecar_output_index = args
+            .iter()
+            .position(|argument| argument == sidecar.to_string_lossy().as_ref())
+            .expect("subtitle sidecar output path");
+        assert!(rebase_positions[0] < media_output_index);
+        assert!(rebase_positions[1] < sidecar_output_index);
+    }
+
+    #[cfg(unix)]
     fn fake_ffmpeg_that_hangs(directory: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -6556,6 +6749,7 @@ mod tests {
                 sidecar: None,
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6593,6 +6787,7 @@ mod tests {
                 sidecar: Some(&sidecar),
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6650,6 +6845,7 @@ mod tests {
                 sidecar: None,
                 format: SubtitleFormat::Fmp4,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6676,6 +6872,7 @@ mod tests {
                 sidecar: Some(&sidecar),
                 format: SubtitleFormat::Fmp4,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6708,6 +6905,7 @@ mod tests {
                 sidecar: None,
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6754,6 +6952,7 @@ mod tests {
                 sidecar: None,
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -8190,6 +8389,32 @@ segment-2.ts
                 first_video_pts.abs() < 0.01,
                 "the mapped WebVTT output must rebase the first video PTS to zero, got {first_video_pts}s"
             );
+            let container_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=start_time",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                ])
+                .arg(&destination)
+                .output()
+                .await
+                .expect("probe output container start time");
+            assert!(
+                container_probe.status.success(),
+                "ffprobe rejected the output container: {}",
+                String::from_utf8_lossy(&container_probe.stderr)
+            );
+            let container_start_time = String::from_utf8_lossy(&container_probe.stdout)
+                .trim()
+                .parse::<f64>()
+                .expect("the MP4 container must report a start time");
+            assert!(
+                container_start_time.abs() < 0.01,
+                "the muxed MP4 container must start at zero, got {container_start_time}s"
+            );
             let cue_offset = first_cue_pts - first_video_pts;
             assert!(
                 (0.9..1.1).contains(&cue_offset),
@@ -9405,6 +9630,7 @@ segment-2.m4s
                 sidecar: None,
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
             Path::new("output.ts"),
             &mut abort,

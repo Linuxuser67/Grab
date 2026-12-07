@@ -3247,9 +3247,10 @@ async fn run_incremental_hls_vod(
     // Browser captions take precedence over a native rendition. A mapped
     // browser VTT carries the source clock; relative captions are shifted onto
     // it only when the selected mux policy preserves source timestamps.
-    let mapped_webvtt_timestamp_map_applied = external_caption
-        .as_ref()
-        .map_or(subtitle_timestamp_map_applied, |caption| caption.timestamp_map_applied);
+    let mapped_webvtt_timestamp_map_applied = match external_caption.as_ref() {
+        Some(caption) => caption.timestamp_map_applied,
+        None => subtitle_timestamp_map_applied,
+    };
     let timestamp_policy = if audio.is_some() || mapped_webvtt_timestamp_map_applied {
         InputTimestampPolicy::Preserve
     } else {
@@ -3858,9 +3859,10 @@ async fn finalize_manifest_download(
     // Browser captions are fetched before media transfer and retained as a
     // staged file until the selected tracks are finalized.
     let external_caption = pre_staged_caption;
-    let mapped_webvtt_timestamp_map_applied = external_caption
-        .as_ref()
-        .map_or(mapped_webvtt_timestamp_map_applied, |caption| caption.timestamp_map_applied);
+    let mapped_webvtt_timestamp_map_applied = match external_caption.as_ref() {
+        Some(caption) => caption.timestamp_map_applied,
+        None => mapped_webvtt_timestamp_map_applied,
+    };
     // Separate HLS renditions and already-mapped WebVTT cues share the source PTS clock.
     let timestamp_policy = if has_separate_hls_audio || mapped_webvtt_timestamp_map_applied {
         InputTimestampPolicy::Preserve
@@ -4024,8 +4026,13 @@ async fn finalize_manifest_download(
         && match external_caption.as_ref() {
             Some(caption) => !caption.timestamp_map_applied,
             None => {
-                matches!(&tracks, Tracks::Hls { subtitle: Some(_), .. })
-                    && !mapped_webvtt_timestamp_map_applied
+                matches!(
+                    &tracks,
+                    Tracks::Hls {
+                        subtitle: Some(_),
+                        ..
+                    }
+                ) && !mapped_webvtt_timestamp_map_applied
             }
         };
     // Text WebVTT playlists can be normalized to the destination container.

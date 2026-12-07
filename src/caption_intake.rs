@@ -795,6 +795,11 @@ pub(crate) fn apply_webvtt_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u
     if !lines[header_start].trim_start().starts_with(WEBVTT_HEADER) {
         return Ok(None);
     }
+    if header_start > 0 {
+        lines.drain(..header_start);
+    }
+    lines[0] = lines[0].trim_start().to_string();
+    let header_start = 0;
 
     const APPLIED_TIMESTAMP_MAP_NOTE: &str = "NOTE GRAB-SOURCE-CLOCK-APPLIED";
     let header_end = lines
@@ -1037,10 +1042,7 @@ fn format_webvtt_timestamp(milliseconds: i128) -> Result<String, String> {
 /// Prepare a browser caption for the shared FFmpeg mux timeline.
 /// WebVTT timestamp maps are converted to MPEG-TS cue times; SRT and unmapped
 /// WebVTT retain a playback-relative clock.
-fn prepare_caption_timestamps(
-    bytes: &[u8],
-    format: &str,
-) -> Result<(Vec<u8>, bool), String> {
+fn prepare_caption_timestamps(bytes: &[u8], format: &str) -> Result<(Vec<u8>, bool), String> {
     if format != "vtt" {
         return Ok((bytes.to_vec(), false));
     }
@@ -1293,6 +1295,7 @@ mod tests {
             prepare_caption_timestamps(mapped_source, "vtt").expect("valid timestamp map");
         assert!(timestamp_map_applied);
         let mapped_text = std::str::from_utf8(&mapped).expect("mapped VTT is UTF-8");
+        assert!(mapped_text.starts_with("\u{feff}WEBVTT"));
         assert!(mapped_text.contains("NOTE GRAB-SOURCE-CLOCK-APPLIED"));
         assert!(mapped_text.contains("00:00:12.400 --> 00:00:13.400"));
         assert!(!mapped_text.contains("X-TIMESTAMP-MAP="));

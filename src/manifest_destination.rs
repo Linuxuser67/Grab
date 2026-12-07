@@ -735,7 +735,9 @@ fn remove_created_part(path: &Path, expected: FileIdentity) -> Result<(), String
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
-            return Err(format!("Could not inspect the unowned manifest part: {error}"));
+            return Err(format!(
+                "Could not inspect the unowned manifest part: {error}"
+            ));
         }
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {

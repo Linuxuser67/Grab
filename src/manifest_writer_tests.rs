@@ -1303,8 +1303,8 @@ async fn destination_part_lost_after_checkpoint_verification_is_discarded_for_re
             92,
             track,
         )
-            .await
-            .expect("open destination writer")
+        .await
+        .expect("open destination writer")
     else {
         panic!("a fresh destination part must return an active writer");
     };
@@ -1322,8 +1322,10 @@ async fn destination_part_lost_after_checkpoint_verification_is_discarded_for_re
         .and_then(|name| name.to_str())
         .expect("part filename");
     let owner = staging.join(format!("{file_name}.owner.json"));
-    assert_eq!(tokio::fs::read(&part).await.expect("read committed part"), b"first");
-    drop(writer);
+    assert_eq!(
+        tokio::fs::read(&part).await.expect("read committed part"),
+        b"first"
+    );
 
     DROP_PART_BEFORE_REOPEN.with(|drop| drop.set(true));
     let reopened = OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
@@ -1342,7 +1344,10 @@ async fn destination_part_lost_after_checkpoint_verification_is_discarded_for_re
         Ok(_) => panic!("a lost part must not be resumed from an unverified checkpoint"),
         Err(error) => error,
     };
-    assert!(error.contains("disappeared"), "unexpected resume error: {error}");
+    assert!(
+        error.contains("disappeared"),
+        "unexpected resume error: {error}"
+    );
     assert!(!part.exists(), "the unverified part must be discarded");
     assert!(!owner.exists(), "its ownership record must be discarded");
 
@@ -1356,12 +1361,15 @@ async fn destination_part_lost_after_checkpoint_verification_is_discarded_for_re
             92,
             track,
         )
-            .await
-            .expect("rebuild from the retained source")
+        .await
+        .expect("rebuild from the retained source")
     else {
         panic!("the discarded prefix must be rebuilt from its source");
     };
-    assert_eq!(committed, 0, "the unverified prefix is rebuilt, not resumed");
+    assert_eq!(
+        committed, 0,
+        "the unverified prefix is rebuilt, not resumed"
+    );
     assert!(
         rebuilt
             .append_next(&mut abort)
@@ -1369,7 +1377,10 @@ async fn destination_part_lost_after_checkpoint_verification_is_discarded_for_re
             .expect("append rebuilt resource")
     );
     rebuilt.finish().await.expect("finish rebuilt part");
-    assert_eq!(tokio::fs::read(&part).await.expect("read rebuilt part"), b"first");
+    assert_eq!(
+        tokio::fs::read(&part).await.expect("read rebuilt part"),
+        b"first"
+    );
 
     tokio::fs::remove_dir_all(root)
         .await
@@ -1408,8 +1419,8 @@ async fn truncated_destination_part_after_checkpoint_verification_is_discarded_f
             93,
             track,
         )
-            .await
-            .expect("open destination writer")
+        .await
+        .expect("open destination writer")
     else {
         panic!("a fresh destination part must return an active writer");
     };
@@ -1427,8 +1438,10 @@ async fn truncated_destination_part_after_checkpoint_verification_is_discarded_f
         .and_then(|name| name.to_str())
         .expect("part filename");
     let owner = staging.join(format!("{file_name}.owner.json"));
-    assert_eq!(tokio::fs::read(&part).await.expect("read committed part"), b"first");
-    drop(writer);
+    assert_eq!(
+        tokio::fs::read(&part).await.expect("read committed part"),
+        b"first"
+    );
 
     TRUNCATE_PART_BEFORE_REOPEN.with(|length| length.set(Some(2)));
     let reopened = OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
@@ -1447,7 +1460,10 @@ async fn truncated_destination_part_after_checkpoint_verification_is_discarded_f
         Ok(_) => panic!("a truncated part must not be resumed from an unverified checkpoint"),
         Err(error) => error,
     };
-    assert!(error.contains("shorter"), "unexpected resume error: {error}");
+    assert!(
+        error.contains("shorter"),
+        "unexpected resume error: {error}"
+    );
     assert!(!part.exists(), "the unverified part must be discarded");
     assert!(!owner.exists(), "its ownership record must be discarded");
 
@@ -1461,12 +1477,15 @@ async fn truncated_destination_part_after_checkpoint_verification_is_discarded_f
             93,
             track,
         )
-            .await
-            .expect("rebuild from the retained source")
+        .await
+        .expect("rebuild from the retained source")
     else {
         panic!("the discarded prefix must be rebuilt from its source");
     };
-    assert_eq!(committed, 0, "the unverified prefix is rebuilt, not resumed");
+    assert_eq!(
+        committed, 0,
+        "the unverified prefix is rebuilt, not resumed"
+    );
     assert!(
         rebuilt
             .append_next(&mut abort)
@@ -1474,7 +1493,10 @@ async fn truncated_destination_part_after_checkpoint_verification_is_discarded_f
             .expect("append rebuilt resource")
     );
     rebuilt.finish().await.expect("finish rebuilt part");
-    assert_eq!(tokio::fs::read(&part).await.expect("read rebuilt part"), b"first");
+    assert_eq!(
+        tokio::fs::read(&part).await.expect("read rebuilt part"),
+        b"first"
+    );
 
     tokio::fs::remove_dir_all(root)
         .await
@@ -1503,18 +1525,23 @@ async fn truncated_staged_part_after_checkpoint_verification_is_discarded_for_re
     assert!(writer.append_next(&mut abort).await.expect("append first"));
     drop(writer);
     let part = directory.join("track.mp4.part");
-    assert_eq!(tokio::fs::read(&part).await.expect("read committed part"), b"first");
+    assert_eq!(
+        tokio::fs::read(&part).await.expect("read committed part"),
+        b"first"
+    );
 
     TRUNCATE_PART_BEFORE_REOPEN.with(|length| length.set(Some(2)));
-    let reopened = OrderedTrackWriter::open(resources.clone(), &directory, "track.mp4")
-        .await;
+    let reopened = OrderedTrackWriter::open(resources.clone(), &directory, "track.mp4").await;
     TRUNCATE_PART_BEFORE_REOPEN.with(|length| length.set(None));
 
     let error = match reopened {
         Ok(_) => panic!("a truncated track must not be resumed from an unverified checkpoint"),
         Err(error) => error,
     };
-    assert!(error.contains("shorter"), "unexpected resume error: {error}");
+    assert!(
+        error.contains("shorter"),
+        "unexpected resume error: {error}"
+    );
     assert!(!part.exists(), "the unverified part must be discarded");
 
     let (Some(mut rebuilt), committed) =
@@ -1524,7 +1551,10 @@ async fn truncated_staged_part_after_checkpoint_verification_is_discarded_for_re
     else {
         panic!("the discarded prefix must be rebuilt from its source");
     };
-    assert_eq!(committed, 0, "the unverified prefix is rebuilt, not resumed");
+    assert_eq!(
+        committed, 0,
+        "the unverified prefix is rebuilt, not resumed"
+    );
     assert!(
         rebuilt
             .append_next(&mut abort)

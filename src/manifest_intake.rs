@@ -1127,6 +1127,7 @@ pub(crate) async fn lookup_hls_live_media(
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
+        None,
         &requested_url,
         ManifestFetchOptions::download(transport_policy),
     )
@@ -1271,7 +1272,7 @@ async fn fetch_manifest_with_options(
     let mut attempt = 0_u32;
     loop {
         attempt += 1;
-        match fetch_manifest_once_with_options(client, &requested_url, options).await {
+        match fetch_manifest_once_with_options(client, None, &requested_url, options).await {
             Err(ManifestIntakeError::Retryable(error)) if attempt < options.max_attempts => {
                 let delay = MANIFEST_RETRY_BASE_DELAY * attempt;
                 tracing::debug!(
@@ -1344,6 +1345,7 @@ fn manifest_status_error(
 
 async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
+    _source_header_fallback: Option<&reqwest::Client>,
     requested_url: &Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
@@ -2202,6 +2204,142 @@ video.m3u8
             !server.await.expect("manifest fixture task"),
             "a download-time transient status must return after one request"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn manifest_request_retries_access_denial_without_source_headers_once() {
+        use reqwest::header::{HeaderMap, HeaderValue, ORIGIN, REFERER};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let count = socket.read(&mut chunk).await.expect("read HTTP request");
+                assert_ne!(count, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    return String::from_utf8(request).expect("HTTP headers are UTF-8");
+                }
+                assert!(request.len() <= 16 * 1024, "request headers stay bounded");
+            }
+        }
+
+        fn request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+            request.lines().find_map(|line| {
+                let (header, value) = line.split_once(':')?;
+                header.eq_ignore_ascii_case(name).then_some(value.trim())
+            })
+        }
+
+        const HLS_BODY: &str =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind source-header fallback fixture");
+        let port = listener.local_addr().expect("fixture address").port();
+        let server = tokio::spawn(async move {
+            let (mut primary, _) = listener.accept().await.expect("accept primary request");
+            let primary_request = read_request_headers(&mut primary).await;
+            primary
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("deny source-header request");
+            drop(primary);
+
+            let Ok(Ok((mut fallback, _))) =
+                tokio::time::timeout(Duration::from_millis(800), listener.accept()).await
+            else {
+                return vec![primary_request];
+            };
+            let fallback_request = read_request_headers(&mut fallback).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                HLS_BODY.len(),
+                HLS_BODY
+            );
+            fallback
+                .write_all(response.as_bytes())
+                .await
+                .expect("serve HLS manifest without source headers");
+            vec![primary_request, fallback_request]
+        });
+
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/master.m3u8"))
+            .expect("fixture manifest URL");
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        jar.add_cookie_str("sid=shared; Path=/", &url);
+        let mut source_headers = HeaderMap::new();
+        source_headers.insert(ORIGIN, HeaderValue::from_static("https://source.example"));
+        source_headers.insert(
+            REFERER,
+            HeaderValue::from_static("https://source.example/watch"),
+        );
+        let primary = reqwest::Client::builder()
+            .no_proxy()
+            .cookie_provider(std::sync::Arc::clone(&jar))
+            .user_agent("Grab-Manifest-Test/1.0")
+            .default_headers(source_headers)
+            .build()
+            .expect("build source-context client");
+        let fallback = reqwest::Client::builder()
+            .no_proxy()
+            .cookie_provider(jar)
+            .user_agent("Grab-Manifest-Test/1.0")
+            .build()
+            .expect("build source-header-free client");
+
+        let result = fetch_manifest_once_with_options(
+            &primary,
+            Some(&fallback),
+            &url,
+            ManifestFetchOptions::preview(ManifestTransportPolicy::HttpFixture),
+        )
+        .await;
+        let requests = server.await.expect("source-header fixture task");
+
+        assert!(
+            result.is_ok(),
+            "a 403 caused by source headers should succeed with the one header-free attempt: {result:?}"
+        );
+        let (_, body, _) = result.expect("header-free manifest response");
+        assert_eq!(body, HLS_BODY.as_bytes());
+        assert_eq!(requests.len(), 2, "only one fallback request is allowed");
+        assert_eq!(
+            request_header(&requests[0], "origin"),
+            Some("https://source.example"),
+            "the primary attempt keeps source Origin"
+        );
+        assert_eq!(
+            request_header(&requests[0], "referer"),
+            Some("https://source.example/watch"),
+            "the primary attempt keeps source Referer"
+        );
+        assert_eq!(
+            request_header(&requests[1], "origin"),
+            None,
+            "the fallback omits Origin"
+        );
+        assert_eq!(
+            request_header(&requests[1], "referer"),
+            None,
+            "the fallback omits Referer"
+        );
+        for request in &requests {
+            assert_eq!(
+                request_header(request, "cookie"),
+                Some("sid=shared"),
+                "both attempts retain the same cookie jar"
+            );
+            assert_eq!(
+                request_header(request, "user-agent"),
+                Some("Grab-Manifest-Test/1.0"),
+                "both attempts retain the browser User-Agent"
+            );
+        }
     }
 
     #[test]

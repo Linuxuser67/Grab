@@ -64,10 +64,82 @@ pub(super) fn classify_external_subtitle_selection(
 
 /// Shared transform for native HLS segments and browser-supplied WebVTT.
 fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    crate::caption_intake::apply_webvtt_timestamp_map(
-        contents,
-        crate::caption_intake::WebVttTimestampMapOrigin::GrabStagedHlsResource,
+    crate::caption_intake::apply_webvtt_timestamp_map(contents)
+}
+
+/// Stable local state filename for a staged HLS resource. Hash the resource name
+/// so a server-controlled filename cannot become a path inside the state store.
+fn timestamp_map_state_filename(resource_filename: &str) -> String {
+    format!("resource-{}.sha256", sha256_hex(resource_filename.as_bytes()))
+}
+
+/// SHA-256 in lowercase hexadecimal without relying on formatting traits for
+/// the digest's generic-array representation.
+fn sha256_hex(contents: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    use sha2::{Digest as _, Sha256};
+
+    let digest = Sha256::digest(contents);
+    let mut output = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
+/// A local digest sidecar, not the remote WebVTT NOTE marker, proves that Grab
+/// already transformed these exact staged bytes during an earlier run.
+async fn timestamp_map_state_matches(
+    state_dir: &Path,
+    resource_filename: &str,
+    contents: &[u8],
+) -> Result<bool, ManifestRunError> {
+    let state_path = state_dir.join(timestamp_map_state_filename(resource_filename));
+    let metadata = match tokio::fs::symlink_metadata(&state_path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(ManifestRunError::Failed(format!(
+                "Could not inspect staged WebVTT timestamp state: {error}"
+            )));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(ManifestRunError::Failed(
+            "Staged WebVTT timestamp state is not a regular file".to_string(),
+        ));
+    }
+    if metadata.len() != 64 {
+        return Ok(false);
+    }
+    let recorded = tokio::fs::read(&state_path).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not read staged WebVTT timestamp state: {error}"
+        ))
+    })?;
+    Ok(recorded == sha256_hex(contents).as_bytes())
+}
+
+/// Persist the digest before replacing the staged resource. If the process
+/// stops between these atomic writes, the next run sees a digest mismatch and
+/// retries the source timestamp transformation rather than trusting the NOTE.
+async fn write_timestamp_map_state(
+    state_dir: &Path,
+    resource_filename: &str,
+    mapped_contents: &[u8],
+) -> Result<(), ManifestRunError> {
+    let state_filename = timestamp_map_state_filename(resource_filename);
+    let digest = sha256_hex(mapped_contents);
+    crate::staged_file::write_staged_file_atomic(
+        state_dir,
+        ".timestamp-map-state.part",
+        &state_filename,
+        digest.as_bytes(),
+        crate::staged_file::StagedPublish::Replace,
     )
+    .await
+    .map_err(ManifestRunError::Failed)
 }
 
 /// Match the WebVTT file signature, with or without its optional UTF-8 BOM.
@@ -84,6 +156,8 @@ pub(super) async fn map_staged_webvtt_segments(
     plan: &HlsPlan,
 ) -> Result<bool, ManifestRunError> {
     const MAX_WEBVTT_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+    let state_dir = directory.join(".grab-webvtt-state");
+    ensure_track_dir(&state_dir).await?;
     let mut timestamp_map_applied = false;
 
     for resource in plan
@@ -126,10 +200,23 @@ pub(super) async fn map_staged_webvtt_segments(
         let contents = tokio::fs::read(&path).await.map_err(|error| {
             ManifestRunError::Failed(format!("Could not read a staged WebVTT segment: {error}"))
         })?;
+        if timestamp_map_state_matches(&state_dir, &resource.filename, &contents).await? {
+            timestamp_map_applied = true;
+            continue;
+        }
         let Some(mapped) = apply_timestamp_map(&contents).map_err(ManifestRunError::Failed)? else {
+            if crate::caption_intake::has_grab_applied_timestamp_map_marker(&contents) {
+                return Err(ManifestRunError::Failed(
+                    "A staged WebVTT resource contains an unverified timestamp-map marker"
+                        .to_string(),
+                ));
+            }
             continue;
         };
         timestamp_map_applied = true;
+        // Save provenance before replacing the resource. A crash between these
+        // writes leaves a digest that cannot match the source bytes and is retried.
+        write_timestamp_map_state(&state_dir, &resource.filename, &mapped).await?;
         if mapped == contents {
             continue;
         }
@@ -242,7 +329,7 @@ caption.vtt
             super::map_staged_webvtt_segments(directory.path(), &plan)
                 .await
                 .expect("recognize a mapped segment after resume"),
-            "the persisted NOTE marker must retain the source-clock requirement"
+            "the local hash sidecar must retain the source-clock requirement across resume"
         );
 
         let mapped = tokio::fs::read(&path)
@@ -251,6 +338,18 @@ caption.vtt
         let mapped = std::str::from_utf8(&mapped).expect("mapped WebVTT is UTF-8");
         assert!(mapped.starts_with("\u{feff}WEBVTT"));
         assert!(mapped.contains("NOTE GRAB-SOURCE-CLOCK-APPLIED"));
+        let state_dir = directory.path().join(".grab-webvtt-state");
+        let mut state_files = tokio::fs::read_dir(&state_dir)
+            .await
+            .expect("hash-backed timestamp state directory exists");
+        assert!(
+            state_files
+                .next_entry()
+                .await
+                .expect("read timestamp state directory")
+                .is_some(),
+            "a local digest sidecar authenticates the exact transformed segment"
+        );
         assert!(mapped.contains("00:00:05.000 --> 00:00:09.000"));
         assert!(
             !mapped

@@ -1155,6 +1155,7 @@ mod local_ffmpeg_input_hardening_tests {
             );
         }
     }
+
     #[test]
     fn dash_merge_pins_each_mp4_family_input_and_denies_network_protocols() {
         let args = dash_merge_argv(

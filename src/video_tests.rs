@@ -10184,6 +10184,25 @@ fn discover_unified_output_prefers_after_move_and_excludes() {
             Some(out.clone()),
             "the fallback scan must ignore symlinked output candidates"
         );
+
+        // The after_move fast path must reject the link itself before
+        // canonicalizing it. A target inside a nested staging directory has
+        // a matching basename but is not a direct output candidate.
+        let nested = staging.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let nested_target = nested.join("media.42.foreign-target.mp4");
+        std::fs::write(&nested_target, vec![b'x'; 8192]).unwrap();
+        let after_move_link = staging.join("media.42.foreign-link.mp4");
+        symlink(&nested_target, &after_move_link).unwrap();
+        assert_eq!(
+            discover_unified_output(
+                &staging,
+                prefix,
+                Some(after_move_link.to_str().unwrap()),
+            ),
+            Some(out.clone()),
+            "after_move must not adopt a symlink target from a nested directory"
+        );
     }
 
     // Nothing owned at all: no output, even with foreign media present.

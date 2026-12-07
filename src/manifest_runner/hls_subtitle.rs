@@ -270,8 +270,7 @@ pub(super) async fn fetch(
         return Ok(FetchOutcome::Paused);
     }
 
-    let Some(timestamp_map_applied) =
-        map_staged_webvtt_segments(&directory, plan.as_ref()).await?
+    let Some(timestamp_map_applied) = map_staged_webvtt_segments(&directory, plan.as_ref()).await?
     else {
         return Err(ManifestRunError::Failed(
             "The selected HLS subtitle contains an unverified timestamp-map marker".to_string(),
@@ -468,8 +467,7 @@ caption.vtt
             .await
             .expect("untrusted remote markers are reported as an optional subtitle skip");
         assert_eq!(
-            result,
-            None,
+            result, None,
             "a remote NOTE must not be trusted as proof that Grab already mapped timestamps"
         );
         assert_eq!(

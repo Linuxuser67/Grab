@@ -164,17 +164,17 @@ async fn inspect_response_headers(
 
 /// Prefer an explicit downloadable attachment over generic text/XML protocol sniffing.
 fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
-    let content_type = headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok());
-    let hint = manifest_hint_from_content_type(content_type)?;
     let content_disposition = headers
         .get(CONTENT_DISPOSITION)
         .and_then(|value| value.to_str().ok());
-    if hint == ManifestHint::Auto && content_disposition.is_some_and(has_download_disposition) {
+    if content_disposition.is_some_and(has_attachment_disposition) {
         return None;
     }
-    Some(hint)
+
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    manifest_hint_from_content_type(content_type)
 }
 
 /// Identify stream protocols from response MIME without accepting the body.
@@ -223,7 +223,14 @@ fn is_direct_resource_metadata(
         .trim()
         .to_ascii_lowercase();
 
-    // Never turn an opaque manifest endpoint into a plain file download.
+    // An explicit attachment overrides even a manifest MIME. Inline
+    // filenames alone do not override protocol identification.
+    if content_disposition.is_some_and(has_attachment_disposition) {
+        return true;
+    }
+
+    // Without an explicit attachment, keep manifest MIME types on native
+    // intake so bounded body validation can identify the format.
     if matches!(
         mime.as_str(),
         "application/vnd.apple.mpegurl"
@@ -239,6 +246,7 @@ fn is_direct_resource_metadata(
         return false;
     }
 
+    // Preserve filename-based file classification for non-manifest responses.
     if content_disposition.is_some_and(has_download_disposition) {
         return true;
     }
@@ -281,11 +289,15 @@ fn is_direct_resource_metadata(
     )
 }
 
-fn has_download_disposition(value: &str) -> bool {
+fn has_attachment_disposition(value: &str) -> bool {
     value
         .split(';')
         .next()
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+}
+
+fn has_download_disposition(value: &str) -> bool {
+    has_attachment_disposition(value)
         || crate::download_fetch::filename_from_content_disposition(value).is_some()
 }
 
@@ -485,11 +497,52 @@ mod tests {
                 "{mime} is a manifest, not a plain file"
             );
             assert!(
-                !is_direct_resource_metadata(
+                is_direct_resource_metadata(
                     Some(mime),
                     Some("attachment; filename=\"opaque.bin\"")
                 ),
-                "{mime} must not become a file even with Content-Disposition"
+                "{mime} with an explicit attachment disposition must be treated as a file"
+            );
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, mime.parse().expect("valid manifest MIME"));
+            headers.insert(
+                CONTENT_DISPOSITION,
+                "attachment; filename=\"opaque.bin\""
+                    .parse()
+                    .expect("valid attachment disposition"),
+            );
+            assert_eq!(
+                manifest_hint_from_headers(&headers),
+                None,
+                "{mime} with an attachment must bypass manifest intake"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_filename_does_not_override_manifest_mime_identification() {
+        for mime in [
+            "application/vnd.apple.mpegurl",
+            "application/x-mpegurl",
+            "audio/mpegurl",
+            "application/dash+xml",
+        ] {
+            let disposition = "inline; filename=\"opaque.bin\"";
+            assert!(
+                !is_direct_resource_metadata(Some(mime), Some(disposition)),
+                "{mime} with inline disposition must remain a manifest"
+            );
+
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, mime.parse().expect("valid manifest MIME"));
+            headers.insert(
+                CONTENT_DISPOSITION,
+                disposition.parse().expect("valid inline disposition"),
+            );
+            assert_eq!(
+                manifest_hint_from_headers(&headers),
+                manifest_hint_from_content_type(Some(mime)),
+                "{mime} with inline filename must retain its manifest hint"
             );
         }
     }

@@ -5577,7 +5577,6 @@ async fn run_referer_sensitive_static_hls_transfer(
             .expect("persist destination-part ownership plan");
     }
 
-
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let (_stop_sender, mut abort) = tokio::sync::oneshot::channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));

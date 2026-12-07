@@ -3119,12 +3119,12 @@ fn trash_completion_refreshes_the_ui() {
     glib::MainContext::default()
         .block_on(manager.delete_download_with_guard(7, guard))
         .unwrap();
-    // The completion idle refreshes before it resolves the waiter. The
-    // lease-release refresh is only queued when the last OperationLockLease
-    // clone drops (deletion.rs), so it has not been dispatched yet.
+    // Claim (1) + completion (2) + the lease-release refresh (3) queued as
+    // the last OperationLockLease clone is consumed. Without the completion
+    // refresh this reads 2.
     assert_eq!(
         refreshes.get(),
-        2,
+        3,
         "committing the Trash must refresh the UI, not just remove the row"
     );
     quiesce(&glib::MainContext::default());

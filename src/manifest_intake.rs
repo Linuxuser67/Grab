@@ -370,9 +370,13 @@ fn is_native_manifest_candidate(
     transport_policy: ManifestTransportPolicy,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> bool {
+    // YouTube pages stay on the yt-dlp path even when the path or query looks
+    // like a manifest; never fetch them natively with staged handoff cookies.
+    if crate::video_tools::is_youtube_url(url.as_str()) {
+        return false;
+    }
     manifest_kind_for_transport(url, transport_policy).is_some()
         || (transport_policy.accepts_url(url)
-            && !crate::video_tools::is_youtube_url(url.as_str())
             && (has_manifest_endpoint_name(url)
                 || has_text_hls_endpoint_name(url)
                 || manifest_hint.is_some()))
@@ -665,9 +669,29 @@ async fn staged_handoff_jar(
     Some((jar, user_agent))
 }
 
-/// Read a staged Netscape cookie jar. An absent or empty export is not a handoff.
+/// Mirrors the extension server's MAX_BODY_BYTES cap on a staged handoff body.
+const MAX_HANDOFF_JAR_BYTES: usize = 32 * 1024;
+
+/// Read a staged Netscape cookie jar. An absent, empty or oversized export is
+/// not a handoff.
 async fn read_handoff_jar(path: &std::path::Path) -> Option<std::sync::Arc<reqwest::cookie::Jar>> {
-    let text = tokio::fs::read_to_string(path).await.ok()?;
+    use tokio::io::AsyncReadExt as _;
+
+    let metadata = tokio::fs::metadata(path).await.ok()?;
+    let maximum = u64::try_from(MAX_HANDOFF_JAR_BYTES).ok()?;
+    if !metadata.is_file() || metadata.len() > maximum {
+        return None;
+    }
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut contents = Vec::with_capacity(usize::try_from(metadata.len()).ok()?);
+    // Read one extra byte so a file that grows after the metadata check is
+    // still rejected by the length check below.
+    let mut reader = file.take(maximum.saturating_add(1));
+    reader.read_to_end(&mut contents).await.ok()?;
+    if contents.len() > MAX_HANDOFF_JAR_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(contents).ok()?;
     let (jar, count) = crate::cookies::jar_from_export(&text);
     (count > 0).then_some(jar)
 }
@@ -1603,6 +1627,18 @@ video.m3u8
         assert!(
             supports("https://cdn.example.test/api/channels.m3u?type=m3u"),
             "the .m3u path suffix remains a native HLS candidate"
+        );
+    }
+
+    #[test]
+    fn youtube_urls_never_enter_native_intake_with_manifest_shapes() {
+        // RED before the fix: these URLs match the manifest extension/query arms.
+        assert!(!supports("https://www.youtube.com/watch?v=x&format=m3u8"));
+        assert!(!supports("https://www.youtube.com/playlist.m3u8"));
+        assert!(!supports("https://youtu.be/x.mpd"));
+        assert!(
+            supports("https://cdn.example.test/watch?v=x&format=m3u8"),
+            "the manifest hint still admits non-YouTube hosts"
         );
     }
 
@@ -3718,6 +3754,27 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         std::fs::write(&second, b"# Netscape HTTP Cookie File\n").expect("changed jar");
         assert_ne!(handoff_cookie_hash(&first), handoff_cookie_hash(&second));
         assert!(handoff_cookie_hash(&directory.path().join("missing.jar")).is_none());
+    }
+
+    #[tokio::test]
+    async fn handoff_jar_reads_are_bounded_like_extension_handoffs() {
+        let directory = tempfile::tempdir().expect("temporary cookie directory");
+        let line = ".example.test\tTRUE\t/\tFALSE\t0\tsid\tv\n";
+        let valid = directory.path().join("valid.jar");
+        std::fs::write(&valid, format!("# Netscape HTTP Cookie File\n{line}"))
+            .expect("valid jar");
+        assert!(read_handoff_jar(&valid).await.is_some());
+
+        let oversized = directory.path().join("oversized.jar");
+        let mut contents = String::from("# Netscape HTTP Cookie File\n");
+        while contents.len() <= MAX_HANDOFF_JAR_BYTES {
+            contents.push_str(line);
+        }
+        std::fs::write(&oversized, contents).expect("oversized jar");
+        assert!(
+            read_handoff_jar(&oversized).await.is_none(),
+            "a jar beyond the extension body cap must not be read unbounded"
+        );
     }
 
     #[tokio::test]

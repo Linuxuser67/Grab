@@ -91,13 +91,20 @@ fn multifile_torrents_get_name_subfolder() {
 
 #[test]
 fn first_add_overwrites_only_when_data_is_owned() {
-    // A magnet's payload names are unknown at intake: a first add must not
-    // truncate user files, but restored session entries must reopen theirs.
-    assert!(!overwrite_on_add(false, false, true));
+    // Retry after cancel/eviction: the row owns data even though the session
+    // entry was deleted, so the add must reopen its files.
     assert!(overwrite_on_add(true, false, true));
+    // A genuinely fresh magnet never truncates existing files.
+    assert!(!overwrite_on_add(false, false, true));
     // File torrents keep the intake collision-dedup policy.
     assert!(!overwrite_on_add(false, true, false));
     assert!(overwrite_on_add(false, false, false));
+}
+
+#[test]
+fn add_conflict_error_is_recognized_for_retry() {
+    assert!(add_conflict_error("error creating a new file (because allow_overwrite = false)"));
+    assert!(!add_conflict_error("invalid torrent file"));
 }
 
 #[test]

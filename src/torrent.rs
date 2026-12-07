@@ -124,6 +124,9 @@ struct Active {
     handle: Option<ManagedTorrentHandle>,
     /// Pause arrived while the torrent was still being added.
     paused: bool,
+    /// The last add hit files from an earlier attempt; the next retry may
+    /// overwrite them to resume.
+    resume_once: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1872,6 +1875,7 @@ fn claim_slot(active: &mut HashMap<u64, Active>, id: u64, hash_hex: &str) -> Res
                 hash_hex: hash_hex.to_string(),
                 handle: None,
                 paused: false,
+                resume_once: false,
             },
         );
         Ok(false)
@@ -1879,12 +1883,18 @@ fn claim_slot(active: &mut HashMap<u64, Active>, id: u64, hash_hex: &str) -> Res
 }
 
 /// Whether the add may overwrite files already in the output folder.
-/// Resume/restored data must reopen its files; a first add must not truncate
+/// Existing data must reopen (resume); a first add must not truncate
 /// unrelated user files that share a payload name. Magnet payload names are
-/// unknown at intake, so they only overwrite when the session already owns
-/// the torrent; file torrents keep the intake collision-dedup guarantee.
-fn overwrite_on_add(session_owns: bool, dest_is_final: bool, is_magnet: bool) -> bool {
-    session_owns || (!dest_is_final && !is_magnet)
+/// unknown at intake, so they only overwrite when the data is already owned;
+/// file torrents keep the intake collision-dedup guarantee.
+fn overwrite_on_add(owns_existing_data: bool, dest_is_final: bool, is_magnet: bool) -> bool {
+    owns_existing_data || (!dest_is_final && !is_magnet)
+}
+
+/// Whether an add failed only because files from an earlier attempt exist.
+/// librqbit opens with `create_new` when `overwrite` is false.
+fn add_conflict_error(message: &str) -> bool {
+    message.contains("allow_overwrite")
 }
 
 pub(crate) async fn run_torrent(job: TorrentJob) {
@@ -1997,6 +2007,14 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             }
         }
     };
+    // Consume the retry hint set when a previous add hit existing files: the
+    // retry is the user's explicit request to reuse them and resume.
+    let resume_existing = {
+        let mut active = ACTIVE.lock().await;
+        active
+            .get_mut(&id)
+            .is_some_and(|a| std::mem::take(&mut a.resume_once))
+    };
     let session = match ensure_session(SessionConfig {
         dht,
         peer_limit,
@@ -2047,12 +2065,17 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     }
     // Cloned before opts takes ownership (see the filter-match arm below).
     let want_files = only_files.clone();
-    // shortcut: partial data left on disk by a cancelled add is not detected;
-    // revisit when librqbit exposes a resume-aware open.
+    // Resume when the session already owns the data, or when the row's retry
+    // asked to reuse files from an earlier attempt.
     let session_owns = session.get(TorrentIdOrHash::Hash(hash_id)).is_some();
+    let overwrite = overwrite_on_add(
+        resume_existing || session_owns,
+        dest_is_final,
+        cache_magnet_metadata,
+    );
     let opts = AddTorrentOptions {
         output_folder: Some(folder.to_string_lossy().into_owned()),
-        overwrite: overwrite_on_add(session_owns, dest_is_final, cache_magnet_metadata),
+        overwrite,
         // Current preference at add time: running torrents keep theirs.
         peer_limit,
         // Extra trackers from preferences (same live-at-add rule).
@@ -2075,8 +2098,20 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         }
         Ok(resp) => resp.into_handle(),
         Err(e) => {
-            ACTIVE.lock().await.remove(&id);
-            fail(format!("Cannot add torrent: {e}"));
+            let message = e.to_string();
+            if add_conflict_error(&message) {
+                // Keep the row's registry slot so its retry can opt into
+                // reusing the files instead of colliding again.
+                if let Some(active) = ACTIVE.lock().await.get_mut(&id) {
+                    active.resume_once = true;
+                }
+                fail(gettext(
+                    "Existing files found. Retry to resume, or remove them to start over.",
+                ));
+            } else {
+                ACTIVE.lock().await.remove(&id);
+                fail(format!("Cannot add torrent: {e}"));
+            }
             return;
         }
     };

@@ -9,6 +9,18 @@ use gtk4::glib::object::Cast as _;
 use gtk4::prelude::*;
 
 #[test]
+fn window_dimensions_floor_at_the_widget_size_request() {
+    use crate::window::clamp_dimension;
+
+    // The floors mirror width_request/height_request in build_window.
+    assert_eq!(clamp_dimension(200, 360), 360);
+    assert_eq!(clamp_dimension(100, 300), 300);
+    // A user-chosen size above the request is kept untouched.
+    assert_eq!(clamp_dimension(380, 360), 380);
+    assert_eq!(clamp_dimension(900, 300), 900);
+}
+
+#[test]
 fn close_hides_only_for_background_transfers_not_during_shutdown() {
     use crate::window::should_hide_to_background;
 

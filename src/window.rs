@@ -223,6 +223,16 @@ fn apply_navigation_state(
     }
 }
 
+/// The window cannot render narrower or shorter than its size requests.
+const WINDOW_MIN_WIDTH: i32 = 360;
+const WINDOW_MIN_HEIGHT: i32 = 300;
+
+/// Values below the widget's size request are unreachable, so normalizing
+/// them cannot override a size the user could actually have chosen.
+fn clamp_dimension(value: i32, min: i32) -> i32 {
+    value.max(min)
+}
+
 pub fn build_window(
     app: &adw::Application,
     manager: Rc<DownloadManager>,
@@ -234,20 +244,21 @@ pub fn build_window(
     crate::inline_add::AddCard,
 ) {
     // Clamp the stored size before binding: bind() syncs the raw value over
-    // any builder-side clamp, so the minimum has to live in the setting.
-    if settings.window_width() < 400 {
-        let _ = settings.set_int(crate::settings::key::WINDOW_WIDTH, 400);
+    // any builder-side clamp, so the floor has to live in the setting. The
+    // floor matches width_request/height_request, so 360-399 px survives.
+    if settings.window_width() < WINDOW_MIN_WIDTH {
+        let _ = settings.set_int(crate::settings::key::WINDOW_WIDTH, WINDOW_MIN_WIDTH);
     }
-    if settings.window_height() < 300 {
-        let _ = settings.set_int(crate::settings::key::WINDOW_HEIGHT, 300);
+    if settings.window_height() < WINDOW_MIN_HEIGHT {
+        let _ = settings.set_int(crate::settings::key::WINDOW_HEIGHT, WINDOW_MIN_HEIGHT);
     }
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Grab")
-        .default_width(settings.window_width())
-        .default_height(settings.window_height())
-        .width_request(360)
-        .height_request(300)
+        .default_width(clamp_dimension(settings.window_width(), WINDOW_MIN_WIDTH))
+        .default_height(clamp_dimension(settings.window_height(), WINDOW_MIN_HEIGHT))
+        .width_request(WINDOW_MIN_WIDTH)
+        .height_request(WINDOW_MIN_HEIGHT)
         .build();
 
     settings
@@ -819,7 +830,10 @@ pub fn build_window(
                 if item.is_collection_child()
                     && !r.borrow().contains_key(&item.id())
                     && let Some(key) = group_key
-                    && groups.borrow().get(&key).is_some_and(|group| !group.row.is_expanded())
+                    && groups
+                        .borrow()
+                        .get(&key)
+                        .is_some_and(|group| !group.row.is_expanded())
                 {
                     continue;
                 }

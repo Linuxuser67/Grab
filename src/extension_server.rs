@@ -81,6 +81,15 @@ const EXTENSION_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound the lifetime of one connection, including stalled request bodies.
 /// Longer than CONFIRM_WAIT so a legitimate user confirmation can complete.
 const EXTENSION_CONNECTION_TIMEOUT: Duration = Duration::from_secs(180);
+/// Bound concurrently served loopback connections. Each accepted socket holds
+/// one permit until its connection ends, so a local process cannot pin
+/// thousands of descriptors for up to EXTENSION_CONNECTION_TIMEOUT.
+const MAX_CONCURRENT_EXTENSION_CONNECTIONS: usize = 64;
+static EXTENSION_CONNECTION_SLOTS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_EXTENSION_CONNECTIONS)));
+/// Fixed reply for a connection accepted beyond the connection cap.
+const OVERLOAD_RESPONSE: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 /// Upper bound on confirmation requests in flight. The handoff queue depth
 /// alone does not bound dialogs: the GTK thread drains it into one dialog per
 /// request. Kept well below the queue so a flood cannot bury the user.
@@ -864,7 +873,17 @@ fn write_handoff_cookie_file(content: String, written: usize) -> Option<(PathBuf
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let mut file = options.open(&path).ok()?;
+    let mut file = match options.open(&path) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::debug!(
+                path = %path.display(),
+                %error,
+                "could not create extension cookie file"
+            );
+            return None;
+        }
+    };
     if let Err(error) = file.write_all(content.as_bytes()) {
         drop(file);
         if let Err(cleanup_error) = std::fs::remove_file(&path)
@@ -1028,12 +1047,18 @@ fn store_handoff_cookies_at(
         let _ = std::fs::remove_file(path);
         return false;
     }
-    // Sanitize the UA: it goes into a header and an argv; trim whitespace,
-    // drop it if empty, cap length (browsers send < 512 chars).
+    // Sanitize the UA: it goes into a header and an argv; strip control
+    // characters (like cookie fields), trim whitespace, drop it if empty, cap
+    // length (browsers send < 512 chars).
     let user_agent = user_agent
+        .map(|s| {
+            s.chars()
+                .filter(|character| !character.is_control())
+                .take(512)
+                .collect::<String>()
+        })
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(512).collect());
+        .filter(|s| !s.is_empty());
     let entry = HandoffCookies {
         path,
         user_agent,
@@ -1822,11 +1847,28 @@ async fn serve_listener_with_cap(
         tx,
         pairing,
         confirm_wait,
-        confirm_cap,
-        EXTENSION_HEADER_READ_TIMEOUT,
-        EXTENSION_CONNECTION_TIMEOUT,
+        ListenerLimits {
+            confirm_cap,
+            header_read_timeout: EXTENSION_HEADER_READ_TIMEOUT,
+            connection_timeout: EXTENSION_CONNECTION_TIMEOUT,
+            connection_slots: Arc::clone(&EXTENSION_CONNECTION_SLOTS),
+        },
     )
     .await;
+}
+
+/// Bounds and shared slots for one extension listener.
+struct ListenerLimits {
+    confirm_cap: usize,
+    header_read_timeout: Duration,
+    connection_timeout: Duration,
+    connection_slots: Arc<Semaphore>,
+}
+
+/// Take one connection slot without waiting. `None` means the process is at
+/// its connection cap and the accepted socket should be dropped, not queued.
+fn try_connection_slot(slots: &Arc<Semaphore>) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    Arc::clone(slots).try_acquire_owned().ok()
 }
 
 async fn serve_listener_with_cap_and_timeouts(
@@ -1834,9 +1876,7 @@ async fn serve_listener_with_cap_and_timeouts(
     tx: Sender<Handoff>,
     pairing: Option<Arc<Pairing>>,
     confirm_wait: Duration,
-    confirm_cap: usize,
-    header_read_timeout: Duration,
-    connection_timeout: Duration,
+    limits: ListenerLimits,
 ) {
     let port = match listener.local_addr() {
         Ok(address) => address.port(),
@@ -1845,6 +1885,12 @@ async fn serve_listener_with_cap_and_timeouts(
             return;
         }
     };
+    let ListenerLimits {
+        confirm_cap,
+        header_read_timeout,
+        connection_timeout,
+        connection_slots,
+    } = limits;
     let state = AppState {
         tx,
         pairing,
@@ -1861,8 +1907,16 @@ async fn serve_listener_with_cap_and_timeouts(
                 continue;
             }
         };
+        let Some(connection_slot) = try_connection_slot(&connection_slots) else {
+            // Fixed overload reply, non-blocking so a slow client cannot stall
+            // the accept loop.
+            let _ = stream.try_write(OVERLOAD_RESPONSE);
+            tracing::debug!(%peer, "Extension HTTP connection limit reached");
+            continue;
+        };
         let app = app.clone();
         tokio::spawn(async move {
+            let _connection_slot = connection_slot;
             let service = app
                 .map_request(|request: HyperRequest<Incoming>| request.map(axum::body::Body::new));
             let service = TowerToHyperService::new(service);
@@ -2065,10 +2119,16 @@ fn add_hls_inspection_child_key(base: &url::Url, reference: &str, output: &mut H
     let Ok(child) = base.join(reference) else {
         return;
     };
+    let Some(host) = child.host_str() else {
+        return;
+    };
+    // Keys cross the extension API boundary; drop literal loopback/LAN hosts a
+    // hostile playlist could name. This check does no DNS: a public name that
+    // resolves privately is caught by GuardedResolver when a download fetches it.
     if !matches!(child.scheme(), "http" | "https")
-        || child.host_str().is_none()
         || !child.username().is_empty()
         || child.password().is_some()
+        || !crate::download_net::is_public_destination_host(host)
     {
         return;
     }
@@ -2602,18 +2662,32 @@ mod tests {
         header_read_timeout: Duration,
         connection_timeout: Duration,
     ) -> Server {
+        start_with_limits(
+            depth,
+            pairing,
+            wait,
+            ListenerLimits {
+                confirm_cap,
+                header_read_timeout,
+                connection_timeout,
+                connection_slots: Arc::clone(&EXTENSION_CONNECTION_SLOTS),
+            },
+        )
+        .await
+    }
+
+    async fn start_with_limits(
+        depth: usize,
+        pairing: Option<Arc<Pairing>>,
+        wait: Duration,
+        limits: ListenerLimits,
+    ) -> Server {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = channel(depth);
-        tokio::spawn(serve_listener_with_cap_and_timeouts(
-            listener,
-            tx,
-            pairing,
-            wait,
-            confirm_cap,
-            header_read_timeout,
-            connection_timeout,
-        ));
+        let listener_task =
+            serve_listener_with_cap_and_timeouts(listener, tx, pairing, wait, limits);
+        tokio::spawn(listener_task);
         Server { port, rx }
     }
 
@@ -3132,7 +3206,9 @@ mod tests {
             "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080,AUDIO=\"aud\",SUBTITLES=\"subs\"\n",
             "video.m3u8?sig=video\n",
             "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=10000x9000\n",
-            "video-high.m3u8?sig=high\n"
+            "video-high.m3u8?sig=high\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=3000000\n",
+            "https://cdn.example.test/video.m3u8?sig=cdn\n"
         );
         let response_body = body.to_string();
         let server = tokio::spawn(async move {
@@ -3178,12 +3254,41 @@ mod tests {
 
         let prefix = format!("http://127.0.0.1:{}/", address.port());
         assert_eq!(max_variant_height, Some(1_080));
-        assert!(children.contains(&format!("{prefix}audio.m3u8")));
-        assert!(children.contains(&format!("{prefix}video.m3u8")));
-        assert!(children.contains(&format!("{prefix}video-high.m3u8")));
+        assert!(children.contains(&"https://cdn.example.test/video.m3u8".to_string()));
         assert!(children.contains(&"https://subtitles.example.test/subs.m3u8".to_string()));
+        assert!(
+            children.iter().all(|key| !key.starts_with(&prefix)),
+            "loopback children must not cross the extension boundary: {children:?}"
+        );
         assert!(children.iter().all(|key| !key.contains('?')));
         assert!(children.iter().all(|key| !key.contains("token=secret")));
+    }
+
+    #[test]
+    fn hls_inspection_child_keys_skip_non_public_hosts() {
+        let base = url::Url::parse("https://media.example.test/master.m3u8").expect("base URL");
+        let mut keys = HashSet::new();
+        add_hls_inspection_child_key(&base, "variant/720p.m3u8?sig=1", &mut keys);
+        add_hls_inspection_child_key(&base, "https://cdn.example.test/a.m3u8?token=2", &mut keys);
+        for reference in [
+            "http://127.0.0.1:9412/audio.m3u8",
+            "http://localhost/audio.m3u8",
+            "http://192.168.1.10/audio.m3u8",
+            "http://10.1.2.3/audio.m3u8",
+            "http://[::1]/audio.m3u8",
+            "http://169.254.169.254/latest/meta-data",
+        ] {
+            add_hls_inspection_child_key(&base, reference, &mut keys);
+        }
+        add_hls_inspection_child_key(&base, "https://user:pass@example.test/x.m3u8", &mut keys);
+
+        assert_eq!(
+            keys,
+            HashSet::from([
+                "https://media.example.test/variant/720p.m3u8".to_string(),
+                "https://cdn.example.test/a.m3u8".to_string(),
+            ])
+        );
     }
 
     #[tokio::test]
@@ -4332,6 +4437,107 @@ mod tests {
             assert_eq!(entry.user_agent.as_deref(), Some("NewUA/1.0"));
         }
         clear_handoff_cookies();
+    }
+
+    #[test]
+    fn handoff_user_agent_strips_control_characters() {
+        let _g = exclusive_blocking();
+        clear_handoff_cookies();
+        let url = "https://user-agent.example/video";
+        let path = write_handoff_cookies(url, &[cookie("c", "v")]).expect("jar");
+        let user_agent = Some("Mozilla/5.0\r\nX-Evil: 1\tTabbed\u{7f}".to_string());
+        store_handoff_cookies(url, path, user_agent);
+        let (_, user_agent) =
+            live_handoff_identity_at(url, SystemTime::now()).expect("staged identity");
+        assert_eq!(user_agent.as_deref(), Some("Mozilla/5.0X-Evil: 1Tabbed"));
+
+        let path = write_handoff_cookies(url, &[cookie("c", "v")]).expect("jar");
+        store_handoff_cookies(url, path, Some("\u{0}\u{1}".to_string()));
+        let (_, user_agent) =
+            live_handoff_identity_at(url, SystemTime::now()).expect("staged identity");
+        assert_eq!(
+            user_agent, None,
+            "a UA made only of control characters is dropped"
+        );
+        clear_handoff_cookies();
+    }
+
+    #[test]
+    fn connection_slot_is_non_blocking_and_released_on_drop() {
+        let slots = Arc::new(Semaphore::new(1));
+        let slot = try_connection_slot(&slots).expect("first connection slot");
+        assert!(
+            try_connection_slot(&slots).is_none(),
+            "a connection beyond the cap must be dropped, not queued"
+        );
+        drop(slot);
+        assert!(
+            try_connection_slot(&slots).is_some(),
+            "a finished connection returns its slot"
+        );
+    }
+
+    #[tokio::test]
+    async fn listener_drops_connections_beyond_the_slot_cap() {
+        let slots = Arc::new(Semaphore::new(1));
+        let srv = start_with_limits(
+            4,
+            None,
+            Duration::from_secs(5),
+            ListenerLimits {
+                confirm_cap: 1,
+                // Well above the test's own waits: a loaded CI runner must not
+                // release the held slot via the header deadline mid-test.
+                header_read_timeout: Duration::from_secs(30),
+                connection_timeout: Duration::from_secs(30),
+                connection_slots: Arc::clone(&slots),
+            },
+        )
+        .await;
+
+        // Hold the only slot with a connection that never sends its request.
+        let held = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, srv.port))
+            .await
+            .expect("first connection");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while slots.available_permits() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the listener must take the only slot");
+
+        // The next connection gets the fixed overload reply and is closed.
+        // No request is sent: closing with unread input would RST the reply away.
+        let mut over_cap = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, srv.port))
+            .await
+            .expect("second connection");
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), over_cap.read_to_end(&mut response))
+            .await
+            .expect("over-cap connection must be closed")
+            .expect("read over-cap response");
+        assert!(
+            response.starts_with(b"HTTP/1.1 503"),
+            "over-cap connection must get the overload reply: {response:?}"
+        );
+
+        // Ending the first connection returns its slot to the listener.
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while slots.available_permits() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the listener must release the slot when the connection ends");
+
+        let host = format!("127.0.0.1:{}", srv.port);
+        let response = request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
+        assert!(
+            response.starts_with("HTTP/1.1"),
+            "the listener must serve again: {response}"
+        );
     }
 
     #[tokio::test]

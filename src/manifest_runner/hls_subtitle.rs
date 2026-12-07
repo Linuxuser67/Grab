@@ -121,7 +121,10 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
         .position(String::is_empty)
         .unwrap_or(lines.len());
     if mapped_header_end < lines.len() {
-        lines.insert(mapped_header_end + 1, APPLIED_TIMESTAMP_MAP_NOTE.to_string());
+        lines.insert(
+            mapped_header_end + 1,
+            APPLIED_TIMESTAMP_MAP_NOTE.to_string(),
+        );
         lines.insert(mapped_header_end + 2, String::new());
     } else {
         lines.push(String::new());

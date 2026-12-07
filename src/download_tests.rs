@@ -11068,8 +11068,8 @@ fn rename_refuses_started_segmented_and_owned_destinations() {
     manager.store().append(&started);
     manager.started.borrow_mut().insert(started.id());
 
-    let result = glib::MainContext::default()
-        .block_on(manager.rename_download(started.id(), "free.bin"));
+    let result =
+        glib::MainContext::default().block_on(manager.rename_download(started.id(), "free.bin"));
 
     assert!(result.is_err(), "a started row must not be renamed");
     assert_eq!(started.filename(), "started.bin");
@@ -11081,8 +11081,8 @@ fn rename_refuses_started_segmented_and_owned_destinations() {
         .segment_state
         .borrow_mut()
         .insert(started.id(), SegmentState::new(1024));
-    let result = glib::MainContext::default()
-        .block_on(manager.rename_download(started.id(), "free.bin"));
+    let result =
+        glib::MainContext::default().block_on(manager.rename_download(started.id(), "free.bin"));
     assert!(result.is_err(), "a segmented row must not be renamed");
     assert_eq!(started.filename(), "started.bin");
     manager.segment_state.borrow_mut().remove(&started.id());
@@ -11090,18 +11090,21 @@ fn rename_refuses_started_segmented_and_owned_destinations() {
     // A free target name whose file already exists on disk is still taken.
     let disk_name = "on-disk.bin";
     std::fs::write(dir.join(disk_name), b"on-disk bytes").unwrap();
-    let result = glib::MainContext::default()
-        .block_on(manager.rename_download(started.id(), disk_name));
+    let result =
+        glib::MainContext::default().block_on(manager.rename_download(started.id(), disk_name));
     assert!(result.is_err(), "an existing file must not be renamed onto");
     assert_eq!(started.filename(), "started.bin");
-    assert_eq!(std::fs::read(dir.join(disk_name)).unwrap(), b"on-disk bytes");
+    assert_eq!(
+        std::fs::read(dir.join(disk_name)).unwrap(),
+        b"on-disk bytes"
+    );
 
     // Even a not-yet-started row may not take a live row's destination.
     let queued = DownloadItem::new(3, "https://example.test/queued", "queued.bin", &dir_s);
     queued.set_status(DownloadStatus::Queued);
     manager.store().append(&queued);
-    let result = glib::MainContext::default()
-        .block_on(manager.rename_download(queued.id(), "other.bin"));
+    let result =
+        glib::MainContext::default().block_on(manager.rename_download(queued.id(), "other.bin"));
     assert!(result.is_err(), "a live destination must stay owned");
     assert_eq!(queued.filename(), "queued.bin");
     assert_eq!(
@@ -12108,7 +12111,10 @@ fn undo_refuses_a_destination_a_live_row_owns() {
 
     let result = glib::MainContext::default().block_on(manager.unremove_async(snapshot));
 
-    assert!(result.is_err(), "Undo onto a live destination must be refused");
+    assert!(
+        result.is_err(),
+        "Undo onto a live destination must be refused"
+    );
     assert_eq!(manager.store().n_items(), 1, "no row may be restored");
     assert!(manager.find(2).is_some());
     assert_eq!(std::fs::read(&live_path).unwrap(), b"live row's bytes");

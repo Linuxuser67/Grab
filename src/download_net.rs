@@ -1431,7 +1431,9 @@ mod tests {
         http.set_string("host", "proxy.example").unwrap();
         http.set_int("port", 8080).unwrap();
         // A non-empty ignore list is what used to replace the loopback bypass.
-        assert!(!s.strv("ignore-hosts").is_empty());
+        // Set it explicitly: a distro default that already contains a loopback
+        // entry would let this test pass on the old replace behavior.
+        s.set_strv("ignore-hosts", ["corp.example"]).unwrap();
         let proxy = system_proxy().expect("manual system proxy with a valid HTTP leg");
         let entries: Vec<&str> = proxy.no_proxy_env.split(',').collect();
         for expected in ["localhost", "127.0.0.1", "::1"] {
@@ -1441,6 +1443,7 @@ mod tests {
         http.reset("host");
         http.reset("port");
         s.reset("use-same-proxy");
+        s.reset("ignore-hosts");
     }
 
     #[test]

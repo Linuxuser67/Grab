@@ -70,7 +70,10 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
 /// Stable local state filename for a staged HLS resource. Hash the resource name
 /// so a server-controlled filename cannot become a path inside the state store.
 fn timestamp_map_state_filename(resource_filename: &str) -> String {
-    format!("resource-{}.sha256", sha256_hex(resource_filename.as_bytes()))
+    format!(
+        "resource-{}.sha256",
+        sha256_hex(resource_filename.as_bytes())
+    )
 }
 
 /// SHA-256 in lowercase hexadecimal without relying on formatting traits for

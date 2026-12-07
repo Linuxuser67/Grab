@@ -1232,7 +1232,7 @@ async fn resolve_manifest_tracks(
             crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
             crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
         };
-        match crate::manifest_intake::lookup_with_client_and_hint_with_fallback(
+        match crate::manifest_intake::lookup_with_client_and_hint(
             &client,
             resource_retry_client.as_ref(),
             &job.source.url,
@@ -4213,15 +4213,6 @@ async fn finalize_manifest_download(
     Ok(ManifestOutcome::Finished(size))
 }
 
-async fn resolve_tracks(
-    client: &reqwest::Client,
-    lookup: ManifestLookup,
-    source: &ManifestSource,
-    guarded_child_hosts: &mut crate::download_net::PublicResolutionSet,
-) -> Result<ResolvedTracks, ManifestRunError> {
-    resolve_tracks_with_fallback(client, None, lookup, source, guarded_child_hosts).await
-}
-
 async fn resolve_tracks_with_fallback(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
@@ -4261,7 +4252,7 @@ async fn resolve_tracks_with_fallback(
             if let Some(audio_url) = audio_url.as_ref() {
                 guard_manifest_child_url(&source.url, audio_url, guarded_child_hosts)?;
             }
-            let video = crate::manifest_intake::lookup_hls_media_with_variables_with_fallback(
+            let video = crate::manifest_intake::lookup_hls_media_with_variables(
                 client,
                 source_header_fallback,
                 video_url.as_str(),
@@ -4272,7 +4263,7 @@ async fn resolve_tracks_with_fallback(
             let audio = match audio_url {
                 Some(url) => {
                     let plan =
-                        crate::manifest_intake::lookup_hls_media_with_variables_with_fallback(
+                        crate::manifest_intake::lookup_hls_media_with_variables(
                             client,
                             source_header_fallback,
                             url.as_str(),
@@ -4301,7 +4292,7 @@ async fn resolve_tracks_with_fallback(
                 hls_subtitle::ExternalSubtitleSelection::Fetch(url) => {
                     guard_manifest_child_url(&source.url, &url, guarded_child_hosts)?;
                     let plan =
-                        crate::manifest_intake::lookup_hls_media_with_variables_with_fallback(
+                        crate::manifest_intake::lookup_hls_media_with_variables(
                             client,
                             source_header_fallback,
                             url.as_str(),
@@ -9636,8 +9627,9 @@ segment-2.m4s
             subtitle_language: None,
         };
         let mut selected_hosts = crate::download_net::PublicResolutionSet::default();
-        let selected = resolve_tracks(
+        let selected = resolve_tracks_with_fallback(
             &client,
+            None,
             ManifestLookup {
                 source_url: manifest_url.to_string(),
                 content_type_identified: false,
@@ -9665,8 +9657,9 @@ segment-2.m4s
             ..selected_source
         };
         let mut automatic_hosts = crate::download_net::PublicResolutionSet::default();
-        let automatic = resolve_tracks(
+        let automatic = resolve_tracks_with_fallback(
             &client,
+            None,
             ManifestLookup {
                 source_url: manifest_url.to_string(),
                 content_type_identified: false,
@@ -9761,7 +9754,15 @@ segment-2.m4s
                 manifest: NativeManifest::Dash(dash),
             };
 
-            match resolve_tracks(&client, lookup, &source, &mut guarded_child_hosts).await {
+            match resolve_tracks_with_fallback(
+                &client,
+                None,
+                lookup,
+                &source,
+                &mut guarded_child_hosts,
+            )
+            .await
+            {
                 Ok(ResolvedTracks {
                     tracks: Tracks::Dash { video, .. },
                     ..

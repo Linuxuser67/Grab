@@ -1138,7 +1138,7 @@ pub(super) async fn run_live_dash_tracks(
                     crate::video::StopIntent::Discard => DashLiveCaptureOutcome::Discard,
                 });
             }
-            result = crate::manifest_intake::lookup_with_client_and_hint_with_fallback(
+            result = crate::manifest_intake::lookup_with_client_and_hint(
                 client,
                 transfer.resource_retry_client,
                 source_url,

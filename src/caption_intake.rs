@@ -769,9 +769,7 @@ fn validate_caption_redirect(
 /// Convert WebVTT cue timestamps onto the MPEG-TS timeline in X-TIMESTAMP-MAP.
 /// Returns None for non-WebVTT or files without a mapping header. The in-band
 /// NOTE marker is informational only; provenance is stored separately.
-pub(crate) fn apply_webvtt_timestamp_map(
-    contents: &[u8],
-) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn apply_webvtt_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
     const WEBVTT_HEADER: &str = "WEBVTT";
 
     let Ok(text) = std::str::from_utf8(contents) else {
@@ -1061,7 +1059,7 @@ pub(crate) fn has_grab_applied_timestamp_map_marker(contents: &[u8]) -> bool {
         return false;
     }
     lines.next() == Some("NOTE GRAB-SOURCE-CLOCK-APPLIED")
-        && lines.next().is_some_and(String::is_empty)
+        && lines.next().is_some_and(str::is_empty)
 }
 
 /// Prepare a browser caption for the shared FFmpeg mux timeline.

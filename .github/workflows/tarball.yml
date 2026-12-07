@@ -137,6 +137,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       # gh release upload resolves the base repo from git; without a checkout
       # the publish step fails with "not a git repository" (seen on beta.23).
@@ -150,6 +153,10 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Attest architecture release tarballs
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: artifacts/Grab-*.tar.gz
       - name: Attach tarballs to the release
         env:
           GH_TOKEN: ${{ github.token }}

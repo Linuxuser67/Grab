@@ -1140,6 +1140,7 @@ mod local_ffmpeg_input_hardening_tests {
             "the video and audio streams must be selected independent of the file enumeration order"
         );
     }
+
     #[test]
     fn dash_merge_pins_each_mp4_family_input_and_denies_network_protocols() {
         let args = dash_merge_argv(

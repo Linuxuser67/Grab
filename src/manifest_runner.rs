@@ -6052,65 +6052,177 @@ fn add_hls_staging_options(command: &mut tokio::process::Command) {
     ]);
 }
 
-/// Probe only the first video packet from the staged input. Incremental HLS
-/// starts this mux only after the first complete segment has been published.
-async fn probe_first_video_pts(ffmpeg: &Path, input: &Path) -> Result<f64, ManifestRunError> {
-    let ffprobe = ffmpeg.with_file_name("ffprobe");
-    let mut command = tokio::process::Command::new(&ffprobe);
-    if is_hls_playlist_input(input) {
-        add_hls_staging_options(&mut command);
-    }
-    command.kill_on_drop(true);
-    let output = tokio::time::timeout(
-        Duration::from_secs(15),
-        command
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_packets",
-                "-show_entries",
-                "packet=pts_time",
-                "-read_intervals",
-                "%+#1",
-                "-of",
-                "csv=p=0",
-            ])
-            .arg(input)
-            .output(),
-    )
-    .await
-    .map_err(|_| {
-        ManifestRunError::Failed(format!(
-            "ffprobe timed out while reading the first video packet from {}",
-            input.display()
-        ))
-    })?
-    .map_err(|error| {
-        ManifestRunError::Failed(format!(
-            "Could not start ffprobe {}: {error}",
-            ffprobe.display()
-        ))
-    })?;
-    if !output.status.success() {
-        return Err(ManifestRunError::Failed(format!(
-            "ffprobe could not read the first video packet from {}: {}",
-            input.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
-        .filter(|timestamp| timestamp.is_finite())
-        .ok_or_else(|| {
+/// Create a finite copy of a growing local HLS playlist for timestamp probing.
+/// Segment and initialization URIs remain relative to the same staging directory.
+async fn create_hls_probe_snapshot(input: &Path) -> Result<PathBuf, ManifestRunError> {
+    const SNAPSHOT_NAME: &str = "timestamp-probe.m3u8";
+    const TEMPORARY_NAME: &str = "timestamp-probe.m3u8.next";
+    let metadata = tokio::fs::symlink_metadata(input)
+        .await
+        .map_err(|error| {
             ManifestRunError::Failed(format!(
-                "ffprobe returned no finite first video packet timestamp for {}",
+                "Could not inspect staged HLS playlist {}: {error}",
                 input.display()
             ))
-        })
+        })?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() == 0
+        || metadata.len() > crate::manifest::MAX_HLS_LOCAL_PLAYLIST_BYTES as u64
+    {
+        return Err(ManifestRunError::Failed(
+            "The staged HLS playlist is not a bounded regular file".to_string(),
+        ));
+    }
+
+    use tokio::io::AsyncReadExt as _;
+
+    let playlist_file = tokio::fs::File::open(input).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not open staged HLS playlist {}: {error}",
+            input.display()
+        ))
+    })?;
+    let playlist_limit = crate::manifest::MAX_HLS_LOCAL_PLAYLIST_BYTES;
+    let mut bounded_reader = playlist_file.take(playlist_limit as u64 + 1);
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    bounded_reader.read_to_end(&mut bytes).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not read staged HLS playlist {}: {error}",
+            input.display()
+        ))
+    })?;
+    if bytes.is_empty() || bytes.len() > playlist_limit {
+        return Err(ManifestRunError::Failed(
+            "The staged HLS playlist exceeds its size limit".to_string(),
+        ));
+    }
+
+    let playlist = std::str::from_utf8(&bytes).map_err(|_| {
+        ManifestRunError::Failed("The staged HLS playlist is not valid UTF-8".to_string())
+    })?;
+    if !playlist.lines().any(|line| line.trim() == "#EXTM3U") {
+        return Err(ManifestRunError::Failed(
+            "The staged HLS playlist has no EXTM3U signature".to_string(),
+        ));
+    }
+    let is_complete = playlist
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| line.trim() == "#EXT-X-ENDLIST");
+    if !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
+    }
+    if !is_complete {
+        bytes.extend_from_slice(b"#EXT-X-ENDLIST\n");
+    }
+
+    let directory = input.parent().ok_or_else(|| {
+        ManifestRunError::Failed("The staged HLS playlist has no parent directory".to_string())
+    })?;
+    let snapshot = directory.join(SNAPSHOT_NAME);
+    if snapshot.as_path() == input {
+        return Err(ManifestRunError::Failed(
+            "The HLS timestamp-probe path collides with its input playlist".to_string(),
+        ));
+    }
+    crate::staged_file::write_staged_file_atomic(
+        directory,
+        TEMPORARY_NAME,
+        SNAPSHOT_NAME,
+        &bytes,
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await
+    .map_err(ManifestRunError::Failed)?;
+    Ok(snapshot)
 }
+
+/// Probe only the first video packet from the staged input. Growing HLS
+/// playlists are copied to a finite snapshot so FFprobe never waits for reloads.
+async fn probe_first_video_pts(ffmpeg: &Path, input: &Path) -> Result<f64, ManifestRunError> {
+    let probe_snapshot = if is_hls_playlist_input(input) {
+        Some(create_hls_probe_snapshot(input).await?)
+    } else {
+        None
+    };
+    let probe_input = probe_snapshot.as_deref().unwrap_or(input);
+    let probe_result = async {
+        let ffprobe = ffmpeg.with_file_name("ffprobe");
+        let mut command = tokio::process::Command::new(&ffprobe);
+        if is_hls_playlist_input(probe_input) {
+            add_hls_staging_options(&mut command);
+        }
+        command.kill_on_drop(true);
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            command
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_packets",
+                    "-show_entries",
+                    "packet=pts_time",
+                    "-read_intervals",
+                    "%+#1",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(probe_input)
+                .output(),
+        )
+        .await
+        .map_err(|_| {
+            ManifestRunError::Failed(format!(
+                "ffprobe timed out while reading the first video packet from {}",
+                probe_input.display()
+            ))
+        })?
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not start ffprobe {}: {error}",
+                ffprobe.display()
+            ))
+        })?;
+        if !output.status.success() {
+            return Err(ManifestRunError::Failed(format!(
+                "ffprobe could not read the first video packet from {}: {}",
+                probe_input.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+            .filter(|timestamp| timestamp.is_finite())
+            .ok_or_else(|| {
+                ManifestRunError::Failed(format!(
+                    "ffprobe returned no finite first video packet timestamp for {}",
+                    probe_input.display()
+                ))
+            })
+    }
+    .await;
+
+    if let Some(snapshot) = probe_snapshot {
+        match remove_regular_file_if_present(&snapshot).await {
+            Ok(()) => {}
+            Err(error) if probe_result.is_ok() => {
+                return Err(ManifestRunError::Failed(error));
+            }
+            Err(error) => tracing::warn!(
+                probe_playlist = %snapshot.display(),
+                error = %error,
+                "could not remove temporary HLS timestamp-probe playlist"
+            ),
+        }
+    }
+    probe_result
+}
+
 
 fn add_hls_incremental_reload_options(command: &mut tokio::process::Command) {
     // The local playlist intentionally remains open until Grab has fetched every

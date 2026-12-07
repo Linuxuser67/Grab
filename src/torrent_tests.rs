@@ -91,8 +91,8 @@ fn multifile_torrents_get_name_subfolder() {
 
 #[test]
 fn first_add_overwrites_only_when_data_is_owned() {
-    // Retry after cancel/eviction: the row owns data even though the session
-    // entry was deleted, so the add must reopen its files.
+    // A retry that already owns data (live session or kept-partials hint)
+    // must reopen the files instead of colliding with them.
     assert!(overwrite_on_add(true, false, true));
     // A genuinely fresh magnet never truncates existing files.
     assert!(!overwrite_on_add(false, false, true));
@@ -102,9 +102,38 @@ fn first_add_overwrites_only_when_data_is_owned() {
 }
 
 #[test]
-fn add_conflict_error_is_recognized_for_retry() {
-    assert!(add_conflict_error("error creating a new file (because allow_overwrite = false)"));
+fn add_conflict_error_is_recognized_in_a_wrapped_chain() {
+    // Anyhow's alternate Display (`{e:#}`) keeps nested causes; the storage
+    // error is not the outermost message.
+    let wrapped = "adding torrent\n\nCaused by:\n    \
+        error creating a new file (because allow_overwrite = false)";
+    assert!(add_conflict_error(wrapped));
     assert!(!add_conflict_error("invalid torrent file"));
+}
+
+#[test]
+fn resume_hint_is_consumed_once() {
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    assert!(!take_resume_hint(hash));
+    mark_resume_hint(hash);
+    assert!(take_resume_hint(hash));
+    assert!(!take_resume_hint(hash));
+}
+
+#[test]
+fn claim_slot_drops_a_stale_resume_hint_when_the_hash_changes() {
+    let mut active = std::collections::HashMap::new();
+    active.insert(
+        7,
+        Active {
+            hash_hex: "aa".to_string(),
+            handle: None,
+            paused: false,
+            resume_once: true,
+        },
+    );
+    assert!(claim_slot(&mut active, 7, "bb").is_ok());
+    assert!(!active.get(&7).unwrap().resume_once);
 }
 
 #[test]

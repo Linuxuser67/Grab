@@ -163,6 +163,27 @@ fn lock_pending() -> std::sync::MutexGuard<'static, HashMap<String, Vec<usize>>>
     PENDING_SELECTIONS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Info hashes whose payload was kept on disk after the session entry was
+/// dropped (cancel, eviction, removal with Undo): the next add may reopen
+/// them. Keyed by hash, not row id, so a recycled id cannot inherit a hint.
+static RESUME_HINTS: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
+/// Lock the resume-hint set, recovering from poisoning.
+fn lock_resume_hints() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    RESUME_HINTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Remember that this payload's files are still on disk and may be reopened.
+fn mark_resume_hint(hash_hex: &str) {
+    lock_resume_hints().insert(hash_hex.to_string());
+}
+
+/// Consume the one-shot overwrite permission for this payload.
+fn take_resume_hint(hash_hex: &str) -> bool {
+    lock_resume_hints().remove(hash_hex)
+}
+
 /// Stage a file selection for the next spawn of `pseudo_url`.
 pub fn stage_selection(pseudo_url: &str, only_files: Vec<usize>) {
     lock_pending().insert(pseudo_url.to_string(), only_files);
@@ -1469,10 +1490,13 @@ pub(crate) fn pause_download(id: u64) {
 /// Drop a torrent row from the session, keeping partial files on disk (cancel/retry resumes; explicit delete discards).
 pub(crate) fn forget_download(id: u64) {
     tokio_rt().spawn(async move {
-        let active = ACTIVE.lock().await.remove(&id);
-        if let (Some(a), Some(session)) = (active, session_handle())
-            && let Some(h) = a.handle
-        {
+        let Some(active) = ACTIVE.lock().await.remove(&id) else {
+            return;
+        };
+        // Files stay on disk (cancel/retry, eviction, remove/Undo), so a
+        // later add of this payload may reopen them.
+        mark_resume_hint(&active.hash_hex);
+        if let (Some(session), Some(h)) = (session_handle(), active.handle) {
             // Same skip-guard as the orphan sweep: Session::delete panics on metadata-less magnets.
             if h.metadata.load().is_some() {
                 let _ = session
@@ -1521,6 +1545,10 @@ fn seed_limits_hit(
 /// Evict a finished row from the session unless still seeding (completed rows would otherwise leak RAM one torrent at a time).
 async fn maybe_evict(session: &Session, id: TorrentIdOrHash, finished: bool, seed_finished: bool) {
     if finished && !seed_finished {
+        // Files stay on disk: a later add of this payload may reopen them.
+        if let TorrentIdOrHash::Hash(hash) = &id {
+            mark_resume_hint(&hash.as_string());
+        }
         let _ = session.delete(id, false).await;
     }
 }
@@ -1861,6 +1889,8 @@ fn claim_slot(active: &mut HashMap<u64, Active>, id: u64, hash_hex: &str) -> Res
             a.hash_hex = hash_hex.to_string();
             a.handle = None;
             a.paused = false;
+            // A hint belongs to the previous payload, never to this one.
+            a.resume_once = false;
             Ok(false)
         } else {
             a.paused = false;
@@ -1892,7 +1922,10 @@ fn overwrite_on_add(owns_existing_data: bool, dest_is_final: bool, is_magnet: bo
 }
 
 /// Whether an add failed only because files from an earlier attempt exist.
-/// librqbit opens with `create_new` when `overwrite` is false.
+/// librqbit's filesystem storage opens with `create_new` when `overwrite` is
+/// false and reports "error creating a new file (because allow_overwrite =
+/// false)" (librqbit 9.1.0, `storage/filesystem/fs.rs`). The message can sit
+/// behind outer contexts, so callers pass the full chain (`{e:#}`).
 fn add_conflict_error(message: &str) -> bool {
     message.contains("allow_overwrite")
 }
@@ -2007,14 +2040,9 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             }
         }
     };
-    // Consume the retry hint set when a previous add hit existing files: the
-    // retry is the user's explicit request to reuse them and resume.
-    let resume_existing = {
-        let mut active = ACTIVE.lock().await;
-        active
-            .get_mut(&id)
-            .is_some_and(|a| std::mem::take(&mut a.resume_once))
-    };
+    // A kept payload (cancel/eviction/removal) or an explicit retry after an
+    // existing-files conflict owns the data on disk: allow reopening it.
+    let resume_existing = take_resume_hint(&hash_hex);
     let session = match ensure_session(SessionConfig {
         dht,
         peer_limit,
@@ -2098,16 +2126,24 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         }
         Ok(resp) => resp.into_handle(),
         Err(e) => {
-            let message = e.to_string();
-            if add_conflict_error(&message) {
-                // Keep the row's registry slot so its retry can opt into
-                // reusing the files instead of colliding again.
-                if let Some(active) = ACTIVE.lock().await.get_mut(&id) {
-                    active.resume_once = true;
+            // Outer contexts hide the storage error, so match the whole chain.
+            if add_conflict_error(&format!("{e:#}")) {
+                let first_conflict = {
+                    let mut active = ACTIVE.lock().await;
+                    active.get_mut(&id).is_some_and(|a| {
+                        // Flip once: a second conflict means resume did not help.
+                        !std::mem::replace(&mut a.resume_once, true)
+                    })
+                };
+                if first_conflict {
+                    mark_resume_hint(&hash_hex);
+                    fail(gettext(
+                        "Existing files found. Retry to resume, or remove them to start over.",
+                    ));
+                } else {
+                    ACTIVE.lock().await.remove(&id);
+                    fail(format!("Cannot add torrent: {e}"));
                 }
-                fail(gettext(
-                    "Existing files found. Retry to resume, or remove them to start over.",
-                ));
             } else {
                 ACTIVE.lock().await.remove(&id);
                 fail(format!("Cannot add torrent: {e}"));

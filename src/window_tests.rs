@@ -9,18 +9,6 @@ use gtk4::glib::object::Cast as _;
 use gtk4::prelude::*;
 
 #[test]
-fn window_dimensions_floor_at_the_widget_size_request() {
-    use crate::window::clamp_dimension;
-
-    // The floors mirror width_request/height_request in build_window.
-    assert_eq!(clamp_dimension(200, 360), 360);
-    assert_eq!(clamp_dimension(100, 300), 300);
-    // A user-chosen size above the request is kept untouched.
-    assert_eq!(clamp_dimension(380, 360), 380);
-    assert_eq!(clamp_dimension(900, 300), 900);
-}
-
-#[test]
 fn close_hides_only_for_background_transfers_not_during_shutdown() {
     use crate::window::should_hide_to_background;
 
@@ -445,6 +433,41 @@ fn count_visible_rows(widget: &gtk4::Widget) -> usize {
         child = current.next_sibling();
     }
     count
+}
+
+/// A stored width above width_request survives build_window; a height below
+/// the request is normalized. Regression: the floor was 400 px for a 360 px
+/// window and was written back over a reachable user choice.
+#[test]
+#[ignore = "needs a display; run under Xvfb (see ci.yml)"]
+fn stored_window_size_keeps_reachable_values() {
+    // SAFETY: UI tests run serially; no other thread reads these variables
+    // while this process-global setup runs.
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+    }
+    gtk4::init().expect("gtk::init (run under Xvfb)");
+
+    let app = libadwaita::Application::builder()
+        .application_id("io.github.linuxuser67.Grab.WindowSizeTest")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk4::gio::Cancellable>)
+        .expect("register test application before building its window");
+
+    let settings = crate::settings::AppSettings::new();
+    let _ = settings.set_int(crate::settings::key::WINDOW_WIDTH, 380);
+    let _ = settings.set_int(crate::settings::key::WINDOW_HEIGHT, 280);
+    let manager = crate::download::DownloadManager::new(
+        gtk4::gio::ListStore::new::<crate::download::DownloadItem>(),
+        settings.clone(),
+    );
+    let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
+    let _ = crate::window::build_window(&app, manager, settings.clone(), toasts);
+
+    assert_eq!(settings.window_width(), 380, "380 px stays reachable");
+    assert_eq!(settings.window_height(), 300, "below the request floor");
 }
 
 /// Queue status navigation uses libadwaita's adaptive view-switcher pattern.

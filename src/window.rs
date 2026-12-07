@@ -227,12 +227,6 @@ fn apply_navigation_state(
 const WINDOW_MIN_WIDTH: i32 = 360;
 const WINDOW_MIN_HEIGHT: i32 = 300;
 
-/// Values below the widget's size request are unreachable, so normalizing
-/// them cannot override a size the user could actually have chosen.
-fn clamp_dimension(value: i32, min: i32) -> i32 {
-    value.max(min)
-}
-
 pub fn build_window(
     app: &adw::Application,
     manager: Rc<DownloadManager>,
@@ -255,8 +249,8 @@ pub fn build_window(
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Grab")
-        .default_width(clamp_dimension(settings.window_width(), WINDOW_MIN_WIDTH))
-        .default_height(clamp_dimension(settings.window_height(), WINDOW_MIN_HEIGHT))
+        .default_width(settings.window_width())
+        .default_height(settings.window_height())
         .width_request(WINDOW_MIN_WIDTH)
         .height_request(WINDOW_MIN_HEIGHT)
         .build();

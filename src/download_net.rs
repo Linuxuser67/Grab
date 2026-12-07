@@ -66,7 +66,7 @@ pub fn proxy_type_value(index: usize) -> &'static str {
     crate::media_types::combo_value(PROXY_TYPE_VALUES, index, "socks5")
 }
 
-/// Loopback bypass when no ignore list: proxying localhost only breaks local services.
+/// Loopback is always bypassed: proxying localhost only breaks local services.
 const LOOPBACK_BYPASS: &str = "localhost,127.0.0.1,::1";
 
 /// One ignore entry: exact or subdomain suffix; ports and CIDR out of scope.
@@ -109,6 +109,18 @@ pub(crate) fn normalize_no_proxy(patterns: &[String]) -> String {
         .join(",")
 }
 
+/// Desktop ignore entries extend the loopback bypass instead of replacing it:
+/// local requests must never go through the proxy, matching manual mode.
+fn merge_loopback_bypass(bypassed: &str) -> String {
+    let mut entries: Vec<&str> = LOOPBACK_BYPASS.split(',').collect();
+    for entry in bypassed.split(',').filter(|entry| !entry.is_empty()) {
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    entries.join(",")
+}
+
 fn system_proxy_settings() -> Option<gio::Settings> {
     let source = gio::SettingsSchemaSource::default()?;
     // Probe first: Settings::new panics on missing schema, so degrade to direct there.
@@ -142,14 +154,15 @@ fn system_proxy() -> Option<ResolvedProxy> {
         .map(|v| v.to_string())
         .collect();
     let bypassed = normalize_no_proxy(&ignore);
-    let no_proxy_env = if bypassed.is_empty() {
-        LOOPBACK_BYPASS.to_string()
-    } else {
-        bypassed
-    };
+    let no_proxy_env = merge_loopback_bypass(&bypassed);
     let no_proxy = reqwest::NoProxy::from_string(&no_proxy_env);
-    let host = |key: &str| s.string(key).trim().to_string();
-    let port = |key: &str| s.int(key);
+    // Per-protocol keys live in child schemas (/system/proxy/http, ...); the parent
+    // schema only holds mode, ignore-hosts and use-same-proxy.
+    let http_settings = s.child("http");
+    let https_settings = s.child("https");
+    let socks_settings = s.child("socks");
+    let host = |settings: &gio::Settings, key: &str| settings.string(key).trim().to_string();
+    let port = |settings: &gio::Settings, key: &str| settings.int(key);
     // Host-safe rule as in manual_proxy: dconf free text feeds URL construction, so reject outside host chars.
     let valid = |h: &str, p: i32| {
         !h.is_empty()
@@ -159,9 +172,9 @@ fn system_proxy() -> Option<ResolvedProxy> {
             })
     };
     // SOCKS first: one remote-resolving tunnel covers every scheme (also the Tor shape).
-    let socks = host("socks-host");
-    if valid(&socks, port("socks-port")) {
-        let url = format!("socks5h://{}:{}", socks, port("socks-port"));
+    let socks = host(&socks_settings, "host");
+    if valid(&socks, port(&socks_settings, "port")) {
+        let url = format!("socks5h://{}:{}", socks, port(&socks_settings, "port"));
         let proxy = reqwest::Proxy::all(url.clone()).ok()?.no_proxy(no_proxy);
         return Some(ResolvedProxy {
             proxies: vec![proxy],
@@ -169,10 +182,10 @@ fn system_proxy() -> Option<ResolvedProxy> {
             no_proxy_env,
         });
     }
-    let http = host("http-host");
-    let https = host("https-host");
-    if s.boolean("use-same-proxy") && valid(&http, port("http-port")) {
-        let url = format!("http://{}:{}", http, port("http-port"));
+    let http = host(&http_settings, "host");
+    let https = host(&https_settings, "host");
+    if s.boolean("use-same-proxy") && valid(&http, port(&http_settings, "port")) {
+        let url = format!("http://{}:{}", http, port(&http_settings, "port"));
         let proxies = http_proxies(&url, &no_proxy_env).ok()?;
         return Some(ResolvedProxy {
             proxies,
@@ -182,27 +195,31 @@ fn system_proxy() -> Option<ResolvedProxy> {
     }
     // Split proxies: cover each scheme present; CLI gets the secure leg.
     let mut proxies = Vec::new();
-    if valid(&http, port("http-port")) {
+    if valid(&http, port(&http_settings, "port")) {
         proxies.push(
-            reqwest::Proxy::http(format!("http://{}:{}", http, port("http-port")))
+            reqwest::Proxy::http(format!("http://{}:{}", http, port(&http_settings, "port")))
                 .ok()?
                 .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
         );
     }
-    if valid(&https, port("https-port")) {
+    if valid(&https, port(&https_settings, "port")) {
         proxies.push(
-            reqwest::Proxy::https(format!("http://{}:{}", https, port("https-port")))
-                .ok()?
-                .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
+            reqwest::Proxy::https(format!(
+                "http://{}:{}",
+                https,
+                port(&https_settings, "port")
+            ))
+            .ok()?
+            .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
         );
     }
     if proxies.is_empty() {
         return None;
     }
-    let cli_url = if valid(&https, port("https-port")) {
-        format!("http://{}:{}", https, port("https-port"))
+    let cli_url = if valid(&https, port(&https_settings, "port")) {
+        format!("http://{}:{}", https, port(&https_settings, "port"))
     } else {
-        format!("http://{}:{}", http, port("http-port"))
+        format!("http://{}:{}", http, port(&http_settings, "port"))
     };
     Some(ResolvedProxy {
         proxies,
@@ -1388,6 +1405,53 @@ mod tests {
 
     fn sa(s: &str) -> SocketAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn loopback_bypass_is_kept_when_gnome_ignore_hosts_are_set() {
+        assert_eq!(merge_loopback_bypass(""), LOOPBACK_BYPASS);
+        assert_eq!(
+            merge_loopback_bypass("corp.example,localhost,proxy.lan"),
+            "localhost,127.0.0.1,::1,corp.example,proxy.lan"
+        );
+    }
+
+    #[test]
+    fn system_proxy_keeps_loopback_bypass_with_gnome_ignore_hosts() {
+        use gtk4::gio::prelude::SettingsExt as _;
+        // Reuse the in-memory backend harness, then open the desktop proxy schema.
+        let _harness = proxy_test_settings();
+        let Some(source) = gtk4::gio::SettingsSchemaSource::default() else {
+            return;
+        };
+        if source.lookup("org.gnome.system.proxy", true).is_none() {
+            eprintln!("SKIP: org.gnome.system.proxy schema is not installed");
+            return;
+        }
+        let s = gtk4::gio::Settings::new("org.gnome.system.proxy");
+        let http = s.child("http");
+        s.set_string("mode", "manual").unwrap();
+        s.set_boolean("use-same-proxy", true).unwrap();
+        http.set_string("host", "proxy.example").unwrap();
+        http.set_int("port", 8080).unwrap();
+        // A non-empty ignore list is what used to replace the loopback bypass.
+        // Set it explicitly: a distro default that already contains a loopback
+        // entry would let this test pass on the old replace behavior.
+        s.set_strv("ignore-hosts", ["corp.example"]).unwrap();
+        let proxy = system_proxy().expect("manual system proxy with a valid HTTP leg");
+        let entries: Vec<&str> = proxy.no_proxy_env.split(',').collect();
+        for expected in ["localhost", "127.0.0.1", "::1"] {
+            assert!(
+                entries.contains(&expected),
+                "missing {expected} in {}",
+                proxy.no_proxy_env
+            );
+        }
+        s.set_string("mode", "none").unwrap();
+        http.reset("host");
+        http.reset("port");
+        s.reset("use-same-proxy");
+        s.reset("ignore-hosts");
     }
 
     #[test]

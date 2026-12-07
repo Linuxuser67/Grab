@@ -3786,7 +3786,10 @@ fn restored_empty_bitmap_without_destination_restarts_fresh() {
     stored.started = Some(true);
     stored.segments = Some(SegmentState::new(payload.len() as u64));
     let item = manager.restore_existing(&stored).expect("restore");
-    assert!(!dl.join("t.bin").exists(), "fixture must have no destination");
+    assert!(
+        !dl.join("t.bin").exists(),
+        "fixture must have no destination"
+    );
     item.set_status(DownloadStatus::Queued);
     manager.start_next();
 
@@ -4203,7 +4206,8 @@ fn pump_expand_playlist(
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
-    tx.send(EngineMsg::ExpandPlaylist(Box::new(pl))).expect("send playlist expansion");
+    tx.send(EngineMsg::ExpandPlaylist(Box::new(pl)))
+        .expect("send playlist expansion");
     (manager, item, dest)
 }
 

@@ -766,19 +766,11 @@ fn validate_caption_redirect(
     Ok(())
 }
 
-/// Identifies which input may contain Grab's persisted timestamp-map marker.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WebVttTimestampMapOrigin {
-    ExternalCaption,
-    GrabStagedHlsResource,
-}
-
 /// Convert WebVTT cue timestamps onto the MPEG-TS timeline in X-TIMESTAMP-MAP.
-/// Returns None for non-WebVTT or files without a mapping header.
-/// Only Grab-owned staged HLS resources may reuse the persisted applied-map marker.
+/// Returns None for non-WebVTT or files without a mapping header. The in-band
+/// NOTE marker is informational only; provenance is stored separately.
 pub(crate) fn apply_webvtt_timestamp_map(
     contents: &[u8],
-    origin: WebVttTimestampMapOrigin,
 ) -> Result<Option<Vec<u8>>, String> {
     const WEBVTT_HEADER: &str = "WEBVTT";
 
@@ -819,15 +811,14 @@ pub(crate) fn apply_webvtt_timestamp_map(
         .skip(header_start)
         .find_map(|(index, line)| line.is_empty().then_some(index))
         .unwrap_or(lines.len());
-    if matches!(origin, WebVttTimestampMapOrigin::GrabStagedHlsResource)
-        && lines
-            .get(header_end + 1)
-            .is_some_and(|line| line == APPLIED_TIMESTAMP_MAP_NOTE)
+    // Remove an old informational marker before re-mapping. A remote server
+    // can supply the same NOTE, so it never authenticates the source clock.
+    if lines
+        .get(header_end + 1)
+        .is_some_and(|line| line == APPLIED_TIMESTAMP_MAP_NOTE)
         && lines.get(header_end + 2).is_some_and(String::is_empty)
     {
-        // The NOTE is persisted with the segment, so a resumed run can tell
-        // that the source timestamp map was already applied.
-        return Ok(Some(contents.to_vec()));
+        lines.drain(header_end + 1..=header_end + 2);
     }
     let map_index = lines[header_start..header_end]
         .iter()
@@ -1051,6 +1042,31 @@ fn format_webvtt_timestamp(milliseconds: i128) -> Result<String, String> {
     Ok(format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}"))
 }
 
+/// Whether a remote WebVTT body contains Grab's informational marker in
+/// the header block. The marker itself is not proof that Grab transformed it.
+pub(crate) fn has_grab_applied_timestamp_map_marker(contents: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(contents) else {
+        return false;
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = normalized.lines();
+    let Some(header) = lines.find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    if !header.trim_start().starts_with("WEBVTT") {
+        return false;
+    }
+    let Some(separator) = lines.next() else {
+        return false;
+    };
+    if !separator.is_empty() {
+        return false;
+    }
+    lines.next() == Some("NOTE GRAB-SOURCE-CLOCK-APPLIED")
+        && lines.next().is_some_and(String::is_empty)
+}
+
 /// Prepare a browser caption for the shared FFmpeg mux timeline.
 /// WebVTT timestamp maps are converted to MPEG-TS cue times; SRT and unmapped
 /// WebVTT retain a playback-relative clock.
@@ -1058,7 +1074,7 @@ fn prepare_caption_timestamps(bytes: &[u8], format: &str) -> Result<(Vec<u8>, bo
     if format != "vtt" {
         return Ok((bytes.to_vec(), false));
     }
-    match apply_webvtt_timestamp_map(bytes, WebVttTimestampMapOrigin::ExternalCaption)? {
+    match apply_webvtt_timestamp_map(bytes)? {
         Some(mapped) => Ok((mapped, true)),
         None => Ok((bytes.to_vec(), false)),
     }

@@ -1375,3 +1375,171 @@ async fn destination_part_lost_after_checkpoint_verification_is_discarded_for_re
         .await
         .expect("remove writer test directory");
 }
+
+#[tokio::test]
+async fn truncated_destination_part_after_checkpoint_verification_is_discarded_for_rebuild() {
+    let root = test_directory();
+    let staging = root.join("staging");
+    let track_directory = staging.join("video");
+    let destination_dir = root.join("destination");
+    tokio::fs::create_dir_all(&track_directory)
+        .await
+        .expect("create track staging");
+    tokio::fs::create_dir_all(&destination_dir)
+        .await
+        .expect("create destination");
+    let output = destination_dir.join("recording.mp4");
+    crate::manifest_destination::ensure_plan(&staging, &output, 93, false, false)
+        .expect("create destination plan");
+    tokio::fs::write(track_directory.join("first.bin"), b"first")
+        .await
+        .expect("write first resource");
+    let resources = vec!["first.bin".to_string()];
+    let track = crate::manifest_destination::TrackKind::Video;
+    let (_stop_tx, mut abort) = stop_channel();
+
+    let (Some(mut writer), _) =
+        OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
+            resources.clone(),
+            &track_directory,
+            &staging,
+            "video-track.mp4",
+            &output,
+            93,
+            track,
+        )
+            .await
+            .expect("open destination writer")
+    else {
+        panic!("a fresh destination part must return an active writer");
+    };
+    assert!(
+        writer
+            .append_next(&mut abort)
+            .await
+            .expect("append resource")
+    );
+    writer.finish().await.expect("flush committed prefix");
+    let part = crate::manifest_destination::part_path(&staging, &output, 93, track)
+        .expect("resolve destination part");
+    let file_name = part
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("part filename");
+    let owner = staging.join(format!("{file_name}.owner.json"));
+    assert_eq!(tokio::fs::read(&part).await.expect("read committed part"), b"first");
+    drop(writer);
+
+    TRUNCATE_PART_BEFORE_REOPEN.with(|length| length.set(Some(2)));
+    let reopened = OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
+        resources.clone(),
+        &track_directory,
+        &staging,
+        "video-track.mp4",
+        &output,
+        93,
+        track,
+    )
+    .await;
+    TRUNCATE_PART_BEFORE_REOPEN.with(|length| length.set(None));
+
+    let error = match reopened {
+        Ok(_) => panic!("a truncated part must not be resumed from an unverified checkpoint"),
+        Err(error) => error,
+    };
+    assert!(error.contains("shorter"), "unexpected resume error: {error}");
+    assert!(!part.exists(), "the unverified part must be discarded");
+    assert!(!owner.exists(), "its ownership record must be discarded");
+
+    let (Some(mut rebuilt), committed) =
+        OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
+            resources,
+            &track_directory,
+            &staging,
+            "video-track.mp4",
+            &output,
+            93,
+            track,
+        )
+            .await
+            .expect("rebuild from the retained source")
+    else {
+        panic!("the discarded prefix must be rebuilt from its source");
+    };
+    assert_eq!(committed, 0, "the unverified prefix is rebuilt, not resumed");
+    assert!(
+        rebuilt
+            .append_next(&mut abort)
+            .await
+            .expect("append rebuilt resource")
+    );
+    rebuilt.finish().await.expect("finish rebuilt part");
+    assert_eq!(tokio::fs::read(&part).await.expect("read rebuilt part"), b"first");
+
+    tokio::fs::remove_dir_all(root)
+        .await
+        .expect("remove writer test directory");
+}
+
+#[tokio::test]
+async fn truncated_staged_part_after_checkpoint_verification_is_discarded_for_rebuild() {
+    let directory = test_directory();
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .expect("create staging");
+    tokio::fs::write(directory.join("first.bin"), b"first")
+        .await
+        .expect("write first resource");
+    let resources = vec!["first.bin".to_string()];
+    let (_stop_tx, mut abort) = stop_channel();
+
+    let (Some(mut writer), _) =
+        OrderedTrackWriter::open(resources.clone(), &directory, "track.mp4")
+            .await
+            .expect("open ordered writer")
+    else {
+        panic!("a fresh track must return an active writer");
+    };
+    assert!(writer.append_next(&mut abort).await.expect("append first"));
+    drop(writer);
+    let part = directory.join("track.mp4.part");
+    assert_eq!(tokio::fs::read(&part).await.expect("read committed part"), b"first");
+
+    TRUNCATE_PART_BEFORE_REOPEN.with(|length| length.set(Some(2)));
+    let reopened = OrderedTrackWriter::open(resources.clone(), &directory, "track.mp4")
+        .await;
+    TRUNCATE_PART_BEFORE_REOPEN.with(|length| length.set(None));
+
+    let error = match reopened {
+        Ok(_) => panic!("a truncated track must not be resumed from an unverified checkpoint"),
+        Err(error) => error,
+    };
+    assert!(error.contains("shorter"), "unexpected resume error: {error}");
+    assert!(!part.exists(), "the unverified part must be discarded");
+
+    let (Some(mut rebuilt), committed) =
+        OrderedTrackWriter::open(resources, &directory, "track.mp4")
+            .await
+            .expect("rebuild from the retained source")
+    else {
+        panic!("the discarded prefix must be rebuilt from its source");
+    };
+    assert_eq!(committed, 0, "the unverified prefix is rebuilt, not resumed");
+    assert!(
+        rebuilt
+            .append_next(&mut abort)
+            .await
+            .expect("append rebuilt resource")
+    );
+    rebuilt.finish().await.expect("finish rebuilt track");
+    assert_eq!(
+        tokio::fs::read(directory.join("track.mp4"))
+            .await
+            .expect("read rebuilt track"),
+        b"first"
+    );
+
+    tokio::fs::remove_dir_all(directory)
+        .await
+        .expect("remove writer test directory");
+}

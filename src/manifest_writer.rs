@@ -21,6 +21,8 @@ const MAX_CHECKPOINT_BYTES: u64 = 1024 * 1024;
 #[cfg(test)]
 thread_local! {
     static DROP_PART_BEFORE_REOPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TRUNCATE_PART_BEFORE_REOPEN: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[path = "manifest_writer_journal.rs"]
@@ -475,6 +477,17 @@ impl OrderedTrackWriter {
         #[cfg(test)]
         if DROP_PART_BEFORE_REOPEN.with(std::cell::Cell::get) {
             remove_regular_file_if_present(&part).await?;
+        }
+        #[cfg(test)]
+        if let Some(length) = TRUNCATE_PART_BEFORE_REOPEN.with(std::cell::Cell::get) {
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&part)
+                .await
+                .map_err(|error| format!("Could not truncate the test manifest part: {error}"))?
+                .set_len(length)
+                .await
+                .map_err(|error| format!("Could not truncate the test manifest part: {error}"))?;
         }
 
         let (mut output, output_created) = match destination_part.as_ref() {

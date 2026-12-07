@@ -835,9 +835,8 @@ fn read_part_owner(path: &Path) -> Result<Option<PartOwner>, String> {
 }
 
 #[cfg(test)]
-thread_local! {
-    static FAIL_PART_OWNER_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+static FAIL_PART_OWNER_WRITE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn write_part_owner(
     staging: &Path,
@@ -846,7 +845,7 @@ fn write_part_owner(
     replace_existing: bool,
 ) -> Result<(), String> {
     #[cfg(test)]
-    if FAIL_PART_OWNER_WRITE.with(std::cell::Cell::get) {
+    if FAIL_PART_OWNER_WRITE.load(std::sync::atomic::Ordering::Relaxed) {
         return Err("injected manifest part ownership write failure".to_string());
     }
     let bytes = serde_json::to_vec(owner)
@@ -1209,10 +1208,10 @@ mod tests {
             .expect("part filename");
         let owner_path = staging.path().join(format!("{file_name}.owner.json"));
 
-        FAIL_PART_OWNER_WRITE.with(|fail| fail.set(true));
+        FAIL_PART_OWNER_WRITE.store(true, std::sync::atomic::Ordering::Relaxed);
         let error = open_owned_part(staging.path(), &destination, 47, TrackKind::Video)
             .expect_err("an ownership write failure must fail the open");
-        FAIL_PART_OWNER_WRITE.with(|fail| fail.set(false));
+        FAIL_PART_OWNER_WRITE.store(false, std::sync::atomic::Ordering::Relaxed);
 
         assert!(
             error.contains("injected manifest part ownership write failure"),
@@ -1248,10 +1247,10 @@ mod tests {
         drop(file);
         fs::remove_file(&part).expect("simulate a missing owned part");
 
-        FAIL_PART_OWNER_WRITE.with(|fail| fail.set(true));
+        FAIL_PART_OWNER_WRITE.store(true, std::sync::atomic::Ordering::Relaxed);
         let error = open_owned_part(staging.path(), &destination, 48, TrackKind::Video)
             .expect_err("an ownership rewrite failure must fail the open");
-        FAIL_PART_OWNER_WRITE.with(|fail| fail.set(false));
+        FAIL_PART_OWNER_WRITE.store(false, std::sync::atomic::Ordering::Relaxed);
 
         assert!(
             error.contains("injected manifest part ownership write failure"),

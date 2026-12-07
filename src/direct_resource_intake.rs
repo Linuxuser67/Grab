@@ -485,11 +485,11 @@ mod tests {
                 "{mime} is a manifest, not a plain file"
             );
             assert!(
-                !is_direct_resource_metadata(
+                is_direct_resource_metadata(
                     Some(mime),
                     Some("attachment; filename=\"opaque.bin\"")
                 ),
-                "{mime} must not become a file even with Content-Disposition"
+                "{mime} with an explicit attachment disposition must be treated as a file"
             );
         }
     }

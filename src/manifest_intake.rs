@@ -1343,18 +1343,41 @@ fn manifest_status_error(
     }
 }
 
+async fn send_manifest_request_once(
+    client: &reqwest::Client,
+    requested_url: &Url,
+    request_timeout: Duration,
+) -> Result<reqwest::Response, ManifestIntakeError> {
+    client
+        .get(requested_url.clone())
+        .timeout(request_timeout)
+        .send()
+        .await
+        .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))
+}
+
 async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
-    _source_header_fallback: Option<&reqwest::Client>,
+    source_header_fallback: Option<&reqwest::Client>,
     requested_url: &Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
-    let response = client
-        .get(requested_url.clone())
-        .timeout(options.request_timeout)
-        .send()
-        .await
-        .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))?;
+    let response = send_manifest_request_once(client, requested_url, options.request_timeout).await?;
+    let response = if response.status() == reqwest::StatusCode::FORBIDDEN {
+        if let Some(fallback_client) = source_header_fallback {
+            drop(response);
+            tracing::debug!(
+                host = %requested_url.host_str().unwrap_or_default(),
+                "retrying forbidden manifest request without source-page headers"
+            );
+            send_manifest_request_once(fallback_client, requested_url, options.request_timeout)
+                .await?
+        } else {
+            response
+        }
+    } else {
+        response
+    };
     let status = response.status();
     if !status.is_success() {
         return Err(manifest_status_error(status, options.mode));
@@ -2193,9 +2216,11 @@ video.m3u8
 
         let url = Url::parse(&format!("http://127.0.0.1:{port}/master.m3u8"))
             .expect("fixture manifest URL");
-        let result = fetch_manifest_with_options(
-            &reqwest::Client::new(),
-            url,
+        let client = reqwest::Client::new();
+        let result = fetch_manifest_once_with_options(
+            &client,
+            Some(&client),
+            &url,
             ManifestFetchOptions::download(ManifestTransportPolicy::HttpFixture),
         )
         .await;

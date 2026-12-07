@@ -491,6 +491,19 @@ mod tests {
                 ),
                 "{mime} with an explicit attachment disposition must be treated as a file"
             );
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, mime.parse().expect("valid manifest MIME"));
+            headers.insert(
+                CONTENT_DISPOSITION,
+                "attachment; filename=\"opaque.bin\""
+                    .parse()
+                    .expect("valid attachment disposition"),
+            );
+            assert_eq!(
+                manifest_hint_from_headers(&headers),
+                None,
+                "{mime} with an attachment must bypass manifest intake"
+            );
         }
     }
 

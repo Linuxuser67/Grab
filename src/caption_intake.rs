@@ -766,13 +766,19 @@ fn validate_caption_redirect(
     Ok(())
 }
 
+/// Identifies which input may contain Grab's persisted timestamp-map marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WebVttTimestampMapOrigin {
+    ExternalCaption,
+    GrabStagedHlsResource,
+}
+
 /// Convert WebVTT cue timestamps onto the MPEG-TS timeline in X-TIMESTAMP-MAP.
 /// Returns None for non-WebVTT or files without a mapping header.
-/// Trust the persisted applied-map marker only for Grab-owned staged HLS resources.
-/// Captions fetched from pages are untrusted and must be mapped from their own header.
+/// Only Grab-owned staged HLS resources may reuse the persisted applied-map marker.
 pub(crate) fn apply_webvtt_timestamp_map(
     contents: &[u8],
-    allow_persisted_marker: bool,
+    origin: WebVttTimestampMapOrigin,
 ) -> Result<Option<Vec<u8>>, String> {
     const WEBVTT_HEADER: &str = "WEBVTT";
 
@@ -813,7 +819,7 @@ pub(crate) fn apply_webvtt_timestamp_map(
         .skip(header_start)
         .find_map(|(index, line)| line.is_empty().then_some(index))
         .unwrap_or(lines.len());
-    if allow_persisted_marker
+    if matches!(origin, WebVttTimestampMapOrigin::GrabStagedHlsResource)
         && lines
             .get(header_end + 1)
             .is_some_and(|line| line == APPLIED_TIMESTAMP_MAP_NOTE)
@@ -1052,7 +1058,7 @@ fn prepare_caption_timestamps(bytes: &[u8], format: &str) -> Result<(Vec<u8>, bo
     if format != "vtt" {
         return Ok((bytes.to_vec(), false));
     }
-    match apply_webvtt_timestamp_map(bytes, false)? {
+    match apply_webvtt_timestamp_map(bytes, WebVttTimestampMapOrigin::ExternalCaption)? {
         Some(mapped) => Ok((mapped, true)),
         None => Ok((bytes.to_vec(), false)),
     }

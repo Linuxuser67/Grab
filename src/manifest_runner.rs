@@ -7389,9 +7389,11 @@ segment-2.ts
         std::fs::write(&key_info, key_info_contents).expect("write AES-128 HLS key info");
         let playlist_path = fixture.path().join("playlist.m3u8");
         let mut generator = tokio::process::Command::new(&ffmpeg);
-        if extension == "mp4" && native_subtitle_format == Some(SubtitleFormat::Text) {
-            // Give the HLS video a nonzero source timestamp so the WebVTT map
-            // must be checked relative to the video, not against an assumed zero.
+        let shifted_webvtt_fixture =
+            extension == "mp4" && native_subtitle_format == Some(SubtitleFormat::Text);
+        if shifted_webvtt_fixture {
+            // Keep the output duration at twelve seconds after shifting the
+            // source timestamps, rather than stopping at timestamp twelve.
             generator.arg("-copyts").arg("-itsoffset").arg("10");
         }
         generator.args([
@@ -7403,7 +7405,7 @@ segment-2.ts
             "-i",
             "testsrc=size=64x64:rate=5",
             "-t",
-            "12",
+            if shifted_webvtt_fixture { "22" } else { "12" },
             "-an",
             "-c:v",
             "mpeg2video",

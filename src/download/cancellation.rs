@@ -182,7 +182,9 @@ impl DownloadManager {
     /// Park running rows past the shrunk limit; lowest ids keep their slots.
     pub(super) fn preempt_excess(&self) {
         let max = self.max_concurrent();
-        let mut ids: Vec<u64> = self.running.borrow().keys().cloned().collect();
+        // Seeding sessions stay running but hold no download slot, so they must
+        // not push an actively downloading row past the limit.
+        let mut ids: Vec<u64> = self.running_slot_ids();
         if ids.len() <= max {
             return;
         }

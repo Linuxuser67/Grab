@@ -91,16 +91,20 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     }
 
-    if lines.iter().any(|line| line == "NOTE GRAB-X-TIMESTAMP-MAP-APPLIED") {
-        // The NOTE is persisted with the segment, so a resumed run can tell
-        // that the source timestamp map was already applied.
-        return Ok(Some(contents.to_vec()));
-    }
-
+    const APPLIED_TIMESTAMP_MAP_NOTE: &str = "NOTE GRAB-X-TIMESTAMP-MAP-APPLIED";
     let header_end = lines
         .iter()
         .position(String::is_empty)
         .unwrap_or(lines.len());
+    if lines
+        .get(header_end + 1)
+        .is_some_and(|line| line == APPLIED_TIMESTAMP_MAP_NOTE)
+        && lines.get(header_end + 2).is_some_and(String::is_empty)
+    {
+        // The NOTE is persisted with the segment, so a resumed run can tell
+        // that the source timestamp map was already applied.
+        return Ok(Some(contents.to_vec()));
+    }
     let map_index = lines[..header_end]
         .iter()
         .position(|line| line.starts_with("X-TIMESTAMP-MAP="));
@@ -117,11 +121,11 @@ fn apply_timestamp_map(contents: &[u8]) -> Result<Option<Vec<u8>>, String> {
         .position(String::is_empty)
         .unwrap_or(lines.len());
     if mapped_header_end < lines.len() {
-        lines.insert(mapped_header_end + 1, "NOTE GRAB-X-TIMESTAMP-MAP-APPLIED".to_string());
+        lines.insert(mapped_header_end + 1, APPLIED_TIMESTAMP_MAP_NOTE.to_string());
         lines.insert(mapped_header_end + 2, String::new());
     } else {
         lines.push(String::new());
-        lines.push("NOTE GRAB-X-TIMESTAMP-MAP-APPLIED".to_string());
+        lines.push(APPLIED_TIMESTAMP_MAP_NOTE.to_string());
         lines.push(String::new());
     }
 
@@ -323,8 +327,9 @@ fn has_webvtt_signature(bytes: &[u8]) -> bool {
 }
 
 /// Apply timestamp maps to staged WebVTT resources before FFmpeg opens the
-/// playlist. This keeps synchronization working with FFmpeg releases predating
-/// WebVTT demuxer support for X-TIMESTAMP-MAP.
+/// playlist. Returns whether at least one segment has an applied timestamp map.
+/// This keeps synchronization working with FFmpeg releases predating WebVTT
+/// demuxer support for X-TIMESTAMP-MAP.
 pub(super) async fn map_staged_webvtt_segments(
     directory: &Path,
     plan: &HlsPlan,

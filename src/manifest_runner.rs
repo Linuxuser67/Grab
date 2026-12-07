@@ -6379,14 +6379,13 @@ async fn run_ffmpeg_with_offsets_timeout(
         if is_hls_playlist_input(subtitle_input) {
             add_hls_staging_options(&mut command);
         }
-        if subtitles.align_to_video_start {
-            if let Some(video_start_pts) = preserved_video_start_pts {
-                // Browser-supplied captions are relative to playback zero.
-                // Align them to the source clock before the common output rebase.
-                command
-                    .arg("-itsoffset")
-                    .arg(format!("{video_start_pts:.9}"));
-            }
+        if subtitles.align_to_video_start
+            && let Some(video_start_pts) = preserved_video_start_pts
+        {
+            // Relative text captions are aligned to the video clock before the common output rebase.
+            command
+                .arg("-itsoffset")
+                .arg(format!("{video_start_pts:.9}"));
         }
         command.arg("-i").arg(subtitle_input);
     }

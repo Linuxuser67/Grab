@@ -6404,7 +6404,11 @@ fn piece_bitmap_prefers_segment_then_torrent_then_bytes() {
     assert!(manager.piece_bitmap(8).is_empty());
     let haves = vec![true, false, true];
     manager.torrent_pieces.borrow_mut().insert(8, haves.clone());
-    assert_eq!(manager.piece_bitmap(8), haves);
+    assert_eq!(manager.piece_bitmap(8), aggregate(&haves, BLOCK_CELLS));
+    // Haves are downsampled once on store, so a redraw never rescans every
+    // piece of a large torrent.
+    manager.torrent_pieces.borrow_mut().insert(9, vec![true; 1_000_000]);
+    assert_eq!(manager.piece_bitmap(9), vec![true; BLOCK_CELLS]);
 }
 
 #[test]
@@ -7719,7 +7723,20 @@ fn clear_finished_drops_only_done() {
         DownloadStatus::Failed,
     );
     assert_eq!(m.finished_count(), 2);
+    // Session state keyed by row must go with the row on Clear Finished.
+    m.started.borrow_mut().insert(1);
+    m.started.borrow_mut().insert(2);
+    m.started.borrow_mut().insert(3);
+    m.gates.borrow_mut().insert(1, crate::video::AttemptGate::new());
+    m.gates.borrow_mut().insert(2, crate::video::AttemptGate::new());
+    m.gates.borrow_mut().insert(3, crate::video::AttemptGate::new());
     assert_eq!(m.clear_finished(), 2);
+    assert!(!m.started.borrow().contains(&1));
+    assert!(!m.started.borrow().contains(&2));
+    assert!(!m.gates.borrow().contains_key(&1));
+    assert!(!m.gates.borrow().contains_key(&2));
+    assert!(m.started.borrow().contains(&3), "survivors keep their mark");
+    assert!(m.gates.borrow().contains_key(&3), "survivors keep their gate");
     assert_eq!(m.finished_count(), 0);
     assert_eq!(m.store().n_items(), 2);
     // The persisted queue carries only the survivors.
@@ -11149,6 +11166,16 @@ fn restoring_public_only_row_reinstates_its_host_policy() {
     );
 
     let _ = std::fs::remove_file(queue_file);
+}
+
+#[test]
+fn claim_public_policy_does_not_mark_a_row_it_could_not_guard() {
+    // Releasing an unbacked public-only flag would drop another row's
+    // host registration, so a failed retain must clear it.
+    let item = DownloadItem::new(1, "http://127.0.0.1/file", "file", "/tmp/dl");
+    item.set_public_only(true);
+    assert!(!DownloadManager::claim_public_policy(&item));
+    assert!(!item.public_only());
 }
 
 #[test]

@@ -1362,7 +1362,8 @@ async fn fetch_manifest_once_with_options(
     requested_url: &Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
-    let response = send_manifest_request_once(client, requested_url, options.request_timeout).await?;
+    let response =
+        send_manifest_request_once(client, requested_url, options.request_timeout).await?;
     let response = if response.status() == reqwest::StatusCode::FORBIDDEN {
         if let Some(fallback_client) = source_header_fallback {
             drop(response);

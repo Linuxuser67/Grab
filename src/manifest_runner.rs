@@ -7392,7 +7392,7 @@ segment-2.ts
         if extension == "mp4" && native_subtitle_format == Some(SubtitleFormat::Text) {
             // Give the HLS video a nonzero source timestamp so the WebVTT map
             // must be checked relative to the video, not against an assumed zero.
-            generator.arg("-itsoffset").arg("10");
+            generator.arg("-copyts").arg("-itsoffset").arg("10");
         }
         generator.args([
             "-hide_banner",
@@ -7669,7 +7669,7 @@ segment-2.ts
             );
             let first_video_pts_seconds = String::from_utf8_lossy(&source_probe.stdout)
                 .lines()
-                .find_map(|line| line.trim().parse::<f64>().ok())
+                .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
                 .expect("the shifted HLS source must contain a video packet PTS");
             assert!(
                 first_video_pts_seconds >= 9.9,
@@ -8171,7 +8171,7 @@ segment-2.ts
             );
             let first_video_pts = String::from_utf8_lossy(&video_probe.stdout)
                 .lines()
-                .find_map(|line| line.trim().parse::<f64>().ok())
+                .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
                 .expect("the muxed video must contain a packet timestamp");
             let cue_offset = first_cue_pts - first_video_pts;
             assert!(

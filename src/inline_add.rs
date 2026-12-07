@@ -192,12 +192,45 @@ type PendingUrl = (
 /// Starts the next queued link once the finished lookup's marker is cleared.
 /// The start is deferred to an idle callback so it never re-enters the task
 /// that is still unwinding, and it is skipped while a ready preview or picker
-/// waits on the user (the queued links stay queued instead of replacing it).
+/// waits on the user, or while the card is closed (the queued links stay
+/// queued instead of replacing it).
 struct DrainPending {
     probe: Rc<RefCell<ProbeState>>,
     manifest: Rc<RefCell<Option<crate::manifest_intake::ManifestLookup>>>,
     pending: Rc<RefCell<VecDeque<PendingUrl>>>,
+    open_state: Rc<OpenState>,
     start: Rc<dyn Fn(PendingUrl)>,
+}
+
+/// Pop the next queued handoff only while the card is open and the probe
+/// pipeline is idle. Closing resets the probe state, so "not busy" alone would
+/// let a URL queued while busy start (and auto-enqueue) after dismissal, with
+/// no card to show it in.
+fn take_next_pending(
+    pending: &RefCell<VecDeque<PendingUrl>>,
+    busy: bool,
+    card_open: bool,
+) -> Option<PendingUrl> {
+    if busy || !card_open {
+        return None;
+    }
+    pending.borrow_mut().pop_front()
+}
+
+/// The drained handoff is written into the entry and activated one idle later.
+/// If the entry moved on meanwhile (the card closed, or a newer handoff was
+/// opened), activating would no-op or submit the wrong URL: put the popped
+/// handoff back at the front of the queue instead.
+fn activate_drained_handoff(
+    pending: &RefCell<VecDeque<PendingUrl>>,
+    entry_text: &str,
+    popped: PendingUrl,
+) -> bool {
+    if entry_text.trim() == popped.0 {
+        return true;
+    }
+    pending.borrow_mut().push_front(popped);
+    false
 }
 
 impl Drop for DrainPending {
@@ -205,10 +238,11 @@ impl Drop for DrainPending {
         if self.pending.borrow().is_empty() {
             return;
         }
-        let (probe, manifest, pending, start) = (
+        let (probe, manifest, pending, open_state, start) = (
             Rc::clone(&self.probe),
             Rc::clone(&self.manifest),
             Rc::clone(&self.pending),
+            Rc::clone(&self.open_state),
             Rc::clone(&self.start),
         );
         glib::idle_add_local_once(move || {
@@ -216,10 +250,7 @@ impl Drop for DrainPending {
                 let st = probe.borrow();
                 st.inflight.is_some() || st.info.is_some() || manifest.borrow().is_some()
             };
-            if busy {
-                return;
-            }
-            let next = pending.borrow_mut().pop_front();
+            let next = take_next_pending(&pending, busy, open_state.is_open());
             if let Some(next) = next {
                 start(next);
             }
@@ -1961,11 +1992,15 @@ fn submit_probed_single(
     let enqueue_manager = Rc::clone(manager);
     let error_step = Rc::clone(step);
     let error_lookup_add = Rc::clone(lookup_add);
+    // close_card drops the card's guarded-host lease, but the queued row only
+    // claims its own policy inside the enqueue; keep the lease alive until then.
+    let host_lease = step.public_host_leases.borrow().lease_guard();
     enqueue_and_close_async(
         dest,
         close_card,
         scheduled_at,
         move |d| async move {
+            let _host_lease = host_lease;
             enqueue_manager
                 .enqueue_video_async_batched(
                     &page_url,
@@ -2570,23 +2605,41 @@ fn push_playlist_items_page(
         ngettext("_Queue {} item", "_Queue {} items", n as u32).replace("{}", &n.to_string())
     });
 
-    let nav_on_error = nav.clone();
-    let picker_page_on_error = picker_page.clone();
+    let nav_on_error = nav.downgrade();
+    let picker_page_on_error = picker_page.downgrade();
     let guarded_child_hosts = Rc::clone(&owner.public_host_leases);
     let owner_generation = owner.generation;
     let referer = owner.referer.clone();
-    let close_card = Rc::clone(&owner.close_card);
+    let close_card_on_success = Rc::downgrade(&owner.close_card);
     let preferred_quality = owner.quality.clone();
-    let format_picker_for_import = format_picker.clone();
+    let format_picker_for_import = format_picker.downgrade();
     let grid_for_import = grid.clone();
-    let add_btn_click = add_btn.clone();
-    let add_btn_guard = add_btn.clone();
-    add_btn_click.clone().connect_clicked(move |_| {
+    let error_caption_for_import = error_caption.downgrade();
+    add_btn.connect_clicked(move |add_btn| {
         // Enter emits clicked directly, bypassing sensitivity, so guard against
         // a second import while the previous selection is being committed.
-        if !add_btn_guard.is_sensitive() {
+        if !add_btn.is_sensitive() {
             return;
         }
+        // Weak captures where the handler would otherwise keep the picker
+        // page alive: it lives on the page's Add button. The grid stays
+        // strong, but it holds only a weak Add button (wire_selection_bar),
+        // so it is released together with this handler.
+        let Some(format_picker) = format_picker_for_import.upgrade() else {
+            return;
+        };
+        let Some(error_caption) = error_caption_for_import.upgrade() else {
+            return;
+        };
+        let Some(nav) = nav_on_error.upgrade() else {
+            return;
+        };
+        let Some(picker_page) = picker_page_on_error.upgrade() else {
+            return;
+        };
+        let Some(close_card) = close_card_on_success.upgrade() else {
+            return;
+        };
 
         let picked: std::collections::HashSet<usize> =
             grid_for_import.selected_indices().into_iter().collect();
@@ -2607,7 +2660,7 @@ fn push_playlist_items_page(
         // collection title has changed since the first selection.
         let page_url = playlist.page_url.clone();
         let (quality, audio_only) =
-            selected_playlist_format_row(&format_picker_for_import, &preferred_quality);
+            selected_playlist_format_row(&format_picker, &preferred_quality);
         let request = PlaylistImportRequest {
             manager: manager.clone(),
             guarded_child_hosts: guarded_child_hosts.clone(),
@@ -2625,13 +2678,9 @@ fn push_playlist_items_page(
         };
 
         // Disable the button while the import is in flight.
-        add_btn_guard.set_sensitive(false);
+        add_btn.set_sensitive(false);
         let grid = grid_for_import.clone();
-        let error_caption = error_caption.clone();
-        let add_btn = add_btn_guard.clone();
-        let nav = nav_on_error.clone();
-        let picker_page = picker_page_on_error.clone();
-        let close_card = close_card.clone();
+        let add_btn = add_btn.clone();
         glib::spawn_future_local(async move {
             match import_playlist_selection(request).await {
                 Err(error) => show_playlist_import_error(
@@ -2750,11 +2799,18 @@ fn push_torrent_picker_page(
     });
 
     {
-        let close_card = close_card.clone();
+        let close_card = Rc::downgrade(&close_card);
         let grid = grid.clone();
-        let add_btn_click = add_btn.clone();
-        let add_btn_signal = add_btn_click.clone();
-        add_btn_signal.connect_clicked(move |_| {
+        let error_caption = error_caption.downgrade();
+        add_btn.connect_clicked(move |add_btn| {
+            // Weak refs: this handler lives on the Add button inside the
+            // picker page, so strong captures would cycle through the page.
+            let Some(close_card) = close_card.upgrade() else {
+                return;
+            };
+            let Some(error_caption) = error_caption.upgrade() else {
+                return;
+            };
             let selected: Vec<usize> = grid.selected_indices();
             if selected.is_empty() {
                 error_caption.set_text(&gettext("Select at least one file"));
@@ -2765,8 +2821,8 @@ fn push_torrent_picker_page(
             // torrent without applying an only-files filter.
             let only = (selected.len() < grid.len()).then_some(selected);
             let error_caption_on_error = error_caption.clone();
-            add_btn_click.set_sensitive(false);
-            let add_btn_on_error = add_btn_click.clone();
+            add_btn.set_sensitive(false);
+            let add_btn_on_error = add_btn.clone();
             let enqueue_manager = Rc::clone(&manager);
             let enqueue_name = file_name.clone();
             let enqueue_source = source.clone();
@@ -2833,21 +2889,30 @@ fn wire_torrent_picker(
     torrent_row: adw::ActionRow,
     scheduled_at: Rc<Cell<Option<i64>>>,
 ) {
-    let nav = nav.clone();
-    let torrent_btn = torrent_btn.clone();
+    let nav_weak = nav.downgrade();
+    let torrent_row_weak = torrent_row.downgrade();
+    let close_card_weak = Rc::downgrade(&close_card);
     let scheduled_at_c = Rc::clone(&scheduled_at);
     let picker_in_flight = Rc::new(Cell::new(false));
     let picker_in_flight_c = Rc::clone(&picker_in_flight);
-    torrent_btn.clone().connect_clicked(move |_| {
+    torrent_btn.connect_clicked(move |torrent_btn| {
         let Some(picker_guard) = TorrentPickerGuard::acquire(&picker_in_flight_c) else {
+            return;
+        };
+        // Weak captures: the handler lives on the form's torrent button, so
+        // strong refs to the widgets around it would cycle through the page.
+        let Some(nav) = nav_weak.upgrade() else {
+            return;
+        };
+        let Some(torrent_row) = torrent_row_weak.upgrade() else {
+            return;
+        };
+        let Some(close_card) = close_card_weak.upgrade() else {
             return;
         };
         let torrent_btn = torrent_btn.clone();
         let m = manager.clone();
         let dd = dest_dir.clone();
-        let close_card = close_card.clone();
-        let nav = nav.clone();
-        let torrent_row = torrent_row.clone();
         let scheduled_at = Rc::clone(&scheduled_at_c);
         // A fresh pick clears the previous row-level error.
         clear_field_error(&torrent_row);
@@ -3730,6 +3795,7 @@ struct VideoLookupContext {
     close_card: Rc<dyn Fn()>,
     scheduled_at: Rc<Cell<Option<i64>>>,
     pending_url: Rc<RefCell<VecDeque<PendingUrl>>>,
+    open_state: Rc<OpenState>,
     nav: adw::NavigationView,
     lookup_add: Rc<RefCell<Option<gtk4::Button>>>,
 }
@@ -3747,6 +3813,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
         close_card,
         scheduled_at,
         pending_url,
+        open_state,
         nav,
         lookup_add,
     } = context;
@@ -3765,6 +3832,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
         let close_kick = close_card.clone();
         let scheduled_at_kick = Rc::clone(&scheduled_at);
         let pending_kick = Rc::clone(&pending_url);
+        let open_state_kick = Rc::clone(&open_state);
         let nav_kick = nav.clone();
         Rc::new(move |probe_unlisted: bool, submit_source: SubmitSource| {
             // Twin suppression: a resolve for this URL is already running for the
@@ -3788,6 +3856,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 scheduled_at_b,
                 pending_b,
                 nav_b,
+                open_b,
             ) = (
                 probe.clone(),
                 step2.clone(),
@@ -3800,6 +3869,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 scheduled_at_kick.clone(),
                 pending_kick.clone(),
                 nav_kick.clone(),
+                open_state_kick.clone(),
             );
             let lookup = glib::spawn_future_local(async move {
                 // Declared BEFORE the guard so it drops AFTER it (reverse
@@ -3809,29 +3879,35 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                     probe: Rc::clone(&probe_b),
                     manifest: Rc::clone(&step_b.manifest),
                     pending: Rc::clone(&pending_b),
+                    open_state: Rc::clone(&open_b),
                     start: {
                         let url_entry = url_b.clone();
                         let source_referer = Rc::clone(&step_b.source_referer);
                         let handoff_captions = Rc::clone(&step_b.handoff_captions);
                         let handoff_manifest_hint = Rc::clone(&step_b.handoff_manifest_hint);
-                        Rc::new(
-                            move |(next, referer, captions, manifest_hint): PendingUrl| {
-                                url_entry.set_text(&next);
-                                *source_referer.borrow_mut() =
-                                    referer.map(|referer| (next.clone(), referer));
-                                *handoff_captions.borrow_mut() = Some((next.clone(), captions));
-                                *handoff_manifest_hint.borrow_mut() =
-                                    manifest_hint.map(|hint| (next.clone(), hint));
-                                // Submit one idle later: the changed handler settles
-                                // on a 0 ms timeout, and submitting in this turn reads
-                                // the previous URL's state while the deferred edit
-                                // aborts the kick.
-                                let entry = url_entry.clone();
-                                glib::idle_add_local_once(move || {
+                        let pending = Rc::clone(&pending_b);
+                        Rc::new(move |popped: PendingUrl| {
+                            let (next, referer, captions, manifest_hint) = popped.clone();
+                            url_entry.set_text(&next);
+                            *source_referer.borrow_mut() =
+                                referer.map(|referer| (next.clone(), referer));
+                            *handoff_captions.borrow_mut() = Some((next.clone(), captions));
+                            *handoff_manifest_hint.borrow_mut() =
+                                manifest_hint.map(|hint| (next.clone(), hint));
+                            // Submit one idle later: the changed handler settles
+                            // on a 0 ms timeout, and submitting in this turn reads
+                            // the previous URL's state while the deferred edit
+                            // aborts the kick. Re-queue if the entry moved on in
+                            // between instead of losing the handoff.
+                            let entry = url_entry.clone();
+                            let pending = Rc::clone(&pending);
+                            glib::idle_add_local_once(move || {
+                                let text = entry.text();
+                                if activate_drained_handoff(&pending, text.as_str(), popped) {
                                     entry.activate();
-                                });
-                            },
-                        )
+                                }
+                            });
+                        })
                     },
                 };
                 // Owns the in-flight marker: every exit below clears it for
@@ -3982,6 +4058,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 if probe_b.borrow().generation != my {
                     return;
                 }
+                // The inline enqueues below (queue_plain) may close the card,
+                // which drops the card's guarded-host lease before the queued
+                // row claims its own; keep it alive across the await.
+                let _enqueue_host_lease = step_b.public_host_leases.borrow().lease_guard();
                 let (ytdlp_result, gallery_error, probe_json_key, native_fallback_reason) =
                     match outcome {
                         MediaLookupOutcome::DirectFile => {
@@ -4033,11 +4113,14 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                     let enqueue_manager = Rc::clone(&manager_b);
                                     let error_step = Rc::clone(&step_b);
                                     let error_lookup_add = Rc::clone(&lookup_add_b);
+                                    let host_lease =
+                                        step_b.public_host_leases.borrow().lease_guard();
                                     enqueue_and_close_async(
                                         &dest_b,
                                         &close_b,
                                         scheduled_at_b.get(),
                                         move |directory| async move {
+                                            let _host_lease = host_lease;
                                             enqueue_manager
                                                 .enqueue_manifest_async_batched(
                                                     source,
@@ -4571,11 +4654,13 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                     let enqueue_manager = Rc::clone(&m);
                     let error_step = Rc::clone(&step2);
                     let error_lookup_add = Rc::clone(&lookup_add_submit);
+                    let host_lease = step2.public_host_leases.borrow().lease_guard();
                     enqueue_and_close_async(
                         &dd,
                         &close_card,
                         scheduled_at.get(),
                         move |directory| async move {
+                            let _host_lease = host_lease;
                             enqueue_manager
                                 .enqueue_manifest_async_batched(
                                     source,
@@ -4721,11 +4806,13 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
             let enqueue_manager = Rc::clone(&m);
             let enqueue_url = url.clone();
             let error_entry = url_entry.clone();
+            let host_lease = step2.public_host_leases.borrow().lease_guard();
             enqueue_and_close_async(
                 &dd,
                 &close_card,
                 scheduled_at.get(),
                 move |d| async move {
+                    let _host_lease = host_lease;
                     enqueue_manager
                         .enqueue_async_batched(&enqueue_url, d.as_deref(), None, referer.as_deref())
                         .await
@@ -4748,23 +4835,44 @@ fn wire_url_entry(
     submit: SubmitHandler,
     manager: &Rc<DownloadManager>,
 ) {
+    // Auto-add arms an 800 ms timer on edits. Any explicit submit inside that
+    // window must disarm it: otherwise the timer re-enters submit after the
+    // manual lookup started ("Still looking up…") or after it resolved (a
+    // duplicate enqueue).
+    let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let cancel_debounce = {
+        let debounce = Rc::clone(&debounce);
+        Rc::new(move || {
+            if let Some(id) = debounce.borrow_mut().take() {
+                id.remove();
+            }
+        })
+    };
+    let submit_now: SubmitHandler = {
+        let submit = submit.clone();
+        let cancel_debounce = Rc::clone(&cancel_debounce);
+        Rc::new(move |source: SubmitSource| {
+            cancel_debounce();
+            submit(source);
+        })
+    };
     {
-        let s = submit.clone();
+        let s = submit_now.clone();
         add_btn.connect_clicked(move |_| s(SubmitSource::Button));
     }
     {
-        let s = submit.clone();
+        let s = submit_now.clone();
         select_files_btn.connect_clicked(move |_| s(SubmitSource::SelectFiles));
     }
     {
-        let s = submit.clone();
+        let s = submit_now.clone();
         url_entry.connect_activate(move |_| s(SubmitSource::Enter));
     }
     // Tick icon inside the entry submits like Enter; the arrow queues every
     // item of a resolved collection; the spinner cancels the running lookup
     // (the entry is locked while it resolves).
     {
-        let s = submit.clone();
+        let s = submit_now.clone();
         let step = step.clone();
         let probe = Rc::clone(&probe);
         let add_btn = add_btn.clone();
@@ -4798,8 +4906,6 @@ fn wire_url_entry(
         let step2 = step.clone();
         let submit_auto = submit.clone();
         let settings_auto = manager.settings().clone();
-        let debounce: Rc<std::cell::RefCell<Option<glib::SourceId>>> =
-            Rc::new(std::cell::RefCell::new(None));
         let last_text: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
         // Complete URLs, including HLS/DASH manifests, share one tested
         // auto-add policy and the same quiet-period debounce.
@@ -5291,6 +5397,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         close_card: Rc::clone(&close_card),
         scheduled_at: Rc::clone(&scheduled_at),
         pending_url: Rc::clone(&pending_url),
+        open_state: Rc::clone(&open_state),
         nav: nav.clone(),
         lookup_add: Rc::clone(&lookup_add),
     });
@@ -6742,6 +6849,68 @@ mod tests {
         assert!(st.inflight.is_none());
         assert!(st.last_ok.is_empty());
         assert!(st.info.is_none());
+    }
+
+    #[test]
+    fn closed_card_does_not_drain_the_queued_handoff() {
+        let pending: RefCell<VecDeque<PendingUrl>> = RefCell::new(VecDeque::new());
+        pending.borrow_mut().push_back((
+            "https://example.test/watch".to_string(),
+            None,
+            Vec::new(),
+            None,
+        ));
+        // close_card resets the probe, so "not busy" alone must not start the
+        // queued URL: no card is open to show (or cancel) the lookup.
+        assert!(take_next_pending(&pending, false, false).is_none());
+        assert_eq!(pending.borrow().len(), 1, "a closed card keeps the queue");
+        // Busy defers too, and also keeps the queue.
+        assert!(take_next_pending(&pending, true, true).is_none());
+        assert_eq!(pending.borrow().len(), 1);
+        // An open, idle card drains FIFO.
+        let next = take_next_pending(&pending, false, true).expect("open idle card drains");
+        assert_eq!(next.0, "https://example.test/watch");
+        assert!(pending.borrow().is_empty());
+    }
+
+    #[test]
+    fn drained_handoff_is_requeued_when_the_entry_moved_on() {
+        let pending: RefCell<VecDeque<PendingUrl>> = RefCell::new(VecDeque::new());
+        let handoff = || ("https://example.test/a".to_string(), None, Vec::new(), None);
+
+        // The entry still holds the popped URL: activate it, queue untouched.
+        assert!(activate_drained_handoff(
+            &pending,
+            "https://example.test/a",
+            handoff()
+        ));
+        assert!(pending.borrow().is_empty());
+
+        // Card closed (close_card clears the entry) before the activate idle:
+        // a bare activate would be a no-op and the popped URL lost, so it goes
+        // back to the front of the queue.
+        assert!(!activate_drained_handoff(&pending, "", handoff()));
+        let first = pending.borrow().front().map(|p| p.0.clone());
+        assert_eq!(first.as_deref(), Some("https://example.test/a"));
+        // Reopened with a newer handoff: re-queue ahead of what already waits,
+        // and never activate the newer URL as if it were the popped one.
+        pending.borrow_mut().clear();
+        pending.borrow_mut().push_back((
+            "https://example.test/c".to_string(),
+            None,
+            Vec::new(),
+            None,
+        ));
+        assert!(!activate_drained_handoff(
+            &pending,
+            "https://example.test/b",
+            handoff()
+        ));
+        let queued: Vec<String> = pending.borrow().iter().map(|p| p.0.clone()).collect();
+        assert_eq!(
+            queued,
+            vec!["https://example.test/a", "https://example.test/c"]
+        );
     }
 
     #[test]

@@ -547,6 +547,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn inline_filename_suppresses_generic_manifest_signature_sniffing() {
+        for mime in ["text/plain", "application/xml", "text/xml"] {
+            let disposition = "inline; filename=\"opaque.txt\"";
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, mime.parse().expect("valid generic MIME"));
+            headers.insert(
+                CONTENT_DISPOSITION,
+                disposition.parse().expect("valid inline disposition"),
+            );
+
+            assert_eq!(
+                manifest_hint_from_headers(&headers),
+                None,
+                "{mime} with an inline filename must not enter generic manifest sniffing"
+            );
+            assert!(
+                is_direct_resource_metadata(Some(mime), Some(disposition)),
+                "{mime} with an inline filename should keep its filename-based file classification"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn opaque_probe_sends_a_single_byte_range_and_does_not_read_the_body() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

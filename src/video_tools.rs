@@ -3059,10 +3059,7 @@ mod tests {
         ])
         .expect("PATH should accept these entries");
 
-        assert_eq!(
-            tool_path_dirs_from(&path),
-            vec![PathBuf::from("/usr/bin")]
-        );
+        assert_eq!(tool_path_dirs_from(&path), vec![PathBuf::from("/usr/bin")]);
     }
 
     #[test]

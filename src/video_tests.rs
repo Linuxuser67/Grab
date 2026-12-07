@@ -7347,7 +7347,9 @@ fn hls_staging_prefix_owns_every_hls_part_name() {
     for ext in ["mp4", "mp4.part", "ts", "en.srt"] {
         let name = dest_part_path(dest, "hls", ext);
         assert!(
-            name.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix)),
+            name.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix)),
             "{name:?} must be owned by {prefix}"
         );
     }

@@ -3324,7 +3324,7 @@ segment-001.m4s
     for resource in &mut plan.resources {
         resource.url = loopback_resource_url(&base_url, &resource.url);
     }
-    let tracks = Tracks::Hls {
+    let mut tracks = Tracks::Hls {
         video: Box::new(plan),
         audio: None,
         subtitle: None,
@@ -3352,7 +3352,7 @@ segment-001.m4s
     let task_video_dir = video_dir.clone();
     let task_audio_dir = staging.join("audio");
     let task_destination = destination.clone();
-    let task_tracks = tracks;
+    let mut task_tracks = tracks;
     let task = tokio::spawn(async move {
         let client = fixture_client();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -3362,7 +3362,7 @@ segment-001.m4s
         transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
             resource_retry_client: None,
-            tracks: &task_tracks,
+            tracks: &mut task_tracks,
             destination_parts: task_tracks.uses_destination_parts(),
             staging: &task_staging,
             destination: &task_destination,
@@ -4618,7 +4618,7 @@ combined.mp4
         }
     });
 
-    let tracks = Tracks::Hls {
+    let mut tracks = Tracks::Hls {
         video: Box::new(plan),
         audio: None,
         subtitle: None,
@@ -4657,7 +4657,7 @@ combined.mp4
     let transfer_result = transfer_static_manifest_tracks(ManifestStaticTransfer {
         client: &client,
         resource_retry_client: None,
-        tracks: &tracks,
+        tracks: &mut tracks,
         destination_parts,
         staging: &staging,
         destination: &destination,
@@ -4839,7 +4839,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
         transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
             resource_retry_client: None,
-            tracks: &tracks,
+            tracks: &mut tracks,
             destination_parts,
             staging: &staging,
             destination: &destination,
@@ -5576,6 +5576,7 @@ async fn run_referer_sensitive_static_hls_transfer(
             .expect("persist destination-part ownership plan");
     }
 
+    let mut tracks = tracks.clone();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let (_stop_sender, mut abort) = tokio::sync::oneshot::channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -5583,7 +5584,7 @@ async fn run_referer_sensitive_static_hls_transfer(
     transfer_static_manifest_tracks(ManifestStaticTransfer {
         client: primary,
         resource_retry_client,
-        tracks,
+        tracks: &mut tracks,
         destination_parts,
         staging: &staging,
         destination: &destination,

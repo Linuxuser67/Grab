@@ -6734,6 +6734,17 @@ mod tests {
         let directory = tempfile::tempdir().expect("create FFmpeg timestamp test directory");
         let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
         let _ffprobe = fake_ffprobe_reporting_pts(directory.path(), "11.400000000");
+        let video_input = directory.path().join("video.m3u8");
+        std::fs::write(
+            directory.path().join("segment-0001.bin"),
+            b"staged-video-segment",
+        )
+        .expect("write staged HLS video segment");
+        std::fs::write(
+            &video_input,
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment-0001.bin\n",
+        )
+        .expect("write staged HLS input playlist");
         let output = directory.path().join("output.mp4");
         let sidecar = directory.path().join("output.en.srt");
         let (finish_sender, mut abort) = tokio::sync::oneshot::channel();
@@ -6744,7 +6755,7 @@ mod tests {
         run_ffmpeg_with_offsets(
             &ffmpeg,
             FfmpegInput {
-                path: Path::new("video.m3u8"),
+                path: &video_input,
                 timestamp_offset: None,
             },
             None,
@@ -8045,44 +8056,52 @@ segment-2.ts
             resource.url = Url::parse(&format!("http://{address}/{name}"))
                 .expect("set local AES-128 fixture resource URL");
         }
-        let mapped_subtitle_mpegts = if extension == "mp4"
-            && native_subtitle_format == Some(SubtitleFormat::Text)
-        {
-            let source_probe = tokio::process::Command::new("ffprobe")
-                .args([
-                    "-v",
-                    "error",
-                    "-protocol_whitelist",
-                    "file,crypto",
-                    "-allowed_extensions",
-                    "m3u8,ts,bin",
-                    "-select_streams",
-                    "v:0",
-                    "-show_packets",
-                    "-show_entries",
-                    "packet=pts_time",
-                    "-of",
-                    "csv=p=0",
-                ])
-                .arg(&playlist_path)
-                .output()
-                .await
-                .expect("probe the nonzero source HLS video timestamps");
-            assert!(
-                source_probe.status.success(),
-                "ffprobe rejected the shifted AES-128 HLS fixture: {}",
-                String::from_utf8_lossy(&source_probe.stderr)
-            );
-            let first_video_pts_seconds = String::from_utf8_lossy(&source_probe.stdout)
-                .lines()
-                .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
-                .expect("the shifted HLS source must contain a video packet PTS");
-            assert!(
-                first_video_pts_seconds >= 9.9,
-                "the HLS fixture must retain its ten-second source offset, got PTS {first_video_pts_seconds}s; stdout={} stderr={}",
-                String::from_utf8_lossy(&source_probe.stdout),
-                String::from_utf8_lossy(&source_probe.stderr)
-            );
+        let source_first_video_pts_seconds =
+            if native_subtitle_format == Some(SubtitleFormat::Text) {
+                let source_probe = tokio::process::Command::new("ffprobe")
+                    .args([
+                        "-v",
+                        "error",
+                        "-protocol_whitelist",
+                        "file,crypto",
+                        "-allowed_extensions",
+                        "m3u8,ts,bin",
+                        "-select_streams",
+                        "v:0",
+                        "-show_packets",
+                        "-show_entries",
+                        "packet=pts_time",
+                        "-of",
+                        "csv=p=0",
+                    ])
+                    .arg(&playlist_path)
+                    .output()
+                    .await
+                    .expect("probe the source HLS video timestamp");
+                assert!(
+                    source_probe.status.success(),
+                    "ffprobe rejected the AES-128 HLS fixture: {}",
+                    String::from_utf8_lossy(&source_probe.stderr)
+                );
+                let first_video_pts_seconds = String::from_utf8_lossy(&source_probe.stdout)
+                    .lines()
+                    .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+                    .expect("the HLS source must contain a video packet PTS");
+                if shifted_webvtt_fixture {
+                    assert!(
+                        first_video_pts_seconds >= 9.9,
+                        "the shifted HLS fixture must retain its ten-second source offset, got PTS {first_video_pts_seconds}s; stdout={} stderr={}",
+                        String::from_utf8_lossy(&source_probe.stdout),
+                        String::from_utf8_lossy(&source_probe.stderr)
+                    );
+                }
+                Some(first_video_pts_seconds)
+            } else {
+                None
+            };
+        let mapped_subtitle_mpegts = if shifted_webvtt_fixture {
+            let first_video_pts_seconds = source_first_video_pts_seconds
+                .expect("shifted WebVTT fixture must have a measured video PTS");
             let first_video_pts = (first_video_pts_seconds * 90_000.0).round() as u64;
             first_video_pts
                 .checked_add(90_000)
@@ -8495,9 +8514,53 @@ segment-2.ts
                 sidecar_text.contains("Native subtitle fixture"),
                 "the TS sidecar must contain the selected native subtitle cues"
             );
+            let source_video_start = source_first_video_pts_seconds
+                .expect("native WebVTT sidecar fixture must record its source video PTS");
+            let expected_sidecar_start_ms = (5_000.0 - source_video_start * 1_000.0).round();
             assert!(
-                sidecar_text.contains("00:00:05,000 -->"),
-                "X-TIMESTAMP-MAP must move the first WebVTT cue onto the MPEG-TS timeline: {sidecar_text}"
+                expected_sidecar_start_ms >= 0.0,
+                "the source video must start before the mapped native WebVTT cue"
+            );
+            let expected_sidecar_start_ms = expected_sidecar_start_ms as u64;
+            let expected_sidecar_start = format!(
+                "{:02}:{:02}:{:02},{:03}",
+                expected_sidecar_start_ms / 3_600_000,
+                expected_sidecar_start_ms / 60_000 % 60,
+                expected_sidecar_start_ms / 1_000 % 60,
+                expected_sidecar_start_ms % 1_000
+            );
+            assert!(
+                sidecar_text.contains(&format!("{expected_sidecar_start} -->")),
+                "the SRT cue must share the video output's zero-origin rebase: source video starts at {source_video_start}s, mapped cue starts at 5s, expected sidecar cue {expected_sidecar_start}; actual sidecar: {sidecar_text}"
+            );
+            let video_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_packets",
+                    "-show_entries",
+                    "packet=pts_time",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&destination)
+                .output()
+                .await
+                .expect("probe the rebased MPEG-TS video timestamp");
+            assert!(
+                video_probe.status.success(),
+                "ffprobe rejected the rebased MPEG-TS output: {}",
+                String::from_utf8_lossy(&video_probe.stderr)
+            );
+            let first_output_video_pts = String::from_utf8_lossy(&video_probe.stdout)
+                .lines()
+                .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+                .expect("the output MPEG-TS must contain a video packet timestamp");
+            assert!(
+                first_output_video_pts.abs() < 0.01,
+                "the MPEG-TS video output must rebase its first PTS to zero, got {first_output_video_pts}s"
             );
             verification_command.args(["-map", "0:v:0", "-f", "null", "-"]);
         } else if fail_native_subtitle {

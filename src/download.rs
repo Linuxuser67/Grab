@@ -150,6 +150,7 @@ pub use crate::download_net::{
 /// now (no re-exports: the engine consumes it here, tests import it directly).
 use crate::download_pieces::BLOCK_CELLS;
 use crate::download_pieces::SegmentState;
+use crate::download_pieces::aggregate;
 /// Facade: rate parsing/pacing + progress text lives in
 /// [`download_rate`](crate::download_rate); the engine consumes it here, tests import it directly.
 use crate::download_rate::{parse_rate, publish_rate_limit};
@@ -526,6 +527,26 @@ pub(crate) struct VideoPlaylistEnqueue {
     pub referer: Option<String>,
 }
 
+/// Torrent haves by row, downsampled to display cells when the engine stores
+/// them: the block map redraws every frame, and a large torrent's haves can
+/// hold millions of pieces.
+#[derive(Default)]
+struct TorrentPieceCells(HashMap<u64, Vec<bool>>);
+
+impl TorrentPieceCells {
+    fn insert(&mut self, id: u64, haves: Vec<bool>) {
+        self.0.insert(id, aggregate(&haves, BLOCK_CELLS));
+    }
+
+    fn remove(&mut self, id: &u64) {
+        self.0.remove(id);
+    }
+
+    fn get(&self, id: &u64) -> Option<&Vec<bool>> {
+        self.0.get(id)
+    }
+}
+
 pub struct DownloadManager {
     // Borrow discipline: never hold RefCells across `set_*` notifies or `changed()`; GTK re-enters and panics. Keep borrows scoped.
     store: gio::ListStore,
@@ -555,9 +576,10 @@ pub struct DownloadManager {
     epoch: RefCell<HashMap<u64, u64>>,
     /// Resume bitmaps for segmented downloads (session-only, main thread).
     segment_state: RefCell<HashMap<u64, SegmentState>>,
-    /// Torrent per-piece haves by row (session-only, main thread, never
-    /// persisted: re-polled from the session on every spawn).
-    torrent_pieces: RefCell<HashMap<u64, Vec<bool>>>,
+    /// Torrent per-piece haves by row, downsampled to display cells on store
+    /// (session-only, main thread, never persisted: re-polled from the session
+    /// on every spawn).
+    torrent_pieces: RefCell<TorrentPieceCells>,
     /// Server-advertised Last-Modified by row, applied at Finished when
     /// the keep-server-date setting is on. Best-effort only.
     server_mtime: RefCell<HashMap<u64, SystemTime>>,
@@ -959,7 +981,7 @@ impl DownloadManager {
             epoch: RefCell::new(HashMap::new()),
             segment_state: RefCell::new(HashMap::new()),
             started: RefCell::new(HashSet::new()),
-            torrent_pieces: RefCell::new(HashMap::new()),
+            torrent_pieces: RefCell::new(TorrentPieceCells::default()),
             server_mtime: RefCell::new(HashMap::new()),
             video_sources: RefCell::new(HashMap::new()),
             gallery_jobs: RefCell::new(HashMap::new()),
@@ -2397,15 +2419,30 @@ impl DownloadManager {
     }
 
     /// Claim one reference on a host's public-only policy for this row.
-    fn claim_public_policy(item: &DownloadItem) {
+    /// Returns whether the row now holds that reference: a row must never
+    /// carry `public_only` without one, or its later release would drop
+    /// another row's registration.
+    fn claim_public_policy(item: &DownloadItem) -> bool {
         if let Some(host) = url::Url::parse(&item.url())
             .ok()
             .and_then(|url| url.host_str().map(str::to_string))
             && (item.public_only() || crate::download_net::is_untrusted_handoff_host(&host))
         {
-            item.set_public_only(true);
-            crate::download_net::retain_public_resolution(&host);
+            if crate::download_net::retain_public_resolution(&host) {
+                item.set_public_only(true);
+                return true;
+            }
+            // The process-wide host cap is full (or the host cannot be
+            // guarded): drop the flag so release stays balanced, and say so
+            // instead of silently losing the DNS guard.
+            item.set_public_only(false);
+            tracing::warn!(
+                host = %host,
+                "could not retain the public-only resolution policy for this row"
+            );
+            return false;
         }
+        true
     }
 
     /// Drop this row's policy reference. Any remaining card, transfer, or
@@ -3723,7 +3760,7 @@ impl DownloadManager {
         deletion::resolve_torrent_output_folder(&dest_dir, &url, &output_dir)
     }
 
-    /// Per-piece completion for the block map: segmented bitmap, torrent haves, or a prefix fill from byte progress. Empty when nothing is known.
+    /// Per-piece completion for the block map: segmented bitmap, torrent haves (already downsampled to display cells), or a prefix fill from byte progress. Empty when nothing is known.
     pub fn piece_bitmap(&self, id: u64) -> Vec<bool> {
         if let Some(st) = self.segment_state.borrow().get(&id) {
             return st.done.clone();
@@ -3741,13 +3778,6 @@ impl DownloadManager {
         (0..BLOCK_CELLS).map(|i| i < filled).collect()
     }
 
-    /// The folder Delete may trash for a gallery row.
-    ///
-    /// Returns `Some` only when the stored job proves Grab owns the folder:
-    /// the recorded subfolder must be a direct child of the row's `dest_dir`,
-    /// named exactly the row's filename. Anything else — legacy rows whose
-    /// job points at the parent itself, a missing or mismatched record —
-    /// yields `None` and Delete removes just the row.
     /// Drop every finished row (files stay on disk). Still-seeding torrents leave the session first. Returns the cleared count.
     pub fn clear_finished(self: &Rc<Self>) -> usize {
         let before = self.store.n_items();
@@ -3875,6 +3905,8 @@ impl DownloadManager {
             self.gallery_file_row_index.borrow_mut().remove(id);
             self.video_playlist_file_row_index.borrow_mut().remove(id);
             self.epoch.borrow_mut().remove(id);
+            self.started.borrow_mut().remove(id);
+            self.gates.borrow_mut().remove(id);
         }
 
         let positions = (0..self.store.n_items())

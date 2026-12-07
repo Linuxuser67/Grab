@@ -1339,8 +1339,9 @@ async fn try_merge_dash_partials(
         return Some(size);
     }
 
-    let (video_part, _) = &parts[0];
-    let (audio_part, _) = &parts[1];
+    // Parts are size-sorted, not typed; argv inspects stream types in both inputs.
+    let (first_part, _) = &parts[0];
+    let (second_part, _) = &parts[1];
 
     // Merge in private XDG state scratch, away from the user's download
     // directory. The tracked no-clobber publisher handles cross-device delivery.
@@ -1349,7 +1350,7 @@ async fn try_merge_dash_partials(
         .ok()?
         .ok()?;
     let merged_tmp = merged_dir.output_path()?;
-    let argv = dash_merge_argv(video_part, audio_part, &merged_tmp, page_url);
+    let argv = dash_merge_argv(first_part, second_part, &merged_tmp, page_url);
     let mut cmd = tokio::process::Command::new(ffmpeg_bin);
     cmd.args(&argv);
     #[cfg(unix)]
@@ -1416,11 +1417,11 @@ async fn try_merge_dash_partials(
     }
     // The blocking publisher recorded delivery and removed its private merge directory.
     // Clean up the source fragments on the blocking pool.
-    let video_part = video_part.clone();
-    let audio_part = audio_part.clone();
+    let first_part = first_part.clone();
+    let second_part = second_part.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        let _ = std::fs::remove_file(video_part);
-        let _ = std::fs::remove_file(audio_part);
+        let _ = std::fs::remove_file(first_part);
+        let _ = std::fs::remove_file(second_part);
     })
     .await;
     Some(size)

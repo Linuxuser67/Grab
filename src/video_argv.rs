@@ -932,8 +932,8 @@ pub(crate) const YTDLP_PROGRESS_TEMPLATE: &str = "[Grab];%(progress.status)s;%(p
 /// mid-way: instead of abandoning the `.part` files, merge what was
 /// downloaded.
 pub(crate) fn dash_merge_argv(
-    video_part: &Path,
-    audio_part: &Path,
+    first_part: &Path,
+    second_part: &Path,
     dest: &Path,
     page_url: &str,
 ) -> Vec<String> {
@@ -943,8 +943,8 @@ pub(crate) fn dash_merge_argv(
         "warning".to_string(),
         "-nostats".to_string(),
     ];
-    append_local_ffmpeg_input(&mut argv, video_part, local_dash_part_demuxer(video_part));
-    append_local_ffmpeg_input(&mut argv, audio_part, local_dash_part_demuxer(audio_part));
+    append_local_ffmpeg_input(&mut argv, first_part, local_dash_part_demuxer(first_part));
+    append_local_ffmpeg_input(&mut argv, second_part, local_dash_part_demuxer(second_part));
     argv.extend([
         // DASH parts are sorted by size before this merge, not by media type.
         // Map the first video and audio stream from either local input.

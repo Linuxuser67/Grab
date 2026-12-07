@@ -6554,6 +6554,14 @@ async fn run_ffmpeg_with_offsets_timeout(
         }
         ManifestContainer::Ts => {
             command.args(["-f", "mpegts"]);
+            if options.timestamp_policy == InputTimestampPolicy::Preserve
+                && output_timestamp_offset.is_some()
+            {
+                // The MPEG-TS muxer adds an initial PTS delay unless
+                // mpegts_copyts is enabled. Preserve mode already applies
+                // the source-clock rebase explicitly via -output_ts_offset.
+                command.args(["-mpegts_copyts", "1"]);
+            }
         }
     }
     command.arg(&output_argument);

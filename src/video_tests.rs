@@ -11003,9 +11003,14 @@ fn dash_merge_argv_maps_video_audio_and_copies() {
     );
     // Two inputs.
     assert_eq!(argv.iter().filter(|a| *a == "-i").count(), 2);
-    // Preserve the established video-first, audio-second part ordering.
-    assert!(argv.windows(2).any(|w| w == ["-map", "0:v:0"]));
-    assert!(argv.windows(2).any(|w| w == ["-map", "1:a:0"]));
+    // Each input may contain either track type; optional maps preserve
+    // video-before-audio output ordering without depending on input size.
+    for mapping in ["0:v:0?", "1:v:0?", "0:a:0?", "1:a:0?"] {
+        assert!(
+            argv.windows(2).any(|w| w == ["-map", mapping]),
+            "missing optional stream map {mapping}"
+        );
+    }
     // Stream-copy, no re-encode.
     assert!(argv.windows(2).any(|w| w == ["-c", "copy"]));
     assert!(argv.windows(2).any(|w| w == ["-movflags", "+faststart"]));

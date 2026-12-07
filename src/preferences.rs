@@ -79,15 +79,31 @@ fn bind_rate_row(row: &adw::EntryRow, settings: &crate::settings::AppSettings, k
         });
     }
 
-    {
+    // Persist on commit (Enter/apply or focus-out), not on every keystroke:
+    // a half-typed "5" on the way to "500K" must not survive quit or crash.
+    let commit: std::rc::Rc<dyn Fn()> = {
         let settings = settings.clone();
-        row.connect_changed(move |row| {
+        let row = row.downgrade();
+        std::rc::Rc::new(move || {
+            let Some(row) = row.upgrade() else {
+                return;
+            };
             let value = row.text();
             let value = value.trim();
             if valid_rate_text(value) {
                 let _ = settings.set_string(key, value);
             }
-        });
+        })
+    };
+    {
+        let commit = std::rc::Rc::clone(&commit);
+        row.connect_entry_activated(move |_| commit());
+    }
+    {
+        let focus = gtk4::EventControllerFocus::new();
+        let commit = std::rc::Rc::clone(&commit);
+        focus.connect_leave(move |_| commit());
+        row.add_controller(focus);
     }
 
     mark_rate_row(row);

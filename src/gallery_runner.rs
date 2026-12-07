@@ -9,6 +9,7 @@ use std::path::Path;
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::process::Command;
 
+use crate::backend_debug::redact_query_tokens;
 use crate::gallery_argv::{GalleryDownloadOptions, GalleryJob, download_argv};
 use crate::gallery_progress::{GalleryProgress, ProgressLine, parse_progress_line};
 use crate::gallery_tools::GalleryError;
@@ -98,45 +99,6 @@ pub struct GalleryProgressUpdate {
     pub event: Option<ProgressLine>,
     /// Last completed file path for the aggregate gallery detail.
     pub last_completed_file: Option<String>,
-}
-
-/// Journal-safe stderr text: gallery-dl failure lines embed the media URL
-/// with signed query tokens; the journal never gets them. User-facing error
-/// text keeps the raw line.
-/// Redacts the query/fragment of any `scheme://` URL in the text, scanning
-/// token-wise between whitespace/quote/bracket boundaries instead of
-/// `Url::parse`-ing whitespace-delimited words: quoted (`'https://x/?sig=…'`)
-/// and bracketed (`(https://x/?sig=…)`) shapes fail `Url::parse`, which let
-/// their signed tokens reach the journal in the clear. Non-URL text (no
-/// `://`) passes through untouched, including punctuation.
-fn redact_query_tokens(text: &str) -> String {
-    let is_special =
-        |b: u8| b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'(' | b')' | b'[' | b']');
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] < 0x80 && is_special(bytes[i]) {
-            out.push(bytes[i] as char);
-            i += 1;
-            continue;
-        }
-        // Token: multibyte UTF-8 is never special, so these slice bounds
-        // always sit on char boundaries.
-        let start = i;
-        while i < bytes.len() && !(bytes[i] < 0x80 && is_special(bytes[i])) {
-            i += 1;
-        }
-        let token = &text[start..i];
-        match token.find("://").and_then(|_| token.find(['?', '#'])) {
-            Some(cut) => {
-                out.push_str(&token[..cut]);
-                out.push_str("(...)");
-            }
-            None => out.push_str(token),
-        }
-    }
-    out
 }
 
 /// Run a gallery download.

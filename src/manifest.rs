@@ -2179,20 +2179,7 @@ pub(crate) fn parse_hls_master_playlist(
     })
 }
 
-/// Parse an HLS media playlist and construct its deterministic fetch plan.
-///
-/// Byte ranges are converted to explicit offsets, init maps are fetched once per
-/// distinct URI/range pair, and every media sequence gets a stable local filename.
-/// AES-128 identity keys are included in the local fetch plan and the rewritten
-/// playlist points FFmpeg at the staged key file; other encryption methods are
-/// deliberately rejected. Ordinary live playlists and the supported LL-HLS
-/// part/blocking-reload path are accepted for incremental capture. Delta updates
-/// are reconstructed against committed state; unsupported encryption, date-range
-/// markers, or incomplete continuity remain on yt-dlp fallback.
-///
-/// # Errors
-/// Returns an error for unsupported playlist features, invalid URLs or ranges,
-/// unsupported encryption, invalid durations, or an empty media playlist.
+// Parser-only IV prefix used to work around m3u8-rs 6.0.1's METHOD=NONE validation.
 const HLS_METHOD_NONE_PARSE_IV_PREFIX: &str = "__grab_method_none_iv_sentinel";
 
 /// Playlist kind used by the RFC 8216 raw-structure validator.
@@ -2473,6 +2460,20 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
     Ok(playlist)
 }
 
+/// Parse an HLS media playlist and construct its deterministic fetch plan.
+///
+/// Byte ranges are converted to explicit offsets, init maps are fetched once per
+/// distinct URI/range pair, and every media sequence gets a stable local filename.
+/// AES-128 identity keys are included in the local fetch plan and the rewritten
+/// playlist points FFmpeg at the staged key file; other encryption methods are
+/// deliberately rejected. Ordinary live playlists and the supported LL-HLS
+/// part/blocking-reload path are accepted for incremental capture. Delta updates
+/// are reconstructed against committed state; unsupported encryption, date-range
+/// markers, or incomplete continuity remain on yt-dlp fallback.
+///
+/// # Errors
+/// Returns an error for unsupported playlist features, invalid URLs or ranges,
+/// unsupported encryption, invalid durations, or an empty media playlist.
 pub(crate) fn plan_hls_media_playlist(
     manifest_url: &str,
     body: &[u8],
@@ -2526,6 +2527,19 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     Ok(plan)
 }
 
+/// Longest hostile tag value echoed into a user-visible HLS error.
+const MAX_HLS_ERROR_VALUE_CHARS: usize = 64;
+
+/// Escape a playlist tag value and elide it to a small fixed length.
+fn elide_hls_error_value(value: &str) -> String {
+    let mut escaped = value.escape_default();
+    let mut elided: String = escaped.by_ref().take(MAX_HLS_ERROR_VALUE_CHARS).collect();
+    if escaped.next().is_some() {
+        elided.push('…');
+    }
+    elided
+}
+
 fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan, ManifestError> {
     if let Some(start) = playlist.start.as_ref() {
         if !start.time_offset.is_finite() {
@@ -2554,7 +2568,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         Some(MediaPlaylistType::Other(value)) => {
             return Err(ManifestError::UnsupportedPlaylistFeature(format!(
                 "#EXT-X-PLAYLIST-TYPE:{}",
-                value.escape_default()
+                elide_hls_error_value(value)
             )));
         }
         Some(MediaPlaylistType::Vod) | Some(MediaPlaylistType::Event) | None => {}
@@ -3507,6 +3521,29 @@ regular.ts
             Some(ManifestError::UnsupportedPlaylistFeature(
                 "#EXT-X-PLAYLIST-TYPE:LINEAR".to_string(),
             ))
+        );
+    }
+
+    #[test]
+    fn unsupported_playlist_type_elides_a_hostile_value() {
+        let value = "A".repeat(10_000);
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:{value}\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n"
+        );
+        let error = plan_hls_media_playlist(BASE_URL, body.as_bytes())
+            .expect_err("an unknown playlist type is rejected");
+        let ManifestError::UnsupportedPlaylistFeature(tag) = error else {
+            panic!("unexpected error: {error:?}");
+        };
+        assert!(tag.starts_with("#EXT-X-PLAYLIST-TYPE:"));
+        assert!(
+            tag.ends_with('…'),
+            "an elided tag should end with an ellipsis: {tag}"
+        );
+        assert!(
+            tag.chars().count() <= 128,
+            "an elided tag should stay small, got {} chars",
+            tag.chars().count()
         );
     }
 

@@ -532,6 +532,20 @@ impl Tracks {
     }
 }
 
+/// Clear a selected optional HLS subtitle when its timestamp provenance is
+/// untrusted. Keep the video and audio tracks intact.
+fn clear_untrusted_optional_hls_subtitle(
+    subtitle: &mut Option<Box<HlsPlan>>,
+    subtitle_language: &mut Option<String>,
+    subtitle_metadata: &mut Option<ManifestSubtitleMetadata>,
+) -> bool {
+    let was_selected = subtitle.is_some();
+    *subtitle = None;
+    *subtitle_language = None;
+    *subtitle_metadata = None;
+    was_selected
+}
+
 #[cfg(test)]
 mod pre_muxed_hls_ts_tests {
     use super::*;
@@ -564,6 +578,58 @@ mod pre_muxed_hls_ts_tests {
             )
             .await
         );
+    }
+
+    #[test]
+    fn untrusted_optional_hls_subtitle_is_removed_without_dropping_media_tracks() {
+        let video = plain_plan();
+        let audio = plain_plan();
+        let subtitle = plain_plan();
+        let mut tracks = Tracks::Hls {
+            video: Box::new(video.clone()),
+            audio: Some(Box::new(audio.clone())),
+            subtitle: Some(Box::new(subtitle)),
+            subtitle_language: Some("en".to_string()),
+            subtitle_metadata: Some(ManifestSubtitleMetadata {
+                language: Some("en".to_string()),
+                name: Some("English".to_string()),
+                is_default: true,
+                is_forced: false,
+            }),
+            subtitle_format: SubtitleFormat::Text,
+        };
+
+        assert!(
+            {
+                let Tracks::Hls {
+                    subtitle,
+                    subtitle_language,
+                    subtitle_metadata,
+                    ..
+                } = &mut tracks
+                else {
+                    panic!("the fixture is an HLS track selection");
+                };
+                clear_untrusted_optional_hls_subtitle(
+                    subtitle,
+                    subtitle_language,
+                    subtitle_metadata,
+                )
+            },
+            "an untrusted optional subtitle must be reported as removed"
+        );
+        assert!(matches!(
+            &tracks,
+            Tracks::Hls {
+                video: selected_video,
+                audio: Some(selected_audio),
+                subtitle: None,
+                subtitle_language: None,
+                subtitle_metadata: None,
+                ..
+            } if selected_video.resources.len() == video.resources.len()
+                && selected_audio.resources.len() == audio.resources.len()
+        ));
     }
 
     #[test]
@@ -1316,7 +1382,7 @@ async fn resolve_manifest_tracks(
 struct ManifestStaticTransfer<'a> {
     client: &'a reqwest::Client,
     resource_retry_client: Option<&'a reqwest::Client>,
-    tracks: &'a Tracks,
+    tracks: &'a mut Tracks,
     destination_parts: bool,
     staging: &'a Path,
     destination: &'a Path,
@@ -1751,6 +1817,8 @@ async fn transfer_static_manifest_tracks(
             video,
             audio,
             subtitle,
+            subtitle_language,
+            subtitle_metadata,
             ..
         } => {
             if destination_parts {
@@ -1854,15 +1922,15 @@ async fn transfer_static_manifest_tracks(
                     write_playlist(audio_dir, audio).await?;
                 }
             }
-            if let Some(subtitle) = subtitle {
-                let subtitle_dir = staging.join("subtitles");
+            let subtitle_dir = staging.join("subtitles");
+            let subtitle_mapping = if let Some(subtitle_plan) = subtitle.as_deref() {
                 ensure_track_dir(&subtitle_dir).await?;
                 if !fetch_resources_with_retry(
                     ManifestResourceClients {
                         primary: client,
                         without_source_headers: resource_retry_client,
                     },
-                    hls_resources(subtitle),
+                    hls_resources(subtitle_plan),
                     &subtitle_dir,
                     HLS_STATIC_RESOURCE_CONNECTIONS,
                     tx,
@@ -1873,9 +1941,28 @@ async fn transfer_static_manifest_tracks(
                 {
                     return Ok(false);
                 }
-                *mapped_webvtt_timestamp_map_applied |=
-                    hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle).await?;
-                write_playlist(&subtitle_dir, subtitle).await?;
+                Some(hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle_plan).await?)
+            } else {
+                None
+            };
+            match subtitle_mapping {
+                Some(Some(timestamp_map_applied)) => {
+                    *mapped_webvtt_timestamp_map_applied |= timestamp_map_applied;
+                    if let Some(subtitle_plan) = subtitle.as_deref() {
+                        write_playlist(&subtitle_dir, subtitle_plan).await?;
+                    }
+                }
+                Some(None) => {
+                    clear_untrusted_optional_hls_subtitle(
+                        subtitle,
+                        subtitle_language,
+                        subtitle_metadata,
+                    );
+                    tracing::warn!(
+                        "skipping optional HLS subtitles with an unverified timestamp-map marker"
+                    );
+                }
+                None => {}
             }
         }
         Tracks::Dash {
@@ -2654,7 +2741,7 @@ pub(crate) async fn run_manifest_download(
         match transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
             resource_retry_client: resource_retry_client.as_ref(),
-            tracks: &tracks,
+            tracks: &mut tracks,
             destination_parts: static_destination_parts,
             staging: &staging,
             destination: &job.dest,
@@ -3244,10 +3331,13 @@ async fn run_incremental_hls_vod(
         });
     }
 
-    // Browser captions take precedence over a native rendition and do not
-    // require preservation of the native WebVTT source clock.
-    let mapped_webvtt_timestamp_map_applied =
-        subtitle_timestamp_map_applied && external_caption.is_none();
+    // Browser captions take precedence over a native rendition. A mapped
+    // browser VTT carries the source clock; relative captions are shifted onto
+    // it only when the selected mux policy preserves source timestamps.
+    let mapped_webvtt_timestamp_map_applied = match external_caption.as_ref() {
+        Some(caption) => caption.timestamp_map_applied,
+        None => subtitle_timestamp_map_applied,
+    };
     let timestamp_policy = if audio.is_some() || mapped_webvtt_timestamp_map_applied {
         InputTimestampPolicy::Preserve
     } else {
@@ -3306,12 +3396,19 @@ async fn run_incremental_hls_vod(
     } else {
         None
     };
+    let align_subtitles_to_video_start = subtitle_input.is_some()
+        && output_subtitle_format == SubtitleFormat::Text
+        && match external_caption.as_ref() {
+            Some(caption) => !caption.timestamp_map_applied,
+            None => subtitle.is_some() && !subtitle_timestamp_map_applied,
+        };
     let remux_subtitles = SubtitleOutput {
         input: subtitle_input.as_deref(),
         embed: embed_subtitles,
         sidecar: subtitle_sidecar.as_deref(),
         format: output_subtitle_format,
         metadata: selected_subtitle_metadata,
+        align_to_video_start: align_subtitles_to_video_start,
     };
     let ffmpeg_subtitle_input = subtitle_input.clone();
     let ffmpeg_subtitle_sidecar = subtitle_sidecar.clone();
@@ -3328,6 +3425,7 @@ async fn run_incremental_hls_vod(
             sidecar: ffmpeg_subtitle_sidecar.as_deref(),
             format: output_subtitle_format,
             metadata: ffmpeg_subtitle_metadata.as_ref(),
+            align_to_video_start: align_subtitles_to_video_start,
         };
         run_ffmpeg_with_offsets_timeout(
             &ffmpeg_path,
@@ -3845,7 +3943,14 @@ async fn finalize_manifest_download(
             "The staged HLS audio or video rendition playlist is missing".to_string(),
         ));
     }
-    // Separate HLS renditions and mapped WebVTT cues share the source PTS clock.
+    // Browser captions are fetched before media transfer and retained as a
+    // staged file until the selected tracks are finalized.
+    let external_caption = pre_staged_caption;
+    let mapped_webvtt_timestamp_map_applied = match external_caption.as_ref() {
+        Some(caption) => caption.timestamp_map_applied,
+        None => mapped_webvtt_timestamp_map_applied,
+    };
+    // Separate HLS renditions and already-mapped WebVTT cues share the source PTS clock.
     let timestamp_policy = if has_separate_hls_audio || mapped_webvtt_timestamp_map_applied {
         InputTimestampPolicy::Preserve
     } else {
@@ -3891,7 +3996,6 @@ async fn finalize_manifest_download(
     };
     // Browser captions are fetched before media transfer and retained as a
     // staged file until the selected tracks are finalized.
-    let external_caption = pre_staged_caption;
     let subtitle_input = if let Some(caption) = external_caption.as_ref() {
         Some(caption.path.clone())
     } else {
@@ -4004,6 +4108,20 @@ async fn finalize_manifest_download(
         }
     };
     let output_container = manifest_output_container(&job.dest)?;
+    let align_subtitles_to_video_start = subtitle_input.is_some()
+        && subtitle_format == SubtitleFormat::Text
+        && match external_caption.as_ref() {
+            Some(caption) => !caption.timestamp_map_applied,
+            None => {
+                matches!(
+                    &tracks,
+                    Tracks::Hls {
+                        subtitle: Some(_),
+                        ..
+                    }
+                ) && !mapped_webvtt_timestamp_map_applied
+            }
+        };
     // Text WebVTT playlists can be normalized to the destination container.
     // fMP4 subtitle playlists retain their source codec in MP4 instead of
     // being decoded to SRT or converted to mov_text.
@@ -4069,6 +4187,7 @@ async fn finalize_manifest_download(
                 sidecar: subtitle_sidecar.as_deref(),
                 format: subtitle_format,
                 metadata: subtitle_output_metadata,
+                align_to_video_start: align_subtitles_to_video_start,
             },
             &output_part,
             &mut abort,
@@ -6020,6 +6139,178 @@ fn add_hls_staging_options(command: &mut tokio::process::Command) {
     ]);
 }
 
+/// Create a finite copy of a growing local HLS playlist for timestamp probing.
+/// Segment and initialization URIs remain relative to the same staging directory.
+async fn create_hls_probe_snapshot(input: &Path) -> Result<PathBuf, ManifestRunError> {
+    const SNAPSHOT_NAME: &str = "timestamp-probe.m3u8";
+    const TEMPORARY_NAME: &str = "timestamp-probe.m3u8.next";
+    let metadata = tokio::fs::symlink_metadata(input).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not inspect staged HLS playlist {}: {error}",
+            input.display()
+        ))
+    })?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() == 0
+        || metadata.len() > crate::manifest::MAX_HLS_LOCAL_PLAYLIST_BYTES as u64
+    {
+        return Err(ManifestRunError::Failed(
+            "The staged HLS playlist is not a bounded regular file".to_string(),
+        ));
+    }
+
+    use tokio::io::AsyncReadExt as _;
+
+    let playlist_file = tokio::fs::File::open(input).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not open staged HLS playlist {}: {error}",
+            input.display()
+        ))
+    })?;
+    let playlist_limit = crate::manifest::MAX_HLS_LOCAL_PLAYLIST_BYTES;
+    let mut bounded_reader = playlist_file.take(playlist_limit as u64 + 1);
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    bounded_reader
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not read staged HLS playlist {}: {error}",
+                input.display()
+            ))
+        })?;
+    if bytes.is_empty() || bytes.len() > playlist_limit {
+        return Err(ManifestRunError::Failed(
+            "The staged HLS playlist exceeds its size limit".to_string(),
+        ));
+    }
+
+    let playlist = std::str::from_utf8(&bytes).map_err(|_| {
+        ManifestRunError::Failed("The staged HLS playlist is not valid UTF-8".to_string())
+    })?;
+    if !playlist.lines().any(|line| line.trim() == "#EXTM3U") {
+        return Err(ManifestRunError::Failed(
+            "The staged HLS playlist has no EXTM3U signature".to_string(),
+        ));
+    }
+    let is_complete = playlist
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| line.trim() == "#EXT-X-ENDLIST");
+    if !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
+    }
+    if !is_complete {
+        bytes.extend_from_slice(b"#EXT-X-ENDLIST\n");
+    }
+
+    let directory = input.parent().ok_or_else(|| {
+        ManifestRunError::Failed("The staged HLS playlist has no parent directory".to_string())
+    })?;
+    let snapshot = directory.join(SNAPSHOT_NAME);
+    if snapshot.as_path() == input {
+        return Err(ManifestRunError::Failed(
+            "The HLS timestamp-probe path collides with its input playlist".to_string(),
+        ));
+    }
+    crate::staged_file::write_staged_file_atomic(
+        directory,
+        TEMPORARY_NAME,
+        SNAPSHOT_NAME,
+        &bytes,
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await
+    .map_err(ManifestRunError::Failed)?;
+    Ok(snapshot)
+}
+
+/// Probe only the first video packet from the staged input. Growing HLS
+/// playlists are copied to a finite snapshot so FFprobe never waits for reloads.
+async fn probe_first_video_pts(ffmpeg: &Path, input: &Path) -> Result<f64, ManifestRunError> {
+    let probe_snapshot = if is_hls_playlist_input(input) {
+        Some(create_hls_probe_snapshot(input).await?)
+    } else {
+        None
+    };
+    let probe_input = probe_snapshot.as_deref().unwrap_or(input);
+    let probe_result = async {
+        let ffprobe = ffmpeg.with_file_name("ffprobe");
+        let mut command = tokio::process::Command::new(&ffprobe);
+        if is_hls_playlist_input(probe_input) {
+            add_hls_staging_options(&mut command);
+        }
+        command.kill_on_drop(true);
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            command
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_packets",
+                    "-show_entries",
+                    "packet=pts_time",
+                    "-read_intervals",
+                    "%+#1",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(probe_input)
+                .output(),
+        )
+        .await
+        .map_err(|_| {
+            ManifestRunError::Failed(format!(
+                "ffprobe timed out while reading the first video packet from {}",
+                probe_input.display()
+            ))
+        })?
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not start ffprobe {}: {error}",
+                ffprobe.display()
+            ))
+        })?;
+        if !output.status.success() {
+            return Err(ManifestRunError::Failed(format!(
+                "ffprobe could not read the first video packet from {}: {}",
+                probe_input.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+            .filter(|timestamp| timestamp.is_finite())
+            .ok_or_else(|| {
+                ManifestRunError::Failed(format!(
+                    "ffprobe returned no finite first video packet timestamp for {}",
+                    probe_input.display()
+                ))
+            })
+    }
+    .await;
+
+    if let Some(snapshot) = probe_snapshot {
+        match remove_regular_file_if_present(&snapshot).await {
+            Ok(()) => {}
+            Err(error) if probe_result.is_ok() => {
+                return Err(ManifestRunError::Failed(error));
+            }
+            Err(error) => tracing::warn!(
+                probe_playlist = %snapshot.display(),
+                error = %error,
+                "could not remove temporary HLS timestamp-probe playlist"
+            ),
+        }
+    }
+    probe_result
+}
+
 fn add_hls_incremental_reload_options(command: &mut tokio::process::Command) {
     // The local playlist intentionally remains open until Grab has fetched every
     // segment. Do not let FFmpeg's default reload counters mistake a slow fetch
@@ -6040,6 +6331,8 @@ struct SubtitleOutput<'a> {
     sidecar: Option<&'a Path>,
     format: SubtitleFormat,
     metadata: Option<&'a ManifestSubtitleMetadata>,
+    /// Align zero-origin text captions with the video source clock when preserving timestamps.
+    align_to_video_start: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -6086,7 +6379,7 @@ struct ManifestMuxOptions {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InputTimestampPolicy {
-    /// Preserve the shared source PTS clock across separate HLS renditions.
+    /// Preserve relative source timestamps, then rebase the first video packet to zero.
     Preserve,
     /// Let FFmpeg apply its normal output timestamp handling.
     Normalize,
@@ -6219,6 +6512,31 @@ async fn run_ffmpeg_with_offsets_timeout(
         return Err(mpegts_embedded_subtitle_error());
     }
 
+    let preserved_video_start_pts = if options.timestamp_policy == InputTimestampPolicy::Preserve {
+        let first_video_pts = probe_first_video_pts(ffmpeg, video_input.path).await?;
+        let video_input_offset = video_input
+            .timestamp_offset
+            .unwrap_or("0")
+            .parse::<f64>()
+            .map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "The video input has an invalid timestamp offset: {error}"
+                ))
+            })?;
+        let effective_start = first_video_pts + video_input_offset;
+        if !effective_start.is_finite() {
+            return Err(ManifestRunError::Failed(
+                "The first video timestamp is not finite after applying its input offset"
+                    .to_string(),
+            ));
+        }
+        Some(effective_start)
+    } else {
+        None
+    };
+    let output_timestamp_offset =
+        preserved_video_start_pts.map(|timestamp| format!("{:.9}", -timestamp));
+
     tracing::debug!(
         output = %output_label.display(),
         output_container = ?output_container,
@@ -6260,6 +6578,14 @@ async fn run_ffmpeg_with_offsets_timeout(
         if is_hls_playlist_input(subtitle_input) {
             add_hls_staging_options(&mut command);
         }
+        if subtitles.align_to_video_start
+            && let Some(video_start_pts) = preserved_video_start_pts
+        {
+            // Relative text captions are aligned to the video clock before the common output rebase.
+            command
+                .arg("-itsoffset")
+                .arg(format!("{video_start_pts:.9}"));
+        }
         command.arg("-i").arg(subtitle_input);
     }
     // -map is an output option: it must follow every -i. FFmpeg treats an
@@ -6269,6 +6595,10 @@ async fn run_ffmpeg_with_offsets_timeout(
         command.arg("-map").arg("0:v:0?").arg("-map").arg("1:a:0?");
     } else {
         command.arg("-map").arg("0:v:0?").arg("-map").arg("0:a:0?");
+    }
+    if let Some(offset) = output_timestamp_offset.as_deref() {
+        // Shift mapped streams together while preserving their relative timestamps.
+        command.arg("-output_ts_offset").arg(offset);
     }
     command.args(["-c", "copy"]);
     if overwrite_output {
@@ -6311,6 +6641,14 @@ async fn run_ffmpeg_with_offsets_timeout(
         }
         ManifestContainer::Ts => {
             command.args(["-f", "mpegts"]);
+            if options.timestamp_policy == InputTimestampPolicy::Preserve
+                && output_timestamp_offset.is_some()
+            {
+                // Reordered video can have DTS before its first PTS. FFmpeg's
+                // default negative-timestamp handling shifts both forward, undoing
+                // the zero-origin PTS rebase; preserve that legitimate negative DTS.
+                command.args(["-mpegts_copyts", "1", "-avoid_negative_ts", "disabled"]);
+            }
         }
     }
     command.arg(&output_argument);
@@ -6323,6 +6661,9 @@ async fn run_ffmpeg_with_offsets_timeout(
         } else {
             "1:s:0"
         });
+        if let Some(offset) = output_timestamp_offset.as_deref() {
+            command.arg("-output_ts_offset").arg(offset);
+        }
         if subtitles.format == SubtitleFormat::Fmp4 {
             // Preserve the source subtitle codec through stream-copy.
             command.args(["-c:s", "copy", "-movflags", "+faststart", "-f", "mp4"]);
@@ -6471,6 +6812,218 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn fake_ffprobe_reporting_pts(directory: &Path, pts: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = directory.join("ffprobe");
+        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' '{pts}'\n"))
+            .expect("write fake ffprobe executable");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .expect("make fake ffprobe executable");
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preserved_timestamps_rebase_video_and_align_relative_subtitle_sidecars() {
+        let directory = tempfile::tempdir().expect("create FFmpeg timestamp test directory");
+        let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+        let _ffprobe = fake_ffprobe_reporting_pts(directory.path(), "11.400000000");
+        let video_input = directory.path().join("video.m3u8");
+        std::fs::write(
+            directory.path().join("segment-0001.bin"),
+            b"staged-video-segment",
+        )
+        .expect("write staged HLS video segment");
+        std::fs::write(
+            &video_input,
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment-0001.bin\n",
+        )
+        .expect("write staged HLS input playlist");
+        let output = directory.path().join("output.mp4");
+        let sidecar = directory.path().join("output.en.srt");
+        let (finish_sender, mut abort) = tokio::sync::oneshot::channel();
+        finish_sender
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue FFmpeg Finish intent");
+
+        run_ffmpeg_with_offsets(
+            &ffmpeg,
+            FfmpegInput {
+                path: &video_input,
+                timestamp_offset: None,
+            },
+            None,
+            InputTimestampPolicy::Preserve,
+            SubtitleOutput {
+                input: Some(Path::new("external-captions.srt")),
+                embed: false,
+                sidecar: Some(&sidecar),
+                format: SubtitleFormat::Text,
+                metadata: None,
+                align_to_video_start: true,
+            },
+            &output,
+            &mut abort,
+        )
+        .await
+        .expect("FFmpeg should finalize with a shared rebased timeline");
+
+        let args = std::fs::read_to_string(ffmpeg.with_extension("args"))
+            .expect("read recorded FFmpeg arguments")
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        assert!(args.iter().any(|argument| argument == "-copyts"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-itsoffset", "11.400000000"]),
+            "zero-origin browser captions must be shifted onto the video source clock: {args:?}"
+        );
+        let rebase_positions = args
+            .windows(2)
+            .enumerate()
+            .filter_map(|(index, pair)| {
+                (pair == ["-output_ts_offset", "-11.400000000"]).then_some(index)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rebase_positions.len(),
+            2,
+            "media and subtitle sidecar outputs must use the same timestamp rebase: {args:?}"
+        );
+        let media_output_index = args
+            .iter()
+            .position(|argument| argument == output.to_string_lossy().as_ref())
+            .expect("primary media output path");
+        let sidecar_output_index = args
+            .iter()
+            .position(|argument| argument == sidecar.to_string_lossy().as_ref())
+            .expect("subtitle sidecar output path");
+        assert!(rebase_positions[0] < media_output_index);
+        assert!(rebase_positions[1] < sidecar_output_index);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hls_timestamp_probe_uses_a_finite_snapshot_without_mutating_the_playlist() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().expect("create HLS probe test directory");
+        let ffmpeg = directory.path().join("ffmpeg");
+        let ffprobe = directory.path().join("ffprobe");
+        let playlist = directory.path().join("local.m3u8");
+        std::fs::write(directory.path().join("segment-0001.bin"), b"staged-segment")
+            .expect("write first staged segment");
+        std::fs::write(
+            &playlist,
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment-0001.bin\n",
+        )
+        .expect("write growing local HLS playlist");
+        std::fs::write(
+            &ffprobe,
+            r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    *.m3u8)
+      grep -q '^#EXT-X-ENDLIST$' "$arg" || exit 8
+      grep -q '^segment-0001.bin$' "$arg" || exit 9
+      ;;
+  esac
+done
+printf '11.400000000\n'
+"#,
+        )
+        .expect("write finite-snapshot-checking fake ffprobe");
+        std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o700))
+            .expect("make fake ffprobe executable");
+
+        assert_eq!(
+            probe_first_video_pts(&ffmpeg, &playlist)
+                .await
+                .expect("ffprobe should read the finite playlist snapshot"),
+            11.4
+        );
+        let original = tokio::fs::read_to_string(&playlist)
+            .await
+            .expect("read unchanged growing playlist");
+        assert!(!original.contains("#EXT-X-ENDLIST"));
+        assert!(original.contains("segment-0001.bin"));
+        assert!(
+            tokio::fs::symlink_metadata(directory.path().join("timestamp-probe.m3u8"))
+                .await
+                .is_err(),
+            "temporary probe snapshot must be removed after ffprobe exits"
+        );
+        assert!(
+            tokio::fs::symlink_metadata(directory.path().join("timestamp-probe.m3u8.next"))
+                .await
+                .is_err(),
+            "atomic-write temporary file must not be left behind"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preserved_mpegts_output_disables_negative_timestamp_shift() {
+        let directory = tempfile::tempdir().expect("create MPEG-TS mux test directory");
+        let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+        let _ffprobe = fake_ffprobe_reporting_pts(directory.path(), "11.400000000");
+        let output = directory.path().join("output.ts");
+        let (finish_sender, mut abort) = tokio::sync::oneshot::channel();
+        finish_sender
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue FFmpeg Finish intent");
+
+        run_ffmpeg_with_offsets(
+            &ffmpeg,
+            FfmpegInput {
+                path: Path::new("video.mp4"),
+                timestamp_offset: None,
+            },
+            None,
+            InputTimestampPolicy::Preserve,
+            SubtitleOutput::default(),
+            &output,
+            &mut abort,
+        )
+        .await
+        .expect("preserved MPEG-TS mux should complete");
+
+        let args = std::fs::read_to_string(ffmpeg.with_extension("args"))
+            .expect("read recorded FFmpeg arguments")
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let mpegts_format_index = args
+            .windows(2)
+            .position(|pair| pair == ["-f", "mpegts"])
+            .expect("MPEG-TS output format");
+        let copyts_index = args
+            .windows(2)
+            .position(|pair| pair == ["-mpegts_copyts", "1"])
+            .expect("MPEG-TS source timestamps must be preserved");
+        let negative_ts_index = args
+            .windows(2)
+            .position(|pair| pair == ["-avoid_negative_ts", "disabled"])
+            .expect("MPEG-TS must not shift a zero-origin PTS to hide negative DTS");
+        let output_index = args
+            .iter()
+            .position(|argument| argument == output.to_string_lossy().as_ref())
+            .expect("MPEG-TS output path");
+        assert!(
+            mpegts_format_index < copyts_index
+                && copyts_index < negative_ts_index
+                && negative_ts_index < output_index,
+            "MPEG-TS timestamp options must apply to the primary output: {args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-output_ts_offset", "-11.400000000"])
+        );
+    }
+
+    #[cfg(unix)]
     fn fake_ffmpeg_that_hangs(directory: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -6556,6 +7109,7 @@ mod tests {
                 sidecar: None,
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6593,6 +7147,7 @@ mod tests {
                 sidecar: Some(&sidecar),
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6650,6 +7205,7 @@ mod tests {
                 sidecar: None,
                 format: SubtitleFormat::Fmp4,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6676,6 +7232,7 @@ mod tests {
                 sidecar: Some(&sidecar),
                 format: SubtitleFormat::Fmp4,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6708,6 +7265,7 @@ mod tests {
                 sidecar: None,
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -6754,6 +7312,7 @@ mod tests {
                 sidecar: None,
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
         )
         .await;
@@ -7652,8 +8211,7 @@ segment-2.ts
             resource.url = Url::parse(&format!("http://{address}/{name}"))
                 .expect("set local AES-128 fixture resource URL");
         }
-        let mapped_subtitle_mpegts = if extension == "mp4"
-            && native_subtitle_format == Some(SubtitleFormat::Text)
+        let source_first_video_pts_seconds = if native_subtitle_format == Some(SubtitleFormat::Text)
         {
             let source_probe = tokio::process::Command::new("ffprobe")
                 .args([
@@ -7674,22 +8232,31 @@ segment-2.ts
                 .arg(&playlist_path)
                 .output()
                 .await
-                .expect("probe the nonzero source HLS video timestamps");
+                .expect("probe the source HLS video timestamp");
             assert!(
                 source_probe.status.success(),
-                "ffprobe rejected the shifted AES-128 HLS fixture: {}",
+                "ffprobe rejected the AES-128 HLS fixture: {}",
                 String::from_utf8_lossy(&source_probe.stderr)
             );
             let first_video_pts_seconds = String::from_utf8_lossy(&source_probe.stdout)
                 .lines()
                 .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
-                .expect("the shifted HLS source must contain a video packet PTS");
-            assert!(
-                first_video_pts_seconds >= 9.9,
-                "the HLS fixture must retain its ten-second source offset, got PTS {first_video_pts_seconds}s; stdout={} stderr={}",
-                String::from_utf8_lossy(&source_probe.stdout),
-                String::from_utf8_lossy(&source_probe.stderr)
-            );
+                .expect("the HLS source must contain a video packet PTS");
+            if shifted_webvtt_fixture {
+                assert!(
+                    first_video_pts_seconds >= 9.9,
+                    "the shifted HLS fixture must retain its ten-second source offset, got PTS {first_video_pts_seconds}s; stdout={} stderr={}",
+                    String::from_utf8_lossy(&source_probe.stdout),
+                    String::from_utf8_lossy(&source_probe.stderr)
+                );
+            }
+            Some(first_video_pts_seconds)
+        } else {
+            None
+        };
+        let mapped_subtitle_mpegts = if shifted_webvtt_fixture {
+            let first_video_pts_seconds = source_first_video_pts_seconds
+                .expect("shifted WebVTT fixture must have a measured video PTS");
             let first_video_pts = (first_video_pts_seconds * 90_000.0).round() as u64;
             first_video_pts
                 .checked_add(90_000)
@@ -7870,6 +8437,7 @@ segment-2.ts
                 Some(crate::caption_intake::StagedCaption {
                     path: caption_path,
                     language: "en".to_string(),
+                    timestamp_map_applied: false,
                 })
             });
         }
@@ -8101,9 +8669,53 @@ segment-2.ts
                 sidecar_text.contains("Native subtitle fixture"),
                 "the TS sidecar must contain the selected native subtitle cues"
             );
+            let source_video_start = source_first_video_pts_seconds
+                .expect("native WebVTT sidecar fixture must record its source video PTS");
+            let expected_sidecar_start_ms = (5_000.0 - source_video_start * 1_000.0).round();
             assert!(
-                sidecar_text.contains("00:00:05,000 -->"),
-                "X-TIMESTAMP-MAP must move the first WebVTT cue onto the MPEG-TS timeline: {sidecar_text}"
+                expected_sidecar_start_ms >= 0.0,
+                "the source video must start before the mapped native WebVTT cue"
+            );
+            let expected_sidecar_start_ms = expected_sidecar_start_ms as u64;
+            let expected_sidecar_start = format!(
+                "{:02}:{:02}:{:02},{:03}",
+                expected_sidecar_start_ms / 3_600_000,
+                expected_sidecar_start_ms / 60_000 % 60,
+                expected_sidecar_start_ms / 1_000 % 60,
+                expected_sidecar_start_ms % 1_000
+            );
+            assert!(
+                sidecar_text.contains(&format!("{expected_sidecar_start} -->")),
+                "the SRT cue must share the video output's zero-origin rebase: source video starts at {source_video_start}s, mapped cue starts at 5s, expected sidecar cue {expected_sidecar_start}; actual sidecar: {sidecar_text}"
+            );
+            let video_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_packets",
+                    "-show_entries",
+                    "packet=pts_time",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&destination)
+                .output()
+                .await
+                .expect("probe the rebased MPEG-TS video timestamp");
+            assert!(
+                video_probe.status.success(),
+                "ffprobe rejected the rebased MPEG-TS output: {}",
+                String::from_utf8_lossy(&video_probe.stderr)
+            );
+            let first_output_video_pts = String::from_utf8_lossy(&video_probe.stdout)
+                .lines()
+                .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+                .expect("the output MPEG-TS must contain a video packet timestamp");
+            assert!(
+                first_output_video_pts.abs() < 0.01,
+                "the MPEG-TS video output must rebase its first PTS to zero, got {first_output_video_pts}s"
             );
             verification_command.args(["-map", "0:v:0", "-f", "null", "-"]);
         } else if fail_native_subtitle {
@@ -8186,10 +8798,40 @@ segment-2.ts
                 .lines()
                 .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
                 .expect("the muxed video must contain a packet timestamp");
+            assert!(
+                first_video_pts.abs() < 0.01,
+                "the mapped WebVTT output must rebase the first video PTS to zero, got {first_video_pts}s"
+            );
+            let container_probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=start_time",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                ])
+                .arg(&destination)
+                .output()
+                .await
+                .expect("probe output container start time");
+            assert!(
+                container_probe.status.success(),
+                "ffprobe rejected the output container: {}",
+                String::from_utf8_lossy(&container_probe.stderr)
+            );
+            let container_start_time = String::from_utf8_lossy(&container_probe.stdout)
+                .trim()
+                .parse::<f64>()
+                .expect("the MP4 container must report a start time");
+            assert!(
+                container_start_time.abs() < 0.01,
+                "the muxed MP4 container must start at zero, got {container_start_time}s"
+            );
             let cue_offset = first_cue_pts - first_video_pts;
             assert!(
                 (0.9..1.1).contains(&cue_offset),
-                "the WebVTT cue must remain one second after the nonzero video start, got cue={first_cue_pts}s video={first_video_pts}s offset={cue_offset}s"
+                "the WebVTT cue must remain one second after the rebased video start, got cue={first_cue_pts}s video={first_video_pts}s offset={cue_offset}s"
             );
         }
         if native_subtitle_format == Some(SubtitleFormat::Fmp4) {
@@ -9401,6 +10043,7 @@ segment-2.m4s
                 sidecar: None,
                 format: SubtitleFormat::Text,
                 metadata: None,
+                align_to_video_start: false,
             },
             Path::new("output.ts"),
             &mut abort,

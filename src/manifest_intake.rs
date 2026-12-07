@@ -802,16 +802,8 @@ async fn client_with_browser_jar(
 /// required for opaque URLs whose response MIME, rather than the path, revealed
 /// HLS or DASH during the Add-card preview. The response signature is checked
 /// again, so persisted metadata never bypasses body validation.
-pub(crate) async fn lookup_with_client_and_hint(
-    client: &reqwest::Client,
-    raw_url: &str,
-    manifest_hint: crate::extension_server::ManifestHint,
-) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
-    lookup_with_client_and_hint_with_fallback(client, None, raw_url, manifest_hint).await
-}
-
 /// Resolve a persisted protocol-hinted manifest with one headerless alternate on HTTP 403.
-pub(crate) async fn lookup_with_client_and_hint_with_fallback(
+pub(crate) async fn lookup_with_client_and_hint(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
@@ -1074,16 +1066,8 @@ async fn lookup_with_http_fixture_client_and_fallback(
 }
 
 /// Fetch and parse an HLS child media playlist with explicit parent variable imports.
-pub(crate) async fn lookup_hls_media_with_variables(
-    client: &reqwest::Client,
-    raw_url: &str,
-    inherited_variables: &[(String, String)],
-) -> Result<HlsPlan, ManifestIntakeError> {
-    lookup_hls_media_with_variables_with_fallback(client, None, raw_url, inherited_variables).await
-}
-
 /// Fetch an HLS child playlist with one headerless alternate on HTTP 403.
-pub(crate) async fn lookup_hls_media_with_variables_with_fallback(
+pub(crate) async fn lookup_hls_media_with_variables(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
@@ -1109,28 +1093,8 @@ pub(crate) async fn lookup_hls_media_with_variables_with_fallback(
     Ok(plan)
 }
 
-/// Poll a live HLS playlist, optionally allowing one source-header-free alternate on HTTP 403.
+/// Poll a live HLS playlist with one source-header-free alternate on HTTP 403.
 pub(crate) async fn lookup_hls_live_media(
-    client: &reqwest::Client,
-    raw_url: &str,
-    blocking_reload: Option<(u64, Option<u64>)>,
-    can_skip_until: Option<Duration>,
-    inherited_variables: &[(String, String)],
-    transport_policy: ManifestTransportPolicy,
-) -> Result<HlsPlan, ManifestIntakeError> {
-    lookup_hls_live_media_with_fallback(
-        client,
-        None,
-        raw_url,
-        blocking_reload,
-        can_skip_until,
-        inherited_variables,
-        transport_policy,
-    )
-    .await
-}
-
-pub(crate) async fn lookup_hls_live_media_with_fallback(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,

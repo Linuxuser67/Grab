@@ -133,6 +133,46 @@ fn dash_preserve_ignores_foreign_parts_in_destination() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+
+/// A fragment-shaped symlink is not an owned DASH file. The scanner must not
+/// follow it or publish the link as the completed download.
+#[cfg(unix)]
+#[test]
+fn dash_preserve_ignores_symlinked_parts() {
+    use std::os::unix::fs::symlink;
+
+    let base = std::env::temp_dir().join(format!(
+        "grab-dash-preserve-symlink-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let staging = base.join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+
+    let foreign = base.join("foreign.m4a");
+    let foreign_content = vec![b'f'; 4096];
+    std::fs::write(&foreign, &foreign_content).unwrap();
+    let link = staging.join("video.7.f140.m4a");
+    symlink(&foreign, &link).unwrap();
+
+    let dest = base.join("video.mp4");
+    let gate = AttemptGate::new();
+    let result = crate::runtime::tokio_rt().block_on(try_merge_dash_partials(
+        std::path::Path::new("unused-ffmpeg"),
+        &staging,
+        &dest,
+        7,
+        "https://example.com/video",
+        &gate,
+    ));
+
+    assert_eq!(result, None);
+    assert!(!dest.exists());
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&foreign).unwrap(), foreign_content);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A destination created after download preflight must never be replaced when
 /// preserving a single completed DASH part on Stop.
 #[test]

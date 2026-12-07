@@ -10170,6 +10170,22 @@ fn discover_unified_output_prefers_after_move_and_excludes() {
         ),
         Some(out.clone())
     );
+    // A symlink with this row's prefix is still not a file this attempt owns.
+    // A bigger target makes an unsafe follow in the fallback scan observable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let external = dir.join("foreign-large.mp4");
+        std::fs::write(&external, vec![b'x'; 4096]).unwrap();
+        let link = staging.join("media.42.foreign.mp4");
+        symlink(&external, &link).unwrap();
+        assert_eq!(
+            discover_unified_output(&staging, prefix, None),
+            Some(out.clone()),
+            "the fallback scan must ignore symlinked output candidates"
+        );
+    }
+
     // Nothing owned at all: no output, even with foreign media present.
     let foreign_only = dir.join("foreign");
     std::fs::create_dir_all(&foreign_only).unwrap();

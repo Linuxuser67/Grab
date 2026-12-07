@@ -5521,11 +5521,11 @@ async fn static_hls_resource_fallback_403_is_not_retried_again() {
     let root = TempRoot::new("referer-403-fallback-still-forbidden");
     let (resource_base, server) =
         spawn_referer_sensitive_resource_server_with_limit(false, 3).await;
-    let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
+    let (mut tracks, _) = referer_sensitive_hls_tracks(&resource_base);
     let clients = source_header_fixture_clients(&resource_base);
 
     let result = run_referer_sensitive_static_hls_transfer(
-        &tracks,
+        &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
         &root,
@@ -5551,7 +5551,7 @@ async fn static_hls_resource_fallback_403_is_not_retried_again() {
 }
 
 async fn run_referer_sensitive_static_hls_transfer(
-    tracks: &Tracks,
+    tracks: &mut Tracks,
     primary: &reqwest::Client,
     resource_retry_client: Option<&reqwest::Client>,
     root: &TempRoot,
@@ -5577,7 +5577,7 @@ async fn run_referer_sensitive_static_hls_transfer(
             .expect("persist destination-part ownership plan");
     }
 
-    let mut tracks = (*tracks).clone();
+
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let (_stop_sender, mut abort) = tokio::sync::oneshot::channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -5585,7 +5585,7 @@ async fn run_referer_sensitive_static_hls_transfer(
     transfer_static_manifest_tracks(ManifestStaticTransfer {
         client: primary,
         resource_retry_client,
-        tracks: &mut tracks,
+        tracks,
         destination_parts,
         staging: &staging,
         destination: &destination,
@@ -5605,11 +5605,11 @@ async fn run_referer_sensitive_static_hls_transfer(
 async fn static_hls_resource_retries_403_without_source_headers() {
     let root = TempRoot::new("referer-403-static-hls");
     let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;
-    let (tracks, filename) = referer_sensitive_hls_tracks(&resource_base);
+    let (mut tracks, filename) = referer_sensitive_hls_tracks(&resource_base);
     let clients = source_header_fixture_clients(&resource_base);
 
     let result = run_referer_sensitive_static_hls_transfer(
-        &tracks,
+        &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
         &root,
@@ -5639,11 +5639,11 @@ async fn static_hls_resource_retries_403_without_source_headers() {
 async fn ordered_hls_fragment_retries_403_without_source_headers() {
     let root = TempRoot::new("referer-403-ordered-hls");
     let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;
-    let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
+    let (mut tracks, _) = referer_sensitive_hls_tracks(&resource_base);
     let clients = source_header_fixture_clients(&resource_base);
 
     let result = run_referer_sensitive_static_hls_transfer(
-        &tracks,
+        &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
         &root,
@@ -5681,14 +5681,14 @@ async fn ordered_hls_fragment_retries_403_without_source_headers() {
 async fn static_hls_resource_403_without_source_headers_is_not_retried() {
     let root = TempRoot::new("referer-403-no-fallback");
     let (resource_base, server) = spawn_referer_sensitive_resource_server(false).await;
-    let (tracks, _) = referer_sensitive_hls_tracks(&resource_base);
+    let (mut tracks, _) = referer_sensitive_hls_tracks(&resource_base);
     let primary = reqwest::Client::builder()
         .no_proxy()
         .build()
         .expect("build headerless fixture client");
 
     let result =
-        run_referer_sensitive_static_hls_transfer(&tracks, &primary, None, &root, false, 4103)
+        run_referer_sensitive_static_hls_transfer(&mut tracks, &primary, None, &root, false, 4103)
             .await;
     let requests = tokio::time::timeout(Duration::from_secs(3), server)
         .await

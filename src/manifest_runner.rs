@@ -1144,7 +1144,7 @@ async fn prepare_manifest_attempt(
     let ResolvedManifestTracks {
         client,
         resource_retry_client,
-        mut tracks,
+        tracks,
         guarded_child_hosts,
         has_audio,
         skipped_external_subtitles,

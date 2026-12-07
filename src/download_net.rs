@@ -66,7 +66,7 @@ pub fn proxy_type_value(index: usize) -> &'static str {
     crate::media_types::combo_value(PROXY_TYPE_VALUES, index, "socks5")
 }
 
-/// Loopback bypass when no ignore list: proxying localhost only breaks local services.
+/// Loopback is always bypassed: proxying localhost only breaks local services.
 const LOOPBACK_BYPASS: &str = "localhost,127.0.0.1,::1";
 
 /// One ignore entry: exact or subdomain suffix; ports and CIDR out of scope.
@@ -109,6 +109,18 @@ pub(crate) fn normalize_no_proxy(patterns: &[String]) -> String {
         .join(",")
 }
 
+/// Desktop ignore entries extend the loopback bypass instead of replacing it:
+/// local requests must never go through the proxy, matching manual mode.
+fn merge_loopback_bypass(bypassed: &str) -> String {
+    let mut entries: Vec<&str> = LOOPBACK_BYPASS.split(',').collect();
+    for entry in bypassed.split(',').filter(|entry| !entry.is_empty()) {
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    entries.join(",")
+}
+
 fn system_proxy_settings() -> Option<gio::Settings> {
     let source = gio::SettingsSchemaSource::default()?;
     // Probe first: Settings::new panics on missing schema, so degrade to direct there.
@@ -142,11 +154,7 @@ fn system_proxy() -> Option<ResolvedProxy> {
         .map(|v| v.to_string())
         .collect();
     let bypassed = normalize_no_proxy(&ignore);
-    let no_proxy_env = if bypassed.is_empty() {
-        LOOPBACK_BYPASS.to_string()
-    } else {
-        bypassed
-    };
+    let no_proxy_env = merge_loopback_bypass(&bypassed);
     let no_proxy = reqwest::NoProxy::from_string(&no_proxy_env);
     let host = |key: &str| s.string(key).trim().to_string();
     let port = |key: &str| s.int(key);
@@ -1388,6 +1396,15 @@ mod tests {
 
     fn sa(s: &str) -> SocketAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn loopback_bypass_is_kept_when_gnome_ignore_hosts_are_set() {
+        assert_eq!(merge_loopback_bypass(""), LOOPBACK_BYPASS);
+        assert_eq!(
+            merge_loopback_bypass("corp.example,localhost,proxy.lan"),
+            "localhost,127.0.0.1,::1,corp.example,proxy.lan"
+        );
     }
 
     #[test]

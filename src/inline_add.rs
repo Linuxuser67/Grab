@@ -638,10 +638,32 @@ async fn arbitrate_opaque_resource_lookup(
         extractor_result = &mut extractor_future => {
             if matches!(extractor_result, Ok(MediaLookupOutcome::Gallery(_))) {
                 // A definitive gallery result does not need a direct-resource
-                // probe. A video result can still be an opaque HLS/DASH URL:
-                // wait for its bounded MIME probe so native intake keeps priority.
+                // probe.
                 OpaqueLookupDecision::Extractors(extractor_result)
+            } else if matches!(&extractor_result, Ok(MediaLookupOutcome::Video(_))) {
+                // Keep native MIME identification first when the probe is
+                // already close, but do not hold a successful extractor result
+                // for the entire three-second probe budget.
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(250),
+                    &mut direct_future,
+                )
+                .await
+                {
+                    Ok(crate::direct_resource_intake::DirectResourceOutcome::DirectFile(_)) => {
+                        OpaqueLookupDecision::DirectFile
+                    }
+                    Ok(crate::direct_resource_intake::DirectResourceOutcome::Manifest(kind)) => {
+                        OpaqueLookupDecision::Manifest(kind)
+                    }
+                    Ok(crate::direct_resource_intake::DirectResourceOutcome::Unknown) | Err(_) => {
+                        OpaqueLookupDecision::Extractors(extractor_result)
+                    }
+                }
             } else {
+                // An extractor failure is not enough evidence to prefer the
+                // page URL. Give the bounded direct probe its full opportunity
+                // to identify a direct file or native manifest.
                 match direct_future.await {
                     DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
                     DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),

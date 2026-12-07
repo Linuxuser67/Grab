@@ -1342,14 +1342,114 @@ fn manifest_status_error(
     }
 }
 
+fn redgifs_api_gif_manifest_id(url: &Url) -> Option<&str> {
+    if !url
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("api.redgifs.com"))
+    {
+        return None;
+    }
+    let mut segments = url.path_segments()?;
+    if segments.next()? != "v2" || segments.next()? != "gifs" {
+        return None;
+    }
+    let id = segments.next()?;
+    if id.is_empty()
+        || !id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        || !matches!(segments.next()?, "hd.m3u8" | "sd.m3u8")
+        || segments.next().is_some()
+    {
+        return None;
+    }
+    Some(id)
+}
+
+fn redgifs_api_headers() -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("application/json, text/plain, */*"),
+    );
+    headers.insert(
+        reqwest::header::REFERER,
+        reqwest::header::HeaderValue::from_static("https://www.redgifs.com/"),
+    );
+    headers.insert(
+        reqwest::header::ORIGIN,
+        reqwest::header::HeaderValue::from_static("https://www.redgifs.com"),
+    );
+    headers
+}
+
+async fn redgifs_temporary_token(
+    client: &reqwest::Client,
+    requested_url: &Url,
+    options: ManifestFetchOptions,
+) -> Result<String, ManifestIntakeError> {
+    let token_url = requested_url
+        .join("/v2/auth/temporary")
+        .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid Redgifs API URL")))?;
+    let response = client
+        .get(token_url)
+        .headers(redgifs_api_headers())
+        .timeout(options.request_timeout)
+        .send()
+        .await
+        .map_err(|error| manifest_request_error("Could not retrieve a Redgifs API token", error))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(manifest_status_error(status, options.mode));
+    }
+    let body = read_bounded_response_with_limit(response, 64 * 1024, "Redgifs API token").await?;
+    let token = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("token")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|token| {
+            !token.is_empty()
+                && token.len() <= 4096
+                && token.bytes().all(|byte| byte.is_ascii_graphic())
+        })
+        .ok_or_else(|| {
+            ManifestIntakeError::Unsupported(gettext(
+                "The Redgifs API did not return a valid temporary token",
+            ))
+        })?;
+    Ok(token)
+}
+
 async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
     requested_url: &Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
-    let response = client
+    let mut request = client
         .get(requested_url.clone())
-        .timeout(options.request_timeout)
+        .timeout(options.request_timeout);
+    if let Some(gif_id) = redgifs_api_gif_manifest_id(requested_url) {
+        // Use the same client for token and media requests so the extension
+        // handoff cookies, browser User-Agent, proxy and guarded DNS policy apply.
+        let token = redgifs_temporary_token(client, requested_url, options).await?;
+        let authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| {
+                ManifestIntakeError::Unsupported(gettext(
+                    "The Redgifs API returned an invalid temporary token",
+                ))
+            })?;
+        request = request
+            .headers(redgifs_api_headers())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(
+                "x-customheader",
+                format!("https://www.redgifs.com/watch/{gif_id}"),
+            )
+            .header(reqwest::header::AUTHORIZATION, authorization);
+    }
+    let response = request
         .send()
         .await
         .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))?;

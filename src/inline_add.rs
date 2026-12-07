@@ -1080,7 +1080,7 @@ async fn lookup_media_inner(
                 native_ms,
                 lookup_winner = "extractors",
                 extractor_future_dropped = false,
-                native_error = %native_error,
+                native_error = %crate::backend_debug::redact_query_tokens(&native_error),
                 "concurrent media lookup arbitration"
             );
             attach_native_fallback_reason(extractor_result, native_error)

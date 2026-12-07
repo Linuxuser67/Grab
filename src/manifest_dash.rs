@@ -3170,9 +3170,10 @@ mod tests {
         let track = plan_dash_representation(&manifest, &representation.key)
             .expect("safe RepresentationID characters must be substituted");
         assert!(
-            track.resources.iter().any(|resource| {
-                resource.url.path().contains("video=2400000,main+0-")
-            }),
+            track
+                .resources
+                .iter()
+                .any(|resource| { resource.url.path().contains("video=2400000,main+0-") }),
             "the RepresentationID must be preserved in the media URL"
         );
     }

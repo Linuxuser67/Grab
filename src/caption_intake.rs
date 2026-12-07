@@ -1057,10 +1057,7 @@ pub(crate) fn has_grab_applied_timestamp_map_marker(contents: &[u8]) -> bool {
     if !header.trim_start().starts_with("WEBVTT") {
         return false;
     }
-    let Some(separator) = lines.next() else {
-        return false;
-    };
-    if !separator.is_empty() {
+    if lines.find(|line| line.is_empty()).is_none() {
         return false;
     }
     lines.next() == Some("NOTE GRAB-SOURCE-CLOCK-APPLIED")
@@ -1306,6 +1303,22 @@ mod tests {
             }
         });
         (format!("http://127.0.0.1:{port}/caption"), requests, server)
+    }
+
+    #[test]
+    fn detects_only_a_header_level_grab_timestamp_marker() {
+        assert!(has_grab_applied_timestamp_map_marker(
+            b"\xef\xbb\xbfWEBVTT\nKind: captions\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n00:00:01.000 --> 00:00:02.000\n"
+        ));
+        assert!(has_grab_applied_timestamp_map_marker(
+            b"WEBVTT\r\n\r\nNOTE GRAB-SOURCE-CLOCK-APPLIED\r\n\r\n"
+        ));
+        assert!(!has_grab_applied_timestamp_map_marker(
+            b"WEBVTT\n\nNOTE unrelated\n\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n\n"
+        ));
+        assert!(!has_grab_applied_timestamp_map_marker(
+            b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nNOTE GRAB-SOURCE-CLOCK-APPLIED\n"
+        ));
     }
 
     #[test]

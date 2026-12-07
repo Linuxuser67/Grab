@@ -755,9 +755,18 @@ impl HlsPlan {
 
 /// Bound ordinary live-HLS media segments retained by one recording.
 pub(crate) const MAX_HLS_LIVE_SEGMENTS: usize = crate::manifest_types::MAX_MANIFEST_SEGMENTS;
+
+/// Ad-insertion markers that never remove or retime media in native planning.
+fn is_inert_hls_ad_marker(tag: &str) -> bool {
+    matches!(tag, "X-CUE-OUT" | "X-CUE-OUT-CONT" | "X-CUE-IN" | "OATCLS-SCTE35" | "X-ASSET")
+}
+
 /// LL-HLS parts are finer-grained than media segments, so give them a separate unit ceiling.
 pub(crate) const MAX_HLS_LIVE_UNITS: usize = 250_000;
 pub(crate) const MAX_HLS_LOCAL_PLAYLIST_BYTES: usize = 32 * 1024 * 1024;
+/// Bound the parser-normalized copy of a playlist. The parser-only METHOD=NONE
+/// IV repeats once per clear-key line, so a long sentinel could multiply the body.
+const MAX_HLS_NORMALIZED_PLAYLIST_BYTES: usize = MAX_HLS_LOCAL_PLAYLIST_BYTES * 2;
 pub(crate) const MAX_HLS_LIVE_CAPTURE_BYTES: u64 = crate::manifest_types::MAX_MANIFEST_TOTAL_BYTES;
 
 struct BoundedPlaylistWriter {
@@ -888,7 +897,10 @@ impl HlsLiveAccumulator {
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
         for segment in &playlist.segments {
             if segment.byte_range.is_some()
-                || !segment.unknown_tags.is_empty()
+                || segment
+                    .unknown_tags
+                    .iter()
+                    .any(|tag| !is_inert_hls_ad_marker(&tag.tag))
                 || segment
                     .map
                     .as_ref()
@@ -1002,6 +1014,10 @@ impl HlsLiveAccumulator {
         }
         if self.low_latency.is_some() {
             return Err(ManifestError::LiveSequenceGap);
+        }
+        // Bound the incoming window before cloning any of it into the update.
+        if snapshot.local_playlist.segments.len() > MAX_HLS_LIVE_SEGMENTS {
+            return Err(ManifestError::LiveCaptureLimit);
         }
         let target_duration = snapshot.source_target_duration;
         if target_duration == 0
@@ -2382,12 +2398,39 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
 /// valid no-IV form. Inject a collision-free parser-only IV, then remove it
 /// from the parsed representation before applying Grab's encryption policy.
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
+    // Choose a collision-free sentinel in one pass: one underscore longer than
+    // the longest run following any occurrence of the prefix. Rescanning the
+    // whole body for every appended underscore is quadratic on hostile input.
+    let prefix = HLS_METHOD_NONE_PARSE_IV_PREFIX.as_bytes();
+    let mut longest_run = 0;
+    let mut index = 0;
+    while index < body.len() {
+        if body[index] == b'_' {
+            let run_start = index;
+            while index < body.len() && body[index] == b'_' {
+                index += 1;
+            }
+            if body[..run_start].ends_with(prefix) {
+                longest_run = longest_run.max(index - run_start);
+            }
+        } else {
+            index += 1;
+        }
+    }
     let mut sentinel = HLS_METHOD_NONE_PARSE_IV_PREFIX.to_string();
-    while body
-        .windows(sentinel.len())
-        .any(|window| window == sentinel.as_bytes())
-    {
-        sentinel.push('_');
+    sentinel.push_str(&"_".repeat(longest_run + 1));
+
+    // The sentinel is copied into every METHOD=NONE line below. Reject a
+    // projected normalization that cannot fit before allocating it.
+    let none_lines = body
+        .split(|byte| *byte == b'\n')
+        .filter(|line| line.trim_ascii_end() == b"#EXT-X-KEY:METHOD=NONE")
+        .count();
+    let injected_bytes = none_lines.saturating_mul(sentinel.len().saturating_add(b",IV=".len()));
+    if body.len().saturating_add(injected_bytes) > MAX_HLS_NORMALIZED_PLAYLIST_BYTES {
+        return Err(ManifestError::Parse(
+            "normalized playlist exceeds its supported size limit".to_string(),
+        ));
     }
 
     validate_hls_extinf_segments(body)?;
@@ -2517,6 +2560,11 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
+    if playlist.segments.len() > crate::manifest_types::MAX_MANIFEST_SEGMENTS {
+        return Err(ManifestError::Parse(
+            "playlist exceeds its supported segment limit".to_string(),
+        ));
+    }
 
     // X-PART and X-SKIP are handled by the LL-HLS planner before reaching this
     // path. If an incomplete or malformed LL-HLS declaration reaches the
@@ -2590,12 +2638,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         }
         // RFC 8216, Section 6.3.1: ignore unrecognized segment tags.
         // Retain only the known ad markers as inert metadata; they never remove media.
-        segment.unknown_tags.retain(|tag| {
-            matches!(
-                tag.tag.as_str(),
-                "X-CUE-OUT" | "X-CUE-OUT-CONT" | "X-CUE-IN" | "OATCLS-SCTE35" | "X-ASSET"
-            )
-        });
+        segment.unknown_tags.retain(|tag| is_inert_hls_ad_marker(&tag.tag));
 
         // Preserve the first METHOD=NONE reset on the next kept program
         // segment if its original boundary was inside an omitted gap.
@@ -4588,6 +4631,74 @@ segment.ts
     }
 
     #[test]
+    fn live_accumulator_restores_inert_ad_markers_after_restart() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXT-X-CUE-OUT:30\n#EXTINF:4,\n101.ts\n#EXT-X-CUE-IN\n#EXTINF:4,\n102.ts\n",
+        )
+        .expect("live playlist carrying inert ad markers");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare ad-marked live snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit ad-marked live snapshot");
+
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize ad-marked capture");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(&staged)
+            .expect("inert ad markers must survive capture restoration");
+        assert_eq!(restored.segment_count(), 3);
+    }
+
+    #[test]
+    fn live_accumulator_rejects_non_ad_unknown_tags_when_restoring() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n",
+        )
+        .expect("live snapshot");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare live snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit live snapshot");
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize staged capture");
+        let staged = String::from_utf8(staged).expect("staged playlist is UTF-8");
+        let staged = staged.replacen("#EXTINF:", "#EXT-X-FOO:bar\n#EXTINF:", 1);
+
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(staged.as_bytes()).err(),
+            Some(ManifestError::UnsupportedPlaylist)
+        );
+    }
+
+    #[test]
+    fn live_accumulator_rejects_an_oversized_snapshot_before_expanding_it() {
+        let mut snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n0.ts\n",
+        )
+        .expect("small live snapshot");
+        // Drop the resource too: without the early limit check, expansion fails
+        // with UnsupportedPlaylist instead of the expected capture limit.
+        snapshot.resources = Box::default();
+        let segment = snapshot.local_playlist.segments[0].clone();
+        snapshot.local_playlist.segments = vec![segment; MAX_HLS_LIVE_SEGMENTS + 1];
+
+        assert_eq!(
+            HlsLiveAccumulator::new().prepare_update(&snapshot).err(),
+            Some(ManifestError::LiveCaptureLimit)
+        );
+    }
+
+    #[test]
     fn live_accumulator_preserves_last_commit_when_byte_limit_is_reached() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(
@@ -5771,6 +5882,36 @@ one.ts
     }
 
     #[test]
+    fn method_none_sentinel_selection_stays_fast_for_adversarial_underscore_runs() {
+        // Timeout-style regression guard: the previous implementation
+        // rescanned the whole body once per appended underscore, so this
+        // shape never completes instead of failing an assertion.
+        let underscore_run = "_".repeat(128 * 1024);
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:2,\none.ts\n# {HLS_METHOD_NONE_PARSE_IV_PREFIX}{underscore_run}\n#EXT-X-ENDLIST\n"
+        );
+        let plan = plan_hls_media_playlist(BASE_URL, body.as_bytes())
+            .expect("a long underscore run must not make sentinel selection quadratic");
+        assert_eq!(plan.resources.len(), 1);
+    }
+
+    #[test]
+    fn method_none_normalization_rejects_a_projected_allocation_over_the_bound() {
+        let underscore_run = "_".repeat(1024 * 1024);
+        let mut body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n# {HLS_METHOD_NONE_PARSE_IV_PREFIX}{underscore_run}\n"
+        );
+        for _ in 0..100 {
+            body.push_str("#EXT-X-KEY:METHOD=NONE\n#EXTINF:2,\none.ts\n");
+        }
+
+        assert!(matches!(
+            parse_hls_media_playlist(body.as_bytes()),
+            Err(ManifestError::Parse(_))
+        ));
+    }
+
+    #[test]
     fn static_hls_requires_valid_target_duration() {
         let missing = br#"#EXTM3U
 #EXTINF:2,
@@ -6153,6 +6294,27 @@ segment.ts?quality=1080&t=child-token
             resource_filename_exact_url("key", None, &refreshed, None),
             "a changed key URL must not reuse stale key bytes",
         );
+    }
+
+    #[test]
+    fn enforces_shared_closed_segment_limit_before_hls_planning() {
+        let mut body = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+        for _ in 0..=crate::manifest_types::MAX_MANIFEST_SEGMENTS {
+            body.push_str("#EXTINF:1,\nsegment.ts\n");
+        }
+
+        assert_eq!(
+            body.matches("#EXTINF:").count(),
+            crate::manifest_types::MAX_MANIFEST_SEGMENTS + 1
+        );
+        assert!(
+            body.len() <= MAX_MANIFEST_BYTES,
+            "fixture must exercise the segment-count limit, not the byte limit"
+        );
+        assert!(matches!(
+            plan_hls_media_playlist("https://cdn.example.test/live/index.m3u8", body.as_bytes()),
+            Err(ManifestError::Parse(_))
+        ));
     }
 
     #[test]

@@ -176,9 +176,7 @@ fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
         .and_then(|value| value.to_str().ok());
     let hint = manifest_hint_from_content_type(content_type)?;
     match hint {
-        ManifestHint::Auto if content_disposition.is_some_and(has_download_disposition) => {
-            None
-        }
+        ManifestHint::Auto if content_disposition.is_some_and(has_download_disposition) => None,
         hint => Some(hint),
     }
 }

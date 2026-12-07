@@ -1326,6 +1326,7 @@ struct ManifestStaticTransfer<'a> {
     concurrency: usize,
     tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &'a Arc<AtomicU64>,
+    mapped_webvtt_timestamp_map_applied: &'a mut bool,
     abort: &'a mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 }
 
@@ -1733,6 +1734,7 @@ async fn transfer_static_manifest_tracks(
         concurrency,
         tx,
         downloaded,
+        mapped_webvtt_timestamp_map_applied,
         abort,
     } = context;
     let track_context = ManifestStaticTrackContext {
@@ -1871,7 +1873,8 @@ async fn transfer_static_manifest_tracks(
                 {
                     return Ok(false);
                 }
-                hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle).await?;
+                *mapped_webvtt_timestamp_map_applied |=
+                    hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle).await?;
                 write_playlist(&subtitle_dir, subtitle).await?;
             }
         }
@@ -2496,6 +2499,7 @@ pub(crate) async fn run_manifest_download(
             .next()
         });
     }
+    let mut mapped_webvtt_timestamp_map_applied = false;
     if !live_hls && !live_dash && tracks.uses_incremental_hls_vod() {
         // Native subtitle renditions and browser captions are staged alongside
         // the media fetch and become FFmpeg inputs to the first mux. Keep the
@@ -2660,6 +2664,7 @@ pub(crate) async fn run_manifest_download(
             concurrency,
             tx: &tx,
             downloaded: &downloaded,
+            mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
             abort: &mut abort,
         })
         .await
@@ -2738,6 +2743,8 @@ pub(crate) async fn run_manifest_download(
                 output_part,
             )
         };
+    let preserve_mapped_webvtt_timestamp_clock =
+        mapped_webvtt_timestamp_map_applied && pre_staged_caption.is_none();
     finalize_manifest_download(ManifestFinalization {
         job: &job,
         destination_parts: finalization_destination_parts,
@@ -2754,6 +2761,7 @@ pub(crate) async fn run_manifest_download(
         precreated_subtitle_sidecar: None,
         tracks,
         has_audio,
+        mapped_webvtt_timestamp_map_applied: preserve_mapped_webvtt_timestamp_clock,
         ffmpeg,
         downloaded: &downloaded,
     })
@@ -3021,13 +3029,6 @@ async fn run_incremental_hls_vod(
     let mut subtitle = subtitle.map(Arc::from);
     let video_playlist = video_dir.join("local.m3u8");
     let audio_playlist = audio.as_ref().map(|_| audio_dir.join("local.m3u8"));
-    let timestamp_policy = if audio.is_some() {
-        // Separate HLS renditions share a source presentation timestamp clock.
-        InputTimestampPolicy::Preserve
-    } else {
-        InputTimestampPolicy::Normalize
-    };
-
     let mut fetchers = tokio::task::JoinSet::<(usize, Result<bool, ManifestRunError>)>::new();
     let mut workers = Vec::with_capacity(if audio.is_some() { 2 } else { 1 });
     workers.push(spawn_incremental_hls_track_fetch(
@@ -3065,7 +3066,8 @@ async fn run_incremental_hls_vod(
         ));
     }
 
-    let mut subtitle_fetcher = tokio::task::JoinSet::<Result<bool, ManifestRunError>>::new();
+    let mut subtitle_fetcher =
+        tokio::task::JoinSet::<Result<hls_subtitle::FetchOutcome, ManifestRunError>>::new();
     let mut subtitle_abort_sender = None;
     if let Some(subtitle_plan) = subtitle.as_ref() {
         let (sender, subtitle_abort) = tokio::sync::oneshot::channel();
@@ -3111,6 +3113,7 @@ async fn run_incremental_hls_vod(
     let mut ffmpeg_abort_tx = Some(ffmpeg_abort_sender);
     let mut abort_done = false;
     let mut stop_intent = None;
+    let mut subtitle_timestamp_map_applied = false;
 
     // Do not start FFmpeg until every media rendition has published a
     // complete first segment and its growing local playlist snapshot. A native
@@ -3161,8 +3164,12 @@ async fn run_incremental_hls_vod(
                 subtitle_pending = false;
                 let _ = subtitle_abort_sender.take();
                 match joined {
-                    Some(Ok(Ok(true))) => {}
-                    Some(Ok(Ok(false))) => {
+                    Some(Ok(Ok(hls_subtitle::FetchOutcome::Completed {
+                        timestamp_map_applied,
+                    }))) => {
+                        subtitle_timestamp_map_applied = timestamp_map_applied;
+                    }
+                    Some(Ok(Ok(hls_subtitle::FetchOutcome::Paused))) => {
                         stop_intent.get_or_insert(crate::video::StopIntent::Pause);
                     }
                     Some(Ok(Err(error))) => {
@@ -3236,6 +3243,16 @@ async fn run_incremental_hls_vod(
             crate::video::StopIntent::Finish => unreachable!(),
         });
     }
+
+    // Browser captions take precedence over a native rendition and do not
+    // require preservation of the native WebVTT source clock.
+    let mapped_webvtt_timestamp_map_applied =
+        subtitle_timestamp_map_applied && external_caption.is_none();
+    let timestamp_policy = if audio.is_some() || mapped_webvtt_timestamp_map_applied {
+        InputTimestampPolicy::Preserve
+    } else {
+        InputTimestampPolicy::Normalize
+    };
 
     let output_container = manifest_output_container(&job.dest)?;
     let subtitle_input = external_caption
@@ -3489,11 +3506,7 @@ async fn run_incremental_hls_vod(
                     item_id: job.item_id,
                     part_path: &part_path,
                     container: output_container,
-                    timestamp_policy: if audio.is_some() {
-                        InputTimestampPolicy::Preserve
-                    } else {
-                        InputTimestampPolicy::Normalize
-                    },
+                    timestamp_policy,
                     subtitles: remux_subtitles,
                     abort: &mut finish_abort,
                 })
@@ -3508,11 +3521,7 @@ async fn run_incremental_hls_vod(
                     item_id: job.item_id,
                     part_path: &part_path,
                     container: output_container,
-                    timestamp_policy: if audio.is_some() {
-                        InputTimestampPolicy::Preserve
-                    } else {
-                        InputTimestampPolicy::Normalize
-                    },
+                    timestamp_policy,
                     subtitles: remux_subtitles,
                     abort: &mut abort,
                 })
@@ -3582,6 +3591,7 @@ async fn run_incremental_hls_vod(
             subtitle_format,
         },
         has_audio,
+        mapped_webvtt_timestamp_map_applied,
         ffmpeg,
         downloaded: downloaded.as_ref(),
     })
@@ -3626,6 +3636,7 @@ struct ManifestFinalization<'a> {
     precreated_subtitle_sidecar: Option<PathBuf>,
     tracks: Tracks,
     has_audio: bool,
+    mapped_webvtt_timestamp_map_applied: bool,
     ffmpeg: PathBuf,
     downloaded: &'a AtomicU64,
 }
@@ -3810,6 +3821,7 @@ async fn finalize_manifest_download(
         precreated_subtitle_sidecar,
         tracks,
         has_audio,
+        mapped_webvtt_timestamp_map_applied,
         ffmpeg,
         downloaded,
     } = context;
@@ -3833,9 +3845,8 @@ async fn finalize_manifest_download(
             "The staged HLS audio or video rendition playlist is missing".to_string(),
         ));
     }
-    // Separate HLS rendition inputs must retain their common source PTS clock.
-    // The same applies to raw destination parts assembled from those renditions.
-    let timestamp_policy = if has_separate_hls_audio {
+    // Separate HLS renditions and mapped WebVTT cues share the source PTS clock.
+    let timestamp_policy = if has_separate_hls_audio || mapped_webvtt_timestamp_map_applied {
         InputTimestampPolicy::Preserve
     } else {
         InputTimestampPolicy::Normalize

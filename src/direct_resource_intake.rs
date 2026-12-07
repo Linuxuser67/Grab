@@ -510,6 +510,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn inline_filename_does_not_override_manifest_mime_identification() {
+        for mime in [
+            "application/vnd.apple.mpegurl",
+            "application/x-mpegurl",
+            "audio/mpegurl",
+            "application/dash+xml",
+        ] {
+            let disposition = "inline; filename=\"opaque.bin\"";
+            assert!(
+                !is_direct_resource_metadata(Some(mime), Some(disposition)),
+                "{mime} with inline disposition must remain a manifest"
+            );
+
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, mime.parse().expect("valid manifest MIME"));
+            headers.insert(
+                CONTENT_DISPOSITION,
+                disposition.parse().expect("valid inline disposition"),
+            );
+            assert_eq!(
+                manifest_hint_from_headers(&headers),
+                manifest_hint_from_content_type(Some(mime)),
+                "{mime} with inline filename must retain its manifest hint"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn opaque_probe_sends_a_single_byte_range_and_does_not_read_the_body() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -60,6 +60,52 @@ pub(super) async fn restore_local_live_hls_tracks(
     }))
 }
 
+/// Sum the durable bytes retained by the committed local live-HLS playlists.
+///
+/// Unlike the transfer counter, each staged file is counted once, so this is
+/// safe to persist in the live finish marker. The marker is advisory, so a
+/// damaged or unreadable track is skipped here and reported by finalization.
+pub(super) async fn staged_live_hls_bytes(
+    source_url: &str,
+    video_dir: &Path,
+    audio_dir: Option<&Path>,
+) -> Result<u64, ManifestRunError> {
+    let mut total = 0_u64;
+    for directory in std::iter::once(video_dir).chain(audio_dir) {
+        let plan = match read_local_live_hls_plan(source_url, directory).await {
+            Ok(Some(plan)) => plan,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(
+                    directory = %directory.display(),
+                    error = %error,
+                    "could not read a staged live HLS playlist while estimating finish bytes"
+                );
+                continue;
+            }
+        };
+        let track = match load_live_hls_track(&plan, directory).await {
+            Ok(track) => track,
+            Err(error) => {
+                tracing::warn!(
+                    directory = %directory.display(),
+                    error = %error,
+                    "could not restore a staged live HLS track while estimating finish bytes"
+                );
+                continue;
+            }
+        };
+        total = total
+            .checked_add(track.accumulator.resource_bytes())
+            .ok_or_else(|| {
+                ManifestRunError::Failed(
+                    "The staged live HLS recording byte total overflowed".to_string(),
+                )
+            })?;
+    }
+    Ok(total)
+}
+
 pub(super) async fn read_live_hls_marker(directory: &Path) -> Result<bool, String> {
     let marker = directory.join(LIVE_HLS_MARKER_NAME);
     let Some(metadata) = super::inspect_staged_regular_file(&marker)
@@ -1104,22 +1150,13 @@ async fn poll_live_hls_track(
     Ok(LiveHlsSnapshotOutcome::ContinuityLost)
 }
 
-#[derive(Clone, Copy)]
-enum LiveHlsTrackKind {
-    Video,
-    Audio,
-}
-
-fn stop_capture_outcome(
-    intent: crate::video::StopIntent,
-    track: LiveHlsTrackKind,
-) -> LiveHlsCaptureOutcome {
+fn stop_capture_outcome(intent: crate::video::StopIntent) -> LiveHlsCaptureOutcome {
     match intent {
         crate::video::StopIntent::Pause => LiveHlsCaptureOutcome::Paused,
-        crate::video::StopIntent::Finish => match track {
-            LiveHlsTrackKind::Video => LiveHlsCaptureOutcome::Finish,
-            LiveHlsTrackKind::Audio => LiveHlsCaptureOutcome::FinishVideoOnly,
-        },
+        // Both committed track prefixes are durable whenever a stop intent is
+        // observed, so a Finish keeps audio instead of letting the track that
+        // happened to be polling decide to delete it.
+        crate::video::StopIntent::Finish => LiveHlsCaptureOutcome::Finish,
         crate::video::StopIntent::Discard => LiveHlsCaptureOutcome::Discard,
     }
 }
@@ -1238,18 +1275,12 @@ pub(super) async fn run_live_hls_tracks(
     ensure_manifest_mux_spaces(staging, destination_dir, retained_bytes)?;
     if use_destination_parts {
         if let Some(intent) = append_live_hls_destination_part(&video, abort).await? {
-            return Ok(LiveHlsCapture::new(
-                stop_capture_outcome(intent, LiveHlsTrackKind::Video),
-                output,
-            ));
+            return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
         }
         if let Some(audio) = audio.as_ref()
             && let Some(intent) = append_live_hls_destination_part(audio, abort).await?
         {
-            return Ok(LiveHlsCapture::new(
-                stop_capture_outcome(intent, LiveHlsTrackKind::Audio),
-                output,
-            ));
+            return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
         }
     }
     if finish_only {
@@ -1292,10 +1323,7 @@ pub(super) async fn run_live_hls_tracks(
         }
         LiveHlsSnapshotOutcome::RetryScheduled => {}
         LiveHlsSnapshotOutcome::Stopped(intent) => {
-            return Ok(LiveHlsCapture::new(
-                stop_capture_outcome(intent, LiveHlsTrackKind::Video),
-                output,
-            ));
+            return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
         }
         LiveHlsSnapshotOutcome::ContinuityLost => {
             return finish_after_live_hls_continuity_loss(
@@ -1342,10 +1370,7 @@ pub(super) async fn run_live_hls_tracks(
             }
             LiveHlsSnapshotOutcome::RetryScheduled => {}
             LiveHlsSnapshotOutcome::Stopped(intent) => {
-                return Ok(LiveHlsCapture::new(
-                    stop_capture_outcome(intent, LiveHlsTrackKind::Audio),
-                    output,
-                ));
+                return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
             }
             LiveHlsSnapshotOutcome::ContinuityLost => {
                 return finish_after_live_hls_continuity_loss(
@@ -1384,10 +1409,7 @@ pub(super) async fn run_live_hls_tracks(
             biased;
             stop = &mut *abort => {
                 return Ok(LiveHlsCapture::new(
-                    stop_capture_outcome(
-                        crate::video::stop_intent_or_pause(stop),
-                        LiveHlsTrackKind::Video,
-                    ),
+                    stop_capture_outcome(crate::video::stop_intent_or_pause(stop)),
                     output,
                 ));
             }
@@ -1421,10 +1443,7 @@ pub(super) async fn run_live_hls_tracks(
                 }
                 LiveHlsSnapshotOutcome::RetryScheduled => {}
                 LiveHlsSnapshotOutcome::Stopped(intent) => {
-                    return Ok(LiveHlsCapture::new(
-                        stop_capture_outcome(intent, LiveHlsTrackKind::Video),
-                        output,
-                    ));
+                    return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
                 }
                 LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
@@ -1467,10 +1486,7 @@ pub(super) async fn run_live_hls_tracks(
                 }
                 LiveHlsSnapshotOutcome::RetryScheduled => {}
                 LiveHlsSnapshotOutcome::Stopped(intent) => {
-                    return Ok(LiveHlsCapture::new(
-                        stop_capture_outcome(intent, LiveHlsTrackKind::Audio),
-                        output,
-                    ));
+                    return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
                 }
                 LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
@@ -1586,6 +1602,35 @@ mod destination_part_tests {
                     if message.contains("captured live HLS resource is missing")
             ),
             "restore must explain that a captured resource cannot be repaired from the current window: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn staged_live_hls_bytes_counts_each_retained_file_once() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:2,\n7.ts\n",
+        )
+        .expect("initial live playlist");
+        let directory = tempfile::tempdir().expect("create live HLS directory");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&plan)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+        write_live_playlist(directory.path(), &accumulator)
+            .await
+            .expect("write committed local playlist");
+        let (_, expected_bytes) =
+            stage_update_resources(&plan.resources, directory.path(), 40).await;
+
+        assert_eq!(
+            staged_live_hls_bytes(BASE_URL, directory.path(), None)
+                .await
+                .expect("sum retained live HLS bytes"),
+            expected_bytes
         );
     }
 
@@ -2592,32 +2637,20 @@ mod live_hls_outcome_tests {
     }
 
     #[test]
-    fn stop_intents_map_to_track_specific_capture_outcomes() {
+    fn stop_intents_never_drop_committed_audio_on_finish() {
         use crate::video::StopIntent;
 
         assert_eq!(
-            stop_capture_outcome(StopIntent::Pause, LiveHlsTrackKind::Video),
+            stop_capture_outcome(StopIntent::Pause),
             LiveHlsCaptureOutcome::Paused
         );
         assert_eq!(
-            stop_capture_outcome(StopIntent::Finish, LiveHlsTrackKind::Video),
-            LiveHlsCaptureOutcome::Finish
+            stop_capture_outcome(StopIntent::Finish),
+            LiveHlsCaptureOutcome::Finish,
+            "a Finish observed while audio polls must keep the committed audio prefix"
         );
         assert_eq!(
-            stop_capture_outcome(StopIntent::Discard, LiveHlsTrackKind::Video),
-            LiveHlsCaptureOutcome::Discard
-        );
-
-        assert_eq!(
-            stop_capture_outcome(StopIntent::Pause, LiveHlsTrackKind::Audio),
-            LiveHlsCaptureOutcome::Paused
-        );
-        assert_eq!(
-            stop_capture_outcome(StopIntent::Finish, LiveHlsTrackKind::Audio),
-            LiveHlsCaptureOutcome::FinishVideoOnly
-        );
-        assert_eq!(
-            stop_capture_outcome(StopIntent::Discard, LiveHlsTrackKind::Audio),
+            stop_capture_outcome(StopIntent::Discard),
             LiveHlsCaptureOutcome::Discard
         );
     }

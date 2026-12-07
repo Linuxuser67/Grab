@@ -162,6 +162,11 @@ fn push_element(
                 return None;
             }
             periods.push(Vec::new());
+            // The typed parser applies MAX_REPRESENTATIONS per Period, so the
+            // metadata pass must scope both counters the same way instead of
+            // rejecting a valid multi-Period MPD on its aggregate count.
+            state.representation_count = 0;
+            state.adaptation_count = 0;
             state.period_list_pto = None;
             state.adaptation_list_pto = None;
             state.period_list_ato = None;
@@ -675,6 +680,27 @@ mod tests {
         assert_eq!(metadata.periods.len(), 2);
         assert_eq!(metadata.periods[0][0][0].id.as_deref(), Some("first"));
         assert_eq!(metadata.periods[1][0][0].id.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn scopes_adaptation_and_representation_limits_per_period() {
+        let body = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">
+  <Period>
+    <AdaptationSet><Representation id="p0-a0"/></AdaptationSet>
+    <AdaptationSet><Representation id="p0-a1"/></AdaptationSet>
+  </Period>
+  <Period>
+    <AdaptationSet><Representation id="p1-a0"/></AdaptationSet>
+    <AdaptationSet><Representation id="p1-a1"/></AdaptationSet>
+  </Period>
+</MPD>"#;
+
+        let metadata =
+            representation_metadata(body, 2).expect("each Period must be bounded independently");
+        assert_eq!(metadata.periods.len(), 2);
+        assert_eq!(metadata.periods[0].len(), 2);
+        assert_eq!(metadata.periods[1].len(), 2);
+        assert_eq!(metadata.periods[1][1][0].id.as_deref(), Some("p1-a1"));
     }
 
     #[test]

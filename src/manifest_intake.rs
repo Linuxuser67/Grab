@@ -536,7 +536,7 @@ pub(crate) async fn lookup_with_hint(
             client_for_preview(&request_url, proxy, handoff_identity, referer_context).await?;
         let lookup = lookup_preview_with_client_and_hint(
             &clients.primary,
-            clients.resource_retry.as_ref(),
+            clients.without_source_headers.as_ref(),
             &request_url,
             manifest_hint,
         )
@@ -560,10 +560,10 @@ pub(crate) async fn lookup_with_hint(
     Ok(lookup)
 }
 
-/// Primary manifest client and the optional source-header-free resource client.
+/// Primary manifest client and its optional source-header-free alternate.
 pub(crate) struct ManifestAttemptClients {
     pub(crate) primary: reqwest::Client,
-    pub(crate) resource_retry: Option<reqwest::Client>,
+    pub(crate) without_source_headers: Option<reqwest::Client>,
 }
 
 /// Build both clients from one authentication context. The fallback exists only
@@ -576,7 +576,7 @@ pub(crate) fn build_manifest_attempt_clients(
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_context_headers(referer_context);
     if !source_headers.is_empty() {
-        let (primary, resource_retry) = crate::download_net::http_clients_with_shared_dns_policy(
+        let (primary, without_source_headers) = crate::download_net::http_clients_with_shared_dns_policy(
             proxy,
             jar,
             user_agent,
@@ -584,14 +584,14 @@ pub(crate) fn build_manifest_attempt_clients(
         )?;
         return Ok(ManifestAttemptClients {
             primary,
-            resource_retry: Some(resource_retry),
+            without_source_headers: Some(without_source_headers),
         });
     }
 
     let primary = build_manifest_client(proxy, jar, user_agent, referer_context)?;
     Ok(ManifestAttemptClients {
         primary,
-        resource_retry: None,
+        without_source_headers: None,
     })
 }
 
@@ -807,9 +807,19 @@ pub(crate) async fn lookup_with_client_and_hint(
     raw_url: &str,
     manifest_hint: crate::extension_server::ManifestHint,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
+    lookup_with_client_and_hint_with_fallback(client, None, raw_url, manifest_hint).await
+}
+
+/// Resolve a persisted protocol-hinted manifest with one headerless alternate on HTTP 403.
+pub(crate) async fn lookup_with_client_and_hint_with_fallback(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
+    raw_url: &str,
+    manifest_hint: crate::extension_server::ManifestHint,
+) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
-        None,
+        source_header_fallback,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Download,
@@ -1043,9 +1053,18 @@ async fn lookup_with_http_fixture_client(
     client: &reqwest::Client,
     raw_url: &str,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
+    lookup_with_http_fixture_client_and_fallback(client, None, raw_url).await
+}
+
+#[cfg(test)]
+async fn lookup_with_http_fixture_client_and_fallback(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
+    raw_url: &str,
+) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
-        None,
+        source_header_fallback,
         raw_url,
         ManifestTransportPolicy::HttpFixture,
         ManifestFetchMode::Preview,
@@ -1060,10 +1079,20 @@ pub(crate) async fn lookup_hls_media_with_variables(
     raw_url: &str,
     inherited_variables: &[(String, String)],
 ) -> Result<HlsPlan, ManifestIntakeError> {
+    lookup_hls_media_with_variables_with_fallback(client, None, raw_url, inherited_variables).await
+}
+
+/// Fetch an HLS child playlist with one headerless alternate on HTTP 403.
+pub(crate) async fn lookup_hls_media_with_variables_with_fallback(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
+    raw_url: &str,
+    inherited_variables: &[(String, String)],
+) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
     let (mut final_url, body, _) =
-        fetch_bounded_manifest(client, None, requested_url.clone()).await?;
+        fetch_bounded_manifest(client, source_header_fallback, requested_url.clone()).await?;
     let playlist_received_at = Instant::now();
     crate::manifest::inherit_query_parameters_same_origin_on_redirect(
         &requested_url,
@@ -1080,10 +1109,30 @@ pub(crate) async fn lookup_hls_media_with_variables(
     Ok(plan)
 }
 
-/// Poll one live HLS playlist snapshot. Blocking reloads use a single request:
-/// transient failures return to the live-capture state machine without retries.
+/// Poll a live HLS playlist, optionally allowing one source-header-free alternate on HTTP 403.
 pub(crate) async fn lookup_hls_live_media(
     client: &reqwest::Client,
+    raw_url: &str,
+    blocking_reload: Option<(u64, Option<u64>)>,
+    can_skip_until: Option<Duration>,
+    inherited_variables: &[(String, String)],
+    transport_policy: ManifestTransportPolicy,
+) -> Result<HlsPlan, ManifestIntakeError> {
+    lookup_hls_live_media_with_fallback(
+        client,
+        None,
+        raw_url,
+        blocking_reload,
+        can_skip_until,
+        inherited_variables,
+        transport_policy,
+    )
+    .await
+}
+
+pub(crate) async fn lookup_hls_live_media_with_fallback(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
     blocking_reload: Option<(u64, Option<u64>)>,
     can_skip_until: Option<Duration>,
@@ -1094,7 +1143,7 @@ pub(crate) async fn lookup_hls_live_media(
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
-        None,
+        source_header_fallback,
         &requested_url,
         ManifestFetchOptions::download(transport_policy),
     )
@@ -2300,21 +2349,18 @@ video.m3u8
             .build()
             .expect("build source-header-free client");
 
-        let result = fetch_manifest_once_with_options(
+        let result = lookup_with_http_fixture_client_and_fallback(
             &primary,
             Some(&fallback),
-            &url,
-            ManifestFetchOptions::preview(ManifestTransportPolicy::HttpFixture),
+            url.as_str(),
         )
         .await;
         let requests = server.await.expect("source-header fixture task");
 
-        assert!(
-            result.is_ok(),
-            "a 403 caused by source headers should succeed with the one header-free attempt: {result:?}"
-        );
-        let (_, body, _) = result.expect("header-free manifest response");
-        assert_eq!(body, HLS_BODY.as_bytes());
+        let lookup = result
+            .expect("manifest lookup with source-header fallback")
+            .expect("header-free response should parse as native HLS");
+        assert_eq!(lookup.kind(), crate::media_types::ManifestKind::Hls);
         assert_eq!(requests.len(), 2, "only one fallback request is allowed");
         assert_eq!(
             request_header(&requests[0], "origin"),
@@ -3726,7 +3772,7 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
 
         assert_eq!(auth, ManifestClientAuth::Anonymous);
         assert!(
-            clients.resource_retry.is_some(),
+            clients.without_source_headers.is_some(),
             "source Origin/Referer require a headerless alternate"
         );
 
@@ -3735,7 +3781,7 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
             .expect("anonymous preview client");
         assert_eq!(auth, ManifestClientAuth::Anonymous);
         assert!(
-            anonymous.resource_retry.is_none(),
+            anonymous.without_source_headers.is_none(),
             "no alternate is needed when source headers are absent"
         );
     }
@@ -4066,13 +4112,13 @@ mod manifest_attempt_client_tests {
         )
         .expect("build manifest client pair");
         assert!(
-            clients.resource_retry.is_some(),
+            clients.without_source_headers.is_some(),
             "source headers require a headerless resource fallback"
         );
 
         let without_source = build_manifest_attempt_clients(None, None, None, None)
             .expect("build anonymous manifest client");
-        assert!(without_source.resource_retry.is_none());
+        assert!(without_source.without_source_headers.is_none());
 
         let downgraded_source = build_manifest_attempt_clients(
             None,
@@ -4085,7 +4131,7 @@ mod manifest_attempt_client_tests {
         )
         .expect("build client for a target where source headers are suppressed");
         assert!(
-            downgraded_source.resource_retry.is_none(),
+            downgraded_source.without_source_headers.is_none(),
             "a suppressed HTTPS-to-HTTP source header must not enable fallback"
         );
     }

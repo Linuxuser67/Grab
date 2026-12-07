@@ -5454,7 +5454,7 @@ fn source_header_fixture_clients(
     )
     .expect("build primary and headerless resource clients");
     assert!(
-        clients.resource_retry.is_some(),
+        clients.without_source_headers.is_some(),
         "valid source headers must provision the fallback client"
     );
     clients
@@ -5519,7 +5519,7 @@ async fn static_hls_resource_fallback_403_is_not_retried_again() {
     let result = run_referer_sensitive_static_hls_transfer(
         &tracks,
         &clients.primary,
-        clients.resource_retry.as_ref(),
+        clients.without_source_headers.as_ref(),
         &root,
         false,
         4104,
@@ -5600,7 +5600,7 @@ async fn static_hls_resource_retries_403_without_source_headers() {
     let result = run_referer_sensitive_static_hls_transfer(
         &tracks,
         &clients.primary,
-        clients.resource_retry.as_ref(),
+        clients.without_source_headers.as_ref(),
         &root,
         false,
         4101,
@@ -5634,7 +5634,7 @@ async fn ordered_hls_fragment_retries_403_without_source_headers() {
     let result = run_referer_sensitive_static_hls_transfer(
         &tracks,
         &clients.primary,
-        clients.resource_retry.as_ref(),
+        clients.without_source_headers.as_ref(),
         &root,
         true,
         4102,

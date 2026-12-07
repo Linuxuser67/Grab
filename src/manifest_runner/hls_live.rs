@@ -1001,8 +1001,9 @@ async fn poll_live_hls_track(
                     crate::video::stop_intent_or_pause(stop),
                 ));
             }
-            result = crate::manifest_intake::lookup_hls_live_media(
+            result = crate::manifest_intake::lookup_hls_live_media_with_fallback(
                 client,
+                transfer.resource_retry_client,
                 track.playlist_url.as_str(),
                 track.blocking_reload(),
                 can_skip_until,

@@ -27,6 +27,8 @@ type CaptionRedirectLeases = Vec<std::sync::Arc<crate::download_net::PublicResol
 pub(crate) struct StagedCaption {
     pub(crate) path: PathBuf,
     pub(crate) language: String,
+    /// Whether this standalone caption is timed from playback zero, not MPEG-TS.
+    pub(crate) align_to_video_start: bool,
 }
 
 /// Fetch and stage the first usable caption attached to a handoff.
@@ -570,6 +572,7 @@ async fn stage_one(
     if !valid_caption(&bytes, &format) {
         return Err(format!("body is not valid {format} content"));
     }
+    let align_to_video_start = caption_requires_video_start_offset(&bytes, &format);
     let name = caption_file_name(caption, &format);
     crate::staged_file::write_staged_file_atomic(
         staging_dir,
@@ -582,6 +585,7 @@ async fn stage_one(
     Ok(StagedCaption {
         path: staging_dir.join(name),
         language: caption.language.clone(),
+        align_to_video_start,
     })
 }
 
@@ -760,6 +764,35 @@ fn validate_caption_redirect(
         redirect_leases.push(lease);
     }
     Ok(())
+}
+
+/// Whether a standalone browser caption needs shifting onto the preserved
+/// video input clock before the mux output is rebased to zero.
+fn caption_requires_video_start_offset(bytes: &[u8], format: &str) -> bool {
+    match format {
+        "srt" => true,
+        "vtt" => !webvtt_has_timestamp_map(bytes),
+        _ => false,
+    }
+}
+
+/// HLS WebVTT's X-TIMESTAMP-MAP already expresses cue times on the MPEG-TS
+/// clock. Only inspect the WebVTT header block; cue text is not metadata.
+fn webvtt_has_timestamp_map(bytes: &[u8]) -> bool {
+    let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let Ok(text) = std::str::from_utf8(body) else {
+        return false;
+    };
+    let mut lines = text.lines();
+    let Some(header) = lines.find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    if !header.trim_start().starts_with("WEBVTT") {
+        return false;
+    }
+    lines
+        .take_while(|line| !line.trim().is_empty())
+        .any(|line| line.trim_start().starts_with("X-TIMESTAMP-MAP="))
 }
 
 fn valid_caption(bytes: &[u8], format: &str) -> bool {

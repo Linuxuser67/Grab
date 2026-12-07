@@ -6877,6 +6877,50 @@ printf '11.400000000\n'
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn preserved_mpegts_output_disables_negative_timestamp_shift() {
+        let directory = tempfile::tempdir().expect("create MPEG-TS mux test directory");
+        let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+        let _ffprobe = fake_ffprobe_reporting_pts(directory.path(), "11.400000000");
+        let output = directory.path().join("output.ts");
+        let (finish_sender, mut abort) = tokio::sync::oneshot::channel();
+        finish_sender
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue FFmpeg Finish intent");
+
+        run_ffmpeg_with_offsets(
+            &ffmpeg,
+            FfmpegInput {
+                path: Path::new("video.mp4"),
+                timestamp_offset: None,
+            },
+            None,
+            InputTimestampPolicy::Preserve,
+            SubtitleOutput::default(),
+            &output,
+            &mut abort,
+        )
+        .await
+        .expect("preserved MPEG-TS mux should complete");
+
+        let args = std::fs::read_to_string(ffmpeg.with_extension("args"))
+            .expect("read recorded FFmpeg arguments")
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        assert!(args.windows(2).any(|pair| pair == ["-mpegts_copyts", "1"]));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-avoid_negative_ts", "disabled"]),
+            "MPEG-TS must retain a negative decode timestamp when the first presentation timestamp is rebased to zero: {args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-output_ts_offset", "-11.400000000"])
+        );
+    }
+
+    #[cfg(unix)]
     fn fake_ffmpeg_that_hangs(directory: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
 

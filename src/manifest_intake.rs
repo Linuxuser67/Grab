@@ -677,9 +677,9 @@ const MAX_HANDOFF_JAR_BYTES: usize = 32 * 1024;
 async fn read_handoff_jar(path: &std::path::Path) -> Option<std::sync::Arc<reqwest::cookie::Jar>> {
     use tokio::io::AsyncReadExt as _;
 
-    let metadata = tokio::fs::metadata(path).await.ok()?;
+    let metadata = tokio::fs::symlink_metadata(path).await.ok()?;
     let maximum = u64::try_from(MAX_HANDOFF_JAR_BYTES).ok()?;
-    if !metadata.is_file() || metadata.len() > maximum {
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > maximum {
         return None;
     }
     let file = tokio::fs::File::open(path).await.ok()?;
@@ -1638,7 +1638,7 @@ video.m3u8
         assert!(!supports("https://youtu.be/x.mpd"));
         assert!(
             supports("https://cdn.example.test/watch?v=x&format=m3u8"),
-            "the manifest hint still admits non-YouTube hosts"
+            "the format query still admits non-YouTube hosts"
         );
     }
 
@@ -3764,6 +3764,16 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         std::fs::write(&valid, format!("# Netscape HTTP Cookie File\n{line}"))
             .expect("valid jar");
         assert!(read_handoff_jar(&valid).await.is_some());
+
+        #[cfg(unix)]
+        {
+            let link = directory.path().join("link.jar");
+            std::os::unix::fs::symlink(&valid, &link).expect("jar symlink");
+            assert!(
+                read_handoff_jar(&link).await.is_none(),
+                "a symlinked jar is rejected like the handoff hash path"
+            );
+        }
 
         let oversized = directory.path().join("oversized.jar");
         let mut contents = String::from("# Netscape HTTP Cookie File\n");

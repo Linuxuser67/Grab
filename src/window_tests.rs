@@ -358,6 +358,49 @@ fn queue_row_resynced_after_picker_returns_to_form() {
     window.destroy();
 }
 
+/// Regression: the row rename action captured its own row strongly, so the
+/// row (widgets, popover, controllers) was never released. Restoring the strong
+/// capture makes the `upgrade()` below return `Some`. ci.yml runs it in its own
+/// process (GTK init is thread-bound).
+///
+/// shortcut: only the row cycle is asserted; the picker page release could not
+/// be observed in this harness (the navigation view keeps the page alive after
+/// drops), so the picker weak-capture fix is covered by static review only.
+#[test]
+#[ignore = "needs a display; run under Xvfb (see ci.yml)"]
+fn download_row_is_released_after_leaving_the_ui() {
+    // SAFETY: UI tests run serially; no other thread reads these variables
+    // while this process-global setup runs.
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+    }
+    gtk4::init().expect("gtk::init (run under Xvfb)");
+
+    let manager = crate::download::DownloadManager::new(
+        gtk4::gio::ListStore::new::<crate::download::DownloadItem>(),
+        crate::settings::AppSettings::new(),
+    );
+
+    // The rename action group is stored on the row, so a strong row capture in
+    // its callback left the row (widgets, popover, controllers) alive forever.
+    let item =
+        crate::download::DownloadItem::new(1, "https://example.com/file", "file.bin", "/tmp");
+    manager.store().append(&item);
+    let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
+    let row_weak = {
+        let row = crate::window_rows::build_row(&item, &manager, &toasts);
+        let weak = row.downgrade();
+        drop(row);
+        weak
+    };
+    drain_gtk_events();
+    assert!(
+        row_weak.upgrade().is_none(),
+        "download row leaked through a strong capture in its handlers"
+    );
+}
+
 fn drain_gtk_events() {
     let context = gtk4::glib::MainContext::default();
     for _ in 0..50 {

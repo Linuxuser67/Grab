@@ -104,6 +104,7 @@ jobs:
           # GTK initialization is thread-bound. Keep each ignored UI test
           # in its own process because the Rust test harness changes workers.
           cargo test picker_grid -- --ignored --test-threads=1 --nocapture | tee /tmp/ui-tests.log
+          cargo test download_row_is_released_after_leaving_the_ui -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
           cargo test playlist_and_torrent_picker_wait_for_confirmation -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
           cargo test queue_row_resynced_after_picker_returns_to_form -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
           cargo test status_views_use_gnome_adaptive_view_switcher -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log

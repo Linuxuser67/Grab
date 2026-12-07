@@ -4483,7 +4483,9 @@ mod tests {
             Duration::from_secs(5),
             ListenerLimits {
                 confirm_cap: 1,
-                header_read_timeout: Duration::from_secs(5),
+                // Well above the test's own waits: a loaded CI runner must not
+                // release the held slot via the header deadline mid-test.
+                header_read_timeout: Duration::from_secs(30),
                 connection_timeout: Duration::from_secs(30),
                 connection_slots: Arc::clone(&slots),
             },

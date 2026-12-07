@@ -3306,7 +3306,9 @@ async fn run_incremental_hls_vod(
     } else {
         None
     };
-    let align_subtitles_to_video_start = external_caption.is_some();
+    let align_subtitles_to_video_start = external_caption
+        .as_ref()
+        .is_some_and(|caption| caption.align_to_video_start);
     let remux_subtitles = SubtitleOutput {
         input: subtitle_input.as_deref(),
         embed: embed_subtitles,
@@ -4007,7 +4009,9 @@ async fn finalize_manifest_download(
         }
     };
     let output_container = manifest_output_container(&job.dest)?;
-    let align_subtitles_to_video_start = external_caption.is_some();
+    let align_subtitles_to_video_start = external_caption
+        .as_ref()
+        .is_some_and(|caption| caption.align_to_video_start);
     // Text WebVTT playlists can be normalized to the destination container.
     // fMP4 subtitle playlists retain their source codec in MP4 instead of
     // being decoded to SRT or converted to mov_text.

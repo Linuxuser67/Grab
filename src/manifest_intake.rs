@@ -2410,8 +2410,7 @@ video.m3u8
             ManifestFetchOptions::preview(ManifestTransportPolicy::HttpFixture),
         )
         .await;
-        let (token_request, manifest_request) =
-            api_server.await.expect("Redgifs API fixture task");
+        let (token_request, manifest_request) = api_server.await.expect("Redgifs API fixture task");
 
         assert_eq!(
             token_request.lines().next(),
@@ -2444,9 +2443,9 @@ video.m3u8
                 "{request_name} must retain the browser User-Agent: {request}"
             );
             assert!(
-                request
-                    .lines()
-                    .any(|line| { line.eq_ignore_ascii_case("cookie: handoff_session=fixture-cookie") }),
+                request.lines().any(|line| {
+                    line.eq_ignore_ascii_case("cookie: handoff_session=fixture-cookie")
+                }),
                 "{request_name} must reuse the extension handoff cookie jar: {request}"
             );
             assert!(
@@ -2461,11 +2460,15 @@ video.m3u8
             "accept: application/json, text/plain, */*",
         ] {
             assert!(
-                token_request.lines().any(|line| line.eq_ignore_ascii_case(header)),
+                token_request
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case(header)),
                 "temporary-token request must send {header}: {token_request}"
             );
             assert!(
-                manifest_request.lines().any(|line| line.eq_ignore_ascii_case(header)),
+                manifest_request
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case(header)),
                 "Redgifs manifest request must send {header}: {manifest_request}"
             );
         }

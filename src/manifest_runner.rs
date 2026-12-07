@@ -7654,7 +7654,7 @@ segment-2.ts
                     "v:0",
                     "-show_packets",
                     "-show_entries",
-                    "packet=pts",
+                    "packet=pts_time",
                     "-of",
                     "csv=p=0",
                 ])
@@ -7667,14 +7667,17 @@ segment-2.ts
                 "ffprobe rejected the shifted AES-128 HLS fixture: {}",
                 String::from_utf8_lossy(&source_probe.stderr)
             );
-            let first_video_pts = String::from_utf8_lossy(&source_probe.stdout)
+            let first_video_pts_seconds = String::from_utf8_lossy(&source_probe.stdout)
                 .lines()
-                .find_map(|line| line.trim().parse::<u64>().ok())
+                .find_map(|line| line.trim().parse::<f64>().ok())
                 .expect("the shifted HLS source must contain a video packet PTS");
             assert!(
-                first_video_pts >= 900_000,
-                "the HLS fixture must retain its ten-second source offset, got PTS {first_video_pts}"
+                first_video_pts_seconds >= 9.9,
+                "the HLS fixture must retain its ten-second source offset, got PTS {first_video_pts_seconds}s; stdout={} stderr={}",
+                String::from_utf8_lossy(&source_probe.stdout),
+                String::from_utf8_lossy(&source_probe.stderr)
             );
+            let first_video_pts = (first_video_pts_seconds * 90_000.0).round() as u64;
             first_video_pts
                 .checked_add(90_000)
                 .expect("one second of MPEG-TS ticks fits the fixture clock")

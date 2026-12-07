@@ -257,6 +257,7 @@ fn schedule_trash_completion(
                 {
                     manager.remove_inner(id);
                     manager.persist_queue();
+                    manager.changed();
                     manager.start_next();
                 }
             });

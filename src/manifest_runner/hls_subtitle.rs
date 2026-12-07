@@ -152,13 +152,14 @@ fn has_webvtt_signature(bytes: &[u8]) -> bool {
 }
 
 /// Apply timestamp maps to staged WebVTT resources before FFmpeg opens the
-/// playlist. Returns whether at least one segment has an applied timestamp map.
+/// playlist. Returns None when a remote segment contains an unverified marker,
+/// so callers can skip the optional subtitle without failing media transfer.
 /// This keeps synchronization working with FFmpeg releases predating WebVTT
 /// demuxer support for X-TIMESTAMP-MAP.
 pub(super) async fn map_staged_webvtt_segments(
     directory: &Path,
     plan: &HlsPlan,
-) -> Result<bool, ManifestRunError> {
+) -> Result<Option<bool>, ManifestRunError> {
     const MAX_WEBVTT_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
     let state_dir = directory.join(".grab-webvtt-state");
     ensure_track_dir(&state_dir).await?;
@@ -210,10 +211,7 @@ pub(super) async fn map_staged_webvtt_segments(
         }
         let Some(mapped) = apply_timestamp_map(&contents).map_err(ManifestRunError::Failed)? else {
             if crate::caption_intake::has_grab_applied_timestamp_map_marker(&contents) {
-                return Err(ManifestRunError::Failed(
-                    "A staged WebVTT resource contains an unverified timestamp-map marker"
-                        .to_string(),
-                ));
+                return Ok(None);
             }
             continue;
         };
@@ -234,7 +232,7 @@ pub(super) async fn map_staged_webvtt_segments(
         .await
         .map_err(ManifestRunError::Failed)?;
     }
-    Ok(timestamp_map_applied)
+    Ok(Some(timestamp_map_applied))
 }
 
 /// The local subtitle playlist consumed by FFmpeg after its resources are staged.
@@ -272,7 +270,13 @@ pub(super) async fn fetch(
         return Ok(FetchOutcome::Paused);
     }
 
-    let timestamp_map_applied = map_staged_webvtt_segments(&directory, plan.as_ref()).await?;
+    let Some(timestamp_map_applied) =
+        map_staged_webvtt_segments(&directory, plan.as_ref()).await?
+    else {
+        return Err(ManifestRunError::Failed(
+            "The selected HLS subtitle contains an unverified timestamp-map marker".to_string(),
+        ));
+    };
     write_playlist(&directory, plan.as_ref()).await?;
     Ok(FetchOutcome::Completed {
         timestamp_map_applied,
@@ -327,12 +331,14 @@ caption.vtt
             super::map_staged_webvtt_segments(directory.path(), &plan)
                 .await
                 .expect("map staged BOM-prefixed WebVTT segment")
+                .expect("the remote WebVTT segment has a trusted source timestamp map")
         );
 
         assert!(
             super::map_staged_webvtt_segments(directory.path(), &plan)
                 .await
-                .expect("recognize a mapped segment after resume"),
+                .expect("recognize a mapped segment after resume")
+                .expect("the local hash sidecar authenticates mapped state"),
             "the local hash sidecar must retain the source-clock requirement across resume"
         );
 
@@ -458,9 +464,12 @@ caption.vtt
             .await
             .expect("write remote WebVTT containing a spoofed marker");
 
-        let result = super::map_staged_webvtt_segments(directory.path(), &plan).await;
-        assert!(
-            result.is_err(),
+        let result = super::map_staged_webvtt_segments(directory.path(), &plan)
+            .await
+            .expect("untrusted remote markers are reported as an optional subtitle skip");
+        assert_eq!(
+            result,
+            None,
             "a remote NOTE must not be trusted as proof that Grab already mapped timestamps"
         );
         assert_eq!(
@@ -478,7 +487,8 @@ caption.vtt
         assert!(
             super::map_staged_webvtt_segments(directory.path(), &plan)
                 .await
-                .expect("the timestamp map should be applied to remote content"),
+                .expect("the timestamp map should be applied to remote content")
+                .expect("valid mapped WebVTT remains a usable optional subtitle"),
             "a source timestamp map must be applied even when remote cue text contains Grab's marker"
         );
         let mapped = tokio::fs::read_to_string(&path)

@@ -532,6 +532,20 @@ impl Tracks {
     }
 }
 
+/// Clear a selected optional HLS subtitle when its timestamp provenance is
+/// untrusted. Keep the video and audio tracks intact.
+fn clear_untrusted_optional_hls_subtitle(
+    subtitle: &mut Option<Box<HlsPlan>>,
+    subtitle_language: &mut Option<String>,
+    subtitle_metadata: &mut Option<ManifestSubtitleMetadata>,
+) -> bool {
+    let was_selected = subtitle.is_some();
+    *subtitle = None;
+    *subtitle_language = None;
+    *subtitle_metadata = None;
+    was_selected
+}
+
 #[cfg(test)]
 mod pre_muxed_hls_ts_tests {
     use super::*;
@@ -586,7 +600,22 @@ mod pre_muxed_hls_ts_tests {
         };
 
         assert!(
-            clear_untrusted_optional_hls_subtitle(&mut tracks),
+            {
+                let Tracks::Hls {
+                    subtitle,
+                    subtitle_language,
+                    subtitle_metadata,
+                    ..
+                } = &mut tracks
+                else {
+                    panic!("the fixture is an HLS track selection");
+                };
+                clear_untrusted_optional_hls_subtitle(
+                    subtitle,
+                    subtitle_language,
+                    subtitle_metadata,
+                )
+            },
             "an untrusted optional subtitle must be reported as removed"
         );
         assert!(matches!(
@@ -1115,7 +1144,7 @@ async fn prepare_manifest_attempt(
     let ResolvedManifestTracks {
         client,
         resource_retry_client,
-        tracks,
+        mut tracks,
         guarded_child_hosts,
         has_audio,
         skipped_external_subtitles,
@@ -1353,7 +1382,7 @@ async fn resolve_manifest_tracks(
 struct ManifestStaticTransfer<'a> {
     client: &'a reqwest::Client,
     resource_retry_client: Option<&'a reqwest::Client>,
-    tracks: &'a Tracks,
+    tracks: &'a mut Tracks,
     destination_parts: bool,
     staging: &'a Path,
     destination: &'a Path,
@@ -1788,6 +1817,8 @@ async fn transfer_static_manifest_tracks(
             video,
             audio,
             subtitle,
+            subtitle_language,
+            subtitle_metadata,
             ..
         } => {
             if destination_parts {
@@ -1891,15 +1922,15 @@ async fn transfer_static_manifest_tracks(
                     write_playlist(audio_dir, audio).await?;
                 }
             }
-            if let Some(subtitle) = subtitle {
-                let subtitle_dir = staging.join("subtitles");
+            let subtitle_dir = staging.join("subtitles");
+            let subtitle_mapping = if let Some(subtitle_plan) = subtitle.as_deref() {
                 ensure_track_dir(&subtitle_dir).await?;
                 if !fetch_resources_with_retry(
                     ManifestResourceClients {
                         primary: client,
                         without_source_headers: resource_retry_client,
                     },
-                    hls_resources(subtitle),
+                    hls_resources(subtitle_plan),
                     &subtitle_dir,
                     HLS_STATIC_RESOURCE_CONNECTIONS,
                     tx,
@@ -1910,9 +1941,30 @@ async fn transfer_static_manifest_tracks(
                 {
                     return Ok(false);
                 }
-                *mapped_webvtt_timestamp_map_applied |=
-                    hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle).await?;
-                write_playlist(&subtitle_dir, subtitle).await?;
+                Some(
+                    hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle_plan).await?,
+                )
+            } else {
+                None
+            };
+            match subtitle_mapping {
+                Some(Some(timestamp_map_applied)) => {
+                    *mapped_webvtt_timestamp_map_applied |= timestamp_map_applied;
+                    if let Some(subtitle_plan) = subtitle.as_deref() {
+                        write_playlist(&subtitle_dir, subtitle_plan).await?;
+                    }
+                }
+                Some(None) => {
+                    clear_untrusted_optional_hls_subtitle(
+                        subtitle,
+                        subtitle_language,
+                        subtitle_metadata,
+                    );
+                    tracing::warn!(
+                        "skipping optional HLS subtitles with an unverified timestamp-map marker"
+                    );
+                }
+                None => {}
             }
         }
         Tracks::Dash {
@@ -2691,7 +2743,7 @@ pub(crate) async fn run_manifest_download(
         match transfer_static_manifest_tracks(ManifestStaticTransfer {
             client: &client,
             resource_retry_client: resource_retry_client.as_ref(),
-            tracks: &tracks,
+            tracks: &mut tracks,
             destination_parts: static_destination_parts,
             staging: &staging,
             destination: &job.dest,

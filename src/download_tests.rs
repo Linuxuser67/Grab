@@ -2513,6 +2513,18 @@ fn unremove_restores_video_source() {
     };
     manager.remove(id);
     assert_eq!(manager.video_source(id), None);
+    // The discard finalizer releases its reservation on the tokio runtime;
+    // wait for it so Undo never races its own teardown.
+    let removed_path = std::path::Path::new(&dest).join("Clip.mp4");
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while manager.dest_reserved(&removed_path) && std::time::Instant::now() < deadline {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !manager.dest_reserved(&removed_path),
+        "the discard did not release its destination"
+    );
     let revived = manager.unremove(snap);
     let new_id = revived.id();
     // Failed requeues and replays the worker (fast tools failure here).
@@ -2528,6 +2540,95 @@ fn unremove_restores_video_source() {
     for stale in [id, new_id] {
         crate::video::clean_staging_files(dest_dir, stale);
     }
+}
+
+#[test]
+fn unremove_during_its_own_discard_is_not_refused() {
+    // remove_inner reserves a video destination until its finalizer releases
+    // it asynchronously. Undo must wait that reservation out, not reject it as
+    // a foreign collision.
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("own-discard-unremove");
+    let _notools = NoVideoTools::apply();
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let dest = std::env::temp_dir().join(format!("grab-own-discard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::create_dir_all(&dest).unwrap();
+    let dest_s = dest.to_string_lossy().into_owned();
+    let id = 4242;
+    let item = DownloadItem::new(id, "https://example.test/video", "Clip.mp4", &dest_s);
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.video_sources.borrow_mut().insert(
+        id,
+        crate::media_types::VideoSource::Page {
+            page_url: "https://example.test/video".to_string(),
+            media_url: None,
+            expires_at: None,
+            quality: "720p".to_string(),
+            audio_only: false,
+            is_live: false,
+            video_format_id: None,
+            playlist_item_id: None,
+            backend: None,
+        },
+    );
+    // A worker kept in flight holds the discard finalizer, and therefore the
+    // destination reservation, open while Undo runs.
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    manager.running.borrow_mut().insert(
+        id,
+        crate::runtime::tokio_rt().spawn(async move {
+            let _ = release_rx.await;
+        }),
+    );
+    let snap = RemovedSnapshot {
+        referer: String::new(),
+        url: item.url().to_string(),
+        dest_dir: dest_s.clone(),
+        filename: item.filename().to_string(),
+        status: DownloadStatus::Downloading,
+        progress: 0.3,
+        detail: String::new(),
+        output_dir: String::new(),
+        segments: None,
+        video_source: manager.video_source(id),
+        started: true,
+        public_only: false,
+        group: None,
+        gallery_job: None,
+
+        seed_elapsed_seconds: 0,
+        seed_uploaded_bytes: 0,
+        seed_uploaded_raw: 0,
+    };
+    manager.remove(id);
+    let target = std::path::Path::new(&dest_s).join("Clip.mp4");
+    assert!(
+        manager.discard_reserved(&target),
+        "remove must reserve its destination until the finalizer runs"
+    );
+
+    let result = glib::MainContext::default().block_on(manager.unremove_async(snap));
+
+    assert!(
+        result.is_ok(),
+        "Undo must not be refused by its own pending discard"
+    );
+    let revived = result.unwrap();
+    let finalizer = manager
+        .discards
+        .borrow_mut()
+        .remove(&id)
+        .expect("remove tracks its discard finalizer")
+        .finalizer;
+    let _ = release_tx.send(());
+    let _ = crate::runtime::tokio_rt().block_on(finalizer);
+    assert!(!manager.dest_reserved(&target));
+    quiesce(&glib::MainContext::default());
+    drain_engine(&manager, revived.id());
+    crate::video::clean_staging(&crate::video::staging_root().join(revived.id().to_string()));
+    let _ = std::fs::remove_dir_all(&dest);
 }
 
 #[test]
@@ -10943,6 +11044,75 @@ fn delete_download_after_gallery_rename_trashes_renamed_folder() {
 }
 
 #[test]
+fn rename_refuses_started_segmented_and_owned_destinations() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("rename-started-collision");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let dir = std::env::temp_dir().join(format!("grab-rename-collision-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir_s = dir.to_string_lossy().into_owned();
+
+    // The destination another row is already using, with bytes on disk that a
+    // resumed attempt would truncate or append to.
+    let other = DownloadItem::new(2, "https://example.test/other", "other.bin", &dir_s);
+    other.set_status(DownloadStatus::Done);
+    manager.store().append(&other);
+    let other_path = other.file_path();
+    std::fs::write(&other_path, b"other row's bytes").unwrap();
+
+    // A queued row that already started owns a partial under its old name.
+    // Rename it to a free name so only the started guard can refuse it.
+    let started = DownloadItem::new(1, "https://example.test/started", "started.bin", &dir_s);
+    started.set_status(DownloadStatus::Queued);
+    manager.store().append(&started);
+    manager.started.borrow_mut().insert(started.id());
+
+    let result = glib::MainContext::default()
+        .block_on(manager.rename_download(started.id(), "free.bin"));
+
+    assert!(result.is_err(), "a started row must not be renamed");
+    assert_eq!(started.filename(), "started.bin");
+
+    // A segment bitmap alone is just as unsafe: spawn would resume it into a
+    // destination the bitmap was never written for.
+    manager.started.borrow_mut().remove(&started.id());
+    manager
+        .segment_state
+        .borrow_mut()
+        .insert(started.id(), SegmentState::new(1024));
+    let result = glib::MainContext::default()
+        .block_on(manager.rename_download(started.id(), "free.bin"));
+    assert!(result.is_err(), "a segmented row must not be renamed");
+    assert_eq!(started.filename(), "started.bin");
+    manager.segment_state.borrow_mut().remove(&started.id());
+
+    // A free target name whose file already exists on disk is still taken.
+    let disk_name = "on-disk.bin";
+    std::fs::write(dir.join(disk_name), b"on-disk bytes").unwrap();
+    let result = glib::MainContext::default()
+        .block_on(manager.rename_download(started.id(), disk_name));
+    assert!(result.is_err(), "an existing file must not be renamed onto");
+    assert_eq!(started.filename(), "started.bin");
+    assert_eq!(std::fs::read(dir.join(disk_name)).unwrap(), b"on-disk bytes");
+
+    // Even a not-yet-started row may not take a live row's destination.
+    let queued = DownloadItem::new(3, "https://example.test/queued", "queued.bin", &dir_s);
+    queued.set_status(DownloadStatus::Queued);
+    manager.store().append(&queued);
+    let result = glib::MainContext::default()
+        .block_on(manager.rename_download(queued.id(), "other.bin"));
+    assert!(result.is_err(), "a live destination must stay owned");
+    assert_eq!(queued.filename(), "queued.bin");
+    assert_eq!(
+        std::fs::read(&other_path).unwrap(),
+        b"other row's bytes",
+        "the other row's destination must not be truncated or appended to"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn restoring_public_only_row_reinstates_its_host_policy() {
     let (_lock, _loop) = test_locks();
     let queue_file = test_queue_file("public-only-restore");
@@ -11909,6 +12079,40 @@ fn unremove_many_restores_collection_members_with_one_queue_refresh() {
             .all(|item| item.group() == Some(group.clone())),
         "every restored child must retain its collection identity"
     );
+}
+
+#[test]
+fn undo_refuses_a_destination_a_live_row_owns() {
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("undo-live-collision");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let dir = std::env::temp_dir().join(format!("grab-undo-collision-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir_s = dir.to_string_lossy().into_owned();
+
+    let removed = DownloadItem::new(1, "https://example.test/removed", "shared.bin", &dir_s);
+    removed.set_status(DownloadStatus::Queued);
+    manager.store().append(&removed);
+    manager.started.borrow_mut().insert(removed.id());
+    let snapshot = RemovedSnapshot::capture(&manager, &removed);
+    manager.remove(removed.id());
+    assert!(manager.find(removed.id()).is_none());
+
+    // Another row now owns the destination the Undo snapshot would restore.
+    let live = DownloadItem::new(2, "https://example.test/live", "shared.bin", &dir_s);
+    live.set_status(DownloadStatus::Done);
+    manager.store().append(&live);
+    let live_path = live.file_path();
+    std::fs::write(&live_path, b"live row's bytes").unwrap();
+
+    let result = glib::MainContext::default().block_on(manager.unremove_async(snapshot));
+
+    assert!(result.is_err(), "Undo onto a live destination must be refused");
+    assert_eq!(manager.store().n_items(), 1, "no row may be restored");
+    assert!(manager.find(2).is_some());
+    assert_eq!(std::fs::read(&live_path).unwrap(), b"live row's bytes");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 struct TrashWorkerBarrier {

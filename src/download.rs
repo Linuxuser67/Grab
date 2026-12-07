@@ -330,14 +330,21 @@ where
     )
 }
 
-/// Destinations with a discard in flight. Stem-wide: the finalizer sweeps
-/// `<stem>.<kind>.*`, so reservations key on parent dir + file stem too.
-/// Counts, not a set: stacked remove/Undo cycles need one release per teardown.
+/// Destinations with a discard or rename in flight. Stem-wide: a discard
+/// finalizer sweeps `<stem>.<kind>.*`, so reservations key on parent dir +
+/// file stem too. Counts, not a set: stacked remove/Undo cycles need one
+/// release per teardown.
 #[derive(Debug, Default)]
 struct Reservations {
-    /// Exact destination paths with a discard in flight, by active count.
+    discards: ReservationSet,
+    renames: ReservationSet,
+}
+
+#[derive(Debug, Default)]
+struct ReservationSet {
+    /// Exact destination paths, by active count.
     paths: std::collections::HashMap<std::path::PathBuf, usize>,
-    /// `(parent dir, file stem)` pairs with a discard in flight, by count.
+    /// `(parent dir, file stem)` pairs, by active count.
     stems: std::collections::HashMap<(std::path::PathBuf, String), usize>,
 }
 
@@ -349,7 +356,7 @@ fn reservation_stem(dest: &std::path::Path) -> Option<(std::path::PathBuf, Strin
     }
 }
 
-impl Reservations {
+impl ReservationSet {
     fn insert(&mut self, dest: &std::path::Path) {
         *self.paths.entry(dest.to_path_buf()).or_default() += 1;
         if let Some(key) = reservation_stem(dest) {
@@ -367,6 +374,37 @@ impl Reservations {
     fn contains(&self, dest: &std::path::Path) -> bool {
         self.paths.contains_key(dest)
             || reservation_stem(dest).is_some_and(|key| self.stems.contains_key(&key))
+    }
+}
+
+impl Reservations {
+    fn insert(&mut self, dest: &std::path::Path) {
+        self.discards.insert(dest);
+    }
+
+    fn remove(&mut self, dest: &std::path::Path) {
+        self.discards.remove(dest);
+    }
+
+    /// Any claim, discard or rename.
+    fn contains(&self, dest: &std::path::Path) -> bool {
+        self.discards.contains(dest) || self.renames.contains(dest)
+    }
+
+    fn discard_contains(&self, dest: &std::path::Path) -> bool {
+        self.discards.contains(dest)
+    }
+
+    fn rename_insert(&mut self, dest: &std::path::Path) {
+        self.renames.insert(dest);
+    }
+
+    fn rename_remove(&mut self, dest: &std::path::Path) {
+        self.renames.remove(dest);
+    }
+
+    fn rename_contains(&self, dest: &std::path::Path) -> bool {
+        self.renames.contains(dest)
     }
 }
 
@@ -395,7 +433,33 @@ impl Drop for FinalNameReservations {
         for path in &self.paths {
             reservations.remove(path);
         }
-        // A row restored through Undo may have been parked behind one of these claims.
+        // A queued row may have been waiting on one of these claims.
+        wake_queue();
+    }
+}
+
+/// Holds a rename target against the scheduler and Undo while the move runs.
+struct RenameReservation {
+    reservations: std::sync::Arc<std::sync::Mutex<Reservations>>,
+    path: std::path::PathBuf,
+}
+
+impl RenameReservation {
+    fn new(
+        reservations: &std::sync::Arc<std::sync::Mutex<Reservations>>,
+        path: std::path::PathBuf,
+    ) -> Self {
+        lock_recover(reservations).rename_insert(&path);
+        Self {
+            reservations: std::sync::Arc::clone(reservations),
+            path,
+        }
+    }
+}
+
+impl Drop for RenameReservation {
+    fn drop(&mut self) {
+        lock_recover(&self.reservations).rename_remove(&self.path);
         wake_queue();
     }
 }
@@ -513,7 +577,7 @@ pub struct DownloadManager {
     video_abort: RefCell<HashMap<u64, tokio::sync::oneshot::Sender<crate::video::StopIntent>>>,
     /// Delivery decision per video attempt, by row. Manager and worker arbitrate on this one object.
     gates: RefCell<HashMap<u64, std::sync::Arc<AttemptGate>>>,
-    /// Destinations with a discard in flight (exact path + stem key). Consulted by intake *and* `unremove`, which bypasses intake.
+    /// Destinations with a discard or rename in flight (exact path + stem key). Consulted by intake *and* `unremove`, which bypasses intake.
     reservations: std::sync::Arc<std::sync::Mutex<Reservations>>,
     /// Finalizers reclaiming a removed row's scratch, by row. A worker abort handle is kept when one had to be awaited; aborting the finalizer detaches it (#180).
     discards: RefCell<HashMap<u64, PendingDiscard>>,
@@ -1151,6 +1215,17 @@ impl DownloadManager {
     /// Whether `dest` has a row removal still tearing down (exact path and stem-wide sweep key).
     pub(crate) fn dest_reserved(&self, dest: &std::path::Path) -> bool {
         lock_recover(&self.reservations).contains(dest)
+    }
+
+    /// Whether a rename currently holds `dest`. Undo refuses these claims, but
+    /// may wait out a discard reservation.
+    fn rename_reserved(&self, dest: &std::path::Path) -> bool {
+        lock_recover(&self.reservations).rename_contains(dest)
+    }
+
+    /// Whether a discard still owns `dest` while its finalizer runs.
+    fn discard_reserved(&self, dest: &std::path::Path) -> bool {
+        lock_recover(&self.reservations).discard_contains(dest)
     }
 
     fn reserve_dest(&self, dest: &std::path::Path) {
@@ -3212,7 +3287,46 @@ impl DownloadManager {
         }
     }
 
-    /// Rename a download: the list label plus the file on disk when already fetched. Only completed and queued rows qualify: mid-transfer the engine owns the path, and torrent rows map to session outputs.
+    /// Whether a live row other than `except` already owns `path`, either as
+    /// its destination file or as its recorded output folder.
+    fn path_owned_by_other_row(&self, path: &std::path::Path, except: Option<u64>) -> bool {
+        let display = path.to_string_lossy();
+        self.items().any(|other| {
+            Some(other.id()) != except
+                && (other.file_path() == path || other.output_dir() == display)
+        })
+    }
+
+    /// Why a rename validated as `done` can no longer be applied to `item`.
+    /// Re-checked after every await: the scheduler may have started the row
+    /// or changed its state while the filesystem work ran.
+    fn rename_state_error(&self, item: &DownloadItem, done: bool) -> Option<String> {
+        if self.find(item.id()).is_none() {
+            return Some(gettext("Download not found"));
+        }
+        let unchanged = match item.status() {
+            DownloadStatus::Done => done,
+            DownloadStatus::Queued | DownloadStatus::Scheduled => !done,
+            _ => false,
+        };
+        if !unchanged {
+            return Some(gettext("The download changed state; try again"));
+        }
+        if !done
+            && (self.started.borrow().contains(&item.id())
+                || self.segment_state.borrow().contains_key(&item.id()))
+        {
+            return Some(gettext(
+                "Only completed or not-yet-started downloads can be renamed",
+            ));
+        }
+        None
+    }
+
+    /// Rename a download: the list label plus the file on disk when already
+    /// fetched. Completed rows and queued/scheduled rows that never started
+    /// qualify: a started attempt owns its path, and torrent rows map to
+    /// session outputs.
     ///
     /// # Errors
     /// Returns a display-ready message when the row cannot be renamed.
@@ -3242,9 +3356,41 @@ impl DownloadManager {
         if name.is_empty() || !sane_filename(&name) {
             return Err(gettext("That isn't a valid file name"));
         }
-        if item.status() == DownloadStatus::Done {
+        let done = item.status() == DownloadStatus::Done;
+        // A started attempt or a segment bitmap belongs to the old path.
+        // Renaming the label alone would leave them behind, and the next
+        // spawn would adopt the new destination as this row's resume file
+        // and truncate or append to it.
+        if let Some(error) = self.rename_state_error(&item, done) {
+            return Err(error);
+        }
+        let dest_dir = item.dest_dir();
+        let new_path = std::path::Path::new(&dest_dir).join(&name);
+        if self.dest_reserved(&new_path) || self.path_owned_by_other_row(&new_path, Some(id)) {
+            return Err(gettext("Another download already uses that name"));
+        }
+        // Hold the target while awaiting: the scheduler skips reserved
+        // destinations, so no row can start there until the rename commits.
+        let destination = RenameReservation::new(&self.reservations, new_path.clone());
+        let existing = if done {
+            None
+        } else {
+            // Best-effort listing: a missing/unreadable folder must not block
+            // a label-only rename, and a fresh spawn still refuses an existing
+            // destination.
+            let listing_dir = dest_dir.clone();
+            let names = gio::spawn_blocking(move || {
+                crate::video_staging::dir_file_names(std::path::Path::new(&listing_dir))
+            })
+            .await
+            .map_err(|error| {
+                gettext("Could not inspect download folder: {error}")
+                    .replace("{error}", &format!("{error:?}"))
+            })?;
+            Some(names)
+        };
+        if done {
             let old_path = item.file_path();
-            let new_path = std::path::PathBuf::from(item.dest_dir().to_string()).join(&name);
             let sidecar_suffixes = item.caption_sidecars();
             let rename_old_path = old_path.clone();
             let rename_new_path = new_path.clone();
@@ -3283,7 +3429,26 @@ impl DownloadManager {
                 }
             }
         }
-        let dest_dir = item.dest_dir();
+        // Release before re-checking reservations: the checks below must see
+        // other holders, not our own claim. No await follows, so nothing can
+        // claim the path between here and `set_filename`. A completed row's
+        // file has already moved, so its label must follow even if the queue
+        // changed meanwhile: never report an error after the move.
+        drop(destination);
+        if !done {
+            if let Some(error) = self.rename_state_error(&item, done) {
+                return Err(error);
+            }
+            if self.dest_reserved(&new_path) || self.path_owned_by_other_row(&new_path, Some(id)) {
+                return Err(gettext("Another download already uses that name"));
+            }
+            if let Some(existing) = &existing
+                && (existing.contains(&name)
+                    || crate::video_staging::stem_reserved_in(existing, name_stem(&name)))
+            {
+                return Err(gettext("Another download already uses that name"));
+            }
+        }
         let renamed_dir = std::path::Path::new(&dest_dir).join(&name);
         item.set_filename(name);
         // Gallery rows: the stored job's dest_dir is the on-disk subfolder.
@@ -3359,14 +3524,15 @@ impl DownloadManager {
         let mut restored = 0;
         let mut failures = Vec::new();
         for snapshot in snapshots {
+            let filename = snapshot.filename.clone();
             match listings.get(&snapshot.dest_dir) {
-                Some(Ok(existing)) => {
-                    self.unremove_with_listing(snapshot, existing);
-                    restored += 1;
-                }
-                Some(Err(error)) => failures.push((snapshot.filename, error.clone())),
+                Some(Ok(existing)) => match self.unremove_with_listing(snapshot, existing) {
+                    Ok(_) => restored += 1,
+                    Err(error) => failures.push((filename, error)),
+                },
+                Some(Err(error)) => failures.push((filename, error.clone())),
                 None => failures.push((
-                    snapshot.filename,
+                    filename,
                     gettext("destination listing was not available"),
                 )),
             }
@@ -3421,7 +3587,7 @@ impl DownloadManager {
                 &[("error", &message)],
             )
         })?;
-        Ok(self.unremove_with_listing(snap, &existing))
+        self.unremove_with_listing(snap, &existing)
     }
 
     /// Synchronous Undo for tests; production single-row callers use `unremove_async`.
@@ -3429,6 +3595,7 @@ impl DownloadManager {
     pub fn unremove(self: &Rc<Self>, snap: RemovedSnapshot) -> DownloadItem {
         let existing = crate::video_staging::dir_file_names(std::path::Path::new(&snap.dest_dir));
         self.unremove_with_listing(snap, &existing)
+            .expect("test Undo should restore")
     }
 
     /// Re-insert a previously removed download (Undo). Restored `Downloading`
@@ -3438,7 +3605,21 @@ impl DownloadManager {
         self: &Rc<Self>,
         snap: RemovedSnapshot,
         existing: &[String],
-    ) -> DownloadItem {
+    ) -> Result<DownloadItem, String> {
+        let target = std::path::Path::new(&snap.dest_dir).join(&snap.filename);
+        // Undo bypasses intake dedupe: never re-insert a row whose destination
+        // another live row already owns. A restored started row would resume
+        // that row's file as its own and truncate or append to it.
+        if self.path_owned_by_other_row(&target, None) {
+            return Err(gettext("Another download already uses that name"));
+        }
+        // A rename holds the target until its move commits. Undo must not
+        // re-insert any row there: a restored started row would resume the
+        // moved file as its own partial. Discard reservations are different:
+        // they belong to a teardown (often this row's own) and are waited out.
+        if self.rename_reserved(&target) {
+            return Err(gettext("Another download already uses that name"));
+        }
         let id = self.alloc_id_for_in(existing);
         let item = DownloadItem::new(id, &snap.url, &snap.filename, &snap.dest_dir);
         item.set_progress(snap.progress.clamp(0.0, 1.0));
@@ -3507,10 +3688,10 @@ impl DownloadManager {
             }
             self.video_sources.borrow_mut().insert(item.id(), src);
         }
-        // Undo bypasses intake dedupe, so consult the reservation: a discard still
-        // tearing down owns this destination, and the finalizer's `wake_tx` wakeup
+        // Undo bypasses intake dedupe, so consult the discard reservation: a
+        // teardown still owns this destination, and the finalizer's wakeup
         // starts the row once the destination is free.
-        if item.status() == DownloadStatus::Queued && self.dest_reserved(&item.file_path()) {
+        if item.status() == DownloadStatus::Queued && self.discard_reserved(&item.file_path()) {
             item.set_status(DownloadStatus::Queued);
             Self::claim_public_policy(&item);
             self.store.append(&item);
@@ -3522,7 +3703,7 @@ impl DownloadManager {
             if let Some(files) = playlist_file_rows.as_deref() {
                 self.restore_video_playlist_file_rows(&item, files);
             }
-            return item;
+            return Ok(item);
         }
         let item = self.insert(item);
         if let Some(file_rows) = gallery_file_rows.as_deref() {
@@ -3531,7 +3712,7 @@ impl DownloadManager {
         if let Some(files) = playlist_file_rows.as_deref() {
             self.restore_video_playlist_file_rows(&item, files);
         }
-        item
+        Ok(item)
     }
 
     /// Test wrapper for the shared, read-only torrent output resolver.

@@ -40,8 +40,8 @@ use crate::video_runner::{
     run_unified_ytdlp, spawn_recording_watcher,
 };
 use crate::video_spawn::{
-    ProcessGroupGuard, RawDumpOptions, discover_ytdlp_output, fetch_raw_dump_json, fetch_video_page,
-    reap_child, ytdlp_command,
+    ProcessGroupGuard, RawDumpOptions, discover_ytdlp_output, fetch_raw_dump_json,
+    fetch_video_page, reap_child, ytdlp_command,
 };
 use crate::video_staging::{
     ResumePlan, ResumeQuery, VideoManifest, clean_staging, collect_sidecar, dest_part_path,
@@ -6639,7 +6639,10 @@ fn vod_hls_pins_planner_variant_id() {
     );
     // Parts download beside the finished file, never into staging.
     let logged = std::fs::read_to_string(dir.with_extension("argv.log")).unwrap();
-    assert!(logged.contains(&hls_staging_prefix(&job.dest, job.item_id)), "{logged}");
+    assert!(
+        logged.contains(&hls_staging_prefix(&job.dest, job.item_id)),
+        "{logged}"
+    );
     let f = logged
         .split_whitespace()
         .position(|a| a == "-f")

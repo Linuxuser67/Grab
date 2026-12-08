@@ -192,17 +192,19 @@ pub(crate) fn staging_name_matches_id(file_name: &str, item_id: u64) -> bool {
 pub(crate) fn staging_occupied_in(names: &[String], item_id: u64) -> bool {
     // Id-in-name scheme: the file itself carries the id, so a lost manifest
     // cannot orphan the id into reuse.
-    // Legacy patterns: grab-{id}- prefix (safe) and .{id}.live. (has marker, safe).
+    // Namespaced patterns: grab-{id}- prefix, .{id}.live. and .{id}.hls.
     // The bare .{id}. pattern is deliberately NOT checked: it false-positives
     // on user files like linux-5.4.0.tar.gz.
     let manifest = format!(".{item_id}.manifest.json");
     let prefix = format!("grab-{item_id}-");
     let live_pattern = format!(".{item_id}.live.");
+    let hls_pattern = format!(".{item_id}.hls.");
     names.iter().any(|n| {
         n == &manifest
             || staging_name_matches_id(n, item_id)
             || n.starts_with(&prefix)
             || n.contains(&live_pattern)
+            || n.contains(&hls_pattern)
     })
 }
 
@@ -1452,10 +1454,42 @@ pub(crate) fn dest_part_path(dest: &Path, kind: &str, ext: &str) -> PathBuf {
     dir.join(format!("{}.{kind}.{ext}", dest_part_stem(dest)))
 }
 
-/// Ownership prefix for HLS parts (`<stem>.hls.`), matching every
-/// `dest_part_path(dest, "hls", ..)` name (media, `.part`, subtitles).
-pub(crate) fn hls_staging_prefix(dest: &Path) -> String {
-    format!("{}.hls.", dest_part_stem(dest))
+/// Item-scoped HLS part namespace (`<stem>.<item_id>`).
+///
+/// HLS staging shares the user's destination directory, so a namespace
+/// without the queue id let one row's manifest sweep delete another row's
+/// parts (same stem, different extension) or a user file shaped like HLS
+/// scratch.
+fn hls_namespace(dest: &Path, item_id: u64) -> String {
+    format!("{}.{item_id}", dest_part_stem(dest))
+}
+
+/// Ownership prefix for HLS parts (`<stem>.<item_id>.hls.`), matching every
+/// item-scoped HLS part name (media, `.part`, subtitles).
+pub(crate) fn hls_staging_prefix(dest: &Path, item_id: u64) -> String {
+    format!("{}.hls.", hls_namespace(dest, item_id))
+}
+
+/// Destination-shaped path whose stem is the item-scoped HLS namespace.
+///
+/// The HLS argv and discovery helpers only read the stem of the path they are
+/// given, so the runner passes this instead of the real destination. No file
+/// is ever created at this exact name.
+pub(crate) fn hls_part_dest(dest: &Path, item_id: u64) -> PathBuf {
+    let dir = dest.parent().unwrap_or_else(|| Path::new(""));
+    dir.join(format!("{}.hls", hls_namespace(dest, item_id)))
+}
+
+/// Whether this row's existing manifest still owns pre-upgrade HLS parts
+/// under the shared `<stem>.hls.` prefix.
+///
+/// The manifest is the only ownership proof for those files. An attempt that
+/// rewrites it with the item-scoped prefix must reclaim them first, or they
+/// become unreclaimable.
+pub(crate) fn hls_manifest_has_legacy_prefix(dest_dir: &Path, item_id: u64, dest: &Path) -> bool {
+    read_manifest(dest_dir, item_id)
+        .and_then(|manifest| manifest.staging_prefix)
+        .is_some_and(|prefix| prefix == format!("{}.hls.", dest_part_stem(dest)))
 }
 
 /// Render a literal path as a yt-dlp `-o` template: every `%` is doubled except the trailing `%(ext)s` field.
@@ -1531,11 +1565,12 @@ pub(crate) fn is_grab_part(file_name: &str, stem: &str) -> bool {
     let Some(remainder) = strip_stem_suffix(file_name, stem) else {
         return false;
     };
-    // Standard kinds: video., audio., hls., live. (legacy)
+    // Standard kinds: video., audio., plus the legacy hls./live. names.
     if PART_KINDS.iter().any(|k| remainder.starts_with(k)) {
         return true;
     }
-    // Legacy ID-namespaced live: {id}.live. (e.g., "1.live.mp4.part").
+    // ID-namespaced live ({id}.live., e.g. "1.live.mp4.part") and item-scoped
+    // HLS ({id}.hls., e.g. "1.hls.mp4").
     // The bare {id}. pattern is NOT checked here: it false-positives on user
     // files like Movie.2024.mp4. Pattern-based deletion of id-in-name files
     // is unsafe (no marker); the ID allocator only checks these patterns
@@ -1544,7 +1579,7 @@ pub(crate) fn is_grab_part(file_name: &str, stem: &str) -> bool {
         let (id_part, rest) = remainder.split_at(dot_pos);
         if !id_part.is_empty()
             && id_part.chars().all(|c| c.is_ascii_digit())
-            && rest.starts_with(".live.")
+            && (rest.starts_with(".live.") || rest.starts_with(".hls."))
         {
             return true;
         }
@@ -2874,11 +2909,13 @@ mod tests {
             ".9.manifest.json".to_string(),
             "grab-11-notes.txt".to_string(),
             "Title.13.live.mp4".to_string(),
+            "Title.15.hls.mp4".to_string(),
         ];
         assert!(staging_occupied_in(&names, 7));
         assert!(staging_occupied_in(&names, 9));
         assert!(staging_occupied_in(&names, 11));
         assert!(staging_occupied_in(&names, 13));
+        assert!(staging_occupied_in(&names, 15));
         assert!(!staging_occupied_in(&names, 8));
     }
 

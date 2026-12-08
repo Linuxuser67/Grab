@@ -1058,6 +1058,7 @@ impl HlsLiveAccumulator {
             .and_then(|sequence| sequence.checked_add(1));
         let (overlap_start, overlap_len) = match standard_live_overlap(
             &self.segment_identities,
+            retained_segments,
             &self.segment_sequences,
             snapshot.local_playlist.media_sequence,
             &snapshot.local_playlist.segments,
@@ -1459,6 +1460,7 @@ const MIN_CONTAINED_LIVE_OVERLAP: usize = 2;
 /// which accepts an alignment only when the evidence is unambiguous.
 fn standard_live_overlap(
     retained: &[String],
+    retained_segments: &[m3u8_rs::MediaSegment],
     retained_sequences: &[Option<u64>],
     snapshot_media_sequence: u64,
     snapshot: &[m3u8_rs::MediaSegment],
@@ -5425,7 +5427,9 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\nsegment-100-0123456789abcdef0123456789abcdef.bin\n#EXTINF:4,\nsegment-101-0123456789abcdef0123456789abcdef.bin\n",
         )
         .expect("initial live snapshot");
-        let update = accumulator.prepare_update(&initial).expect("prepare initial");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial");
         accumulator
             .commit_update_with_budget(update, 0, 0)
             .expect("commit initial");

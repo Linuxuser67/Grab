@@ -1376,7 +1376,9 @@ async fn probe_stream_kinds(ffmpeg_bin: &Path, input: &Path) -> Option<ProbedStr
         );
         return None;
     }
-    Some(ProbedStreams::parse(&String::from_utf8_lossy(&output.stdout)))
+    Some(ProbedStreams::parse(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 /// One direct download through a single yt-dlp invocation: Grab claims the output into place (EXDEV-safe, no clobber) and wipes staging.

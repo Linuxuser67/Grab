@@ -277,7 +277,10 @@ fn dash_preserve_merge_does_not_clobber_existing_destination() {
 #[test]
 fn dash_merge_probe_parses_codec_types() {
     let mixed = ProbedStreams::parse("video\nsubtitle\naudio\n");
-    assert!(mixed.video && mixed.audio, "codec types are matched by name");
+    assert!(
+        mixed.video && mixed.audio,
+        "codec types are matched by name"
+    );
 
     let audio_only = ProbedStreams::parse("audio\n");
     assert!(audio_only.audio && !audio_only.video);
@@ -378,8 +381,7 @@ fn dash_preserve_rejects_real_merge_without_audio() {
     if !ffmpeg_tools_available() {
         return;
     }
-    let base =
-        std::env::temp_dir().join(format!("grab-dash-preserve-real-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("grab-dash-preserve-real-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let staging = base.join("staging");
     std::fs::create_dir_all(&staging).unwrap();

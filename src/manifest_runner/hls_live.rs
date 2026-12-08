@@ -285,12 +285,25 @@ pub(super) async fn load_live_hls_track(
 }
 
 const MAX_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_secs(60);
-const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u64 = 3;
+const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u32 = 3;
 const MIN_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(30);
 const MAX_LIVE_HLS_LOW_LATENCY_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
 
+/// Largest playlist-declared target duration trusted for scheduling.
+///
+/// `EXT-X-TARGETDURATION` comes from the origin. Without a cap, a hostile or
+/// broken origin could keep a capture idle for that long between polls and
+/// delay reload-stall detection by three times as much. The poll cap is the
+/// natural bound; a queued stop request is still observed while a poll waits.
+const MAX_LIVE_HLS_SCHEDULING_TARGET_DURATION: Duration = MAX_LIVE_HLS_POLL_INTERVAL;
+
+fn live_hls_scheduling_target_duration(target_duration: u64) -> Duration {
+    Duration::from_secs(target_duration).min(MAX_LIVE_HLS_SCHEDULING_TARGET_DURATION)
+}
+
 fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
-    Duration::from_secs(target_duration.saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER))
+    live_hls_scheduling_target_duration(target_duration)
+        .saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER)
         .max(MIN_LIVE_HLS_RELOAD_STALL_WINDOW)
 }
 
@@ -299,7 +312,7 @@ fn live_hls_low_latency_reload_stall_window(target_duration: u64) -> Duration {
 }
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
-    let target = Duration::from_secs(target_duration);
+    let target = live_hls_scheduling_target_duration(target_duration);
     if changed { target } else { target.div_f32(2.0) }
 }
 
@@ -2468,14 +2481,16 @@ mod destination_part_tests {
     }
 
     #[test]
-    fn live_hls_reload_stall_window_has_a_minimum_grace_and_scales_for_long_targets() {
+    fn live_hls_reload_stall_window_has_a_minimum_grace_and_scales_until_the_cap() {
         assert_eq!(live_hls_reload_stall_window(2), Duration::from_secs(30));
         assert_eq!(live_hls_reload_stall_window(4), Duration::from_secs(30));
         assert_eq!(live_hls_reload_stall_window(10), Duration::from_secs(30));
         assert_eq!(live_hls_reload_stall_window(40), Duration::from_secs(120));
+        assert_eq!(live_hls_reload_stall_window(60), Duration::from_secs(180));
         assert_eq!(
             live_hls_reload_stall_window(3_600),
-            Duration::from_secs(10_800)
+            Duration::from_secs(180),
+            "the declared target duration is capped before the stall multiplier"
         );
     }
 
@@ -2500,14 +2515,40 @@ mod destination_part_tests {
     }
 
     #[test]
-    fn live_hls_poll_interval_respects_long_target_durations() {
+    fn a_huge_declared_target_duration_is_capped_for_scheduling_and_stalls() {
+        const HUGE_TARGET_DURATION: u64 = u64::MAX;
+
+        assert_eq!(
+            live_hls_poll_interval(HUGE_TARGET_DURATION, true),
+            MAX_LIVE_HLS_POLL_INTERVAL,
+            "a hostile target duration must not schedule a poll beyond the poll cap"
+        );
+        assert_eq!(
+            live_hls_poll_interval(HUGE_TARGET_DURATION, false),
+            MAX_LIVE_HLS_POLL_INTERVAL.div_f32(2.0),
+            "an unchanged playlist must not schedule a poll beyond half the poll cap"
+        );
+        assert_eq!(
+            live_hls_reload_stall_window(HUGE_TARGET_DURATION),
+            Duration::from_secs(180),
+            "a hostile target duration must not extend the reload stall window without bound"
+        );
+        assert_eq!(
+            live_hls_low_latency_reload_stall_window(HUGE_TARGET_DURATION),
+            MAX_LIVE_HLS_LOW_LATENCY_RELOAD_STALL_WINDOW,
+            "low-latency stalls keep their existing cap"
+        );
+    }
+
+    #[test]
+    fn live_hls_poll_interval_respects_long_target_durations_until_the_cap() {
         assert_eq!(
             live_hls_poll_interval(3_600, true),
-            Duration::from_secs(3_600)
+            MAX_LIVE_HLS_POLL_INTERVAL
         );
         assert_eq!(
             live_hls_poll_interval(3_600, false),
-            Duration::from_secs(1_800)
+            MAX_LIVE_HLS_POLL_INTERVAL.div_f32(2.0)
         );
         assert_eq!(live_hls_poll_interval(4, true), Duration::from_secs(4));
         assert_eq!(live_hls_poll_interval(4, false), Duration::from_secs(2));

@@ -6940,6 +6940,78 @@ fn terminal_manifest_failure_preserves_owned_staging_for_retry() {
 }
 
 #[test]
+fn retryable_hinted_manifest_keeps_staging_and_retries_natively() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let qf = test_queue_file("manifest-retry-keeps-staging");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    manager.restore_state.set(super::RestoreState::Pending);
+    let id = 921_700 + std::process::id() as u64;
+    let dest_dir = std::env::temp_dir().join(format!("grab-manifest-retry-{id}"));
+    let _ = std::fs::remove_dir_all(&dest_dir);
+    std::fs::create_dir_all(&dest_dir).expect("create manifest retry destination");
+    let staging = crate::video_staging::ensure_manifest_staging_dir(&dest_dir, id)
+        .expect("create owned native-manifest staging");
+    let staged_segment = staging.join("video-segment.bin");
+    std::fs::write(&staged_segment, b"captured segment").expect("stage a manifest segment");
+
+    let url = format!("https://cdn.example.test/api/playback?id={id}");
+    let item = DownloadItem::new(id, &url, "opaque.mkv", &dest_dir.to_string_lossy());
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+    manager.video_sources.borrow_mut().insert(
+        id,
+        crate::media_types::VideoSource::Manifest {
+            source: crate::media_types::ManifestSource {
+                url: url.clone(),
+                kind: crate::media_types::ManifestKind::Hls,
+                authenticated_manifest_hint: true,
+                content_type_identified: false,
+                representation_key: "hls-media".into(),
+                output_container: None,
+                audio_key: None,
+                subtitle_key: None,
+                subtitle_language: None,
+            },
+        },
+    );
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    let retryable = EngineMsg::ManifestRetryable("temporary HTTP 503".to_string());
+    tx.send(retryable).expect("send retryable manifest event");
+    drop(tx);
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !manager.pump_handles.borrow().contains_key(&id),
+        "manifest retry pump did not finish before the deadline"
+    );
+    assert_eq!(item.status(), DownloadStatus::Queued);
+    assert!(
+        matches!(
+            manager.video_source(id),
+            Some(crate::media_types::VideoSource::Manifest { ref source })
+                if source.authenticated_manifest_hint
+        ),
+        "a transient failure on the first native attempt must keep the manifest source"
+    );
+    assert!(
+        staged_segment.is_file(),
+        "a transient failure must retain owned staging for the native retry"
+    );
+
+    crate::video_staging::clean_manifest_staging_files(&dest_dir, id);
+    let _ = std::fs::remove_dir_all(&dest_dir);
+    let _ = std::fs::remove_file(qf);
+}
+
+#[test]
 fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("torrent-seeding-phase");

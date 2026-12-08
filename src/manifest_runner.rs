@@ -7054,10 +7054,7 @@ mod tests {
             .windows(2)
             .position(|pair| pair == ["-i", path])
             .unwrap_or_else(|| panic!("missing FFmpeg input {path}: {args:?}"));
-        let before_input = args[..input]
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
+        let before_input = args[..input].iter().map(String::as_str).collect::<Vec<_>>();
         assert!(
             before_input.ends_with(&["-protocol_whitelist", "file", "-f", demuxer]),
             "{path} must be file-only and pinned to the {demuxer} demuxer: {args:?}"
@@ -7403,9 +7400,7 @@ printf '11.400000000\n'
         assert_pinned_local_input(&hls_part_args, "Example.7.video.part", "mpegts");
         assert_pinned_local_input(&hls_part_args, "Example.7.audio.part", "mpegts");
         assert!(
-            !hls_part_args
-                .windows(2)
-                .any(|pair| pair == ["-f", "data"]),
+            !hls_part_args.windows(2).any(|pair| pair == ["-f", "data"]),
             "destination parts must never fall back to the opaque data demuxer: {hls_part_args:?}"
         );
 
@@ -7465,7 +7460,10 @@ printf '11.400000000\n'
             destination_part_demuxer(TrackKind::Video, Some(&plain_ts)),
             "mpegts"
         );
-        assert_eq!(destination_part_demuxer(TrackKind::Video, Some(&fmp4)), "mov");
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, Some(&fmp4)),
+            "mov"
+        );
         assert_eq!(
             destination_part_demuxer(TrackKind::Audio, Some(&packed_aac)),
             "aac"

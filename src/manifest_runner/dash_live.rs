@@ -1458,7 +1458,9 @@ mod dash_live_segment_index_tests {
     #[test]
     fn genuine_continuity_loss_still_drops_audio() {
         assert!(!dash_capture_drops_audio(DashLiveCaptureOutcome::Finish));
-        assert!(dash_capture_drops_audio(DashLiveCaptureOutcome::FinishVideoOnly));
+        assert!(dash_capture_drops_audio(
+            DashLiveCaptureOutcome::FinishVideoOnly
+        ));
         assert!(
             dash_capture_drops_audio(DashLiveCaptureOutcome::Unrecoverable),
             "only a real timeline break may discard the committed audio"

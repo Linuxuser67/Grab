@@ -7230,10 +7230,16 @@ mod tests {
             assert!(!plain_fallback_allowed(endpoint, true), "{endpoint}");
             // The endpoint still enters native HLS intake first, so a real #EXTM3U
             // playlist resolves as a manifest before any fallback is considered.
-            assert!(crate::manifest_intake::is_text_hls_endpoint_url(endpoint), "{endpoint}");
+            assert!(
+                crate::manifest_intake::is_text_hls_endpoint_url(endpoint),
+                "{endpoint}"
+            );
         }
         // Ordinary text URLs were never affected.
-        assert!(plain_fallback_allowed("https://cdn.example.test/notes.txt", false));
+        assert!(plain_fallback_allowed(
+            "https://cdn.example.test/notes.txt",
+            false
+        ));
     }
 }
 

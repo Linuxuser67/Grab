@@ -1433,10 +1433,15 @@ fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String
     )
 }
 
+/// Minimum identity evidence for a fully contained snapshot. One repeated
+/// identity is indistinguishable from a looping/slate playlist wrapping around.
+const MIN_CONTAINED_LIVE_OVERLAP: usize = 2;
+
 /// Match a snapshot against committed standard-HLS segment history.
 ///
 /// Prefer the exact retained MSN alignment while it is still available. Once
-/// the origin renumbers the playlist, fall back to the bounded identity search.
+/// the origin renumbers the playlist, fall back to the bounded identity search,
+/// which accepts an alignment only when the evidence is unambiguous.
 fn standard_live_overlap(
     retained: &[String],
     retained_segments: &[m3u8_rs::MediaSegment],
@@ -1502,7 +1507,7 @@ fn standard_live_overlap(
     }
 
     let mut matched = 0;
-    let mut contained_start = None;
+    let mut contained_starts = Vec::new();
     for (index, retained_identity) in retained.iter().enumerate() {
         while matched > 0
             && (matched == identities.len() || identities[matched] != *retained_identity)
@@ -1513,18 +1518,28 @@ fn standard_live_overlap(
             matched += 1;
         }
         if matched == identities.len() {
-            contained_start = Some(index + 1 - identities.len());
+            contained_starts.push(index + 1 - identities.len());
             matched = prefix[matched - 1];
         }
     }
 
+    // Looping/slate content repeats identities, so a tail-prefix alignment and
+    // a fully contained window can both explain the snapshot. Splicing either
+    // guess can duplicate or skip media, so only unambiguous evidence aligns.
     if matched > 0 {
-        Ok((retained.len() - matched, matched))
-    } else if let Some(start) = contained_start {
-        Ok((start, identities.len()))
-    } else {
-        Err(ManifestError::LiveSequenceGap)
+        return if contained_starts.is_empty() {
+            Ok((retained.len() - matched, matched))
+        } else {
+            Err(ManifestError::LiveSequenceGap)
+        };
     }
+    let [start] = contained_starts.as_slice() else {
+        return Err(ManifestError::LiveSequenceGap);
+    };
+    if identities.len() < MIN_CONTAINED_LIVE_OVERLAP {
+        return Err(ManifestError::LiveSequenceGap);
+    }
+    Ok((*start, identities.len()))
 }
 
 fn segment_resource_pairs<'a>(
@@ -5387,7 +5402,7 @@ segment.ts
     }
 
     #[test]
-    fn live_accumulator_prefers_tail_overlap_over_an_older_repeated_window() {
+    fn live_accumulator_rejects_ambiguous_tail_and_contained_overlap() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(
             BASE_URL,
@@ -5406,16 +5421,96 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXTINF:4,\nc.ts\n",
         )
         .expect("renumbered snapshot whose prefix also occurred earlier");
-        let update = accumulator
-            .prepare_update(&next)
-            .expect("prefer the overlap reaching the retained tail");
+        assert_eq!(
+            accumulator.prepare_update(&next).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a retained tail prefix and a fully contained window are equally plausible"
+        );
+    }
 
+    #[test]
+    fn live_accumulator_rejects_an_ambiguous_looping_overlap() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\nslate.ts\n#EXTINF:4,\nslate.ts\n#EXTINF:4,\nslate.ts\n#EXTINF:4,\nslate.ts\n",
+        )
+        .expect("initial looping live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let looping = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\nslate.ts\n#EXTINF:4,\nslate.ts\n#EXTINF:4,\nslate.ts\n",
+        )
+        .expect("renumbered looping snapshot");
+        assert_eq!(
+            accumulator.prepare_update(&looping).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "identical looping identities at several offsets must not be guessed"
+        );
+    }
+
+    #[test]
+    fn live_accumulator_aligns_a_unique_identity_overlap() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\nalpha.ts\n#EXTINF:4,\nbeta.ts\n#EXTINF:4,\ngamma.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let shifted = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\nbeta.ts\n#EXTINF:4,\ngamma.ts\n#EXTINF:4,\ndelta.ts\n",
+        )
+        .expect("renumbered snapshot with one unambiguous overlap");
+        let update = accumulator
+            .prepare_update(&shifted)
+            .expect("a unique identity overlap must still align");
         assert_eq!(update.new_segments.len(), 1);
         assert!(
             update
                 .resources
                 .iter()
-                .any(|resource| resource.url.path().ends_with("/c.ts"))
+                .any(|resource| resource.url.path().ends_with("/delta.ts"))
+        );
+    }
+
+    #[test]
+    fn live_accumulator_rejects_a_too_short_contained_overlap() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\nalpha.ts\n#EXTINF:4,\nbeta.ts\n#EXTINF:4,\ngamma.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let stale = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\nbeta.ts\n",
+        )
+        .expect("single-segment stale snapshot");
+        assert_eq!(
+            accumulator.prepare_update(&stale).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "one repeated identity is not enough evidence to align a contained window"
         );
     }
 

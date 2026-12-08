@@ -3068,10 +3068,12 @@ async fn remux_complete_hls_vod_part(
         FfmpegInput {
             path: video_playlist,
             timestamp_offset: None,
+            demuxer: None,
         },
         audio_playlist.map(|path| FfmpegInput {
             path,
             timestamp_offset: None,
+            demuxer: None,
         }),
         ManifestMuxOptions {
             timestamp_policy,
@@ -3483,10 +3485,12 @@ async fn run_incremental_hls_vod(
             FfmpegInput {
                 path: &ffmpeg_video_playlist,
                 timestamp_offset: None,
+                demuxer: None,
             },
             ffmpeg_audio_playlist.as_deref().map(|path| FfmpegInput {
                 path,
                 timestamp_offset: None,
+                demuxer: None,
             }),
             ManifestMuxOptions {
                 timestamp_policy,
@@ -4217,16 +4221,39 @@ async fn finalize_manifest_download(
         ),
         _ => (None, None),
     };
+    // Destination parts hide their container behind a `.part` suffix, so the
+    // demuxer comes from the selected tracks instead of the file name.
+    let (video_hls_plan, audio_hls_plan) = match &tracks {
+        Tracks::Hls { video, audio, .. } => (Some(video.as_ref()), audio.as_deref()),
+        _ => (None, None),
+    };
+    let video_demuxer = if destination_parts {
+        Some(destination_part_demuxer(TrackKind::Video, video_hls_plan))
+    } else if is_hls_playlist_input(&video_input) {
+        None
+    } else {
+        Some(local_mux_input_demuxer(&video_input))
+    };
+    let audio_demuxer = match audio_input.as_deref() {
+        Some(_) if destination_parts => {
+            Some(destination_part_demuxer(TrackKind::Audio, audio_hls_plan))
+        }
+        Some(path) if is_hls_playlist_input(path) => None,
+        Some(path) => Some(local_mux_input_demuxer(path)),
+        None => None,
+    };
     if matches!(mode, ManifestFinalizationMode::MuxStagedTracks) {
         match run_ffmpeg_with_offsets(
             &ffmpeg,
             FfmpegInput {
                 path: &video_input,
                 timestamp_offset: video_timestamp_offset.as_deref(),
+                demuxer: video_demuxer,
             },
             audio_input.as_deref().map(|path| FfmpegInput {
                 path,
                 timestamp_offset: audio_timestamp_offset.as_deref(),
+                demuxer: audio_demuxer,
             }),
             timestamp_policy,
             SubtitleOutput {
@@ -6185,7 +6212,111 @@ async fn remove_regular_file_if_present(path: &Path) -> Result<(), String> {
 fn is_hls_playlist_input(input: &Path) -> bool {
     input
         .extension()
-        .is_some_and(|extension| extension == std::ffi::OsStr::new("m3u8"))
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("m3u8"))
+}
+
+/// Demuxer for an assembled destination part. DASH parts are MP4; HLS parts
+/// hold the source presentation, so their container comes from the plan.
+/// Packed audio without a container hint falls back to its codec, while a
+/// video part assembled from plain MPEG-TS stays MPEG-TS even when opaque
+/// segment URIs prevent the container hint.
+fn destination_part_demuxer(track: TrackKind, hls_plan: Option<&HlsPlan>) -> &'static str {
+    let Some(plan) = hls_plan else {
+        return "mov";
+    };
+    match plan.output_container() {
+        Some(ManifestContainer::Ts) => "mpegts",
+        Some(ManifestContainer::Mp4) => "mov",
+        Some(ManifestContainer::Mkv) => "matroska",
+        None if track == TrackKind::Video && plan.is_plain_mpegts_presentation() => "mpegts",
+        None => packed_audio_demuxer(plan),
+    }
+}
+
+/// Demuxer for a packed-audio HLS part, read from its segment URIs. Opaque or
+/// mixed segment names fail closed to `data`.
+fn packed_audio_demuxer(plan: &HlsPlan) -> &'static str {
+    let mut demuxer = None;
+    for resource in plan
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == HlsResourceKind::Segment)
+    {
+        let extension = resource
+            .url
+            .path()
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, extension)| extension.to_ascii_lowercase());
+        let candidate = match extension.as_deref() {
+            Some("aac") => "aac",
+            Some("mp3") => "mp3",
+            _ => return "data",
+        };
+        if demuxer.is_some_and(|existing| existing != candidate) {
+            return "data";
+        }
+        demuxer = Some(candidate);
+    }
+    demuxer.unwrap_or("data")
+}
+
+/// Demuxer for a staged local mux input, chosen from its extension. Unknown
+/// extensions fall back to `data`: FFmpeg then treats the file as opaque
+/// instead of probing playlist-like content, so a wrong guess fails the mux
+/// rather than opening nested resources.
+fn local_mux_input_demuxer(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("");
+
+    if ["mp4", "m4a", "m4v", "mov", "3gp", "3g2"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    {
+        "mov"
+    } else if ["webm", "mkv", "mka"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    {
+        "matroska"
+    } else if ["ts", "m2ts", "mts"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    {
+        "mpegts"
+    } else if extension.eq_ignore_ascii_case("srt") {
+        "srt"
+    } else if extension.eq_ignore_ascii_case("vtt") {
+        "webvtt"
+    } else {
+        "data"
+    }
+}
+
+/// Append one local mux input with its demuxer pinned and only the `file`
+/// protocol allowed. FFmpeg otherwise probes the content, so hostile media
+/// detected as HLS/concat could open network URLs outside the guarded
+/// resolver. HLS staging playlists keep their own whitelist and options.
+fn append_mux_input(
+    command: &mut tokio::process::Command,
+    path: &Path,
+    demuxer: Option<&'static str>,
+) {
+    if is_hls_playlist_input(path) {
+        command.arg("-i").arg(path);
+    } else {
+        command
+            .arg("-protocol_whitelist")
+            .arg("file")
+            .arg("-f")
+            .arg(demuxer.unwrap_or_else(|| local_mux_input_demuxer(path)))
+            .arg("-i")
+            .arg(path);
+    }
 }
 
 fn add_hls_staging_options(command: &mut tokio::process::Command) {
@@ -6404,6 +6535,10 @@ struct SubtitleOutput<'a> {
 struct FfmpegInput<'a> {
     path: &'a Path,
     timestamp_offset: Option<&'a str>,
+    /// Explicit demuxer for staged files whose name hides their container,
+    /// such as destination parts. `None` keeps the HLS path or the extension
+    /// fallback for external files.
+    demuxer: Option<&'static str>,
 }
 
 #[cfg(test)]
@@ -6415,16 +6550,28 @@ async fn run_ffmpeg(
     output: &Path,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<bool, ManifestRunError> {
+    // Integration fixtures hand assembled ISO BMFF destination parts (HLS
+    // fMP4 or DASH MP4) to this helper, so pin the mov demuxer instead of
+    // letting the extension map treat `.part` as opaque data. MPEG-TS parts
+    // are not passed here; they would need an explicit demuxer.
+    fn iso_bmff_part_demuxer(path: &Path) -> Option<&'static str> {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".part"))
+            .then_some("mov")
+    }
     Ok(matches!(
         run_ffmpeg_with_offsets(
             ffmpeg,
             FfmpegInput {
                 path: video_input,
                 timestamp_offset: None,
+                demuxer: iso_bmff_part_demuxer(video_input),
             },
             audio_input.map(|path| FfmpegInput {
                 path,
                 timestamp_offset: None,
+                demuxer: iso_bmff_part_demuxer(path),
             }),
             InputTimestampPolicy::Normalize,
             subtitles,
@@ -6624,7 +6771,7 @@ async fn run_ffmpeg_with_offsets_timeout(
     if let Some(offset) = video_input.timestamp_offset {
         command.arg("-itsoffset").arg(offset);
     }
-    command.arg("-i").arg(video_input.path);
+    append_mux_input(&mut command, video_input.path, video_input.demuxer);
     // HLS CEA-608/708 captions are in-band video data. The video stream-copy
     // below preserves them; there is no separate subtitle playlist to fetch.
     if let Some(audio_input) = audio_input {
@@ -6637,7 +6784,7 @@ async fn run_ffmpeg_with_offsets_timeout(
         if let Some(offset) = audio_input.timestamp_offset {
             command.arg("-itsoffset").arg(offset);
         }
-        command.arg("-i").arg(audio_input.path);
+        append_mux_input(&mut command, audio_input.path, audio_input.demuxer);
     }
     if let Some(subtitle_input) = subtitles.input {
         if is_hls_playlist_input(subtitle_input) {
@@ -6651,7 +6798,7 @@ async fn run_ffmpeg_with_offsets_timeout(
                 .arg("-itsoffset")
                 .arg(format!("{video_start_pts:.9}"));
         }
-        command.arg("-i").arg(subtitle_input);
+        append_mux_input(&mut command, subtitle_input, None);
     }
     // -map is an output option: it must follow every -i. FFmpeg treats an
     // option placed before the next input as belonging to that input, which
@@ -6846,11 +6993,12 @@ mod tests {
     }
 
     #[cfg(unix)]
-    async fn run_ffmpeg_recording_args(
+    async fn run_ffmpeg_recording_args_for(
         ffmpeg: &Path,
-        output: &Path,
-        audio_input: Option<&Path>,
+        video_input: FfmpegInput<'_>,
+        audio_input: Option<FfmpegInput<'_>>,
         subtitles: SubtitleOutput<'_>,
+        output: &Path,
     ) -> Vec<String> {
         // Finish waits for the fake child to exit, making its captured args deterministic.
         let (sender, mut abort) = tokio::sync::oneshot::channel();
@@ -6859,14 +7007,8 @@ mod tests {
             .expect("queue FFmpeg Finish intent");
         run_ffmpeg_with_offsets(
             ffmpeg,
-            FfmpegInput {
-                path: Path::new("video.m3u8"),
-                timestamp_offset: None,
-            },
-            audio_input.map(|path| FfmpegInput {
-                path,
-                timestamp_offset: None,
-            }),
+            video_input,
+            audio_input,
             InputTimestampPolicy::Normalize,
             subtitles,
             output,
@@ -6879,6 +7021,44 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    #[cfg(unix)]
+    async fn run_ffmpeg_recording_args(
+        ffmpeg: &Path,
+        output: &Path,
+        audio_input: Option<&Path>,
+        subtitles: SubtitleOutput<'_>,
+    ) -> Vec<String> {
+        run_ffmpeg_recording_args_for(
+            ffmpeg,
+            FfmpegInput {
+                path: Path::new("video.m3u8"),
+                timestamp_offset: None,
+                demuxer: None,
+            },
+            audio_input.map(|path| FfmpegInput {
+                path,
+                timestamp_offset: None,
+                demuxer: None,
+            }),
+            subtitles,
+            output,
+        )
+        .await
+    }
+
+    #[cfg(unix)]
+    fn assert_pinned_local_input(args: &[String], path: &str, demuxer: &str) {
+        let input = args
+            .windows(2)
+            .position(|pair| pair == ["-i", path])
+            .unwrap_or_else(|| panic!("missing FFmpeg input {path}: {args:?}"));
+        let before_input = args[..input].iter().map(String::as_str).collect::<Vec<_>>();
+        assert!(
+            before_input.ends_with(&["-protocol_whitelist", "file", "-f", demuxer]),
+            "{path} must be file-only and pinned to the {demuxer} demuxer: {args:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -6922,6 +7102,7 @@ mod tests {
             FfmpegInput {
                 path: &video_input,
                 timestamp_offset: None,
+                demuxer: None,
             },
             None,
             InputTimestampPolicy::Preserve,
@@ -7050,6 +7231,7 @@ printf '11.400000000\n'
             FfmpegInput {
                 path: Path::new("video.mp4"),
                 timestamp_offset: None,
+                demuxer: None,
             },
             None,
             InputTimestampPolicy::Preserve,
@@ -7123,6 +7305,7 @@ printf '11.400000000\n'
                 FfmpegInput {
                     path: Path::new("unused-video-input"),
                     timestamp_offset: None,
+                    demuxer: None,
                 },
                 None,
                 InputTimestampPolicy::Normalize,
@@ -7159,6 +7342,145 @@ printf '11.400000000\n'
             args.windows(2)
                 .any(|pair| pair == ["-protocol_whitelist", "file,crypto"]),
             "the HLS local mux must not gain network protocol access: {args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_mux_inputs_are_pinned_and_sandboxed_while_hls_keeps_its_options() {
+        let directory = tempfile::tempdir().expect("create FFmpeg argument test directory");
+        let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+        let output = directory.path().join("output.mp4");
+
+        let local_args = run_ffmpeg_recording_args_for(
+            &ffmpeg,
+            FfmpegInput {
+                path: Path::new("video.mp4"),
+                timestamp_offset: None,
+                demuxer: Some("mov"),
+            },
+            Some(FfmpegInput {
+                path: Path::new("audio.m4a"),
+                timestamp_offset: None,
+                demuxer: Some("mov"),
+            }),
+            SubtitleOutput {
+                input: Some(Path::new("external-captions.srt")),
+                embed: true,
+                sidecar: None,
+                format: SubtitleFormat::Text,
+                metadata: None,
+                align_to_video_start: false,
+            },
+            &output,
+        )
+        .await;
+        assert_pinned_local_input(&local_args, "video.mp4", "mov");
+        assert_pinned_local_input(&local_args, "audio.m4a", "mov");
+        assert_pinned_local_input(&local_args, "external-captions.srt", "srt");
+
+        // Destination parts hide their container behind `.part`, so the
+        // caller's demuxer must win over the extension fallback.
+        let hls_part_args = run_ffmpeg_recording_args_for(
+            &ffmpeg,
+            FfmpegInput {
+                path: Path::new("Example.7.video.part"),
+                timestamp_offset: None,
+                demuxer: Some("mpegts"),
+            },
+            Some(FfmpegInput {
+                path: Path::new("Example.7.audio.part"),
+                timestamp_offset: None,
+                demuxer: Some("mpegts"),
+            }),
+            SubtitleOutput::default(),
+            &output,
+        )
+        .await;
+        assert_pinned_local_input(&hls_part_args, "Example.7.video.part", "mpegts");
+        assert_pinned_local_input(&hls_part_args, "Example.7.audio.part", "mpegts");
+        assert!(
+            !hls_part_args.windows(2).any(|pair| pair == ["-f", "data"]),
+            "destination parts must never fall back to the opaque data demuxer: {hls_part_args:?}"
+        );
+
+        let hls_args =
+            run_ffmpeg_recording_args(&ffmpeg, &output, None, SubtitleOutput::default()).await;
+        assert!(
+            hls_args
+                .windows(2)
+                .any(|pair| pair == ["-protocol_whitelist", "file,crypto"]),
+            "HLS playlists keep their crypto-enabled whitelist: {hls_args:?}"
+        );
+        assert!(
+            !hls_args
+                .windows(2)
+                .any(|pair| pair == ["-protocol_whitelist", "file"]),
+            "the HLS whitelist must not be narrowed or duplicated: {hls_args:?}"
+        );
+    }
+
+    #[test]
+    fn local_mux_input_demuxer_pins_known_containers() {
+        assert_eq!(local_mux_input_demuxer(Path::new("video.mp4")), "mov");
+        assert_eq!(local_mux_input_demuxer(Path::new("audio.M4A")), "mov");
+        assert_eq!(local_mux_input_demuxer(Path::new("video.webm")), "matroska");
+        assert_eq!(local_mux_input_demuxer(Path::new("video.ts")), "mpegts");
+        assert_eq!(local_mux_input_demuxer(Path::new("captions.vtt")), "webvtt");
+        assert_eq!(local_mux_input_demuxer(Path::new("captions.srt")), "srt");
+    }
+
+    #[test]
+    fn destination_part_demuxer_matches_the_assembled_container() {
+        let plan = |body: &str| {
+            crate::manifest::plan_hls_media_playlist(
+                "https://cdn.example.test/media.m3u8",
+                body.as_bytes(),
+            )
+            .expect("HLS media playlist should plan")
+        };
+        let plain_ts = plan(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n",
+        );
+        let fmp4 = plan(
+            "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nsegment-1.m4s\n#EXT-X-ENDLIST\n",
+        );
+        let packed_aac =
+            plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\naudio.aac\n#EXT-X-ENDLIST\n");
+        let packed_mp3 =
+            plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\naudio.mp3\n#EXT-X-ENDLIST\n");
+        let opaque =
+            plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment\n#EXT-X-ENDLIST\n");
+        assert_eq!(plain_ts.output_container(), Some(ManifestContainer::Ts));
+        assert_eq!(fmp4.output_container(), Some(ManifestContainer::Mp4));
+        assert_eq!(packed_aac.output_container(), None);
+        assert_eq!(destination_part_demuxer(TrackKind::Video, None), "mov");
+        assert_eq!(destination_part_demuxer(TrackKind::Audio, None), "mov");
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, Some(&plain_ts)),
+            "mpegts"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, Some(&fmp4)),
+            "mov"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Audio, Some(&packed_aac)),
+            "aac"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Audio, Some(&packed_mp3)),
+            "mp3"
+        );
+        // Opaque segment URIs defeat the container hint, but a video track is
+        // still plain MPEG-TS; packed audio stays fail-closed.
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, Some(&opaque)),
+            "mpegts"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Audio, Some(&opaque)),
+            "data"
         );
     }
 
@@ -7453,6 +7775,7 @@ printf '11.400000000\n'
             FfmpegInput {
                 path: Path::new("unused-video-input"),
                 timestamp_offset: None,
+                demuxer: None,
             },
             None,
             ManifestMuxOptions {
@@ -7495,6 +7818,7 @@ printf '11.400000000\n'
                 FfmpegInput {
                     path: Path::new("unused-video-input"),
                     timestamp_offset: None,
+                    demuxer: None,
                 },
                 None,
                 ManifestMuxOptions {
@@ -10117,6 +10441,7 @@ segment-2.m4s
             FfmpegInput {
                 path: Path::new("video.mp4"),
                 timestamp_offset: None,
+                demuxer: None,
             },
             None,
             InputTimestampPolicy::Normalize,

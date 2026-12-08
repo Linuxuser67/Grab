@@ -628,10 +628,12 @@ async fn hls_separate_inputs_preserve_rendition_timestamp_offsets() {
             FfmpegInput {
                 path: &video_playlist,
                 timestamp_offset: None,
+                demuxer: None,
             },
             Some(FfmpegInput {
                 path: &audio_playlist,
                 timestamp_offset: None,
+                demuxer: None,
             }),
             InputTimestampPolicy::Preserve,
             SubtitleOutput::default(),
@@ -685,10 +687,12 @@ async fn hls_separate_inputs_preserve_rendition_timestamp_offsets() {
             FfmpegInput {
                 path: &raw_video,
                 timestamp_offset: None,
+                demuxer: Some("mpegts"),
             },
             Some(FfmpegInput {
                 path: &raw_audio,
                 timestamp_offset: None,
+                demuxer: Some("mpegts"),
             }),
             InputTimestampPolicy::Preserve,
             SubtitleOutput::default(),
@@ -3630,10 +3634,12 @@ async fn dash_per_track_timestamp_offsets_align_fragmented_mp4_inputs() {
             FfmpegInput {
                 path: &video_input,
                 timestamp_offset: Some("-5.000000000"),
+                demuxer: None,
             },
             Some(FfmpegInput {
                 path: &audio_input,
                 timestamp_offset: Some("-2.000000000"),
+                demuxer: None,
             }),
             InputTimestampPolicy::Normalize,
             SubtitleOutput::default(),

@@ -4228,14 +4228,16 @@ async fn finalize_manifest_download(
         _ => (None, None),
     };
     let video_demuxer = if destination_parts {
-        Some(destination_part_demuxer(video_hls_plan))
+        Some(destination_part_demuxer(TrackKind::Video, video_hls_plan))
     } else if is_hls_playlist_input(&video_input) {
         None
     } else {
         Some(local_mux_input_demuxer(&video_input))
     };
     let audio_demuxer = match audio_input.as_deref() {
-        Some(_) if destination_parts => Some(destination_part_demuxer(audio_hls_plan)),
+        Some(_) if destination_parts => {
+            Some(destination_part_demuxer(TrackKind::Audio, audio_hls_plan))
+        }
         Some(path) if is_hls_playlist_input(path) => None,
         Some(path) => Some(local_mux_input_demuxer(path)),
         None => None,
@@ -6215,9 +6217,11 @@ fn is_hls_playlist_input(input: &Path) -> bool {
 }
 
 /// Demuxer for an assembled destination part. DASH parts are MP4; HLS parts
-/// hold the source presentation, so their container comes from the plan, and
-/// packed audio without a container hint falls back to its codec.
-fn destination_part_demuxer(hls_plan: Option<&HlsPlan>) -> &'static str {
+/// hold the source presentation, so their container comes from the plan.
+/// Packed audio without a container hint falls back to its codec, while a
+/// video part assembled from plain MPEG-TS stays MPEG-TS even when opaque
+/// segment URIs prevent the container hint.
+fn destination_part_demuxer(track: TrackKind, hls_plan: Option<&HlsPlan>) -> &'static str {
     let Some(plan) = hls_plan else {
         return "mov";
     };
@@ -6225,6 +6229,7 @@ fn destination_part_demuxer(hls_plan: Option<&HlsPlan>) -> &'static str {
         Some(ManifestContainer::Ts) => "mpegts",
         Some(ManifestContainer::Mp4) => "mov",
         Some(ManifestContainer::Mkv) => "matroska",
+        None if track == TrackKind::Video && plan.is_plain_mpegts_presentation() => "mpegts",
         None => packed_audio_demuxer(plan),
     }
 }
@@ -7454,12 +7459,31 @@ printf '11.400000000\n'
         assert_eq!(plain_ts.output_container(), Some(ManifestContainer::Ts));
         assert_eq!(fmp4.output_container(), Some(ManifestContainer::Mp4));
         assert_eq!(packed_aac.output_container(), None);
-        assert_eq!(destination_part_demuxer(None), "mov");
-        assert_eq!(destination_part_demuxer(Some(&plain_ts)), "mpegts");
-        assert_eq!(destination_part_demuxer(Some(&fmp4)), "mov");
-        assert_eq!(destination_part_demuxer(Some(&packed_aac)), "aac");
-        assert_eq!(destination_part_demuxer(Some(&packed_mp3)), "mp3");
-        assert_eq!(destination_part_demuxer(Some(&opaque)), "data");
+        assert_eq!(destination_part_demuxer(TrackKind::Video, None), "mov");
+        assert_eq!(destination_part_demuxer(TrackKind::Audio, None), "mov");
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, Some(&plain_ts)),
+            "mpegts"
+        );
+        assert_eq!(destination_part_demuxer(TrackKind::Video, Some(&fmp4)), "mov");
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Audio, Some(&packed_aac)),
+            "aac"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Audio, Some(&packed_mp3)),
+            "mp3"
+        );
+        // Opaque segment URIs defeat the container hint, but a video track is
+        // still plain MPEG-TS; packed audio stays fail-closed.
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, Some(&opaque)),
+            "mpegts"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Audio, Some(&opaque)),
+            "data"
+        );
     }
 
     #[cfg(unix)]

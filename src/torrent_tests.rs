@@ -104,11 +104,73 @@ fn first_add_overwrites_only_when_data_is_owned() {
 #[test]
 fn add_conflict_error_is_recognized_in_a_wrapped_chain() {
     // Anyhow's alternate Display (`{e:#}`) keeps nested causes; the storage
-    // error is not the outermost message.
+    // error is not the outermost message. The inner text is librqbit 9.1.0's
+    // context verbatim (`storage/filesystem/fs.rs`): it includes the path.
     let wrapped = "adding torrent\n\nCaused by:\n    \
-        error creating a new file (because allow_overwrite = false)";
+        error creating a new file (because allow_overwrite = false) \"/tmp/dl/file.bin\"";
     assert!(add_conflict_error(wrapped));
     assert!(!add_conflict_error("invalid torrent file"));
+}
+
+#[tokio::test]
+async fn add_conflict_error_matches_the_real_librqbit_overwrite_error() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after Unix epoch")
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("grab-add-conflict-{}-{unique}", std::process::id()));
+    let output = root.join("output");
+    std::fs::create_dir_all(&output).expect("create output folder");
+
+    let name = "payload.bin";
+    let bytes = format!(
+        "d8:announce12:http://t.co/4:infod6:lengthi2e4:name{}:{}12:piece lengthi16384e6:pieces20:{}ee",
+        name.len(),
+        name,
+        "C".repeat(20)
+    )
+    .into_bytes();
+    // The payload already exists: with overwrite = false librqbit opens it
+    // with create_new and fails.
+    std::fs::write(output.join(name), b"already here").expect("write existing payload");
+
+    let options = SessionOptions {
+        dht: None,
+        disable_trackers: true,
+        disable_local_service_discovery: true,
+        ..Default::default()
+    };
+    let session = Session::new_with_opts(root.join("session"), options)
+        .await
+        .expect("create isolated torrent session");
+    let err = session
+        .add_torrent(
+            AddTorrent::from_bytes(bytes),
+            Some(AddTorrentOptions {
+                paused: true,
+                overwrite: false,
+                output_folder: Some(output.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .err()
+        .expect("existing file must conflict when overwrite is false");
+
+    // Pin the error the engine actually produces, not a guessed substring:
+    // an upgrade that rewords it must fail here instead of silently breaking
+    // the resume path.
+    let chain = format!("{err:#}");
+    assert!(
+        chain.contains("error creating a new file (because allow_overwrite = false)"),
+        "librqbit reworded the overwrite conflict: {chain}"
+    );
+    assert!(add_conflict_error(&chain), "unrecognized chain: {chain}");
+
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

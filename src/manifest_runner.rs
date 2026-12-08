@@ -64,8 +64,19 @@ pub(super) fn staged_resource_size_ok(
 
 /// Aggregate resource ceiling, matching the regular segmented downloader's 1 TiB trust limit.
 const MAX_MANIFEST_DOWNLOAD_BYTES: u64 = crate::manifest_types::MAX_MANIFEST_TOTAL_BYTES;
-/// Idle budget for receiving a response body; progressing transfers are not wall-clock limited.
+/// Idle budget for receiving a response body chunk; a stalled transfer fails.
 const RESOURCE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Total wall-clock ceiling for receiving one resource body, progress or not.
+///
+/// The idle budget alone lets a server drip bytes just under it run until the
+/// 1 GiB resource cap. Segment durations are not available at this layer, so
+/// this is a fixed per-resource ceiling. Two hours stays generous for
+/// legitimate slow transfers: a full 1 GiB resource only needs ~150 KiB/s on
+/// average, ordinary segments finish in seconds, and time spent in the user's
+/// own rate-limit pacing is excluded. It only stops pathological drips.
+const RESOURCE_TOTAL_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+/// Error text when the total body ceiling expires before the idle budget.
+const RESOURCE_DEADLINE_MESSAGE: &str = "A stream segment exceeded its total transfer deadline";
 /// Bound parallel manifest requests to the same range as the regular HTTP engine.
 const MAX_RESOURCE_CONNECTIONS: usize = 16;
 /// Keep resources within each HLS rendition serial; separate audio/video renditions run concurrently.
@@ -1152,6 +1163,13 @@ async fn prepare_manifest_attempt(
         has_audio,
         skipped_external_subtitles,
     } = resolved;
+    // Offline finalization resolves no network client, but the live-finalization
+    // helpers still take one by reference. Materialize the shared guarded client
+    // here; that path never issues a request through it.
+    let client = match client {
+        Some(client) => client,
+        None => guarded_manifest_client(job.proxy.as_ref())?,
+    };
     if has_audio {
         ensure_track_dir(&audio_dir).await?;
     }
@@ -1223,14 +1241,25 @@ struct ResolvedTracks {
     skipped_external_subtitles: bool,
 }
 
-/// Resolved manifest tracks and the network client used to transfer them.
+/// Resolved manifest tracks and, when the source was reached, the network
+/// client used to transfer them.
 struct ResolvedManifestTracks {
-    client: reqwest::Client,
+    /// Absent when only committed local tracks remain (finish/offline).
+    client: Option<reqwest::Client>,
     resource_retry_client: Option<reqwest::Client>,
     tracks: Tracks,
     guarded_child_hosts: crate::download_net::PublicResolutionSet,
     has_audio: bool,
     skipped_external_subtitles: bool,
+}
+
+/// Build the shared guarded client for a caller that has no resolved one.
+fn guarded_manifest_client(
+    proxy: Option<&crate::net_types::ResolvedProxy>,
+) -> Result<reqwest::Client, ManifestRunError> {
+    crate::download_net::http_client_for(proxy, None).map_err(|error| {
+        ManifestRunError::Failed(format!("Could not configure manifest networking: {error}"))
+    })
 }
 
 /// Resolve selected tracks, falling back to committed live resources when the source is gone.
@@ -1239,14 +1268,10 @@ async fn resolve_manifest_tracks(
     offline_tracks: &mut Option<Tracks>,
     finish_requested: bool,
 ) -> Result<ResolvedManifestTracks, ManifestRunError> {
-    let (clients, force_offline) = if finish_requested {
-        (
-            crate::manifest_intake::ManifestAttemptClients {
-                primary: reqwest::Client::new(),
-                without_source_headers: None,
-            },
-            true,
-        )
+    let (client, resource_retry_client, force_offline) = if finish_requested {
+        // Finalizing a committed capture never polls the source, so it has no
+        // network client to hand out.
+        (None, None, true)
     } else {
         match crate::manifest_intake::clients_for_manifest(
             &job.source.url,
@@ -1261,20 +1286,14 @@ async fn resolve_manifest_tracks(
         )
         .await
         {
-            Ok(clients) => (clients, false),
+            Ok(clients) => (Some(clients.primary), clients.without_source_headers, false),
             Err(error) if offline_tracks.is_some() => {
                 tracing::warn!(
                     item_id = job.item_id,
                     error = %error,
                     "live stream source is unavailable; finalizing the committed local capture"
                 );
-                (
-                    crate::manifest_intake::ManifestAttemptClients {
-                        primary: reqwest::Client::new(),
-                        without_source_headers: None,
-                    },
-                    true,
-                )
+                (None, None, true)
             }
             Err(error) => {
                 return Err(ManifestRunError::Failed(format!(
@@ -1283,10 +1302,6 @@ async fn resolve_manifest_tracks(
             }
         }
     };
-    let crate::manifest_intake::ManifestAttemptClients {
-        primary: client,
-        without_source_headers: resource_retry_client,
-    } = clients;
 
     let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
     let mut skipped_external_subtitles = false;
@@ -1297,12 +1312,15 @@ async fn resolve_manifest_tracks(
             )
         })?
     } else {
+        let client = client.as_ref().ok_or_else(|| {
+            ManifestRunError::Failed("The stream source has no network client".to_string())
+        })?;
         let manifest_hint = match job.source.kind {
             crate::media_types::ManifestKind::Hls => crate::extension_server::ManifestHint::Hls,
             crate::media_types::ManifestKind::Dash => crate::extension_server::ManifestHint::Dash,
         };
         match crate::manifest_intake::lookup_with_client_and_hint(
-            &client,
+            client,
             resource_retry_client.as_ref(),
             &job.source.url,
             manifest_hint,
@@ -1311,7 +1329,7 @@ async fn resolve_manifest_tracks(
         {
             Ok(Some(lookup)) if lookup.kind() == job.source.kind => {
                 match resolve_tracks_with_fallback(
-                    &client,
+                    client,
                     resource_retry_client.as_ref(),
                     lookup,
                     &job.source,
@@ -5259,6 +5277,7 @@ async fn fetch_resource(
         directory,
         tx,
         downloaded,
+        ResourceTransferLimits::default(),
     )
     .await;
     if result.is_err() {
@@ -5269,6 +5288,24 @@ async fn fetch_resource(
     result
 }
 
+/// Time budgets for one resource body transfer.
+#[derive(Clone, Copy)]
+struct ResourceTransferLimits {
+    /// Maximum gap between body chunks.
+    idle: Duration,
+    /// Maximum wall-clock time for the whole body.
+    total: Duration,
+}
+
+impl Default for ResourceTransferLimits {
+    fn default() -> Self {
+        Self {
+            idle: RESOURCE_IDLE_TIMEOUT,
+            total: RESOURCE_TOTAL_TIMEOUT,
+        }
+    }
+}
+
 async fn fetch_resource_once(
     client: &reqwest::Client,
     resource_retry_client: Option<&reqwest::Client>,
@@ -5276,6 +5313,7 @@ async fn fetch_resource_once(
     directory: &Path,
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &AtomicU64,
+    limits: ResourceTransferLimits,
 ) -> Result<u64, ManifestRunError> {
     if !safe_resource_filename(&resource.filename) {
         return Err(ManifestRunError::Failed(
@@ -5345,11 +5383,24 @@ async fn fetch_resource_once(
     let pace_start = Instant::now();
     let mut paced = 0_u64;
     let mut last_progress = Instant::now();
+    let mut transfer_deadline = Instant::now() + limits.total;
     loop {
-        let next = tokio::time::timeout(RESOURCE_IDLE_TIMEOUT, stream.next())
+        let remaining = transfer_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(ManifestRunError::Retryable(
+                RESOURCE_DEADLINE_MESSAGE.to_string(),
+            ));
+        }
+        let next = tokio::time::timeout(limits.idle.min(remaining), stream.next())
             .await
             .map_err(|_| {
-                ManifestRunError::Retryable("A stream segment stopped making progress".to_string())
+                if remaining <= limits.idle {
+                    ManifestRunError::Retryable(RESOURCE_DEADLINE_MESSAGE.to_string())
+                } else {
+                    ManifestRunError::Retryable(
+                        "A stream segment stopped making progress".to_string(),
+                    )
+                }
             })?;
         let Some(chunk) = next else {
             break;
@@ -5385,6 +5436,7 @@ async fn fetch_resource_once(
         file.write_all(&chunk)
             .await
             .map_err(|error| manifest_storage_error("Could not save a stream segment", error))?;
+        let pace_started = Instant::now();
         crate::download_rate::pace_chunk(
             &mut paced,
             pace_start,
@@ -5392,6 +5444,8 @@ async fn fetch_resource_once(
             chunk.len(),
         )
         .await;
+        // Deliberate rate-limit sleeps do not count against the transfer ceiling.
+        transfer_deadline += pace_started.elapsed();
         let total = reservation.reserve(chunk.len() as u64)?;
         if last_progress.elapsed() >= Duration::from_millis(100) {
             tx.send(progress_message(total)).ok();
@@ -11004,6 +11058,43 @@ segment-2.m4s
         assert!(matches!(result, Err(ManifestRunError::Failed(_))));
     }
 
+    #[tokio::test]
+    async fn finish_resolution_hands_out_no_network_client() {
+        let job = ManifestJob {
+            item_id: 8,
+            source: ManifestSource {
+                url: "https://cdn.example.test/master.m3u8".to_string(),
+                kind: ManifestKind::Hls,
+                authenticated_manifest_hint: false,
+                content_type_identified: false,
+                representation_key: "hls-media".into(),
+                output_container: None,
+                audio_key: None,
+                subtitle_key: None,
+                subtitle_language: None,
+            },
+            referer: None,
+            dest: PathBuf::new(),
+            proxy: None,
+            cookies_browser: "none".to_string(),
+            connections: 1,
+            embed_subs: false,
+            captions: Vec::new(),
+        };
+        let mut offline_tracks = Some(Tracks::DashLiveOffline { has_audio: false });
+
+        let resolved = resolve_manifest_tracks(&job, &mut offline_tracks, true)
+            .await
+            .expect("resolve committed offline tracks");
+
+        assert!(
+            resolved.client.is_none(),
+            "offline finalization must not receive a placeholder network client"
+        );
+        assert!(resolved.resource_retry_client.is_none());
+        assert!(offline_tracks.is_none(), "committed tracks are taken exactly once");
+    }
+
     #[test]
     fn manifest_child_guard_rejects_private_hosts_for_untrusted_sources() {
         let _test_policy = crate::download_net::isolate_untrusted_handoff_policy_for_test();
@@ -11320,6 +11411,148 @@ segment-2.m4s
                 .join("complete-000001-0123456789abcdef0123456789abcdef.bin.part")
                 .exists()
         );
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+    #[tokio::test]
+    async fn resource_total_deadline_stops_a_slow_drip() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let directory = std::env::temp_dir().join(format!(
+            "grab-manifest-total-deadline-{}",
+            std::process::id()
+        ));
+        let _ = tokio::fs::remove_dir_all(&directory).await;
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .expect("create resource staging directory");
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind HTTP test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept resource request");
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await.expect("read request");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+                .await
+                .expect("write response headers");
+            // Trickle bytes well inside the idle budget so only the total
+            // transfer deadline can stop the client.
+            for _ in 0..20 {
+                if socket.write_all(b"x").await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build direct HTTP test client");
+        let resource = Resource {
+            url: Url::parse(&format!("http://{address}/drip.m4s")).expect("resource URL"),
+            range: None,
+            filename: "drip-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
+            key: false,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = AtomicU64::new(0);
+        let result = fetch_resource_once(
+            &client,
+            None,
+            &resource,
+            &directory,
+            &tx,
+            &downloaded,
+            ResourceTransferLimits {
+                idle: RESOURCE_IDLE_TIMEOUT,
+                total: Duration::from_millis(150),
+            },
+        )
+        .await;
+
+        server.await.expect("HTTP test server task");
+        match result {
+            Err(ManifestRunError::Retryable(message)) => assert!(
+                message.contains("total transfer deadline"),
+                "unexpected retryable error: {message}"
+            ),
+            other => panic!("a slow drip must hit the total deadline: {other:?}"),
+        }
+        assert_eq!(downloaded.load(Ordering::Relaxed), 0);
+        assert!(!directory.join(&resource.filename).exists());
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+    #[tokio::test]
+    async fn resource_idle_deadline_still_reports_a_stall() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let directory = std::env::temp_dir().join(format!(
+            "grab-manifest-idle-deadline-{}",
+            std::process::id()
+        ));
+        let _ = tokio::fs::remove_dir_all(&directory).await;
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .expect("create resource staging directory");
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind HTTP test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept resource request");
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await.expect("read request");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+                .await
+                .expect("write response headers");
+            socket.write_all(b"x").await.expect("write one body byte");
+            // Hold the body open without sending more bytes.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build direct HTTP test client");
+        let resource = Resource {
+            url: Url::parse(&format!("http://{address}/stall.m4s")).expect("resource URL"),
+            range: None,
+            filename: "stall-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
+            key: false,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = AtomicU64::new(0);
+        let result = fetch_resource_once(
+            &client,
+            None,
+            &resource,
+            &directory,
+            &tx,
+            &downloaded,
+            ResourceTransferLimits {
+                idle: Duration::from_millis(100),
+                total: Duration::from_secs(10),
+            },
+        )
+        .await;
+
+        server.await.expect("HTTP test server task");
+        match result {
+            Err(ManifestRunError::Retryable(message)) => assert!(
+                message.contains("stopped making progress"),
+                "unexpected retryable error: {message}"
+            ),
+            other => panic!("a stalled body must hit the idle deadline: {other:?}"),
+        }
+        assert_eq!(downloaded.load(Ordering::Relaxed), 0);
         let _ = tokio::fs::remove_dir_all(directory).await;
     }
 

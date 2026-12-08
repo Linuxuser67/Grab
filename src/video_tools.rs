@@ -360,11 +360,6 @@ const FLATPAK_APP_BIN: &str = "/app/bin";
 /// `/app/bin`.
 const FLATPAK_RUNTIME_BIN: &str = "/usr/bin";
 
-/// Tool search dirs for the self-updating tools, in priority order: the user's
-/// own installs first (so Update takes effect over a bundled copy), then
-/// `/app/bin` (Flatpak), then PATH. A stale user copy cannot pin old tools — the
-/// version floor refuses it. FFmpeg uses [`ffmpeg_search_dirs`] instead: under
-/// Flatpak a user copy must not shadow the runtime.
 /// PATH entries safe to search for an executable: absolute only. A relative
 /// entry resolves against the cwd, where a planted binary could win.
 fn tool_path_dirs_from(path: &std::ffi::OsStr) -> Vec<PathBuf> {
@@ -373,6 +368,11 @@ fn tool_path_dirs_from(path: &std::ffi::OsStr) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Tool search dirs for the self-updating tools, in priority order: the user's
+/// own installs first (so Update takes effect over a bundled copy), then
+/// `/app/bin` (Flatpak), then PATH. A stale user copy cannot pin old tools — the
+/// version floor refuses it. FFmpeg uses [`ffmpeg_search_dirs`] instead: under
+/// Flatpak a user copy must not shadow the runtime.
 pub(crate) fn tool_search_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![user_lib_dir(), PathBuf::from(FLATPAK_APP_BIN)];
     if let Some(path) = std::env::var_os("PATH") {

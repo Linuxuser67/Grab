@@ -21,7 +21,13 @@
 //! - `GET /hello` binds a timestamped, server-MACed challenge to the extension's
 //!   fresh nonce and proves Grab knows the secret with
 //!   `HMAC(secret, "grab-server\0" || challenge)`, so the extension can refuse to
-//!   talk to an impostor before sending anything sensitive;
+//!   talk to an impostor before sending anything sensitive. The challenge only
+//!   demonstrates a recent interaction with a server that holds the secret
+//!   (freshness, defense in depth): the server-side check of it in `/add` adds
+//!   no client authentication beyond the MAC over the body, which is the
+//!   authenticator. Its primary purpose is the reverse direction, the extension
+//!   verifying the server. A clock step beyond the 120 s window invalidates the
+//!   challenge and fails safe into the confirmation prompt;
 //! - `POST /add` carries `X-Grab-Token = HMAC(secret, "grab-client\0" || body)`.
 //! - Every paired `POST /add` includes a millisecond timestamp and 128-bit
 //!   nonce in its signed body. The timestamp has a two-minute clock-skew window
@@ -78,6 +84,11 @@ pub(crate) const QUEUE_DEPTH: usize = 16;
 pub(crate) const CONFIRM_WAIT: Duration = Duration::from_secs(120);
 /// Bound slow HTTP/1 request headers on the loopback extension API.
 const EXTENSION_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bound the silence before a connection's first request byte. Without it an
+/// idle socket holds one of the bounded connection slots until the header or
+/// connection deadline, so any local process could deny the extension API.
+/// Once a request starts, the header and connection deadlines above apply.
+const EXTENSION_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Bound the lifetime of one connection, including stalled request bodies.
 /// Longer than CONFIRM_WAIT so a legitimate user confirmation can complete.
 const EXTENSION_CONNECTION_TIMEOUT: Duration = Duration::from_secs(180);
@@ -388,6 +399,15 @@ impl Pairing {
     }
 
     /// Verify a server-issued challenge without process-global reservation state.
+    ///
+    /// This does not authenticate the caller: `/hello` hands a challenge to any
+    /// caller that passes the `Host` check, and the `X-Grab-Token` MAC over the
+    /// `/add` body is the authenticator. The challenge binds a recent server
+    /// interaction (its timestamp plus the extension's nonce) so a handoff
+    /// cannot present an old one, and its primary purpose is the reverse
+    /// direction: the extension verifies the server's MAC over it. A clock step
+    /// beyond the 120 s skew window only downgrades the handoff to the
+    /// confirmation prompt, which is fail-safe.
     fn verify_hello_challenge(&self, challenge: &str, now_ms: u64) -> bool {
         // timestamp (up to u64), '.', 128-bit hex nonce, '.', SHA-256 hex MAC.
         if challenge.len() > 118 {
@@ -1851,6 +1871,7 @@ async fn serve_listener_with_cap(
             confirm_cap,
             header_read_timeout: EXTENSION_HEADER_READ_TIMEOUT,
             connection_timeout: EXTENSION_CONNECTION_TIMEOUT,
+            first_byte_timeout: EXTENSION_FIRST_BYTE_TIMEOUT,
             connection_slots: Arc::clone(&EXTENSION_CONNECTION_SLOTS),
         },
     )
@@ -1862,6 +1883,7 @@ struct ListenerLimits {
     confirm_cap: usize,
     header_read_timeout: Duration,
     connection_timeout: Duration,
+    first_byte_timeout: Duration,
     connection_slots: Arc<Semaphore>,
 }
 
@@ -1889,6 +1911,7 @@ async fn serve_listener_with_cap_and_timeouts(
         confirm_cap,
         header_read_timeout,
         connection_timeout,
+        first_byte_timeout,
         connection_slots,
     } = limits;
     let state = AppState {
@@ -1917,6 +1940,21 @@ async fn serve_listener_with_cap_and_timeouts(
         let app = app.clone();
         tokio::spawn(async move {
             let _connection_slot = connection_slot;
+            // Drop a connection that has not started a request quickly, so idle
+            // sockets cannot pin the bounded connection slots. Data stays in the
+            // socket for hyper: `peek` does not consume it.
+            let mut first_byte = [0_u8; 1];
+            match tokio::time::timeout(first_byte_timeout, stream.peek(&mut first_byte)).await {
+                Ok(Ok(0)) | Err(_) => {
+                    tracing::debug!(%peer, "Extension HTTP connection sent no request");
+                    return;
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::debug!(%peer, %error, "Extension HTTP connection failed early");
+                    return;
+                }
+            }
             let service = app
                 .map_request(|request: HyperRequest<Incoming>| request.map(axum::body::Body::new));
             let service = TowerToHyperService::new(service);
@@ -2670,6 +2708,7 @@ mod tests {
                 confirm_cap,
                 header_read_timeout,
                 connection_timeout,
+                first_byte_timeout: EXTENSION_FIRST_BYTE_TIMEOUT,
                 connection_slots: Arc::clone(&EXTENSION_CONNECTION_SLOTS),
             },
         )
@@ -4487,9 +4526,11 @@ mod tests {
             ListenerLimits {
                 confirm_cap: 1,
                 // Well above the test's own waits: a loaded CI runner must not
-                // release the held slot via the header deadline mid-test.
+                // release the held slot via the header or first-byte deadline
+                // mid-test.
                 header_read_timeout: Duration::from_secs(30),
                 connection_timeout: Duration::from_secs(30),
+                first_byte_timeout: Duration::from_secs(30),
                 connection_slots: Arc::clone(&slots),
             },
         )
@@ -5376,6 +5417,51 @@ mod tests {
         let task = add_confirming(srv.port);
         drop(srv.rx.recv().await.expect("handoff").decision);
         assert_eq!(status(&task.await.unwrap()), "409");
+    }
+
+    #[tokio::test]
+    async fn first_byte_timeout_drops_a_silent_connection_and_frees_its_slot() {
+        let slots = Arc::new(Semaphore::new(1));
+        let srv = start_with_limits(
+            4,
+            test_pairing(),
+            Duration::from_secs(5),
+            ListenerLimits {
+                confirm_cap: MAX_PENDING_CONFIRMATIONS,
+                header_read_timeout: Duration::from_secs(5),
+                connection_timeout: Duration::from_secs(5),
+                first_byte_timeout: Duration::from_millis(50),
+                connection_slots: Arc::clone(&slots),
+            },
+        )
+        .await;
+
+        // Sends nothing: the short first-byte deadline must close it.
+        let mut silent = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, srv.port))
+            .await
+            .expect("silent connection");
+        let mut byte = [0_u8; 1];
+        let result = tokio::time::timeout(Duration::from_secs(2), silent.read(&mut byte)).await;
+        assert!(
+            matches!(result, Ok(Ok(0)) | Ok(Err(_))),
+            "a silent connection must be dropped after the first-byte deadline"
+        );
+
+        // Its slot must be back, so a real request is served instead of 503.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while slots.available_permits() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the listener must release the slot of a silent connection");
+
+        let host = format!("127.0.0.1:{}", srv.port);
+        let response = request_to(srv.port, "GET", "/hello", &[("Host", &host)], "").await;
+        assert!(
+            response.starts_with("HTTP/1.1 400"),
+            "a request-sending connection must still be served: {response}"
+        );
     }
 
     #[tokio::test]

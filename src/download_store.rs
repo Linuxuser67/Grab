@@ -113,6 +113,111 @@ impl DownloadGroup {
     }
 }
 
+/// Serde codec for the stored segment bitmap.
+///
+/// New queues pack the done flags into bits and base64-encode them, so a
+/// maximum 65,536-piece bitmap costs ~11 KB of text instead of ~400 KB of JSON
+/// booleans. Queues written by older builds stored a plain boolean array and
+/// still deserialize.
+mod segment_bitmap_serde {
+    use crate::download_pieces::{MAX_SEGMENTED_TOTAL, SegmentState};
+    use crate::file_names::piece_len;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize)]
+    struct Encoded {
+        total: u64,
+        done: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Stored {
+        total: u64,
+        done: Done,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Done {
+        Packed(String),
+        Legacy(Vec<bool>),
+    }
+
+    pub(super) fn serialize<S>(
+        segments: &Option<SegmentState>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        segments
+            .as_ref()
+            .map(|state| Encoded {
+                total: state.total,
+                done: STANDARD.encode(pack(&state.done)),
+            })
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Option<SegmentState>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Option::<Stored>::deserialize(deserializer)?;
+        Ok(raw.map(|stored| SegmentState {
+            total: stored.total,
+            done: match stored.done {
+                Done::Packed(text) => unpack(&text, stored.total),
+                Done::Legacy(bits) => bits,
+            },
+        }))
+    }
+
+    fn pack(bits: &[bool]) -> Vec<u8> {
+        let mut bytes = vec![0u8; bits.len().div_ceil(8)];
+        for (index, done) in bits.iter().enumerate() {
+            if *done {
+                bytes[index / 8] |= 1 << (index % 8);
+            }
+        }
+        bytes
+    }
+
+    /// Bitmap length restore accepts for `total`, or `None` when `total` is
+    /// already outside the resumable range.
+    fn expected_bits(total: u64) -> Option<usize> {
+        if !(1..=MAX_SEGMENTED_TOTAL).contains(&total) {
+            return None;
+        }
+        Some(total.div_ceil(piece_len(total)) as usize)
+    }
+
+    /// Expand the packed bitmap for `total`. A damaged payload returns an
+    /// empty bitmap that restore drops, so one bad row never costs the whole
+    /// queue or an oversized allocation.
+    fn unpack(text: &str, total: u64) -> Vec<bool> {
+        let Some(bits) = expected_bits(total) else {
+            return Vec::new();
+        };
+        let bytes = bits.div_ceil(8);
+        // Bound before decoding: a corrupt file must not allocate a bitmap
+        // larger than any valid one.
+        if text.len() > bytes.div_ceil(3) * 4 {
+            return Vec::new();
+        }
+        let Ok(decoded) = STANDARD.decode(text) else {
+            return Vec::new();
+        };
+        if decoded.len() != bytes {
+            return Vec::new();
+        }
+        (0..bits)
+            .map(|index| decoded[index / 8] & (1 << (index % 8)) != 0)
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct StoredItem {
     /// Manager id, also staging key; absent before v3 (fresh id on restore). Persisted so retained recordings stay reachable after restart.
@@ -128,7 +233,7 @@ pub(crate) struct StoredItem {
     #[serde(default)]
     pub(crate) progress: f64,
     /// Completed pieces for segmented resume (v2+); absent on v1 or when unneeded.
-    #[serde(default)]
+    #[serde(default, with = "segment_bitmap_serde")]
     pub(crate) segments: Option<SegmentState>,
     /// Multi-file torrent selection (v2+); re-staged on restore or resume would download everything.
     #[serde(default)]
@@ -306,5 +411,63 @@ mod group_metadata_tests {
         let serialized = serde_json::to_value(item).expect("grouped queue item should serialize");
         assert_eq!(serialized["group"]["id"], 41);
         assert_eq!(serialized["group"]["title"], "Course playlist");
+    }
+}
+
+#[cfg(test)]
+mod segment_bitmap_tests {
+    use super::StoredItem;
+    use crate::file_names::PIECE_MIN;
+
+    fn stored_item(segments: serde_json::Value) -> StoredItem {
+        serde_json::from_value(serde_json::json!({
+            "url": "https://example.com/file.mp4",
+            "dest_dir": "/tmp/downloads",
+            "filename": "file.mp4",
+            "status": "paused",
+            "segments": segments,
+        }))
+        .expect("queue item with segments should deserialize")
+    }
+
+    #[test]
+    fn compact_bitmap_round_trips_and_shrinks_the_queue_text() {
+        let done: Vec<bool> = (0..65_536).map(|index| index.is_multiple_of(7)).collect();
+        let item = stored_item(serde_json::json!({
+            "total": 1u64 << 40,
+            "done": &done,
+        }));
+
+        let text = serde_json::to_string(&item).expect("queue item should serialize");
+        let value: serde_json::Value =
+            serde_json::from_str(&text).expect("serialized item is valid JSON");
+        let encoded = value["segments"]["done"]
+            .as_str()
+            .expect("done bitmap must be written as compact text")
+            .len();
+        assert!(
+            encoded < 12_000,
+            "65,536 pieces must cost a few KB, got {encoded} bytes"
+        );
+
+        let restored: StoredItem =
+            serde_json::from_str(&text).expect("compact queue item round-trips");
+        let restored = restored.segments.expect("segments survive the round trip");
+        assert_eq!(restored.total, 1u64 << 40);
+        assert_eq!(restored.done, done);
+    }
+
+    #[test]
+    fn legacy_boolean_bitmap_still_deserializes() {
+        let total = 4 * PIECE_MIN;
+        let done = vec![false, true, false, true];
+        let item = stored_item(serde_json::json!({
+            "total": total,
+            "done": &done,
+        }));
+
+        let segments = item.segments.expect("legacy boolean bitmap survives");
+        assert_eq!(segments.total, total);
+        assert_eq!(segments.done, done);
     }
 }

@@ -181,27 +181,43 @@ fn manifest_hint_from_headers(headers: &HeaderMap) -> Option<ManifestHint> {
     }
 }
 
+/// Explicit HLS/DASH MIME identities. Header hinting and direct-resource
+/// classification both read this table so the two predicates cannot drift.
+const MANIFEST_MIME_TYPES: &[(&str, ManifestHint)] = &[
+    ("application/vnd.apple.mpegurl", ManifestHint::Hls),
+    ("application/mpegurl", ManifestHint::Hls),
+    ("application/x-mpegurl", ManifestHint::Hls),
+    ("audio/mpegurl", ManifestHint::Hls),
+    ("audio/x-mpegurl", ManifestHint::Hls),
+    ("video/mpegurl", ManifestHint::Hls),
+    ("video/vnd.mpegurl", ManifestHint::Hls),
+    ("video/x-mpegurl", ManifestHint::Hls),
+    ("application/dash+xml", ManifestHint::Dash),
+];
+
+/// Lowercase the bare MIME type, dropping parameters such as `charset`.
+fn normalized_mime(content_type: Option<&str>) -> Option<String> {
+    let mime = content_type?.split(';').next().unwrap_or_default().trim();
+    Some(mime.to_ascii_lowercase())
+}
+
+/// Explicit HLS/DASH identity for an already normalized MIME.
+fn manifest_mime(mime: &str) -> Option<ManifestHint> {
+    MANIFEST_MIME_TYPES
+        .iter()
+        .find_map(|&(candidate, hint)| (candidate == mime).then_some(hint))
+}
+
 /// Identify stream protocols from response MIME without accepting the body.
 /// The native parser remains responsible for validating the manifest signature.
 fn manifest_hint_from_content_type(content_type: Option<&str>) -> Option<ManifestHint> {
-    let mime = content_type?
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+    let mime = normalized_mime(content_type)?;
+    if let Some(hint) = manifest_mime(&mime) {
+        return Some(hint);
+    }
+    // Generic textual MIME types are only protocol candidates; native intake
+    // must still validate the bounded HLS/DASH body signature.
     match mime.as_str() {
-        "application/vnd.apple.mpegurl"
-        | "application/mpegurl"
-        | "application/x-mpegurl"
-        | "audio/mpegurl"
-        | "audio/x-mpegurl"
-        | "video/mpegurl"
-        | "video/vnd.mpegurl"
-        | "video/x-mpegurl" => Some(ManifestHint::Hls),
-        "application/dash+xml" => Some(ManifestHint::Dash),
-        // Generic textual MIME types are only protocol candidates; native intake
-        // must still validate the bounded HLS/DASH body signature.
         "text/plain" | "application/xml" | "text/xml" => Some(ManifestHint::Auto),
         _ => None,
     }
@@ -221,11 +237,7 @@ fn is_direct_resource_metadata(
     content_type: Option<&str>,
     content_disposition: Option<&str>,
 ) -> bool {
-    let mime = content_type
-        .and_then(|value| value.split(';').next())
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+    let mime = normalized_mime(content_type).unwrap_or_default();
 
     // Inline filenames do not override explicit HLS/DASH protocol identity.
     if content_disposition.is_some_and(has_attachment_disposition) {
@@ -234,18 +246,7 @@ fn is_direct_resource_metadata(
 
     // Without an attachment, keep explicit HLS/DASH MIME on native intake
     // so bounded body validation can identify the format.
-    if matches!(
-        mime.as_str(),
-        "application/vnd.apple.mpegurl"
-            | "application/mpegurl"
-            | "application/x-mpegurl"
-            | "audio/mpegurl"
-            | "audio/x-mpegurl"
-            | "video/mpegurl"
-            | "video/vnd.mpegurl"
-            | "video/x-mpegurl"
-            | "application/dash+xml"
-    ) {
+    if manifest_mime(&mime).is_some() {
         return false;
     }
 
@@ -350,6 +351,40 @@ mod tests {
                 None,
                 "{content_type:?} is not a protocol identity"
             );
+        }
+    }
+
+    #[test]
+    fn manifest_mime_table_is_pinned_and_shared_by_both_predicates() {
+        const CASES: &[(&str, Option<ManifestHint>)] = &[
+            ("application/vnd.apple.mpegurl", Some(ManifestHint::Hls)),
+            ("application/mpegurl", Some(ManifestHint::Hls)),
+            ("application/x-mpegurl", Some(ManifestHint::Hls)),
+            ("audio/mpegurl", Some(ManifestHint::Hls)),
+            ("audio/x-mpegurl", Some(ManifestHint::Hls)),
+            ("video/mpegurl", Some(ManifestHint::Hls)),
+            ("video/vnd.mpegurl", Some(ManifestHint::Hls)),
+            ("video/x-mpegurl", Some(ManifestHint::Hls)),
+            ("application/dash+xml", Some(ManifestHint::Dash)),
+            ("text/plain", Some(ManifestHint::Auto)),
+            ("application/xml", Some(ManifestHint::Auto)),
+            ("text/xml", Some(ManifestHint::Auto)),
+            ("application/octet-stream", None),
+            ("text/html", None),
+        ];
+
+        for &(mime, expected) in CASES {
+            assert_eq!(
+                manifest_hint_from_content_type(Some(mime)),
+                expected,
+                "{mime} manifest hint"
+            );
+            if expected.is_some() {
+                assert!(
+                    !is_direct_resource_metadata(Some(mime), None),
+                    "{mime} has a manifest hint, so it is not a direct file"
+                );
+            }
         }
     }
 

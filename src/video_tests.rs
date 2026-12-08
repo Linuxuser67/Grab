@@ -40,16 +40,17 @@ use crate::video_runner::{
     run_unified_ytdlp, spawn_recording_watcher,
 };
 use crate::video_spawn::{
-    ProcessGroupGuard, RawDumpOptions, fetch_raw_dump_json, fetch_video_page, reap_child,
-    ytdlp_command,
+    ProcessGroupGuard, RawDumpOptions, discover_ytdlp_output, fetch_raw_dump_json, fetch_video_page,
+    reap_child, ytdlp_command,
 };
 use crate::video_staging::{
     ResumePlan, ResumeQuery, VideoManifest, clean_staging, collect_sidecar, dest_part_path,
-    dir_file_names, discover_unified_output, ensure_staging_dir_in, hls_staging_prefix,
-    is_grab_part, is_sparse_shell, is_ytdlp_fragment, manifest_path, read_manifest,
-    release_remux_lease, reserve_remux_temp, resume_plan, sidecar_path_for, staging_root,
-    stem_reserved_in, sweep_partial_remuxes, sweep_staging_preserving_recordings,
-    unified_candidate, unified_temp_limit, ytdlp_output_template,
+    dir_file_names, discover_unified_output, ensure_staging_dir_in, hls_manifest_has_legacy_prefix,
+    hls_part_dest, hls_staging_prefix, is_grab_part, is_sparse_shell, is_ytdlp_fragment,
+    manifest_path, read_manifest, release_remux_lease, reserve_remux_temp, resume_plan,
+    sidecar_path_for, staging_root, stem_reserved_in, sweep_partial_remuxes,
+    sweep_staging_preserving_recordings, unified_candidate, unified_temp_limit,
+    ytdlp_output_template,
 };
 use crate::video_tools::VideoError;
 use crate::video_tools::{
@@ -5066,6 +5067,84 @@ fn sweep_never_touches_bystander_with_id_like_name() {
 }
 
 #[test]
+fn hls_sweep_is_item_scoped() {
+    // Staging is the user's destination dir: row 1's manifest sweep must
+    // reclaim only row 1's HLS namespace, never row 2's parts or a user file
+    // that merely looks like HLS scratch.
+    let staging = std::env::temp_dir().join(format!("grab-hls-owner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).unwrap();
+    let dest = staging.join("Clip.mp4");
+    let mine = dest_part_path(&hls_part_dest(&dest, 1), "hls", "mp4");
+    let theirs = dest_part_path(&hls_part_dest(&dest, 2), "hls", "mp4");
+    let legacy_user = staging.join("Clip.hls.backup.mp4");
+    std::fs::write(&mine, b"row 1").unwrap();
+    std::fs::write(&theirs, b"row 2").unwrap();
+    std::fs::write(&legacy_user, b"user data").unwrap();
+    for id in [1u64, 2] {
+        let manifest = VideoManifest {
+            page_url: "https://example.com".into(),
+            quality: "720p".into(),
+            video_format_id: Some("h1080".into()),
+            video_ext: String::new(),
+            audio_format_id: String::new(),
+            audio_ext: String::new(),
+            final_bytes: None,
+            staging_name: None,
+            staging_prefix: Some(hls_staging_prefix(&dest, id)),
+            dest_dir: Some(staging.clone()),
+        };
+        let manifest_file = manifest_path(&staging, id);
+        std::fs::create_dir_all(manifest_file.parent().unwrap()).unwrap();
+        std::fs::write(&manifest_file, serde_json::to_string(&manifest).unwrap()).unwrap();
+    }
+
+    sweep_staging_preserving_recordings(&staging, 1);
+
+    assert!(!mine.exists(), "row 1's own HLS part must be reclaimed");
+    assert!(theirs.exists(), "row 2's HLS part belongs to row 2");
+    assert!(legacy_user.exists(), "a user file is not HLS scratch");
+    let _ = std::fs::remove_dir_all(&staging);
+}
+
+#[test]
+fn legacy_hls_manifest_prefix_is_reclaimed_before_rescoping() {
+    // Pre-upgrade parts sit under the shared `{stem}.hls.` prefix, owned only
+    // by the old manifest. Rewriting the manifest must not orphan them.
+    let staging = std::env::temp_dir().join(format!("grab-hls-legacy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).unwrap();
+    let dest = staging.join("Clip.mp4");
+    let legacy = staging.join("Clip.hls.mp4");
+    let other = staging.join("Clip.2.hls.mp4");
+    std::fs::write(&legacy, b"pre-upgrade").unwrap();
+    std::fs::write(&other, b"another row").unwrap();
+    let manifest = VideoManifest {
+        page_url: "https://example.com".into(),
+        quality: "720p".into(),
+        video_format_id: Some("h1080".into()),
+        video_ext: String::new(),
+        audio_format_id: String::new(),
+        audio_ext: String::new(),
+        final_bytes: None,
+        staging_name: None,
+        staging_prefix: Some("Clip.hls.".to_string()),
+        dest_dir: Some(staging.clone()),
+    };
+    let manifest_file = manifest_path(&staging, 1);
+    std::fs::create_dir_all(manifest_file.parent().unwrap()).unwrap();
+    std::fs::write(&manifest_file, serde_json::to_string(&manifest).unwrap()).unwrap();
+
+    assert!(hls_manifest_has_legacy_prefix(&staging, 1, &dest));
+    clean_staging_files(&staging, 1);
+
+    assert!(!legacy.exists(), "pre-upgrade HLS parts must be reclaimed");
+    assert!(other.exists(), "another row's namespace is untouched");
+    assert!(!manifest_file.exists(), "the spent manifest is removed");
+    let _ = std::fs::remove_dir_all(&staging);
+}
+
+#[test]
 fn a_crashed_remux_leaves_only_a_partial_and_it_is_reclaimable() {
     // A remux writes `final.<id>.<n>.<ext>.part` and renames only on success, so a row's own partials are sweepable by construction once their lease shows they were ours.
     let dir = std::env::temp_dir().join(format!("grab-partialremux-{}", std::process::id()));
@@ -6560,7 +6639,7 @@ fn vod_hls_pins_planner_variant_id() {
     );
     // Parts download beside the finished file, never into staging.
     let logged = std::fs::read_to_string(dir.with_extension("argv.log")).unwrap();
-    assert!(logged.contains("v.hls."), "{logged}");
+    assert!(logged.contains(&hls_staging_prefix(&job.dest, job.item_id)), "{logged}");
     let f = logged
         .split_whitespace()
         .position(|a| a == "-f")
@@ -7342,10 +7421,10 @@ fn dest_part_path_keeps_literal_percent_for_real_paths() {
 #[test]
 fn hls_staging_prefix_owns_every_hls_part_name() {
     let dest = std::path::Path::new("/tmp/dl/100%.mp4");
-    let prefix = hls_staging_prefix(dest);
-    assert_eq!(prefix, "100%.hls.");
+    let prefix = hls_staging_prefix(dest, 42);
+    assert_eq!(prefix, "100%.42.hls.");
     for ext in ["mp4", "mp4.part", "ts", "en.srt"] {
-        let name = dest_part_path(dest, "hls", ext);
+        let name = dest_part_path(&hls_part_dest(dest, 42), "hls", ext);
         assert!(
             name.file_name()
                 .and_then(|n| n.to_str())
@@ -7353,6 +7432,61 @@ fn hls_staging_prefix_owns_every_hls_part_name() {
             "{name:?} must be owned by {prefix}"
         );
     }
+}
+
+#[test]
+fn hls_staging_prefix_is_item_scoped() {
+    // Two queued rows with the same destination stem must not share an HLS
+    // namespace: one row's manifest sweep would delete the other's parts.
+    let dest = std::path::Path::new("/tmp/dl/Clip.mp4");
+    let first = hls_staging_prefix(dest, 1);
+    let second = hls_staging_prefix(dest, 2);
+    assert_eq!(first, "Clip.1.hls.");
+    assert_eq!(second, "Clip.2.hls.");
+    let second_part = dest_part_path(&hls_part_dest(dest, 2), "hls", "mp4");
+    assert!(
+        !second_part
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(&first)),
+        "{second_part:?} must not fall under the first row's {first}"
+    );
+    // The owning row still discovers its own namespace.
+    let first_part = dest_part_path(&hls_part_dest(dest, 1), "hls", "mp4");
+    assert!(
+        first_part
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(&first)),
+        "{first_part:?} must fall under its own {first}"
+    );
+}
+
+#[test]
+fn hls_output_discovery_is_item_scoped() {
+    let dir = std::env::temp_dir().join(format!("grab-hls-scope-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("Clip.mp4");
+    let mine = dest_part_path(&hls_part_dest(&dest, 1), "hls", "mp4");
+    let theirs = dest_part_path(&hls_part_dest(&dest, 2), "hls", "mp4");
+    let legacy = dir.join("Clip.hls.backup.mp4");
+    std::fs::write(&mine, vec![0u8; 10]).unwrap();
+    // The other row's file is larger: a shared-prefix scan would claim it.
+    std::fs::write(&theirs, vec![0u8; 999]).unwrap();
+    std::fs::write(&legacy, vec![0u8; 5000]).unwrap();
+
+    assert_eq!(
+        discover_ytdlp_output(&hls_part_dest(&dest, 1), None),
+        Some(mine),
+        "row 1 must discover only its own HLS output"
+    );
+    assert_eq!(
+        discover_ytdlp_output(&hls_part_dest(&dest, 2), None),
+        Some(theirs),
+        "row 2 must discover only its own HLS output"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -9311,7 +9445,7 @@ fn collect_sidecar_moves_and_ignores_missing() {
 fn fake_ytdlp_hls_subs(dir: &std::path::Path) -> std::path::PathBuf {
     // Simulates yt-dlp for the HLS subtitle flow: the language probe
     // (`--dump-json`) reports en/fr subtitles; the media leg writes the media
-    // file plus the `<stem>.hls.en.srt` sidecar that `--write-subs` produces.
+    // file plus the `<stem>.<id>.hls.en.srt` sidecar that `--write-subs` produces.
     let bin = dir.join("fake-ytdlp-hls-subs");
     std::fs::write(
         &bin,
@@ -9347,8 +9481,9 @@ exit 0
 
 #[test]
 fn hls_collects_sidecar_beside_finished_file() {
-    // End to end on the Critical path: the sidecar dropped as `<stem>.hls.en.srt`
-    // must be collected as `<stem>.en.srt` — never orphaned under the part name.
+    // End to end on the Critical path: the sidecar dropped as
+    // `<stem>.<id>.hls.en.srt` must be collected as `<stem>.en.srt` — never
+    // orphaned under the part name.
     let dir = std::env::temp_dir().join(format!("grab-fakehls-subs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -9397,8 +9532,9 @@ fn hls_collects_sidecar_beside_finished_file() {
     assert!(matches!(res, Ok(Some(_))), "got {res:?}");
     assert_eq!(std::fs::read(&job.dest).unwrap(), b"hlsbytes");
     assert_eq!(std::fs::read(dir.join("v.en.srt")).unwrap(), b"subbytes");
+    let hls_prefix = hls_staging_prefix(&job.dest, job.item_id);
     assert!(
-        !dir.join("v.hls.en.srt").exists(),
+        !dir.join(format!("{hls_prefix}en.srt")).exists(),
         "part-namespaced sidecar must be collected, not orphaned"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -9439,8 +9575,9 @@ fn hls_embed_skips_sidecar_collection() {
         !dir.join("v.en.srt").exists(),
         "embedded subtitles must not leave a sidecar"
     );
+    let hls_prefix = hls_staging_prefix(&job.dest, job.item_id);
     assert!(
-        !dir.join("v.hls.en.srt").exists(),
+        !dir.join(format!("{hls_prefix}en.srt")).exists(),
         "part-namespaced sidecar must not be orphaned"
     );
     assert!(
@@ -9671,6 +9808,7 @@ fn stem_reserved_in_matches_namespace_only() {
         "Clip.video.mp4.part",
         "Clip.audio.webm",
         "Clip.hls.mp4",
+        "Clip.2.hls.mp4",
         "Clip.live.ts",
     ]
     .iter()
@@ -10688,12 +10826,13 @@ fn an_hls_leg_honours_a_discard_before_its_commit() {
         "a discarded HLS attempt must not deliver: {res:?}"
     );
     assert!(!dest.exists(), "a discarded HLS attempt was delivered");
+    let prefix = hls_staging_prefix(&job.dest, job.item_id);
     assert!(
         std::fs::read_dir(&staging).unwrap().all(|entry| !entry
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with("v.hls.")),
+            .starts_with(&prefix)),
         "a discarded HLS attempt must reclaim its parts"
     );
     let _ = std::fs::remove_dir_all(&dir);

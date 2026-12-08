@@ -27,10 +27,11 @@ use crate::video_spawn::{
 };
 use crate::video_staging::{
     ResumePlan, ResumeQuery, VideoManifest, clean_staging_files, collect_sidecar, dest_part_path,
-    discover_unified_output, ensure_staging_dir_in, file_len, hls_staging_prefix, info_json_path,
-    live_info_json_path, read_manifest, release_remux_lease, reserve_remux_temp, resume_plan,
-    sidecar_path_for, staging_location_for_dest, sweep_partial_remuxes,
-    sweep_staging_preserving_recordings, write_private,
+    discover_unified_output, ensure_staging_dir_in, file_len, hls_manifest_has_legacy_prefix,
+    hls_part_dest, hls_staging_prefix, info_json_path, live_info_json_path, read_manifest,
+    release_remux_lease, reserve_remux_temp, resume_plan, sidecar_path_for,
+    staging_location_for_dest, sweep_partial_remuxes, sweep_staging_preserving_recordings,
+    write_private,
 };
 use crate::video_tools::{VideoError, ensure_tool_versions, resolve_libraries_off_thread};
 use crate::video_types::{FetchedVideo, VideoOutcome, yt_dlp_reports_currently_live};
@@ -3426,9 +3427,21 @@ pub(crate) async fn run_hls_ytdlp(
             Ok(language) => language,
             Err(()) => return Ok(None),
         };
-    // Record the HLS part namespace (`{stem}.hls.*`) before any bytes land:
-    // without a manifest the discard/startup sweep has no ownership proof and
-    // cannot reclaim the parts. The VOD path below never writes one itself.
+    // HLS parts are item-scoped (`{stem}.{id}.hls.*`): the staging dir is the
+    // user's destination dir, so a shared namespace could be swept by another
+    // row's manifest (or a user file). The path below is a naming device: the
+    // argv and discovery helpers only read its stem.
+    let hls_dest = hls_part_dest(&job.dest, job.item_id);
+    // Pre-upgrade HLS parts live under the shared `{stem}.hls.` prefix. The
+    // manifest written below replaces the old one, their only ownership proof,
+    // so reclaim them now while it still records that prefix.
+    if hls_manifest_has_legacy_prefix(staging, job.item_id, &job.dest) {
+        clean_staging_files(staging, job.item_id);
+    }
+    // Record the HLS part namespace (`{stem}.{id}.hls.*`) before any bytes
+    // land: without a manifest the discard/startup sweep has no ownership
+    // proof and cannot reclaim the parts. The VOD path below never writes one
+    // itself.
     write_manifest(
         staging,
         job.item_id,
@@ -3441,7 +3454,7 @@ pub(crate) async fn run_hls_ytdlp(
             audio_ext: String::new(),
             final_bytes: None,
             staging_name: None,
-            staging_prefix: Some(hls_staging_prefix(&job.dest)),
+            staging_prefix: Some(hls_staging_prefix(&job.dest, job.item_id)),
             dest_dir: None,
         },
     )
@@ -3450,7 +3463,7 @@ pub(crate) async fn run_hls_ytdlp(
         job,
         hls_format_id,
         ffmpeg_bin,
-        &job.dest,
+        &hls_dest,
         playlist_index,
         subtitle_language.as_deref(),
     );
@@ -3561,7 +3574,7 @@ pub(crate) async fn run_hls_ytdlp(
         let detail = ytdlp_failure_detail(&log_tail);
         return Err(VideoError::part_failed(detail));
     }
-    let final_tmp = discover_ytdlp_output(&job.dest, after_move.as_deref());
+    let final_tmp = discover_ytdlp_output(&hls_dest, after_move.as_deref());
     let Some(final_tmp) = final_tmp else {
         return Err(VideoError::part_failed("no output file produced"));
     };
@@ -3589,7 +3602,7 @@ pub(crate) async fn run_hls_ytdlp(
         Err(e) => return Err(VideoError::combine(&e)),
     }
     // Best-effort subtitle sidecar: `-o` is the `hls` part template, so collect
-    // `<stem>.hls.<lang>.srt` beside the finished file (outside the part
+    // `<stem>.<id>.hls.<lang>.srt` beside the finished file (outside the part
     // namespace, so retries and row removal keep it). When embedding, the part
     // sidecar is deleted outright: it lives in the dest dir, so no staging wipe
     // reaches it.
@@ -3597,13 +3610,13 @@ pub(crate) async fn run_hls_ytdlp(
         && let Some(lang) = job.subtitles.as_deref()
     {
         collect_sidecar(
-            &dest_part_path(&job.dest, "hls", &format!("{lang}.srt")),
+            &dest_part_path(&hls_dest, "hls", &format!("{lang}.srt")),
             &job.dest,
             lang,
         );
     } else if let Some(lang) = job.subtitles.as_deref() {
         let _ =
-            tokio::fs::remove_file(dest_part_path(&job.dest, "hls", &format!("{lang}.srt"))).await;
+            tokio::fs::remove_file(dest_part_path(&hls_dest, "hls", &format!("{lang}.srt"))).await;
     }
     sweep_staging_preserving_recordings(staging, job.item_id);
     // Staging is the dest dir itself: never remove it or its parent.

@@ -465,10 +465,17 @@ fn should_auto_add_lookup(auto_add_enabled: bool, url: &str) -> bool {
 }
 
 /// A manifest URL must never be queued as a raw file when extraction fails.
-fn plain_fallback_allowed(url: &str) -> bool {
-    !crate::video::is_video_page(url)
-        && !crate::video::is_stream_manifest_url(url)
-        && !crate::manifest_intake::supports(url)
+///
+/// A named text endpoint is only an HLS guess unless a browser handoff
+/// authenticated the hint, so a plain text response there stays downloadable.
+fn plain_fallback_allowed(url: &str, authenticated_manifest_hint: bool) -> bool {
+    if crate::video::is_video_page(url) || crate::video::is_stream_manifest_url(url) {
+        return false;
+    }
+    if !crate::manifest_intake::supports(url) {
+        return true;
+    }
+    !authenticated_manifest_hint && crate::manifest_intake::is_text_hls_endpoint_url(url)
 }
 
 /// Reuse a native manifest preview on submit when its protocol identity
@@ -946,7 +953,7 @@ async fn lookup_media_inner(
 
     if !crate::manifest_intake::supports(&url) {
         let host = crate::video_probe::page_host(&url);
-        if !plain_fallback_allowed(&url) {
+        if !plain_fallback_allowed(&url, manifest_hint.is_some()) {
             return lookup_extractors_inner(url, browser, newest_first, proxy, referer).await;
         }
 
@@ -4225,9 +4232,11 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         // Plain fallback for yt-dlp "unsupported url" on non-video
                         // pages (e.g. direct .pdf/.zip links). gallery-dl was
                         // already tried above and found nothing.
-                        let plain_fallback_ok = plain_fallback_allowed(&url)
-                            && e.to_string().to_lowercase().contains("unsupported url");
-                        if plain_fallback_ok {
+                        let plain_fallback_ok =
+                            plain_fallback_allowed(&url, authenticated_manifest_hint);
+                        if plain_fallback_ok
+                            && e.to_string().to_lowercase().contains("unsupported url")
+                        {
                             match queue_plain(
                                 &manager_b,
                                 &dest_b,
@@ -4296,7 +4305,9 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         }
                         // Resolved but nothing playable, and not a listed video
                         // page: same plain fallback as above.
-                        if !probe.fetchable() && plain_fallback_allowed(&url) {
+                        if !probe.fetchable()
+                            && plain_fallback_allowed(&url, authenticated_manifest_hint)
+                        {
                             match queue_plain(
                                 &manager_b,
                                 &dest_b,
@@ -7183,7 +7194,8 @@ mod tests {
             "https://cdn.example.test/stream?format=m3u8",
             "https://cdn.example.test/stream?type=application/dash%2Bxml",
         ] {
-            assert!(!plain_fallback_allowed(url), "{url}");
+            assert!(!plain_fallback_allowed(url, false), "{url}");
+            assert!(!plain_fallback_allowed(url, true), "{url}");
         }
     }
 
@@ -7191,10 +7203,42 @@ mod tests {
     fn stream_manifests_never_use_the_plain_file_fallback() {
         for extension in ["m3u8", "m3u", "pls", "mpd"] {
             let url = format!("https://cdn.example.test/stream.{extension}");
-            assert!(!plain_fallback_allowed(&url), "{url}");
+            assert!(!plain_fallback_allowed(&url, false), "{url}");
+            assert!(!plain_fallback_allowed(&url, true), "{url}");
         }
         assert!(plain_fallback_allowed(
-            "https://cdn.example.test/archive.zip"
+            "https://cdn.example.test/archive.zip",
+            false
+        ));
+        assert!(plain_fallback_allowed(
+            "https://cdn.example.test/archive.zip",
+            true
+        ));
+    }
+
+    #[test]
+    fn unnamed_text_endpoint_without_a_hint_keeps_the_plain_file_fallback() {
+        for endpoint in [
+            "https://cdn.example.test/hls/master.txt",
+            "https://cdn.example.test/hls/playlist.txt",
+            "https://cdn.example.test/hls/manifest.txt",
+        ] {
+            // Without an authenticated handoff the name is only an HLS guess, so
+            // a plain text response can still be queued as a file when extraction fails.
+            assert!(plain_fallback_allowed(endpoint, false), "{endpoint}");
+            // An authenticated hint keeps the manifest URL protected from raw queuing.
+            assert!(!plain_fallback_allowed(endpoint, true), "{endpoint}");
+            // The endpoint still enters native HLS intake first, so a real #EXTM3U
+            // playlist resolves as a manifest before any fallback is considered.
+            assert!(
+                crate::manifest_intake::is_text_hls_endpoint_url(endpoint),
+                "{endpoint}"
+            );
+        }
+        // Ordinary text URLs were never affected.
+        assert!(plain_fallback_allowed(
+            "https://cdn.example.test/notes.txt",
+            false
         ));
     }
 }

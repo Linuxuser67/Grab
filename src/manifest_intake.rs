@@ -672,26 +672,59 @@ async fn staged_handoff_jar(
 /// Mirrors the extension server's MAX_BODY_BYTES cap on a staged handoff body.
 const MAX_HANDOFF_JAR_BYTES: usize = 32 * 1024;
 
+/// Explain why a staged handoff jar was skipped, without logging its contents.
+fn warn_rejected_handoff_jar(path: &std::path::Path, reason: &str) {
+    tracing::warn!(
+        path = %path.display(),
+        reason,
+        "handoff cookie jar rejected; continuing without browser cookies"
+    );
+}
+
 /// Read a staged Netscape cookie jar. An absent, empty or oversized export is
 /// not a handoff.
 async fn read_handoff_jar(path: &std::path::Path) -> Option<std::sync::Arc<reqwest::cookie::Jar>> {
     use tokio::io::AsyncReadExt as _;
 
-    let metadata = tokio::fs::symlink_metadata(path).await.ok()?;
+    let metadata = match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            warn_rejected_handoff_jar(path, "unreadable");
+            return None;
+        }
+    };
     let maximum = u64::try_from(MAX_HANDOFF_JAR_BYTES).ok()?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > maximum {
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        warn_rejected_handoff_jar(path, "unsafe");
         return None;
     }
-    let file = tokio::fs::File::open(path).await.ok()?;
+    if metadata.len() > maximum {
+        warn_rejected_handoff_jar(path, "too large");
+        return None;
+    }
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(_) => {
+            warn_rejected_handoff_jar(path, "unreadable");
+            return None;
+        }
+    };
     let mut contents = Vec::with_capacity(usize::try_from(metadata.len()).ok()?);
     // Read one extra byte so a file that grows after the metadata check is
     // still rejected by the length check below.
     let mut reader = file.take(maximum.saturating_add(1));
-    reader.read_to_end(&mut contents).await.ok()?;
-    if contents.len() > MAX_HANDOFF_JAR_BYTES {
+    if reader.read_to_end(&mut contents).await.is_err() {
+        warn_rejected_handoff_jar(path, "unreadable");
         return None;
     }
-    let text = String::from_utf8(contents).ok()?;
+    if contents.len() > MAX_HANDOFF_JAR_BYTES {
+        warn_rejected_handoff_jar(path, "too large");
+        return None;
+    }
+    let Ok(text) = String::from_utf8(contents) else {
+        warn_rejected_handoff_jar(path, "unreadable");
+        return None;
+    };
     let (jar, count) = crate::cookies::jar_from_export(&text);
     (count > 0).then_some(jar)
 }
@@ -3783,6 +3816,80 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         assert!(
             read_handoff_jar(&oversized).await.is_none(),
             "a jar beyond the extension body cap must not be read unbounded"
+        );
+    }
+
+    #[derive(Clone)]
+    struct SharedLogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedLogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let mut output = self
+                .0
+                .lock()
+                .map_err(|_| std::io::Error::other("handoff diagnostic buffer is poisoned"))?;
+            output.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLogWriter {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_handoff_jars_warn_with_a_reason_and_never_cookie_contents() {
+        let directory = tempfile::tempdir().expect("temporary cookie directory");
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(SharedLogWriter(std::sync::Arc::clone(&output)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let missing = directory.path().join("missing.jar");
+        assert!(read_handoff_jar(&missing).await.is_none());
+
+        let oversized = directory.path().join("oversized.jar");
+        let cookie = ".example.test\tTRUE\t/\tFALSE\t0\tsid\tsecret-cookie-value\n";
+        let mut contents = String::from("# Netscape HTTP Cookie File\n");
+        while contents.len() <= MAX_HANDOFF_JAR_BYTES {
+            contents.push_str(cookie);
+        }
+        std::fs::write(&oversized, contents).expect("oversized jar");
+        assert!(read_handoff_jar(&oversized).await.is_none());
+
+        #[cfg(unix)]
+        {
+            let link = directory.path().join("link.jar");
+            std::os::unix::fs::symlink(&oversized, &link).expect("jar symlink");
+            assert!(read_handoff_jar(&link).await.is_none());
+        }
+
+        let logs = String::from_utf8(output.lock().expect("handoff diagnostic lock").clone())
+            .expect("handoff diagnostics are UTF-8");
+        for reason in ["too large", "unreadable"] {
+            assert!(logs.contains(reason), "missing {reason} warning in: {logs}");
+        }
+        #[cfg(unix)]
+        assert!(logs.contains("unsafe"), "missing unsafe warning in: {logs}");
+        assert!(
+            logs.contains(&missing.display().to_string()),
+            "missing path in: {logs}"
+        );
+        assert!(
+            !logs.contains("secret-cookie-value"),
+            "cookie contents must never be logged: {logs}"
         );
     }
 

@@ -1077,7 +1077,7 @@ async fn poll_live_hls_track(
                         stall_ms = stall_window.as_millis() as u64,
                         "live HLS playlist reload stalled; preserving captured media"
                     );
-                    return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
+                    return Ok(LiveHlsSnapshotOutcome::ReloadStalled);
                 }
 
                 let delay = track.part_target().map_or_else(
@@ -1158,6 +1158,16 @@ fn stop_capture_outcome(intent: crate::video::StopIntent) -> LiveHlsCaptureOutco
         // happened to be polling decide to delete it.
         crate::video::StopIntent::Finish => LiveHlsCaptureOutcome::Finish,
         crate::video::StopIntent::Discard => LiveHlsCaptureOutcome::Discard,
+    }
+}
+
+/// A reload stall is a network outage, not a timeline break: both committed
+/// track prefixes are still valid, so finalize them as a normal Finish.
+fn live_hls_reload_stall_outcome(segment_count: usize) -> LiveHlsCaptureOutcome {
+    if segment_count == 0 {
+        LiveHlsCaptureOutcome::Discard
+    } else {
+        LiveHlsCaptureOutcome::Finish
     }
 }
 
@@ -1325,6 +1335,12 @@ pub(super) async fn run_live_hls_tracks(
         LiveHlsSnapshotOutcome::Stopped(intent) => {
             return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
         }
+        LiveHlsSnapshotOutcome::ReloadStalled => {
+            return Ok(LiveHlsCapture::new(
+                live_hls_reload_stall_outcome(video.accumulator.segment_count()),
+                output,
+            ));
+        }
         LiveHlsSnapshotOutcome::ContinuityLost => {
             return finish_after_live_hls_continuity_loss(
                 &video,
@@ -1371,6 +1387,12 @@ pub(super) async fn run_live_hls_tracks(
             LiveHlsSnapshotOutcome::RetryScheduled => {}
             LiveHlsSnapshotOutcome::Stopped(intent) => {
                 return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
+            }
+            LiveHlsSnapshotOutcome::ReloadStalled => {
+                return Ok(LiveHlsCapture::new(
+                    live_hls_reload_stall_outcome(video.accumulator.segment_count()),
+                    output,
+                ));
             }
             LiveHlsSnapshotOutcome::ContinuityLost => {
                 return finish_after_live_hls_continuity_loss(
@@ -1445,6 +1467,12 @@ pub(super) async fn run_live_hls_tracks(
                 LiveHlsSnapshotOutcome::Stopped(intent) => {
                     return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
                 }
+                LiveHlsSnapshotOutcome::ReloadStalled => {
+                    return Ok(LiveHlsCapture::new(
+                        live_hls_reload_stall_outcome(video.accumulator.segment_count()),
+                        output,
+                    ));
+                }
                 LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
                         &video,
@@ -1487,6 +1515,12 @@ pub(super) async fn run_live_hls_tracks(
                 LiveHlsSnapshotOutcome::RetryScheduled => {}
                 LiveHlsSnapshotOutcome::Stopped(intent) => {
                     return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), output));
+                }
+                LiveHlsSnapshotOutcome::ReloadStalled => {
+                    return Ok(LiveHlsCapture::new(
+                        live_hls_reload_stall_outcome(video.accumulator.segment_count()),
+                        output,
+                    ));
                 }
                 LiveHlsSnapshotOutcome::ContinuityLost => {
                     return finish_after_live_hls_continuity_loss(
@@ -1783,7 +1817,11 @@ mod destination_part_tests {
         .await
         .expect("an expired reload stall must finalize the captured media");
 
-        assert_eq!(outcome, LiveHlsSnapshotOutcome::ContinuityLost);
+        assert_eq!(
+            outcome,
+            LiveHlsSnapshotOutcome::ReloadStalled,
+            "a reload stall is a network outage, not a timeline break"
+        );
         assert_eq!(track.accumulator.segment_count(), 1);
         server.await.expect("playlist error server task");
     }
@@ -2633,6 +2671,20 @@ mod live_hls_outcome_tests {
         assert_eq!(
             live_hls_byte_limit_outcome(0),
             LiveHlsCaptureOutcome::Discard
+        );
+    }
+
+    #[test]
+    fn reload_stall_finishes_committed_media_instead_of_dropping_audio() {
+        assert_eq!(
+            live_hls_reload_stall_outcome(0),
+            LiveHlsCaptureOutcome::Discard,
+            "a stall with no committed segments has nothing to preserve"
+        );
+        assert_eq!(
+            live_hls_reload_stall_outcome(1),
+            LiveHlsCaptureOutcome::Finish,
+            "a stall keeps both committed track prefixes available for finalization"
         );
     }
 

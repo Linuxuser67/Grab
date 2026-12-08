@@ -11092,7 +11092,10 @@ segment-2.m4s
             "offline finalization must not receive a placeholder network client"
         );
         assert!(resolved.resource_retry_client.is_none());
-        assert!(offline_tracks.is_none(), "committed tracks are taken exactly once");
+        assert!(
+            offline_tracks.is_none(),
+            "committed tracks are taken exactly once"
+        );
     }
 
     #[test]

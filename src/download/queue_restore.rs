@@ -3,9 +3,8 @@
 use super::RestoreTaskGuard;
 use super::{DownloadManager, DownloadStatus, RestoreOutcome, RestoreState};
 use crate::download_intake::normalize_url;
-use crate::download_pieces::MAX_SEGMENTED_TOTAL;
-use crate::download_store::{QUEUE_VERSION, StoredItem, StoredQueue};
-use crate::file_names::{piece_len, sane_filename};
+use crate::download_store::{QUEUE_VERSION, StoredItem, StoredQueue, is_valid_segment_bitmap};
+use crate::file_names::sane_filename;
 use crate::runtime::tokio_rt;
 #[cfg(not(test))]
 use gtk4::glib;
@@ -144,13 +143,7 @@ impl DownloadManager {
         }
         // A stored bitmap resumes segmented; misshapen ones are dropped (single-stream fallback stays correct).
         let segments = match &item.segments {
-            Some(s)
-                if s.total > 0
-                    && s.total <= MAX_SEGMENTED_TOTAL
-                    && s.done.len() == s.total.div_ceil(piece_len(s.total)) as usize =>
-            {
-                Some(s.clone())
-            }
+            Some(s) if is_valid_segment_bitmap(s) => Some(s.clone()),
             _ => None,
         };
         // Gallery payload: parse per-entry so one bad shape can't quarantine
@@ -804,6 +797,51 @@ mod queue_read_tests {
             .expect("legacy boolean bitmap survives restore");
         assert_eq!(segments.total, 1 << 40);
         assert_eq!(segments.done, done);
+        assert!(queue_file.is_file());
+        assert!(!queue_file.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn damaged_packed_bitmaps_drop_segments_but_keep_the_row() {
+        let directory = tempfile::tempdir().expect("create queue directory");
+        let queue_file = directory.path().join("queue.json");
+        // 65,536 pieces pack into 8,192 bytes, at most 10,924 base64 chars.
+        let total = 1u64 << 40;
+        let queue = serde_json::json!({
+            "version": QUEUE_VERSION,
+            "items": [
+                {
+                    "url": "https://example.test/bad-base64.iso",
+                    "dest_dir": "/tmp/grab-damaged-bitmap",
+                    "filename": "bad-base64.iso",
+                    "status": "paused",
+                    "segments": { "total": total, "done": "!!!!" },
+                },
+                {
+                    "url": "https://example.test/short.iso",
+                    "dest_dir": "/tmp/grab-damaged-bitmap",
+                    "filename": "short.iso",
+                    "status": "paused",
+                    "segments": { "total": total, "done": "AAAA" },
+                },
+                {
+                    "url": "https://example.test/long.iso",
+                    "dest_dir": "/tmp/grab-damaged-bitmap",
+                    "filename": "long.iso",
+                    "status": "paused",
+                    "segments": { "total": total, "done": "A".repeat(20_000) },
+                }
+            ],
+        });
+        let text = serde_json::to_string(&queue).expect("serialize queue");
+        std::fs::write(&queue_file, text).expect("write queue");
+
+        let restored = DownloadManager::load_restore_queue(queue_file.clone())
+            .expect("damaged bitmaps do not fail the read")
+            .expect("damaged bitmaps do not quarantine the queue");
+
+        assert_eq!(restored.len(), 3, "every row survives its damaged bitmap");
+        assert!(restored.iter().all(|entry| entry.segments.is_none()));
         assert!(queue_file.is_file());
         assert!(!queue_file.with_extension("json.bak").exists());
     }

@@ -1,6 +1,7 @@
 //! Queue persistence: row status, versioned queue file and stored items.
 
-use crate::download_pieces::SegmentState;
+use crate::download_pieces::{MAX_SEGMENTED_TOTAL, SegmentState};
+use crate::file_names::piece_len;
 use gettextrs::gettext;
 use gtk4::glib;
 
@@ -66,7 +67,9 @@ mod concurrency_slot_tests {
     }
 }
 
-pub(crate) const QUEUE_VERSION: u32 = 4;
+/// Queue file schema version. v5 packs segment bitmaps; older builds reject
+/// it by version instead of failing to parse the packed field.
+pub(crate) const QUEUE_VERSION: u32 = 5;
 
 /// One multi-item source collection shared by its child downloads.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -113,16 +116,32 @@ impl DownloadGroup {
     }
 }
 
+/// Piece count a valid resume bitmap holds for `total`, or `None` when
+/// `total` is outside the resumable range.
+pub(crate) fn expected_segment_bits(total: u64) -> Option<usize> {
+    if !(1..=MAX_SEGMENTED_TOTAL).contains(&total) {
+        return None;
+    }
+    Some(total.div_ceil(piece_len(total)) as usize)
+}
+
+/// Whether a stored bitmap is shaped exactly like its download size requires.
+/// Restore drops misshapen bitmaps but keeps their rows.
+pub(crate) fn is_valid_segment_bitmap(segments: &SegmentState) -> bool {
+    expected_segment_bits(segments.total).is_some_and(|bits| segments.done.len() == bits)
+}
+
 /// Serde codec for the stored segment bitmap.
 ///
 /// New queues pack the done flags into bits and base64-encode them, so a
 /// maximum 65,536-piece bitmap costs ~11 KB of text instead of ~400 KB of JSON
-/// booleans. Queues written by older builds stored a plain boolean array and
-/// still deserialize.
+/// booleans. The shape is one-way: older builds quarantine a packed queue
+/// instead of parsing it. Queues written by older builds stored a plain
+/// boolean array and still deserialize.
 mod segment_bitmap_serde {
-    use crate::download_pieces::{MAX_SEGMENTED_TOTAL, SegmentState};
-    use crate::file_names::piece_len;
+    use super::{SegmentState, expected_segment_bits};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::de::{self, SeqAccess, Visitor};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     #[derive(Serialize)]
@@ -137,11 +156,49 @@ mod segment_bitmap_serde {
         done: Done,
     }
 
-    #[derive(Deserialize)]
-    #[serde(untagged)]
     enum Done {
         Packed(String),
         Legacy(Vec<bool>),
+    }
+
+    impl<'de> Deserialize<'de> for Done {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            struct DoneVisitor;
+
+            impl<'a> Visitor<'a> for DoneVisitor {
+                type Value = Done;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    formatter.write_str("a packed segment bitmap or a boolean array")
+                }
+
+                fn visit_str<E>(self, value: &str) -> Result<Done, E>
+                where
+                    E: de::Error,
+                {
+                    Ok(Done::Packed(value.to_string()))
+                }
+
+                fn visit_seq<A>(self, mut sequence: A) -> Result<Done, A::Error>
+                where
+                    A: SeqAccess<'a>,
+                {
+                    // Stream the legacy array instead of buffering it as
+                    // serde's untagged enum would, which multiplies memory
+                    // near the queue read ceiling.
+                    let mut bits = Vec::with_capacity(sequence.size_hint().unwrap_or(0));
+                    while let Some(done) = sequence.next_element::<bool>()? {
+                        bits.push(done);
+                    }
+                    Ok(Done::Legacy(bits))
+                }
+            }
+
+            deserializer.deserialize_any(DoneVisitor)
+        }
     }
 
     pub(super) fn serialize<S>(
@@ -184,32 +241,47 @@ mod segment_bitmap_serde {
         bytes
     }
 
-    /// Bitmap length restore accepts for `total`, or `None` when `total` is
-    /// already outside the resumable range.
-    fn expected_bits(total: u64) -> Option<usize> {
-        if !(1..=MAX_SEGMENTED_TOTAL).contains(&total) {
-            return None;
-        }
-        Some(total.div_ceil(piece_len(total)) as usize)
-    }
-
     /// Expand the packed bitmap for `total`. A damaged payload returns an
     /// empty bitmap that restore drops, so one bad row never costs the whole
     /// queue or an oversized allocation.
     fn unpack(text: &str, total: u64) -> Vec<bool> {
-        let Some(bits) = expected_bits(total) else {
+        let Some(bits) = expected_segment_bits(total) else {
+            tracing::warn!(
+                total,
+                payload_len = text.len(),
+                "dropping segment bitmap: download size is outside the resumable range"
+            );
             return Vec::new();
         };
         let bytes = bits.div_ceil(8);
+        let max_payload = bytes.div_ceil(3) * 4;
         // Bound before decoding: a corrupt file must not allocate a bitmap
         // larger than any valid one.
-        if text.len() > bytes.div_ceil(3) * 4 {
+        if text.len() > max_payload {
+            tracing::warn!(
+                total,
+                payload_len = text.len(),
+                max_payload,
+                "dropping segment bitmap: packed payload is longer than any valid bitmap"
+            );
             return Vec::new();
         }
         let Ok(decoded) = STANDARD.decode(text) else {
+            tracing::warn!(
+                total,
+                payload_len = text.len(),
+                "dropping segment bitmap: packed payload is not valid base64"
+            );
             return Vec::new();
         };
         if decoded.len() != bytes {
+            tracing::warn!(
+                total,
+                payload_len = text.len(),
+                decoded_len = decoded.len(),
+                expected_len = bytes,
+                "dropping segment bitmap: decoded bitmap does not match the download size"
+            );
             return Vec::new();
         }
         (0..bits)
@@ -467,6 +539,25 @@ mod segment_bitmap_tests {
         }));
 
         let segments = item.segments.expect("legacy boolean bitmap survives");
+        assert_eq!(segments.total, total);
+        assert_eq!(segments.done, done);
+    }
+
+    #[test]
+    fn non_byte_aligned_bitmap_round_trips() {
+        // 9 pieces pack into two bytes: the padding bits must not come back
+        // as extra pieces.
+        let total = 9 * PIECE_MIN;
+        let done = vec![true, false, false, true, true, false, true, false, true];
+        let item = stored_item(serde_json::json!({
+            "total": total,
+            "done": &done,
+        }));
+
+        let text = serde_json::to_string(&item).expect("queue item should serialize");
+        let restored: StoredItem =
+            serde_json::from_str(&text).expect("non-byte-aligned bitmap round-trips");
+        let segments = restored.segments.expect("segments survive the round trip");
         assert_eq!(segments.total, total);
         assert_eq!(segments.done, done);
     }

@@ -4232,12 +4232,12 @@ async fn finalize_manifest_download(
     } else if is_hls_playlist_input(&video_input) {
         None
     } else {
-        Some("mov")
+        Some(local_mux_input_demuxer(&video_input))
     };
     let audio_demuxer = match audio_input.as_deref() {
         Some(_) if destination_parts => Some(destination_part_demuxer(audio_hls_plan)),
         Some(path) if is_hls_playlist_input(path) => None,
-        Some(_) => Some("mov"),
+        Some(path) => Some(local_mux_input_demuxer(path)),
         None => None,
     };
     if matches!(mode, ManifestFinalizationMode::MuxStagedTracks) {
@@ -6215,14 +6215,47 @@ fn is_hls_playlist_input(input: &Path) -> bool {
 }
 
 /// Demuxer for an assembled destination part. DASH parts are MP4; HLS parts
-/// hold the source presentation, which is ISO BMFF for fMP4 and MPEG-TS
-/// otherwise.
+/// hold the source presentation, so their container comes from the plan, and
+/// packed audio without a container hint falls back to its codec.
 fn destination_part_demuxer(hls_plan: Option<&HlsPlan>) -> &'static str {
-    match hls_plan {
-        Some(plan) if plan.is_single_init_fmp4_presentation() => "mov",
-        Some(_) => "mpegts",
-        None => "mov",
+    let Some(plan) = hls_plan else {
+        return "mov";
+    };
+    match plan.output_container() {
+        Some(ManifestContainer::Ts) => "mpegts",
+        Some(ManifestContainer::Mp4) => "mov",
+        Some(ManifestContainer::Mkv) => "matroska",
+        None => packed_audio_demuxer(plan),
     }
+}
+
+/// Demuxer for a packed-audio HLS part, read from its segment URIs. Opaque or
+/// mixed segment names fail closed to `data`.
+fn packed_audio_demuxer(plan: &HlsPlan) -> &'static str {
+    let mut demuxer = None;
+    for resource in plan
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == HlsResourceKind::Segment)
+    {
+        let extension = resource
+            .url
+            .path()
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, extension)| extension.to_ascii_lowercase());
+        let candidate = match extension.as_deref() {
+            Some("aac") => "aac",
+            Some("mp3") => "mp3",
+            _ => return "data",
+        };
+        if demuxer.is_some_and(|existing| existing != candidate) {
+            return "data";
+        }
+        demuxer = Some(candidate);
+    }
+    demuxer.unwrap_or("data")
 }
 
 /// Demuxer for a staged local mux input, chosen from its extension. Unknown
@@ -6512,11 +6545,11 @@ async fn run_ffmpeg(
     output: &Path,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<bool, ManifestRunError> {
-    // Integration fixtures hand assembled destination parts to this helper;
-    // those parts are ISO BMFF (HLS fMP4 or DASH MP4), so pin the mov demuxer
-    // instead of letting the extension map treat `.part` as opaque data. A
-    // fixture with an MPEG-TS part must pass its demuxer explicitly.
-    fn part_demuxer(path: &Path) -> Option<&'static str> {
+    // Integration fixtures hand assembled ISO BMFF destination parts (HLS
+    // fMP4 or DASH MP4) to this helper, so pin the mov demuxer instead of
+    // letting the extension map treat `.part` as opaque data. MPEG-TS parts
+    // are not passed here; they would need an explicit demuxer.
+    fn iso_bmff_part_demuxer(path: &Path) -> Option<&'static str> {
         path.file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.ends_with(".part"))
@@ -6528,12 +6561,12 @@ async fn run_ffmpeg(
             FfmpegInput {
                 path: video_input,
                 timestamp_offset: None,
-                demuxer: part_demuxer(video_input),
+                demuxer: iso_bmff_part_demuxer(video_input),
             },
             audio_input.map(|path| FfmpegInput {
                 path,
                 timestamp_offset: None,
-                demuxer: part_demuxer(path),
+                demuxer: iso_bmff_part_demuxer(path),
             }),
             InputTimestampPolicy::Normalize,
             subtitles,
@@ -7399,20 +7432,34 @@ printf '11.400000000\n'
 
     #[test]
     fn destination_part_demuxer_matches_the_assembled_container() {
-        let plain_ts = crate::manifest::plan_hls_media_playlist(
-            "https://cdn.example.test/media.m3u8",
-            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n",
-        )
-        .expect("plain HLS MPEG-TS playlist should plan");
-        let fmp4 = crate::manifest::plan_hls_media_playlist(
-            "https://cdn.example.test/media.m3u8",
-            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nsegment-1.m4s\n#EXT-X-ENDLIST\n",
-        )
-        .expect("fMP4 HLS playlist should plan");
-        assert!(fmp4.is_single_init_fmp4_presentation());
+        let plan = |body: &str| {
+            crate::manifest::plan_hls_media_playlist(
+                "https://cdn.example.test/media.m3u8",
+                body.as_bytes(),
+            )
+            .expect("HLS media playlist should plan")
+        };
+        let plain_ts = plan(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n",
+        );
+        let fmp4 = plan(
+            "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nsegment-1.m4s\n#EXT-X-ENDLIST\n",
+        );
+        let packed_aac =
+            plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\naudio.aac\n#EXT-X-ENDLIST\n");
+        let packed_mp3 =
+            plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\naudio.mp3\n#EXT-X-ENDLIST\n");
+        let opaque =
+            plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment\n#EXT-X-ENDLIST\n");
+        assert_eq!(plain_ts.output_container(), Some(ManifestContainer::Ts));
+        assert_eq!(fmp4.output_container(), Some(ManifestContainer::Mp4));
+        assert_eq!(packed_aac.output_container(), None);
         assert_eq!(destination_part_demuxer(None), "mov");
         assert_eq!(destination_part_demuxer(Some(&plain_ts)), "mpegts");
         assert_eq!(destination_part_demuxer(Some(&fmp4)), "mov");
+        assert_eq!(destination_part_demuxer(Some(&packed_aac)), "aac");
+        assert_eq!(destination_part_demuxer(Some(&packed_mp3)), "mp3");
+        assert_eq!(destination_part_demuxer(Some(&opaque)), "data");
     }
 
     #[cfg(unix)]

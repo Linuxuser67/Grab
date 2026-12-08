@@ -189,6 +189,13 @@ type PendingUrl = (
     Option<crate::extension_server::ManifestHint>,
 );
 
+/// Normalize a handoff URL once, as it enters the pending queue. The drain
+/// writes this exact string into the entry, so the comparison after the idle
+/// never has to re-normalize (or trim) the queued side.
+fn queued_handoff_url(raw: &str) -> Option<String> {
+    crate::download::normalize_url(raw.trim()).ok()
+}
+
 /// Starts the next queued link once the finished lookup's marker is cleared.
 /// The start is deferred to an idle callback so it never re-enters the task
 /// that is still unwinding, and it is skipped while a ready preview or picker
@@ -218,9 +225,10 @@ fn take_next_pending(
 }
 
 /// The drained handoff is written into the entry and activated one idle later.
-/// If the entry moved on meanwhile (the card closed, or a newer handoff was
-/// opened), activating would no-op or submit the wrong URL: put the popped
-/// handoff back at the front of the queue instead.
+/// Queued URLs are normalized once by [`queued_handoff_url`], so the entry
+/// holds exactly the queued text unless it moved on meanwhile (the card
+/// closed, or a newer handoff was opened): activating would no-op or submit
+/// the wrong URL, so put the popped handoff back at the front of the queue.
 fn activate_drained_handoff(
     pending: &RefCell<VecDeque<PendingUrl>>,
     entry_text: &str,
@@ -5515,7 +5523,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
                 // Also queue if the entry holds an unprobed URL: replacing it
                 // would lose the first link.
                 if let Some(raw) = initial_url {
-                    if let Ok(normalized) = crate::download::normalize_url(raw.trim()) {
+                    if let Some(normalized) = queued_handoff_url(&raw) {
                         let st = probe.borrow();
                         let busy = st.inflight.is_some();
                         let has_unprobed = !busy
@@ -6922,6 +6930,36 @@ mod tests {
             queued,
             vec!["https://example.test/a", "https://example.test/c"]
         );
+    }
+
+    #[test]
+    fn handoff_url_with_surrounding_whitespace_is_normalized_once_when_queued() {
+        // The enqueue path stores the normalized form, and the drain writes
+        // that exact string into the entry: a whitespace-padded handoff must
+        // activate on the first idle instead of mismatch-requeueing forever.
+        let queued = queued_handoff_url("  https://example.test/a  ").expect("valid URL");
+        assert_eq!(queued, "https://example.test/a");
+
+        let pending: RefCell<VecDeque<PendingUrl>> = RefCell::new(VecDeque::new());
+        let handoff: PendingUrl = (queued.clone(), None, Vec::new(), None);
+        pending.borrow_mut().push_back(handoff);
+        let popped = take_next_pending(&pending, false, true).expect("open idle card drains");
+
+        // start() sets the entry text from the queued URL verbatim.
+        assert!(activate_drained_handoff(&pending, &queued, popped));
+        assert!(pending.borrow().is_empty(), "activated once, not requeued");
+    }
+
+    #[test]
+    fn plain_handoff_url_still_activates() {
+        let queued = queued_handoff_url("https://example.test/a").expect("valid URL");
+        let pending: RefCell<VecDeque<PendingUrl>> = RefCell::new(VecDeque::new());
+        let handoff: PendingUrl = (queued.clone(), None, Vec::new(), None);
+        pending.borrow_mut().push_back(handoff);
+        let popped = take_next_pending(&pending, false, true).expect("open idle card drains");
+
+        assert!(activate_drained_handoff(&pending, &queued, popped));
+        assert!(pending.borrow().is_empty());
     }
 
     #[test]

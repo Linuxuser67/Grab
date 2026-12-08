@@ -774,6 +774,9 @@ enum LiveHlsSnapshotOutcome {
     Committed,
     RetryScheduled,
     Stopped(crate::video::StopIntent),
+    /// The playlist could not be reloaded for the whole stall window.
+    ReloadStalled,
+    /// The reloaded timeline no longer joins the committed one.
     ContinuityLost,
 }
 

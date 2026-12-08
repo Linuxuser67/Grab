@@ -609,6 +609,24 @@ fn dash_live_reload_stall_window(minimum_update_period: Duration) -> Duration {
         .max(Duration::from_secs(30))
 }
 
+/// A reload stall is a network outage, not a timeline break: any committed
+/// video can be finalized normally so both track prefixes survive.
+fn dash_reload_stall_outcome(has_video_segments: bool) -> DashLiveCaptureOutcome {
+    if has_video_segments {
+        DashLiveCaptureOutcome::Finish
+    } else {
+        DashLiveCaptureOutcome::Discard
+    }
+}
+
+/// Outcomes that discard the committed audio prefix during finalization.
+fn dash_capture_drops_audio(outcome: DashLiveCaptureOutcome) -> bool {
+    matches!(
+        outcome,
+        DashLiveCaptureOutcome::FinishVideoOnly | DashLiveCaptureOutcome::Unrecoverable
+    )
+}
+
 async fn dash_live_resource_needs_fetch(
     directory: &Path,
     resource: &DashResource,
@@ -981,10 +999,7 @@ pub(super) async fn run_live_dash_tracks(
                 .resource_names()
                 .map(str::to_string)
                 .collect::<Vec<_>>();
-            let audio_resources = if matches!(
-                outcome,
-                DashLiveCaptureOutcome::FinishVideoOnly | DashLiveCaptureOutcome::Unrecoverable
-            ) {
+            let audio_resources = if dash_capture_drops_audio(outcome) {
                 None
             } else {
                 audio.as_ref().map(|(track, _)| {
@@ -1183,14 +1198,17 @@ pub(super) async fn run_live_dash_tracks(
                         stall_ms = stall_window.as_millis() as u64,
                         "dynamic DASH MPD refresh stalled; preserving committed media"
                     );
-                    finish_capture!(if video.state.segments.is_empty() {
-                        DashLiveCaptureOutcome::Discard
-                    } else {
-                        DashLiveCaptureOutcome::Unrecoverable
-                    });
+                    finish_capture!(dash_reload_stall_outcome(!video.state.segments.is_empty()));
                 }
-                next_refresh_at =
-                    now.checked_add(minimum_update_period.max(Duration::from_secs(1)));
+                let Some(refresh_at) =
+                    now.checked_add(minimum_update_period.max(Duration::from_secs(1)))
+                else {
+                    return Err(ManifestRunError::Failed(
+                        "The dynamic DASH refresh deadline is outside the supported clock range"
+                            .to_string(),
+                    ));
+                };
+                next_refresh_at = Some(refresh_at);
                 tracing::debug!(
                     error = %error,
                     "transient DASH MPD refresh failure; preserving capture and retrying"
@@ -1415,6 +1433,37 @@ mod dash_live_segment_index_tests {
         assert_eq!(
             dash_live_reload_stall_window(Duration::from_secs(20)),
             Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn reload_stall_finishes_and_keeps_committed_audio() {
+        let outcome = dash_reload_stall_outcome(true);
+        assert_eq!(outcome, DashLiveCaptureOutcome::Finish);
+        assert!(
+            !dash_capture_drops_audio(outcome),
+            "a stalled reload must keep the committed audio prefix"
+        );
+    }
+
+    #[test]
+    fn reload_stall_without_video_is_discarded() {
+        assert_eq!(
+            dash_reload_stall_outcome(false),
+            DashLiveCaptureOutcome::Discard,
+            "a stall with no committed video has nothing to preserve"
+        );
+    }
+
+    #[test]
+    fn genuine_continuity_loss_still_drops_audio() {
+        assert!(!dash_capture_drops_audio(DashLiveCaptureOutcome::Finish));
+        assert!(dash_capture_drops_audio(
+            DashLiveCaptureOutcome::FinishVideoOnly
+        ));
+        assert!(
+            dash_capture_drops_audio(DashLiveCaptureOutcome::Unrecoverable),
+            "only a real timeline break may discard the committed audio"
         );
     }
 

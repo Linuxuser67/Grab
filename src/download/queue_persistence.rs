@@ -542,10 +542,18 @@ mod queue_size_budget_tests {
         item
     }
 
+    /// Bulky non-bitmap payload: gallery jobs can carry long file lists, so a
+    /// queue can still outgrow the soft cap now that bitmaps are compact.
+    fn bulky_done_item(index: usize) -> StoredItem {
+        let mut item = segmented_item(index, "done");
+        item.gallery = Some(serde_json::json!({ "blob": "x".repeat(400_000) }));
+        item
+    }
+
     #[test]
     fn persist_prunes_old_done_history_but_keeps_pending_rows() {
         let mut items = vec![segmented_item(0, "paused")];
-        items.extend((1..=30).map(|index| segmented_item(index, "done")));
+        items.extend((1..=30).map(bulky_done_item));
         let queue = StoredQueue {
             version: QUEUE_VERSION,
             items,

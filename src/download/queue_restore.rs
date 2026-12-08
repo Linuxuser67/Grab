@@ -3,9 +3,8 @@
 use super::RestoreTaskGuard;
 use super::{DownloadManager, DownloadStatus, RestoreOutcome, RestoreState};
 use crate::download_intake::normalize_url;
-use crate::download_pieces::MAX_SEGMENTED_TOTAL;
-use crate::download_store::{QUEUE_VERSION, StoredItem, StoredQueue};
-use crate::file_names::{piece_len, sane_filename};
+use crate::download_store::{QUEUE_VERSION, StoredItem, StoredQueue, is_valid_segment_bitmap};
+use crate::file_names::sane_filename;
 use crate::runtime::tokio_rt;
 #[cfg(not(test))]
 use gtk4::glib;
@@ -144,13 +143,7 @@ impl DownloadManager {
         }
         // A stored bitmap resumes segmented; misshapen ones are dropped (single-stream fallback stays correct).
         let segments = match &item.segments {
-            Some(s)
-                if s.total > 0
-                    && s.total <= MAX_SEGMENTED_TOTAL
-                    && s.done.len() == s.total.div_ceil(piece_len(s.total)) as usize =>
-            {
-                Some(s.clone())
-            }
+            Some(s) if is_valid_segment_bitmap(s) => Some(s.clone()),
             _ => None,
         };
         // Gallery payload: parse per-entry so one bad shape can't quarantine
@@ -716,9 +709,8 @@ mod path_validation_tests {
 
 #[cfg(test)]
 mod queue_read_tests {
-    use super::{DownloadManager, MAX_QUEUE_BYTES, MAX_QUEUE_READ_BYTES};
-    use crate::download_pieces::SegmentState;
-    use crate::download_store::{QUEUE_VERSION, StoredItem, StoredQueue};
+    use super::{DownloadManager, MAX_QUEUE_BYTES, MAX_QUEUE_ITEMS, MAX_QUEUE_READ_BYTES};
+    use crate::download_store::{QUEUE_VERSION, StoredItem};
 
     #[test]
     fn non_utf8_queue_is_quarantined_as_corrupt_data() {
@@ -736,31 +728,24 @@ mod queue_read_tests {
 
     #[test]
     fn oversized_queue_is_restored_instead_of_quarantined() {
-        // Resumable entries with segment bitmaps can push a perfectly valid
-        // queue past MAX_QUEUE_BYTES (30 such entries here). Quarantining it
-        // loses the user's whole pending queue, so it must still restore.
+        // Legacy queues stored one JSON boolean per piece: resumable entries
+        // with segment bitmaps can push a perfectly valid queue past
+        // MAX_QUEUE_BYTES (30 such entries here). Quarantining it loses the
+        // user's whole pending queue, so it must still restore.
         let directory = tempfile::tempdir().expect("create queue directory");
         let queue_file = directory.path().join("queue.json");
-        let items: Vec<StoredItem> = (0..30)
+        let items: Vec<serde_json::Value> = (0..30)
             .map(|index| {
-                let mut item: StoredItem = serde_json::from_value(serde_json::json!({
+                serde_json::json!({
                     "url": format!("https://example.test/{index}.iso"),
                     "dest_dir": "/tmp/grab-oversized-queue",
                     "filename": format!("{index}.iso"),
                     "status": "paused",
-                }))
-                .expect("valid stored item");
-                item.segments = Some(SegmentState {
-                    total: 1 << 40,
-                    done: vec![false; 65_536],
-                });
-                item
+                    "segments": { "total": 1u64 << 40, "done": vec![false; 65_536] },
+                })
             })
             .collect();
-        let queue = StoredQueue {
-            version: QUEUE_VERSION,
-            items,
-        };
+        let queue = serde_json::json!({ "version": QUEUE_VERSION, "items": items });
         let text = serde_json::to_string(&queue).expect("serialize queue");
         assert!(
             text.len() as u64 > MAX_QUEUE_BYTES,
@@ -781,6 +766,105 @@ mod queue_read_tests {
         assert_eq!(segments.done.len(), 65_536);
         assert!(queue_file.is_file());
         assert!(!queue_file.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn legacy_boolean_segment_bitmap_restores_identically() {
+        let directory = tempfile::tempdir().expect("create queue directory");
+        let queue_file = directory.path().join("queue.json");
+        let done: Vec<bool> = (0..65_536).map(|index| index % 3 == 0).collect();
+        let queue = serde_json::json!({
+            "version": QUEUE_VERSION,
+            "items": [{
+                "url": "https://example.test/legacy.iso",
+                "dest_dir": "/tmp/grab-legacy-bitmap",
+                "filename": "legacy.iso",
+                "status": "paused",
+                "segments": { "total": 1u64 << 40, "done": &done },
+            }],
+        });
+        let text = serde_json::to_string(&queue).expect("serialize legacy queue");
+        std::fs::write(&queue_file, text).expect("write legacy queue");
+
+        let restored = DownloadManager::load_restore_queue(queue_file.clone())
+            .expect("legacy queue read succeeds")
+            .expect("legacy queue restores");
+
+        assert_eq!(restored.len(), 1);
+        let segments = restored[0]
+            .segments
+            .as_ref()
+            .expect("legacy boolean bitmap survives restore");
+        assert_eq!(segments.total, 1 << 40);
+        assert_eq!(segments.done, done);
+        assert!(queue_file.is_file());
+        assert!(!queue_file.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn damaged_packed_bitmaps_drop_segments_but_keep_the_row() {
+        let directory = tempfile::tempdir().expect("create queue directory");
+        let queue_file = directory.path().join("queue.json");
+        // 65,536 pieces pack into 8,192 bytes, at most 10,924 base64 chars.
+        let total = 1u64 << 40;
+        let queue = serde_json::json!({
+            "version": QUEUE_VERSION,
+            "items": [
+                {
+                    "url": "https://example.test/bad-base64.iso",
+                    "dest_dir": "/tmp/grab-damaged-bitmap",
+                    "filename": "bad-base64.iso",
+                    "status": "paused",
+                    "segments": { "total": total, "done": "!!!!" },
+                },
+                {
+                    "url": "https://example.test/short.iso",
+                    "dest_dir": "/tmp/grab-damaged-bitmap",
+                    "filename": "short.iso",
+                    "status": "paused",
+                    "segments": { "total": total, "done": "AAAA" },
+                },
+                {
+                    "url": "https://example.test/long.iso",
+                    "dest_dir": "/tmp/grab-damaged-bitmap",
+                    "filename": "long.iso",
+                    "status": "paused",
+                    "segments": { "total": total, "done": "A".repeat(20_000) },
+                }
+            ],
+        });
+        let text = serde_json::to_string(&queue).expect("serialize queue");
+        std::fs::write(&queue_file, text).expect("write queue");
+
+        let restored = DownloadManager::load_restore_queue(queue_file.clone())
+            .expect("damaged bitmaps do not fail the read")
+            .expect("damaged bitmaps do not quarantine the queue");
+
+        assert_eq!(restored.len(), 3, "every row survives its damaged bitmap");
+        assert!(restored.iter().all(|entry| entry.segments.is_none()));
+        assert!(queue_file.is_file());
+        assert!(!queue_file.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn worst_case_compact_queue_stays_below_the_read_ceiling() {
+        // The largest resumable row (65,536 pieces) encodes to ~11 KB now, so
+        // even a queue at the item cap cannot reach the read ceiling that
+        // quarantines the whole file before the cap applies.
+        let item: StoredItem = serde_json::from_value(serde_json::json!({
+            "url": "https://example.test/max.iso",
+            "dest_dir": "/tmp/grab-max-bitmap",
+            "filename": "max.iso",
+            "status": "paused",
+            "segments": { "total": 1u64 << 40, "done": vec![false; 65_536] },
+        }))
+        .expect("valid stored item");
+        let text = serde_json::to_string(&item).expect("max bitmap row serializes");
+        assert!(
+            (text.len() as u64) * (MAX_QUEUE_ITEMS as u64) < MAX_QUEUE_READ_BYTES,
+            "worst-case queue ({} bytes per row) must stay under the read ceiling",
+            text.len()
+        );
     }
 
     #[test]

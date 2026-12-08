@@ -185,9 +185,6 @@ jobs:
         run: ./build-aux/check-release-consistency.py
       - run: python3 build-aux/test-gen-cargo-sources.py
       - run: ./build-aux/gen-cargo-sources.py --check
-      # Grab's fixture is canonical for shared URL-candidate behavior.
-      # The extension's CI checks its copy against Grab/main; keep this one-way
-      # so a fixture update can merge here before the extension sync PR.
   # Read-only secret and supply-chain scanning: gitleaks over the full
   # history, cargo-audit against the RustSec advisory DB, and cargo-deny
   # checks for duplicate versions, licenses, and dependency sources. Scanner

@@ -1313,6 +1313,74 @@ async fn publish_merged_dash_blocking(
     .map_err(std::io::Error::other)?
 }
 
+/// Stream kinds ffprobe reported for one media file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ProbedStreams {
+    video: bool,
+    audio: bool,
+}
+
+impl ProbedStreams {
+    /// Parse ffprobe `stream=codec_type` values (`default=nw=1:nk=1` output).
+    fn parse(ffprobe_stdout: &str) -> Self {
+        let mut streams = Self::default();
+        for codec_type in ffprobe_stdout.lines().map(str::trim) {
+            match codec_type {
+                "video" => streams.video = true,
+                "audio" => streams.audio = true,
+                _ => {}
+            }
+        }
+        streams
+    }
+
+    /// The first stream a DASH merge of a video and an audio format must keep.
+    fn missing_required(self) -> Option<&'static str> {
+        if !self.video {
+            Some("video")
+        } else if !self.audio {
+            Some("audio")
+        } else {
+            None
+        }
+    }
+}
+
+/// Probe a local media file's stream kinds with the ffprobe beside `ffmpeg_bin`.
+/// `None` means the probe could not tell us, which the merge treats as failure.
+async fn probe_stream_kinds(ffmpeg_bin: &Path, input: &Path) -> Option<ProbedStreams> {
+    let ffprobe = ffmpeg_bin.with_file_name("ffprobe");
+    let mut cmd = tokio::process::Command::new(&ffprobe);
+    cmd.kill_on_drop(true);
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        cmd.args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(input)
+        .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        tracing::warn!(
+            input = %input.display(),
+            error = %String::from_utf8_lossy(&output.stderr).trim(),
+            "ffprobe could not inspect a DASH partial"
+        );
+        return None;
+    }
+    Some(ProbedStreams::parse(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
 /// One direct download through a single yt-dlp invocation: Grab claims the output into place (EXDEV-safe, no clobber) and wipes staging.
 /// Returns the finished size, or `None` on user abort (the caller stays quiet).
 /// On Preserve abort of a DASH download, partial video+audio are merged into
@@ -1415,6 +1483,21 @@ async fn try_merge_dash_partials(
     .ok()?;
     if size == 0 {
         merged_dir.cleanup().await;
+        return None;
+    }
+    // The optional maps let FFmpeg exit 0 after silently dropping a stream:
+    // DASH parts are size-sorted, not typed. Never report a merge complete
+    // without both a video and an audio stream; keep the parts for resume.
+    let Some(streams) = probe_stream_kinds(ffmpeg_bin, &merged_tmp).await else {
+        merged_dir.cleanup().await;
+        tracing::warn!("could not probe the merged DASH output; keeping the parts for resume");
+        return None;
+    };
+    if let Some(missing) = streams.missing_required() {
+        merged_dir.cleanup().await;
+        tracing::warn!(
+            "merged DASH partials lost their {missing} stream; keeping the parts for resume"
+        );
         return None;
     }
     // Removal can win while FFmpeg is merging; only commit if this row still owns delivery.

@@ -819,6 +819,8 @@ pub(crate) struct HlsLiveAccumulator {
     local_playlist: Option<MediaPlaylist>,
     target_duration: Option<u64>,
     segment_identities: Vec<String>,
+    /// MSN parsed once per retained segment, parallel to `segment_identities`.
+    segment_sequences: Vec<Option<u64>>,
     low_latency: Option<HlsLiveAccumulatorLowLatency>,
     seen_resources: HashSet<String>,
     seen_key_resources: HashSet<String>,
@@ -898,6 +900,7 @@ impl HlsLiveAccumulator {
         let mut seen_resources = HashSet::new();
         let mut seen_key_resources = HashSet::new();
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
+        let mut segment_sequences = Vec::with_capacity(playlist.segments.len());
         for segment in &playlist.segments {
             if segment.byte_range.is_some()
                 || segment
@@ -954,6 +957,7 @@ impl HlsLiveAccumulator {
             } else {
                 hls_standard_live_segment_identity(segment)
             });
+            segment_sequences.push(standard_live_resource_sequence(&segment.uri));
         }
 
         let target_duration = playlist.target_duration;
@@ -992,6 +996,7 @@ impl HlsLiveAccumulator {
             local_playlist: Some(playlist),
             target_duration: Some(target_duration),
             segment_identities,
+            segment_sequences,
             low_latency,
             seen_resources,
             seen_key_resources,
@@ -1035,7 +1040,9 @@ impl HlsLiveAccumulator {
             .local_playlist
             .as_ref()
             .map_or(&[][..], |playlist| playlist.segments.as_slice());
-        if retained_segments.len() != self.segment_identities.len() {
+        if retained_segments.len() != self.segment_identities.len()
+            || retained_segments.len() != self.segment_sequences.len()
+        {
             return Err(ManifestError::UnsupportedPlaylist);
         }
 
@@ -1043,13 +1050,15 @@ impl HlsLiveAccumulator {
         // any overlap. Permit that case only when the staged tail proves the
         // incoming playlist starts at its exact successor MSN. All other
         // no-overlap windows still fail closed.
-        let expected_next_sequence = retained_segments
+        let expected_next_sequence = self
+            .segment_sequences
             .last()
-            .and_then(|segment| standard_live_resource_sequence(&segment.uri))
+            .copied()
+            .flatten()
             .and_then(|sequence| sequence.checked_add(1));
         let (overlap_start, overlap_len) = match standard_live_overlap(
             &self.segment_identities,
-            retained_segments,
+            &self.segment_sequences,
             snapshot.local_playlist.media_sequence,
             &snapshot.local_playlist.segments,
         ) {
@@ -1226,6 +1235,12 @@ impl HlsLiveAccumulator {
                     .map(hls_standard_live_segment_identity),
             );
         }
+        self.segment_sequences.extend(
+            update
+                .new_segments
+                .iter()
+                .map(|segment| standard_live_resource_sequence(&segment.uri)),
+        );
         if let HlsLiveUpdateKind::LowLatency { new_unit_ids } = update.kind {
             let state = self
                 .low_latency
@@ -1444,7 +1459,7 @@ const MIN_CONTAINED_LIVE_OVERLAP: usize = 2;
 /// which accepts an alignment only when the evidence is unambiguous.
 fn standard_live_overlap(
     retained: &[String],
-    retained_segments: &[m3u8_rs::MediaSegment],
+    retained_sequences: &[Option<u64>],
     snapshot_media_sequence: u64,
     snapshot: &[m3u8_rs::MediaSegment],
 ) -> Result<(usize, usize), ManifestError> {
@@ -1463,9 +1478,10 @@ fn standard_live_overlap(
     // Segment identities can repeat (looping/slate content). While the
     // incoming MSN is still in the retained range, its staged sequence number
     // disambiguates identical resources and must take precedence over KMP.
-    if let Some(overlap_start) = retained_segments.iter().position(|segment| {
-        standard_live_resource_sequence(&segment.uri) == Some(snapshot_media_sequence)
-    }) {
+    if let Some(overlap_start) = retained_sequences
+        .iter()
+        .position(|sequence| *sequence == Some(snapshot_media_sequence))
+    {
         let overlap_len = identities.len().min(retained.len() - overlap_start);
         if retained[overlap_start..overlap_start + overlap_len]
             .iter()
@@ -5399,6 +5415,47 @@ segment.ts
 
         assert!(update.new_resource_names().next().is_none());
         assert!(!update.changed);
+    }
+
+    #[test]
+    fn live_accumulator_caches_sequence_numbers_with_retained_segments() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\nsegment-100-0123456789abcdef0123456789abcdef.bin\n#EXTINF:4,\nsegment-101-0123456789abcdef0123456789abcdef.bin\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator.prepare_update(&initial).expect("prepare initial");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial");
+        assert_eq!(accumulator.segment_sequences, vec![Some(100), Some(101)]);
+
+        // The capture keeps history locally, so the cache grows in lockstep
+        // with the retained segments instead of being re-parsed per poll.
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:101\n#EXTINF:4,\nsegment-101-0123456789abcdef0123456789abcdef.bin\n#EXTINF:4,\nsegment-102-0123456789abcdef0123456789abcdef.bin\n",
+        )
+        .expect("next live snapshot");
+        let update = accumulator.prepare_update(&next).expect("prepare next");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit next");
+        let expected: Vec<Option<u64>> = accumulator
+            .local_playlist
+            .as_ref()
+            .expect("committed playlist")
+            .segments
+            .iter()
+            .map(|segment| standard_live_resource_sequence(&segment.uri))
+            .collect();
+        assert_eq!(accumulator.segment_sequences, expected);
+        assert_eq!(
+            accumulator.segment_sequences.len(),
+            accumulator.segment_identities.len(),
+            "the cache stays parallel to the retained segments"
+        );
     }
 
     #[test]

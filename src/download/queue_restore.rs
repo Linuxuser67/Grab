@@ -772,7 +772,7 @@ mod queue_read_tests {
     fn legacy_boolean_segment_bitmap_restores_identically() {
         let directory = tempfile::tempdir().expect("create queue directory");
         let queue_file = directory.path().join("queue.json");
-        let done: Vec<bool> = (0..65_536).map(|index| index.is_multiple_of(3)).collect();
+        let done: Vec<bool> = (0..65_536).map(|index| index % 3 == 0).collect();
         let queue = serde_json::json!({
             "version": QUEUE_VERSION,
             "items": [{

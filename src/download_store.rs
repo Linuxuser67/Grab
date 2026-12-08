@@ -504,7 +504,7 @@ mod segment_bitmap_tests {
 
     #[test]
     fn compact_bitmap_round_trips_and_shrinks_the_queue_text() {
-        let done: Vec<bool> = (0..65_536).map(|index| index.is_multiple_of(7)).collect();
+        let done: Vec<bool> = (0..65_536).map(|index| index % 7 == 0).collect();
         let item = stored_item(serde_json::json!({
             "total": 1u64 << 40,
             "done": &done,

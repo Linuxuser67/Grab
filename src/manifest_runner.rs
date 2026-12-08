@@ -6188,6 +6188,58 @@ fn is_hls_playlist_input(input: &Path) -> bool {
         .is_some_and(|extension| extension == std::ffi::OsStr::new("m3u8"))
 }
 
+/// Demuxer for a staged local mux input, chosen from its extension. Unknown
+/// extensions fall back to `data`: FFmpeg then treats the file as opaque
+/// instead of probing playlist-like content, so a wrong guess fails the mux
+/// rather than opening nested resources.
+fn local_mux_input_demuxer(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("");
+
+    if ["mp4", "m4a", "m4v", "mov", "3gp", "3g2"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    {
+        "mov"
+    } else if ["webm", "mkv", "mka"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    {
+        "matroska"
+    } else if ["ts", "m2ts", "mts"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    {
+        "mpegts"
+    } else if extension.eq_ignore_ascii_case("srt") {
+        "srt"
+    } else if extension.eq_ignore_ascii_case("vtt") {
+        "webvtt"
+    } else {
+        "data"
+    }
+}
+
+/// Append one local mux input with its demuxer pinned and only the `file`
+/// protocol allowed. FFmpeg otherwise probes the content, so hostile media
+/// detected as HLS/concat could open network URLs outside the guarded
+/// resolver. HLS staging playlists keep their own whitelist and options.
+fn append_mux_input(command: &mut tokio::process::Command, path: &Path) {
+    if is_hls_playlist_input(path) {
+        command.arg("-i").arg(path);
+    } else {
+        command
+            .arg("-protocol_whitelist")
+            .arg("file")
+            .arg("-f")
+            .arg(local_mux_input_demuxer(path))
+            .arg("-i")
+            .arg(path);
+    }
+}
+
 fn add_hls_staging_options(command: &mut tokio::process::Command) {
     // Every HLS child URI is rewritten to a generated, single-component
     // .bin staging name. Permit .m3u8 for FFmpeg to reopen the growing local
@@ -6624,7 +6676,7 @@ async fn run_ffmpeg_with_offsets_timeout(
     if let Some(offset) = video_input.timestamp_offset {
         command.arg("-itsoffset").arg(offset);
     }
-    command.arg("-i").arg(video_input.path);
+    append_mux_input(&mut command, video_input.path);
     // HLS CEA-608/708 captions are in-band video data. The video stream-copy
     // below preserves them; there is no separate subtitle playlist to fetch.
     if let Some(audio_input) = audio_input {
@@ -6637,7 +6689,7 @@ async fn run_ffmpeg_with_offsets_timeout(
         if let Some(offset) = audio_input.timestamp_offset {
             command.arg("-itsoffset").arg(offset);
         }
-        command.arg("-i").arg(audio_input.path);
+        append_mux_input(&mut command, audio_input.path);
     }
     if let Some(subtitle_input) = subtitles.input {
         if is_hls_playlist_input(subtitle_input) {
@@ -6651,7 +6703,7 @@ async fn run_ffmpeg_with_offsets_timeout(
                 .arg("-itsoffset")
                 .arg(format!("{video_start_pts:.9}"));
         }
-        command.arg("-i").arg(subtitle_input);
+        append_mux_input(&mut command, subtitle_input);
     }
     // -map is an output option: it must follow every -i. FFmpeg treats an
     // option placed before the next input as belonging to that input, which
@@ -6846,11 +6898,12 @@ mod tests {
     }
 
     #[cfg(unix)]
-    async fn run_ffmpeg_recording_args(
+    async fn run_ffmpeg_recording_args_for(
         ffmpeg: &Path,
-        output: &Path,
+        video_input: &Path,
         audio_input: Option<&Path>,
         subtitles: SubtitleOutput<'_>,
+        output: &Path,
     ) -> Vec<String> {
         // Finish waits for the fake child to exit, making its captured args deterministic.
         let (sender, mut abort) = tokio::sync::oneshot::channel();
@@ -6860,7 +6913,7 @@ mod tests {
         run_ffmpeg_with_offsets(
             ffmpeg,
             FfmpegInput {
-                path: Path::new("video.m3u8"),
+                path: video_input,
                 timestamp_offset: None,
             },
             audio_input.map(|path| FfmpegInput {
@@ -6879,6 +6932,39 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    #[cfg(unix)]
+    async fn run_ffmpeg_recording_args(
+        ffmpeg: &Path,
+        output: &Path,
+        audio_input: Option<&Path>,
+        subtitles: SubtitleOutput<'_>,
+    ) -> Vec<String> {
+        run_ffmpeg_recording_args_for(
+            ffmpeg,
+            Path::new("video.m3u8"),
+            audio_input,
+            subtitles,
+            output,
+        )
+        .await
+    }
+
+    #[cfg(unix)]
+    fn assert_pinned_local_input(args: &[String], path: &str, demuxer: &str) {
+        let input = args
+            .windows(2)
+            .position(|pair| pair == ["-i", path])
+            .unwrap_or_else(|| panic!("missing FFmpeg input {path}: {args:?}"));
+        let before_input = args[..input]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert!(
+            before_input.ends_with(&["-protocol_whitelist", "file", "-f", demuxer]),
+            "{path} must be file-only and pinned to the {demuxer} demuxer: {args:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -7160,6 +7246,59 @@ printf '11.400000000\n'
                 .any(|pair| pair == ["-protocol_whitelist", "file,crypto"]),
             "the HLS local mux must not gain network protocol access: {args:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_mux_inputs_are_pinned_and_sandboxed_while_hls_keeps_its_options() {
+        let directory = tempfile::tempdir().expect("create FFmpeg argument test directory");
+        let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+        let output = directory.path().join("output.mp4");
+
+        let local_args = run_ffmpeg_recording_args_for(
+            &ffmpeg,
+            Path::new("video.mp4"),
+            None,
+            SubtitleOutput {
+                input: Some(Path::new("external-captions.srt")),
+                embed: true,
+                sidecar: None,
+                format: SubtitleFormat::Text,
+                metadata: None,
+                align_to_video_start: false,
+            },
+            &output,
+        )
+        .await;
+        assert_pinned_local_input(&local_args, "video.mp4", "mov");
+        assert_pinned_local_input(&local_args, "external-captions.srt", "srt");
+
+        let hls_args =
+            run_ffmpeg_recording_args(&ffmpeg, &output, None, SubtitleOutput::default()).await;
+        assert!(
+            hls_args
+                .windows(2)
+                .any(|pair| pair == ["-protocol_whitelist", "file,crypto"]),
+            "HLS playlists keep their crypto-enabled whitelist: {hls_args:?}"
+        );
+        assert!(
+            !hls_args
+                .windows(2)
+                .any(|pair| pair == ["-protocol_whitelist", "file"]),
+            "the HLS whitelist must not be narrowed or duplicated: {hls_args:?}"
+        );
+    }
+
+    #[test]
+    fn local_mux_input_demuxer_pins_known_containers_and_fails_closed() {
+        assert_eq!(local_mux_input_demuxer(Path::new("video.mp4")), "mov");
+        assert_eq!(local_mux_input_demuxer(Path::new("audio.M4A")), "mov");
+        assert_eq!(local_mux_input_demuxer(Path::new("video.webm")), "matroska");
+        assert_eq!(local_mux_input_demuxer(Path::new("video.ts")), "mpegts");
+        assert_eq!(local_mux_input_demuxer(Path::new("captions.vtt")), "webvtt");
+        assert_eq!(local_mux_input_demuxer(Path::new("captions.srt")), "srt");
+        assert_eq!(local_mux_input_demuxer(Path::new("playlist.pls")), "data");
+        assert_eq!(local_mux_input_demuxer(Path::new("no-extension")), "data");
     }
 
     #[cfg(unix)]

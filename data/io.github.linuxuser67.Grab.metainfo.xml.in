@@ -58,6 +58,19 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.8" date="2026-12-08">
+      <description>
+        <ul>
+          <li>Manifests: harden HLS parsing, refuse ambiguous live overlaps, cap live target durations, keep committed audio when a live reload stalls, bound segment transfers, and close destination-part and staging crash windows.</li>
+          <li>Downloads: keep expanded playlists queued, compact persisted segment bitmaps, retry verified manifests before falling back, and never adopt or truncate another row's file during rename or Undo.</li>
+          <li>Video: keep subtitle and chapter metadata for --load-info-json, scope HLS staging files to their item, sandbox local FFmpeg mux inputs, fail the DASH partial merge when a stream is missing, and keep plain files at named HLS endpoints downloadable.</li>
+          <li>Add card: keep queued handoffs and public-only DNS leases tied to the card, and release row and picker widgets.</li>
+          <li>Network: keep loopback out of the system proxy, validate exported cookie fields, and bound and reject malformed handoff cookie jars with a visible warning.</li>
+          <li>Extension: drop idle loopback connections and document the Hello binding.</li>
+          <li>Security: redact native lookup errors in logs.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.8~beta.4" type="development" date="2026-12-07">
       <description>
         <ul>

@@ -233,6 +233,9 @@ fn dash_preserve_merge_does_not_clobber_existing_destination() {
     )
     .unwrap();
     std::fs::set_permissions(&fake_ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake_ffprobe = base.join("ffprobe");
+    std::fs::write(&fake_ffprobe, "#!/bin/sh\nprintf 'video\\naudio\\n'\n").unwrap();
+    std::fs::set_permissions(&fake_ffprobe, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let dest = base.join("video.mp4");
     let user_content = b"user-created file".to_vec();
@@ -268,6 +271,169 @@ fn dash_preserve_merge_does_not_clobber_existing_destination() {
             .starts_with(".grab-dash-merge-")),
         "private merge workspace must be cleaned up"
     );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn dash_merge_probe_parses_codec_types() {
+    let mixed = ProbedStreams::parse("video\nsubtitle\naudio\n");
+    assert!(mixed.video && mixed.audio, "codec types are matched by name");
+
+    let audio_only = ProbedStreams::parse("audio\n");
+    assert!(audio_only.audio && !audio_only.video);
+}
+
+#[test]
+fn dash_merge_probe_requires_video_and_audio() {
+    let complete = ProbedStreams::parse("video\naudio\n");
+    assert_eq!(complete.missing_required(), None);
+
+    let video_only = ProbedStreams::parse("video\nsubtitle\n");
+    assert_eq!(
+        video_only.missing_required(),
+        Some("audio"),
+        "a DASH merge that lost its audio must not be reported complete"
+    );
+
+    let audio_only = ProbedStreams::parse("audio\n");
+    assert_eq!(audio_only.missing_required(), Some("video"));
+
+    let empty = ProbedStreams::parse("");
+    assert_eq!(empty.missing_required(), Some("video"));
+}
+
+/// A successful FFmpeg exit is not proof of a complete download: when the
+/// merged output has no audio stream it must not be published, and both parts
+/// must stay in staging for resume.
+#[cfg(unix)]
+#[test]
+fn dash_preserve_rejects_merge_missing_a_stream() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let base =
+        std::env::temp_dir().join(format!("grab-dash-preserve-missing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let staging = base.join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+
+    let video_part = staging.join("video.7.f137.mp4");
+    let audio_part = staging.join("video.7.f140.m4a");
+    std::fs::write(&video_part, vec![b'v'; 4096]).unwrap();
+    std::fs::write(&audio_part, vec![b'a'; 2048]).unwrap();
+
+    let fake_ffmpeg = base.join("fake-ffmpeg");
+    std::fs::write(
+        &fake_ffmpeg,
+        "#!/bin/sh\nfor output do :; done\nprintf 'merged output' > \"$output\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The merge exits 0, but the muxed result only kept the video stream.
+    let fake_ffprobe = base.join("ffprobe");
+    std::fs::write(&fake_ffprobe, "#!/bin/sh\nprintf 'video\\n'\n").unwrap();
+    std::fs::set_permissions(&fake_ffprobe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let dest = base.join("video.mp4");
+    let gate = AttemptGate::new();
+    let result = crate::runtime::tokio_rt().block_on(try_merge_dash_partials(
+        &fake_ffmpeg,
+        &staging,
+        &dest,
+        7,
+        "https://example.com/video",
+        &gate,
+    ));
+
+    assert_eq!(result, None);
+    assert!(!dest.exists(), "an incomplete merge must not land as done");
+    assert!(video_part.exists(), "video fragment must remain resumable");
+    assert!(audio_part.exists(), "audio fragment must remain resumable");
+    assert!(!gate.was_delivered());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn ffmpeg_tools_available() -> bool {
+    let available = ["ffmpeg", "ffprobe"].into_iter().all(|program| {
+        std::process::Command::new(program)
+            .arg("-version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    });
+    if available {
+        return true;
+    }
+    assert!(
+        std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none(),
+        "GRAB_REQUIRE_FFMPEG_MANIFEST=1 requires both ffmpeg and ffprobe"
+    );
+    eprintln!("SKIP DASH merge stream validation: ffmpeg/ffprobe unavailable");
+    false
+}
+
+/// End-to-end with the real FFmpeg: merging two video-only parts exits 0 and
+/// writes a playable video, but it is not the video+audio download the user
+/// asked for, so it must not be published as complete.
+#[test]
+fn dash_preserve_rejects_real_merge_without_audio() {
+    if !ffmpeg_tools_available() {
+        return;
+    }
+    let base =
+        std::env::temp_dir().join(format!("grab-dash-preserve-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let staging = base.join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+
+    let make_video_part = |name: &str, size: &str| {
+        let path = staging.join(name);
+        let source = format!("testsrc2=size={size}:rate=10");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                source.as_str(),
+                "-t",
+                "1",
+                "-threads",
+                "1",
+                "-c:v",
+                "mpeg4",
+                "-q:v",
+                "5",
+            ])
+            .arg(&path)
+            .status()
+            .expect("run ffmpeg to generate a DASH part");
+        assert!(status.success(), "ffmpeg could not generate {name}");
+        path
+    };
+    let first_part = make_video_part("video.7.f137.mp4", "160x90");
+    let second_part = make_video_part("video.7.f140.mp4", "320x180");
+
+    let dest = base.join("video.mp4");
+    let gate = AttemptGate::new();
+    let result = crate::runtime::tokio_rt().block_on(try_merge_dash_partials(
+        std::path::Path::new("ffmpeg"),
+        &staging,
+        &dest,
+        7,
+        "https://example.com/video",
+        &gate,
+    ));
+
+    assert_eq!(
+        result, None,
+        "an FFmpeg merge that produced no audio must not report complete"
+    );
+    assert!(!dest.exists());
+    assert!(first_part.exists(), "first part must stay resumable");
+    assert!(second_part.exists(), "second part must stay resumable");
+    assert!(!gate.was_delivered());
     let _ = std::fs::remove_dir_all(&base);
 }
 

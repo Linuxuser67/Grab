@@ -5356,6 +5356,21 @@ impl Default for ResourceTransferLimits {
     }
 }
 
+/// Extend a transfer deadline by a deliberate pace sleep, capped so
+/// cumulative extensions never exceed `limits.total`: rate limiting can
+/// stretch the ceiling once, but a slow drip without pacing (sleep ~0)
+/// still hits the total deadline.
+fn pace_extended_deadline(
+    deadline: Instant,
+    slept: Duration,
+    extension_used: &mut Duration,
+    limits: ResourceTransferLimits,
+) -> Instant {
+    let extension = slept.min(limits.total.saturating_sub(*extension_used));
+    *extension_used += extension;
+    deadline + extension
+}
+
 async fn fetch_resource_once(
     client: &reqwest::Client,
     resource_retry_client: Option<&reqwest::Client>,
@@ -5439,6 +5454,7 @@ async fn fetch_resource_once(
     let mut paced = 0_u64;
     let mut last_progress = Instant::now();
     let mut transfer_deadline = Instant::now() + limits.total;
+    let mut pace_extension_used = Duration::ZERO;
     loop {
         let remaining = transfer_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -5499,8 +5515,12 @@ async fn fetch_resource_once(
             chunk.len(),
         )
         .await;
-        // Deliberate rate-limit sleeps do not count against the transfer ceiling.
-        transfer_deadline += pace_started.elapsed();
+        transfer_deadline = pace_extended_deadline(
+            transfer_deadline,
+            pace_started.elapsed(),
+            &mut pace_extension_used,
+            limits,
+        );
         let total = reservation.reserve(chunk.len() as u64)?;
         if last_progress.elapsed() >= Duration::from_millis(100) {
             tx.send(progress_message(total)).ok();
@@ -5972,6 +5992,7 @@ async fn fetch_hls_resource_to_writer(
         let mut paced = 0_u64;
         let mut last_progress = Instant::now();
         let mut transfer_deadline = Instant::now() + limits.total;
+        let mut pace_extension_used = Duration::ZERO;
         loop {
             let remaining = transfer_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -6066,15 +6087,24 @@ async fn fetch_hls_resource_to_writer(
                 last_progress = Instant::now();
             }
             let pace_started = Instant::now();
-            crate::download_rate::pace_chunk(
+            let pacing = crate::download_rate::pace_chunk(
                 &mut paced,
                 pace_start,
                 crate::download_rate::live_rate_limit(),
                 chunk.len(),
-            )
-            .await;
-            // Deliberate rate-limit sleeps do not count against the transfer ceiling.
-            transfer_deadline += pace_started.elapsed();
+            );
+            tokio::pin!(pacing);
+            tokio::select! {
+                biased;
+                _ = &mut *abort => return Ok(false),
+                () = &mut pacing => {}
+            }
+            transfer_deadline = pace_extended_deadline(
+                transfer_deadline,
+                pace_started.elapsed(),
+                &mut pace_extension_used,
+                limits,
+            );
         }
 
         if !response_prefix_checked && !response_prefix.is_empty() {

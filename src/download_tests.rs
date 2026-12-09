@@ -4457,8 +4457,10 @@ fn pump_fallback_single_io_failure_reports_the_real_error() {
             .identity()
             .expect("claim has an inode")
     });
-    // Read-only destination: the prefix truncation worker fails with Io.
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // A FIFO at the destination makes the truncation worker's open fail
+    // with ENXIO (Io) even when tests run as root, unlike permission bits.
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::mkfifo(&file).unwrap();
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
@@ -4484,7 +4486,6 @@ fn pump_fallback_single_io_failure_reports_the_real_error() {
         ack_rx.try_recv().is_err(),
         "no ack must be sent on truncation failure"
     );
-    let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644));
     let _ = std::fs::remove_dir_all(&dest);
 }
 

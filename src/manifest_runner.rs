@@ -5992,7 +5992,7 @@ async fn fetch_hls_resource_to_writer(
         let mut paced = 0_u64;
         let mut last_progress = Instant::now();
         let mut transfer_deadline = Instant::now() + limits.total;
-    let mut pace_extension_used = Duration::ZERO;
+        let mut pace_extension_used = Duration::ZERO;
         loop {
             let remaining = transfer_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {

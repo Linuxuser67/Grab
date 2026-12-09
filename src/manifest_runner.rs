@@ -6024,7 +6024,9 @@ async fn fetch_hls_resource_to_writer(
                 .checked_add(chunk_len)
                 .filter(|size| *size <= MAX_RESOURCE_BYTES)
                 .ok_or_else(|| {
-                    ManifestRunError::Unsupported("An HLS fragment exceeds the 1 GiB limit".to_string())
+                    ManifestRunError::Unsupported(
+                        "An HLS fragment exceeds the 1 GiB limit".to_string(),
+                    )
                 })?;
             if response_prefix_checked {
                 writer

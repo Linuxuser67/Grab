@@ -6138,10 +6138,9 @@ mod tests {
 
         let settings = crate::settings::AppSettings::new();
         let writer = gio::Settings::new(crate::APP_ID);
-        assert!(writer.set_string(
-            crate::settings::key::DOWNLOAD_DIR,
-            "/tmp/grab-first-default",
-        ));
+        writer
+            .set_string(crate::settings::key::DOWNLOAD_DIR, "/tmp/grab-first-default")
+            .expect("set download-dir");
         let store = gio::ListStore::new::<DownloadItem>();
         let manager = DownloadManager::new(store, settings);
         let add_card = build_add_card(Rc::clone(&manager));
@@ -6149,10 +6148,9 @@ mod tests {
         // The user changes the download folder in Preferences while the
         // card exists; closing the card must reset to the *current*
         // effective directory, not the one captured at build time.
-        assert!(writer.set_string(
-            crate::settings::key::DOWNLOAD_DIR,
-            "/tmp/grab-second-default",
-        ));
+        writer
+            .set_string(crate::settings::key::DOWNLOAD_DIR, "/tmp/grab-second-default")
+            .expect("set download-dir");
         assert_eq!(manager.effective_download_dir(), "/tmp/grab-second-default");
         add_card.toggle();
         add_card.toggle();

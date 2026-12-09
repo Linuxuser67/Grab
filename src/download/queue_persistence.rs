@@ -121,19 +121,23 @@ impl DownloadManager {
     /// operations (SegmentsInit preallocation, prefix truncation,
     /// single-stream fallback): the queue file must be durable before
     /// the ack or the file change, unlike the coalesced async path.
-    pub(super) fn persist_queue_sync(&self) {
+    /// Returns false when the queue file could not be made durable
+    /// (restore not ready, serialization failed, or the write failed):
+    /// ack-gated callers must not proceed on false.
+    pub(super) fn persist_queue_sync(&self) -> bool {
         if self.restore_state.get() != RestoreState::Ready {
             self.restore_dirty.set(true);
-            return;
+            return false;
         }
         // Force the snapshot: an ack-gated persist must not skip just
         // because a batch is open.
         if let Some(queue) = self.snapshot_queue_inner(true) {
             let seq = next_queue_write_seq();
             if let Some(text) = Self::serialize_snapshot(queue) {
-                Self::write_queue_file(&text, seq);
+                return Self::write_queue_file(&text, seq);
             }
         }
+        false
     }
 
     /// The persist task body: watches for new queue states and writes them.
@@ -372,7 +376,7 @@ impl DownloadManager {
     /// synchronous one is dropped instead of rolling the file back. Runs via
     /// `spawn_blocking`, never on the async runtime — except the deliberate
     /// synchronous ack-gated persists, which call this on the GTK thread.
-    pub(super) fn write_queue_file(text: &str, seq: u64) {
+    pub(super) fn write_queue_file(text: &str, seq: u64) -> bool {
         // Resolve and prepare the parent here: this function runs on the writer
         // task, synchronously in unit tests, or on the GTK thread for the
         // rare ack-gated persists.
@@ -381,7 +385,7 @@ impl DownloadManager {
             && let Err(e) = std::fs::create_dir_all(parent)
         {
             tracing::error!("could not create download queue directory: {e}");
-            return;
+            return false;
         }
         // Temp name is unique per write (PID + monotonic counter): a pre-existing
         // symlink at this path cannot be predicted, and `create_new` refuses to
@@ -411,13 +415,15 @@ impl DownloadManager {
                 // whose async write landed later.
                 let _write_guard = crate::runtime::lock_recover(&QUEUE_WRITE_LOCK);
                 if seq <= QUEUE_LAST_WRITTEN_SEQ.load(Ordering::Relaxed) {
+                    // A newer generation already landed: this snapshot is
+                    // durable by supersession, so report success.
                     let _ = std::fs::remove_file(&tmp);
-                    return;
+                    return true;
                 }
                 if let Err(e) = std::fs::rename(&tmp, &queue_file) {
                     tracing::error!("could not replace download queue: {e}");
                     let _ = std::fs::remove_file(&tmp);
-                    return;
+                    return false;
                 }
                 QUEUE_LAST_WRITTEN_SEQ.store(seq, Ordering::Relaxed);
                 if let Some(parent) = queue_file.parent()
@@ -429,8 +435,10 @@ impl DownloadManager {
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
                 tracing::error!("could not persist download queue: {e}");
+                return false;
             }
         }
+        true
     }
 }
 

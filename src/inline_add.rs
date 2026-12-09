@@ -5353,7 +5353,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         let dest_dir = Rc::clone(&dest_dir);
         let dest_label = dest_label.clone();
         let opts_revealer = opts_revealer.clone();
-        let default_dir = manager.effective_download_dir();
+        let manager = Rc::clone(&manager);
         let scheduled_at = Rc::clone(&scheduled_at);
         let schedule_switch = schedule_switch.clone();
         let public_host_leases = Rc::clone(&public_host_leases);
@@ -5370,6 +5370,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
             clear_field_error(&url_entry);
             clear_field_error(&torrent_row);
             set_lookup_add(&lookup_add, true);
+            let default_dir = manager.effective_download_dir();
             dest_dir.replace(default_dir.clone());
             dest_label.set_text(&default_dir);
             // The options reopen collapsed with the default destination,
@@ -6139,7 +6140,10 @@ mod tests {
         let settings = crate::settings::AppSettings::new();
         let writer = gio::Settings::new(crate::APP_ID);
         writer
-            .set_string(crate::settings::key::DOWNLOAD_DIR, "/tmp/grab-first-default")
+            .set_string(
+                crate::settings::key::DOWNLOAD_DIR,
+                "/tmp/grab-first-default",
+            )
             .expect("set download-dir");
         let store = gio::ListStore::new::<DownloadItem>();
         let manager = DownloadManager::new(store, settings);
@@ -6149,7 +6153,10 @@ mod tests {
         // card exists; closing the card must reset to the *current*
         // effective directory, not the one captured at build time.
         writer
-            .set_string(crate::settings::key::DOWNLOAD_DIR, "/tmp/grab-second-default")
+            .set_string(
+                crate::settings::key::DOWNLOAD_DIR,
+                "/tmp/grab-second-default",
+            )
             .expect("set download-dir");
         assert_eq!(manager.effective_download_dir(), "/tmp/grab-second-default");
         add_card.toggle();

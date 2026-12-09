@@ -6121,6 +6121,98 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
 }
 
 #[tokio::test]
+async fn ordered_hls_empty_fragment_is_unsupported_not_failed() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind empty-fragment fixture");
+    let address = listener.local_addr().expect("empty-fragment fixture address");
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept fragment request");
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 1024];
+            let read = socket
+                .read(&mut chunk)
+                .await
+                .expect("read fragment request");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&chunk[..read]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write empty fragment response");
+    });
+
+    let root = TempRoot::new("ordered-hls-empty-fragment");
+    let staging = root.path().join("staging");
+    let video_dir = staging.join("video");
+    let destination_dir = root.path().join("destination");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create empty-fragment staging directory");
+    tokio::fs::create_dir_all(&destination_dir)
+        .await
+        .expect("create empty-fragment destination directory");
+    let destination = destination_dir.join("recording.ts");
+    let item_id = 4111;
+    crate::manifest_destination::ensure_plan(&staging, &destination, item_id, false, false)
+        .expect("persist empty-fragment destination plan");
+    let filename = "dash-segment-0.bin".to_string();
+    let (writer, _) = crate::manifest_writer::OrderedTrackWriter::open_destination_part(
+        vec![filename.clone()],
+        &video_dir,
+        &staging,
+        "video-track.ts",
+        &destination,
+        item_id,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .await
+    .expect("open ordered empty-fragment writer");
+    let mut writer = writer.expect("a fresh destination part has a writer");
+    let resource = Resource {
+        url: Url::parse(&format!("http://{address}/segment.bin")).expect("loopback fragment URL"),
+        range: None,
+        filename,
+        key: false,
+    };
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let result = fetch_hls_resource_to_writer(
+        ManifestResourceClients {
+            primary: &client,
+            without_source_headers: None,
+        },
+        &resource,
+        &mut writer,
+        &tx,
+        &downloaded,
+        &mut abort,
+        ResourceTransferLimits::default(),
+    )
+    .await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(ManifestRunError::Unsupported(message)) if message.contains("empty HLS fragment")
+        ),
+        "an empty ordered fragment must classify Unsupported so fallback can run: {result:?}"
+    );
+    server.await.expect("empty-fragment fixture task");
+}
+
+#[tokio::test]
 async fn static_hls_resource_403_without_source_headers_is_not_retried() {
     let root = TempRoot::new("referer-403-no-fallback");
     let (resource_base, server) = spawn_referer_sensitive_resource_server(false).await;

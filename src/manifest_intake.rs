@@ -1342,12 +1342,18 @@ async fn fetch_manifest_with_options(
     }
 }
 
+/// Whether a request error is worth retrying (timeout or connection
+/// reset); deterministic failures (DNS, TLS, refused) fall back.
+pub(super) fn manifest_request_error_is_retryable(error: &reqwest::Error) -> bool {
+    error.is_timeout() || has_connection_reset_cause(error)
+}
+
 /// Only request timeouts and connection resets are worth retrying. DNS guard,
 /// TLS, redirect-policy and other deterministic failures fall back immediately.
 fn manifest_request_error(context: &str, error: reqwest::Error) -> ManifestIntakeError {
     let timed_out = error.is_timeout();
     let connection_reset = has_connection_reset_cause(&error);
-    let retryable = timed_out || connection_reset;
+    let retryable = manifest_request_error_is_retryable(&error);
     let detail = if timed_out {
         "the request timed out".to_string()
     } else if connection_reset {

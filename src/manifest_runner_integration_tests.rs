@@ -6423,6 +6423,38 @@ async fn first_packet_pts_probe_whitelists_file_protocol() {
 }
 
 #[tokio::test]
+async fn resource_request_connect_refused_is_unsupported_not_retryable() {
+    // Deterministic transport failures (refused, DNS, TLS) must fall
+    // back, not retry forever: only timeouts and connection resets are
+    // retryable, matching the intake classifier.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind then release a loopback port");
+    let port = listener.local_addr().expect("loopback port").port();
+    drop(listener);
+    let resource = Resource {
+        url: Url::parse(&format!("https://127.0.0.1:{port}/segment.bin"))
+            .expect("closed loopback URL"),
+        range: None,
+        filename: "segment.bin".to_string(),
+        key: false,
+    };
+    let client = fixture_client();
+    let result = send_manifest_resource_request_once(
+        &client,
+        &resource,
+        "HLS fragment",
+        "Timed out while requesting an HLS fragment",
+        "Could not retrieve an HLS fragment",
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ManifestRunError::Unsupported(_))),
+        "a refused connection must classify Unsupported so fallback can run: {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn static_hls_resource_403_without_source_headers_is_not_retried() {
     let root = TempRoot::new("referer-403-no-fallback");
     let (resource_base, server) = spawn_referer_sensitive_resource_server(false).await;

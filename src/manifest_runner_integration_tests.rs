@@ -5607,6 +5607,45 @@ async fn run_referer_sensitive_static_hls_transfer(
 }
 
 #[tokio::test]
+async fn unreadable_manifest_resource_target_reports_the_inspection_error() {
+    let root = TempRoot::new("inspect-error");
+    // A regular file where the staging directory should be makes the target
+    // inspection fail with ENOTDIR.
+    let staging = root.path().join("not-a-directory");
+    tokio::fs::write(&staging, b"blocker")
+        .await
+        .expect("write staging blocker");
+    let resource = Resource {
+        url: Url::parse("http://127.0.0.1:1/segment.bin").expect("loopback resource URL"),
+        range: None,
+        filename: "segment.bin".to_string(),
+        key: false,
+    };
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = AtomicU64::new(0);
+    let result = fetch_resource_once(
+        &client,
+        None,
+        &resource,
+        &staging,
+        &tx,
+        &downloaded,
+        ResourceTransferLimits::default(),
+    )
+    .await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(ManifestRunError::Failed(message))
+                if message.contains("Could not inspect a manifest resource")
+        ),
+        "an unreadable staging target must report its inspection failure: {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn static_hls_resource_retries_403_without_source_headers() {
     let root = TempRoot::new("referer-403-static-hls");
     let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;

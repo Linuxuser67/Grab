@@ -1593,8 +1593,7 @@ async fn hash_file_range_refuses_a_symlinked_source() {
         .await
         .expect("hash the regular source");
     assert_eq!(
-        digest,
-        "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5",
+        digest, "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5",
         "the regular source hashes to its sha256"
     );
 }

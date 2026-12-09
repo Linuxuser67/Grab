@@ -625,7 +625,8 @@ pub struct DownloadManager {
     /// newer sync write.
     /// Coalesced queue-persistence channel, owned by the production writer.
     #[cfg(not(test))]
-    persist_tx: RefCell<Option<tokio::sync::watch::Sender<Option<queue_persistence::SequencedQueue>>>>,
+    persist_tx:
+        RefCell<Option<tokio::sync::watch::Sender<Option<queue_persistence::SequencedQueue>>>>,
     /// Production writer task, awaited during orderly shutdown.
     #[cfg(not(test))]
     persist_task: RefCell<Option<tokio::task::JoinHandle<()>>>,

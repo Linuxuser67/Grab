@@ -20,7 +20,9 @@ static QUEUE_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 static QUEUE_LAST_WRITTEN_SEQ: AtomicU64 = AtomicU64::new(0);
 static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A queue snapshot tagged with its persist generation.
+/// A queue snapshot tagged with its persist generation. Only the
+/// production persist channel is typed with it; test builds write synchronously.
+#[cfg(not(test))]
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
 pub(super) fn next_queue_write_seq() -> u64 {

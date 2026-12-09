@@ -835,7 +835,8 @@ impl DownloadManager {
                         destination_reusable,
                     } => this.pump_failed_version(&item, id, error, destination_reusable, &mut st),
                     EngineMsg::SegmentsInit { total, ack } => {
-                        this.pump_segments_init(&item, id, &mut st, total, ack).await
+                        this.pump_segments_init(&item, id, &mut st, total, ack)
+                            .await
                     }
                     EngineMsg::PieceDone(idx) => {
                         if let Some(st) = this.segment_state.borrow_mut().get_mut(&id) {

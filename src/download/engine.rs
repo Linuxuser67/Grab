@@ -757,14 +757,9 @@ impl DownloadManager {
                         total,
                         uploaded,
                         upload_bps,
-                    } => this.pump_progress(
-                        &item,
-                        &mut st,
-                        downloaded,
-                        total,
-                        uploaded,
-                        upload_bps,
-                    ),
+                    } => {
+                        this.pump_progress(&item, &mut st, downloaded, total, uploaded, upload_bps)
+                    }
                     EngineMsg::SeedProgress {
                         elapsed_seconds,
                         uploaded_bytes,
@@ -802,15 +797,8 @@ impl DownloadManager {
                         size,
                         caption_sidecars,
                     } => {
-                        this.pump_finished(
-                            &item,
-                            id,
-                            generation,
-                            size,
-                            caption_sidecars,
-                            &mut st,
-                        )
-                        .await
+                        this.pump_finished(&item, id, generation, size, caption_sidecars, &mut st)
+                            .await
                     }
                     EngineMsg::ExpandPlaylist(pl) => {
                         this.pump_expand_playlist(&item, id, generation, pl, &mut st)

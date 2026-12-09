@@ -5880,13 +5880,16 @@ async fn fetch_and_write_hls_track(
 
     for resource in resources.into_iter().skip(writer.next_resource_index()) {
         match fetch_hls_resource_to_writer(
-            client,
-            resource_retry_client,
+            ManifestResourceClients {
+                primary: client,
+                without_source_headers: resource_retry_client,
+            },
             &resource,
             &mut writer,
             tx,
             downloaded,
             abort,
+            ResourceTransferLimits::default(),
         )
         .await
         {
@@ -5916,13 +5919,13 @@ async fn fetch_and_write_hls_track(
 
 /// Fetch exactly one static HLS resource into the owned destination part.
 async fn fetch_hls_resource_to_writer(
-    client: &reqwest::Client,
-    resource_retry_client: Option<&reqwest::Client>,
+    clients: ManifestResourceClients<'_>,
     resource: &Resource,
     writer: &mut crate::manifest_writer::OrderedTrackWriter,
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &AtomicU64,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    limits: ResourceTransferLimits,
 ) -> Result<bool, ManifestRunError> {
     let mut reservation = ResourceByteReservation::new(downloaded);
     let result = async {
@@ -5936,8 +5939,8 @@ async fn fetch_hls_resource_to_writer(
             biased;
             _ = &mut *abort => return Ok(false),
             response = send_manifest_resource_request(
-                client,
-                resource_retry_client,
+                clients.primary,
+                clients.without_source_headers,
                 resource,
                 "HLS fragment",
                 "Timed out while requesting an HLS fragment",
@@ -5963,14 +5966,32 @@ async fn fetch_hls_resource_to_writer(
         let pace_start = Instant::now();
         let mut paced = 0_u64;
         let mut last_progress = Instant::now();
+        let mut transfer_deadline = Instant::now() + limits.total;
         loop {
+            let remaining = transfer_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                // A queued stop still wins over an expired deadline.
+                match abort.try_recv() {
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                    _ => return Ok(false),
+                }
+                return Err(ManifestRunError::Retryable(
+                    RESOURCE_DEADLINE_MESSAGE.to_string(),
+                ));
+            }
             let next = tokio::select! {
                 biased;
                 _ = &mut *abort => return Ok(false),
-                next = tokio::time::timeout(RESOURCE_IDLE_TIMEOUT, stream.next()) => {
-                    next.map_err(|_| ManifestRunError::Retryable(
-                        "An HLS fragment stopped making progress".to_string(),
-                    ))?
+                next = tokio::time::timeout(limits.idle.min(remaining), stream.next()) => {
+                    next.map_err(|_| {
+                        if remaining <= limits.idle {
+                            ManifestRunError::Retryable(RESOURCE_DEADLINE_MESSAGE.to_string())
+                        } else {
+                            ManifestRunError::Retryable(
+                                "An HLS fragment stopped making progress".to_string(),
+                            )
+                        }
+                    })?
                 }
             };
             let Some(chunk) = next else {
@@ -6037,6 +6058,7 @@ async fn fetch_hls_resource_to_writer(
                 tx.send(progress_message(total)).ok();
                 last_progress = Instant::now();
             }
+            let pace_started = Instant::now();
             crate::download_rate::pace_chunk(
                 &mut paced,
                 pace_start,
@@ -6044,6 +6066,8 @@ async fn fetch_hls_resource_to_writer(
                 chunk.len(),
             )
             .await;
+            // Deliberate rate-limit sleeps do not count against the transfer ceiling.
+            transfer_deadline += pace_started.elapsed();
         }
 
         if !response_prefix_checked && !response_prefix.is_empty() {

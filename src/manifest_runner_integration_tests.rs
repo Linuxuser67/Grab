@@ -291,7 +291,7 @@ async fn unknown_extension_local_input_is_opaque_and_never_opens_nested_resource
 
     // The file is opaque data, so it cannot mux into MP4: fail closed.
     assert!(
-        matches!(&result, Err(_)),
+        result.is_err(),
         "an opaque data input must fail the mux: {result:?}"
     );
     assert!(

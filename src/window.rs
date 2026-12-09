@@ -227,6 +227,41 @@ fn apply_navigation_state(
 const WINDOW_MIN_WIDTH: i32 = 360;
 const WINDOW_MIN_HEIGHT: i32 = 300;
 
+fn is_done(it: &crate::download::DownloadItem) -> bool {
+    it.status() == crate::download::DownloadStatus::Done
+}
+fn is_queued(it: &crate::download::DownloadItem) -> bool {
+    it.status() == crate::download::DownloadStatus::Queued
+}
+/// View-stack bucket for a status (0 = All); order matches the pages.
+/// Active deliberately covers everything not finished — in flight, waiting,
+/// stalled and the terminal Failed/Cancelled states — so one bucket shows
+/// anything still needing attention. Downloaded is the finished bucket.
+/// The All view still groups waiting items under their own Queued section.
+fn status_filter_bucket(s: crate::download::DownloadStatus) -> u32 {
+    use crate::download::DownloadStatus::*;
+    match s {
+        Downloading | Seeding | Paused | Queued | Scheduled | Failed | Cancelled => 1,
+        Done => 2,
+    }
+}
+
+fn detach_download_row(row: &gtk4::ListBoxRow) {
+    if let Some(parent) = row.parent().and_downcast::<gtk4::ListBox>() {
+        parent.remove(row);
+    }
+}
+
+fn section_bucket(status: crate::download::DownloadStatus) -> QueueSection {
+    if status == crate::download::DownloadStatus::Done {
+        QueueSection::Done
+    } else if status == crate::download::DownloadStatus::Queued {
+        QueueSection::Queued
+    } else {
+        QueueSection::Active
+    }
+}
+
 pub fn build_window(
     app: &adw::Application,
     manager: Rc<DownloadManager>,
@@ -237,6 +272,245 @@ pub fn build_window(
     gtk4::ToggleButton,
     crate::inline_add::AddCard,
 ) {
+    let window = build_main_window(app, &settings);
+
+    let HeaderParts {
+        header,
+        add_card,
+        search,
+        search_bar,
+        search_clamp,
+        search_toggle,
+        add_btn,
+    } = build_header(&manager, &window);
+
+    let content_stack = build_empty_state(&add_card);
+
+    let parts = build_queue_stack(&header, &window, &content_stack, &search_toggle);
+
+    // The toggle shows/hides the search bar below the header (HIG pattern);
+    // Escape in the entry closes it too.
+    {
+        let bar = search_bar.clone();
+        let entry = search.clone();
+        search_toggle.connect_toggled(move |btn| {
+            bar.set_search_mode(btn.is_active());
+            if btn.is_active() {
+                entry.grab_focus();
+            }
+        });
+    }
+    // Keep the header toggle synchronized for button, type-to-search, and
+    // Ctrl+F activation, as well as when Escape dismisses search mode.
+    {
+        let toggle = search_toggle.clone();
+        let clamp = search_clamp.clone();
+        search_bar.connect_search_mode_enabled_notify(move |bar| {
+            clamp.set_margin_top(if bar.is_search_mode() { 12 } else { 0 });
+            toggle.set_active(bar.is_search_mode());
+        });
+    }
+
+    let sync = build_queue_sync(
+        &manager,
+        &toasts,
+        &add_btn,
+        &content_stack,
+        &parts,
+        &search_toggle,
+    );
+
+    {
+        let sync = Rc::clone(&sync);
+        let q = Rc::clone(&parts.query);
+        search.connect_search_changed(move |s| {
+            *q.borrow_mut() = s.text().to_lowercase();
+            sync();
+        });
+    }
+
+    {
+        let sync = Rc::clone(&sync);
+        let status_sel = Rc::clone(&parts.status_sel);
+        let scroll = parts.scroll.clone();
+        let all_page = parts.all_page.clone();
+        let active_page = parts.active_page.clone();
+        let downloaded_page = parts.downloaded_page.clone();
+        parts
+            .view_stack
+            .connect_visible_child_name_notify(move |stack| {
+                let Some(name) = stack.visible_child_name() else {
+                    return;
+                };
+                let (bucket, page) = match name.as_str() {
+                    "active" => (1, &active_page),
+                    "downloaded" => (2, &downloaded_page),
+                    _ => (0, &all_page),
+                };
+                status_sel.set(bucket);
+                if let Some(parent) = scroll.parent().and_downcast::<gtk4::Box>() {
+                    parent.remove(&scroll);
+                }
+                page.append(&scroll);
+                sync();
+            });
+    }
+
+    let ever_shown = install_close_request(&window, &manager);
+
+    let (banner, banner_bar) = build_failure_banner(&manager, &toasts);
+
+    let sync_inhibit = build_inhibit_sync(&manager, &settings);
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.add_top_bar(&search_clamp);
+    toolbar.add_top_bar(&banner_bar);
+    toolbar.add_bottom_bar(&parts.switcher_bar);
+    // The add card's gallery/playlist picker pages can be much taller than
+    // a toolbar. Keeping it as a top bar can produce an invalid `for_size`
+    // measurement when the window is probed at its minimum size. Keep the
+    // toolbar bars compact and place the card in the content area instead.
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    content.append(add_card.widget());
+    content_stack.set_vexpand(true);
+    // A picker page is a selection task that needs height: while one is
+    // visible, the card takes the content area. The queue gets its space
+    // back as soon as the form page returns (pop, Escape, or card close).
+    {
+        let content_stack = content_stack.clone();
+        let sync = Rc::clone(&sync);
+        let queue_visible = Rc::clone(&parts.queue_view_visible);
+        let view_switcher = parts.view_switcher.clone();
+        let switcher_bar = parts.switcher_bar.clone();
+        let header = header.clone();
+        let narrow = Rc::clone(&parts.narrow_layout);
+        let has_items = Rc::clone(&parts.has_items);
+        let search_toggle = search_toggle.clone();
+        add_card
+            .navigation()
+            .connect_notify_local(Some("visible-page"), move |nav, _| {
+                let picker = nav
+                    .visible_page_tag()
+                    .is_some_and(|tag| tag.as_str() != "form");
+                queue_visible.set(!picker);
+                apply_navigation_state(
+                    narrow.get(),
+                    has_items.get(),
+                    queue_visible.get(),
+                    &header,
+                    &view_switcher,
+                    &switcher_bar,
+                    &search_toggle,
+                );
+                if picker {
+                    search_toggle.set_active(false);
+                }
+                content_stack.set_visible(!picker);
+                if !picker {
+                    // Let the navigation transition settle before reconciling.
+                    // Queue changes can land while the stack is hidden, and the
+                    // first visible allocation must see the latest model.
+                    let content_stack = content_stack.clone();
+                    let sync = Rc::clone(&sync);
+                    glib::idle_add_local_once(move || {
+                        if content_stack.is_visible() {
+                            sync();
+                            content_stack.queue_resize();
+                        }
+                    });
+                }
+            });
+    }
+    content.append(&content_stack);
+    toolbar.set_content(Some(&content));
+    toasts.set_child(Some(&toolbar));
+    window.set_content(Some(toasts.as_ref()));
+
+    // Flip a named app action on/off; silently skips a missing one.
+    let set_action = |app: &adw::Application, name: &str, enabled: bool| {
+        if let Some(a) = app.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+            a.set_enabled(enabled);
+        }
+    };
+    {
+        let app_weak = app.downgrade();
+        let m = Rc::clone(&manager);
+        let sync = Rc::clone(&sync);
+        let w = window.downgrade();
+        let armed = Rc::clone(&ever_shown);
+        let inhibit = Rc::clone(&sync_inhibit);
+        let hook: Rc<dyn Fn()> = Rc::new(move || {
+            sync();
+            inhibit();
+            if let Some(app) = app_weak.upgrade() {
+                set_action(&app, "cancel-all", m.has_active());
+                set_action(&app, "retry-failed", m.has_failed());
+                set_action(&app, "clear-finished", m.finished_count() > 0);
+            }
+            banner.set_revealed(m.has_errored());
+            // Same predicate as close-request: quit only when nothing is
+            // transferring, since paused rows persist across launches and
+            // counting them would strand a hidden zombie.
+            let idle_hidden = armed.get()
+                && !m.is_shutting_down()
+                && !m.has_transferring()
+                && w.upgrade().is_some_and(|win| !win.is_visible());
+            if idle_hidden && let Some(app) = app_weak.upgrade() {
+                app.withdraw_notification(BACKGROUND_NOTIF_ID);
+                // Reuse the action's async shutdown path even when the final
+                // background transfer finishes while the window is hidden.
+                app.activate_action("quit", None);
+            }
+        });
+        manager.set_on_change({
+            let hook = Rc::clone(&hook);
+            move || hook()
+        });
+        hook();
+    }
+
+    (window, search_toggle, add_card)
+}
+
+/// Widgets built for the main header row and the search bar below it.
+struct HeaderParts {
+    header: adw::HeaderBar,
+    add_card: crate::inline_add::AddCard,
+    search: gtk4::SearchEntry,
+    search_bar: gtk4::SearchBar,
+    search_clamp: adw::Clamp,
+    search_toggle: gtk4::ToggleButton,
+    add_btn: gtk4::ToggleButton,
+}
+
+/// Queue view-stack widgets and the shared cells coordinating them.
+struct QueueParts {
+    query: Rc<RefCell<String>>,
+    status_sel: Rc<Cell<u32>>,
+    narrow_layout: Rc<Cell<bool>>,
+    has_items: Rc<Cell<bool>>,
+    queue_view_visible: Rc<Cell<bool>>,
+    header: adw::HeaderBar,
+    view_stack: adw::ViewStack,
+    view_switcher: adw::ViewSwitcher,
+    switcher_bar: adw::ViewSwitcherBar,
+    scroll: gtk4::ScrolledWindow,
+    all_page: gtk4::Box,
+    active_page: gtk4::Box,
+    downloaded_page: gtk4::Box,
+    active_list: gtk4::ListBox,
+    queued_list: gtk4::ListBox,
+    downloaded_list: gtk4::ListBox,
+    active_section: gtk4::Box,
+    queued_section: gtk4::Box,
+    downloaded_section: gtk4::Box,
+}
+
+fn build_main_window(
+    app: &adw::Application,
+    settings: &crate::settings::AppSettings,
+) -> adw::ApplicationWindow {
     // Clamp the stored size before binding: bind() syncs the raw value over
     // any builder-side clamp, so the floor has to live in the setting. The
     // floor matches width_request/height_request, so 360-399 px survives.
@@ -265,12 +539,15 @@ pub fn build_window(
             "default-height",
         )
         .build();
+    window
+}
 
+fn build_header(manager: &Rc<DownloadManager>, window: &adw::ApplicationWindow) -> HeaderParts {
     let header = adw::HeaderBar::new();
     header.set_widget_name("main-header");
     // Inline New Download card, pinned under the header above the list (and
     // the empty state). The queue stays usable underneath it.
-    let add_card = crate::inline_add::build_add_card(Rc::clone(&manager));
+    let add_card = crate::inline_add::build_add_card(Rc::clone(manager));
     // Use GTK's standard GNOME search bar: it reveals below the header
     // and captures unhandled window typing; the header toggle dismisses it.
     let search = gtk4::SearchEntry::builder()
@@ -280,7 +557,7 @@ pub fn build_window(
     let search_bar = gtk4::SearchBar::builder().child(&search).build();
     search_bar.set_widget_name("download-search-bar");
     search_bar.connect_entry(&search);
-    search_bar.set_key_capture_widget(Some(&window));
+    search_bar.set_key_capture_widget(Some(window));
     // Keep the search control at 350 px; put HIG spacing outside the clamp
     // so its margins do not reduce the usable search-entry width.
     let search_clamp = adw::Clamp::builder().maximum_size(350).build();
@@ -360,7 +637,18 @@ pub fn build_window(
     header.pack_end(&menu_btn);
     header.pack_end(&add_btn);
     header.pack_start(&search_toggle);
+    HeaderParts {
+        header,
+        add_card,
+        search,
+        search_bar,
+        search_clamp,
+        search_toggle,
+        add_btn,
+    }
+}
 
+fn build_empty_state(add_card: &crate::inline_add::AddCard) -> gtk4::Stack {
     let content_stack = gtk4::Stack::new();
     content_stack.set_widget_name("queue-content-stack");
     let empty = adw::StatusPage::builder()
@@ -379,7 +667,15 @@ pub fn build_window(
         empty_add.connect_clicked(move |_| card.toggle());
     }
     content_stack.add_named(&empty, Some("empty"));
+    content_stack
+}
 
+fn build_queue_stack(
+    header: &adw::HeaderBar,
+    window: &adw::ApplicationWindow,
+    content_stack: &gtk4::Stack,
+    search_toggle: &gtk4::ToggleButton,
+) -> QueueParts {
     // The queue filters are views in one AdwViewStack. This lets libadwaita
     // provide the same adaptive header/bottom navigation used by GNOME Software.
     let query: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
@@ -532,67 +828,40 @@ pub fn build_window(
     content_stack.set_visible_child_name("empty");
     view_stack.set_vexpand(true);
 
-    fn is_done(it: &crate::download::DownloadItem) -> bool {
-        it.status() == crate::download::DownloadStatus::Done
-    }
-    fn is_queued(it: &crate::download::DownloadItem) -> bool {
-        it.status() == crate::download::DownloadStatus::Queued
-    }
-    /// View-stack bucket for a status (0 = All); order matches the pages.
-    /// Active deliberately covers everything not finished — in flight, waiting,
-    /// stalled and the terminal Failed/Cancelled states — so one bucket shows
-    /// anything still needing attention. Downloaded is the finished bucket.
-    /// The All view still groups waiting items under their own Queued section.
-    fn status_filter_bucket(s: crate::download::DownloadStatus) -> u32 {
-        use crate::download::DownloadStatus::*;
-        match s {
-            Downloading | Seeding | Paused | Queued | Scheduled | Failed | Cancelled => 1,
-            Done => 2,
-        }
-    }
-
-    // The toggle shows/hides the search bar below the header (HIG pattern);
-    // Escape in the entry closes it too.
-    {
-        let bar = search_bar.clone();
-        let entry = search.clone();
-        search_toggle.connect_toggled(move |btn| {
-            bar.set_search_mode(btn.is_active());
-            if btn.is_active() {
-                entry.grab_focus();
-            }
-        });
-    }
-    // Keep the header toggle synchronized for button, type-to-search, and
-    // Ctrl+F activation, as well as when Escape dismisses search mode.
-    {
-        let toggle = search_toggle.clone();
-        let clamp = search_clamp.clone();
-        search_bar.connect_search_mode_enabled_notify(move |bar| {
-            clamp.set_margin_top(if bar.is_search_mode() { 12 } else { 0 });
-            toggle.set_active(bar.is_search_mode());
-        });
-    }
     content.append(&active_section);
     content.append(&queued_section);
     content.append(&downloaded_section);
-
-    fn detach_download_row(row: &gtk4::ListBoxRow) {
-        if let Some(parent) = row.parent().and_downcast::<gtk4::ListBox>() {
-            parent.remove(row);
-        }
+    QueueParts {
+        query,
+        status_sel,
+        narrow_layout,
+        has_items,
+        queue_view_visible,
+        header: header.clone(),
+        view_stack,
+        view_switcher,
+        switcher_bar,
+        scroll,
+        all_page,
+        active_page,
+        downloaded_page,
+        active_list,
+        queued_list,
+        downloaded_list,
+        active_section,
+        queued_section,
+        downloaded_section,
     }
+}
 
-    fn section_bucket(status: crate::download::DownloadStatus) -> QueueSection {
-        if status == crate::download::DownloadStatus::Done {
-            QueueSection::Done
-        } else if status == crate::download::DownloadStatus::Queued {
-            QueueSection::Queued
-        } else {
-            QueueSection::Active
-        }
-    }
-
+fn build_queue_sync(
+    manager: &Rc<DownloadManager>,
+    toasts: &Rc<adw::ToastOverlay>,
+    add_btn: &gtk4::ToggleButton,
+    content_stack: &gtk4::Stack,
+    parts: &QueueParts,
+    search_toggle: &gtk4::ToggleButton,
+) -> Rc<dyn Fn()> {
     let rows: Rc<RefCell<HashMap<u64, gtk4::ListBoxRow>>> = Rc::new(RefCell::new(HashMap::new()));
     let group_rows: Rc<
         RefCell<HashMap<(u64, QueueSection), crate::window_rows::DownloadGroupRow>>,
@@ -604,8 +873,8 @@ pub fn build_window(
     type SyncSelf = Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>>;
     let sync_self: SyncSelf = Rc::new(RefCell::new(None));
     let sync: Rc<dyn Fn()> = {
-        let m = Rc::clone(&manager);
-        let t = Rc::clone(&toasts);
+        let m = Rc::clone(manager);
+        let t = Rc::clone(toasts);
         let r = Rc::clone(&rows);
         let groups = Rc::clone(&group_rows);
         let placements = Rc::clone(&row_placements);
@@ -613,20 +882,20 @@ pub fn build_window(
         let add = add_btn.clone();
         let search_btn = search_toggle.clone();
         let s = content_stack.clone();
-        let l_active = active_list.clone();
-        let l_queued = queued_list.clone();
-        let l_downloaded = downloaded_list.clone();
-        let sec_active = active_section.clone();
-        let sec_queued = queued_section.clone();
-        let sec_downloaded = downloaded_section.clone();
-        let query = Rc::clone(&query);
-        let status_sel = Rc::clone(&status_sel);
-        let header = header.clone();
-        let view_switcher = view_switcher.clone();
-        let switcher_bar = switcher_bar.clone();
-        let narrow = Rc::clone(&narrow_layout);
-        let has_items_state = Rc::clone(&has_items);
-        let queue_visible = Rc::clone(&queue_view_visible);
+        let l_active = parts.active_list.clone();
+        let l_queued = parts.queued_list.clone();
+        let l_downloaded = parts.downloaded_list.clone();
+        let sec_active = parts.active_section.clone();
+        let sec_queued = parts.queued_section.clone();
+        let sec_downloaded = parts.downloaded_section.clone();
+        let query = Rc::clone(&parts.query);
+        let status_sel = Rc::clone(&parts.status_sel);
+        let header = parts.header.clone();
+        let view_switcher = parts.view_switcher.clone();
+        let switcher_bar = parts.switcher_bar.clone();
+        let narrow = Rc::clone(&parts.narrow_layout);
+        let has_items_state = Rc::clone(&parts.has_items);
+        let queue_visible = Rc::clone(&parts.queue_view_visible);
         Rc::new(move || {
             let store = m.store();
             let q = query.borrow();
@@ -920,44 +1189,17 @@ pub fn build_window(
         })
     };
     *sync_self.borrow_mut() = Some(Rc::downgrade(&sync));
+    sync
+}
 
-    {
-        let sync = Rc::clone(&sync);
-        let q = Rc::clone(&query);
-        search.connect_search_changed(move |s| {
-            *q.borrow_mut() = s.text().to_lowercase();
-            sync();
-        });
-    }
-    {
-        let sync = Rc::clone(&sync);
-        let status_sel = Rc::clone(&status_sel);
-        let scroll = scroll.clone();
-        let all_page = all_page.clone();
-        let active_page = active_page.clone();
-        let downloaded_page = downloaded_page.clone();
-        view_stack.connect_visible_child_name_notify(move |stack| {
-            let Some(name) = stack.visible_child_name() else {
-                return;
-            };
-            let (bucket, page) = match name.as_str() {
-                "active" => (1, &active_page),
-                "downloaded" => (2, &downloaded_page),
-                _ => (0, &all_page),
-            };
-            status_sel.set(bucket);
-            if let Some(parent) = scroll.parent().and_downcast::<gtk4::Box>() {
-                parent.remove(&scroll);
-            }
-            page.append(&scroll);
-            sync();
-        });
-    }
-
+fn install_close_request(
+    window: &adw::ApplicationWindow,
+    manager: &Rc<DownloadManager>,
+) -> Rc<Cell<bool>> {
     // hidden window keeps its widget tree (~MBs) while headless; destroy+rebuild if that ever matters.
     let ever_shown = Rc::new(Cell::new(false));
     {
-        let m = Rc::clone(&manager);
+        let m = Rc::clone(manager);
         window.connect_close_request(move |win| {
             // Only hide to background while bytes are actually moving; paused
             // items (or none) quit normally, since "continues in the
@@ -983,13 +1225,19 @@ pub fn build_window(
         let armed = Rc::clone(&ever_shown);
         window.connect_map(move |_| armed.set(true));
     }
+    ever_shown
+}
 
+fn build_failure_banner(
+    manager: &Rc<DownloadManager>,
+    toasts: &Rc<adw::ToastOverlay>,
+) -> (adw::Banner, gtk4::Box) {
     let banner = adw::Banner::new(&gettext("Some downloads failed"));
     banner.set_widget_name("download-failure-banner");
     banner.set_button_label(Some(&gettext("Retry Failed")));
     {
-        let m = Rc::clone(&manager);
-        let t = Rc::clone(&toasts);
+        let m = Rc::clone(manager);
+        let t = Rc::clone(toasts);
         banner.connect_button_clicked(move |_| {
             let n = m.retry_failed();
             if n > 0 {
@@ -1008,7 +1256,13 @@ pub fn build_window(
     let banner_bar = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     banner_bar.add_css_class("toolbar");
     banner_bar.append(&banner);
+    (banner, banner_bar)
+}
 
+fn build_inhibit_sync(
+    manager: &Rc<DownloadManager>,
+    settings: &crate::settings::AppSettings,
+) -> Rc<dyn Fn()> {
     // Sleep inhibition through the desktop portal (`org.freedesktop.portal.Inhibit`,
     // flag 4 = suspend): the cross-desktop path, sandbox-safe with no extra
     // permissions. GtkApplication's inhibit only speaks to GNOME SessionManager,
@@ -1020,7 +1274,7 @@ pub fn build_window(
         pending: false,
     }));
     let sync_inhibit: Rc<dyn Fn()> = {
-        let m = Rc::clone(&manager);
+        let m = Rc::clone(manager);
         let s = settings.clone();
         let st = Rc::clone(&inhibit);
         Rc::new(move || {
@@ -1066,116 +1320,7 @@ pub fn build_window(
             inhibit()
         });
     }
-
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&header);
-    toolbar.add_top_bar(&search_clamp);
-    toolbar.add_top_bar(&banner_bar);
-    toolbar.add_bottom_bar(&switcher_bar);
-    // The add card's gallery/playlist picker pages can be much taller than
-    // a toolbar. Keeping it as a top bar can produce an invalid `for_size`
-    // measurement when the window is probed at its minimum size. Keep the
-    // toolbar bars compact and place the card in the content area instead.
-    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    content.append(add_card.widget());
-    content_stack.set_vexpand(true);
-    // A picker page is a selection task that needs height: while one is
-    // visible, the card takes the content area. The queue gets its space
-    // back as soon as the form page returns (pop, Escape, or card close).
-    {
-        let content_stack = content_stack.clone();
-        let sync = Rc::clone(&sync);
-        let queue_visible = Rc::clone(&queue_view_visible);
-        let view_switcher = view_switcher.clone();
-        let switcher_bar = switcher_bar.clone();
-        let header = header.clone();
-        let narrow = Rc::clone(&narrow_layout);
-        let has_items = Rc::clone(&has_items);
-        let search_toggle = search_toggle.clone();
-        add_card
-            .navigation()
-            .connect_notify_local(Some("visible-page"), move |nav, _| {
-                let picker = nav
-                    .visible_page_tag()
-                    .is_some_and(|tag| tag.as_str() != "form");
-                queue_visible.set(!picker);
-                apply_navigation_state(
-                    narrow.get(),
-                    has_items.get(),
-                    queue_visible.get(),
-                    &header,
-                    &view_switcher,
-                    &switcher_bar,
-                    &search_toggle,
-                );
-                if picker {
-                    search_toggle.set_active(false);
-                }
-                content_stack.set_visible(!picker);
-                if !picker {
-                    // Let the navigation transition settle before reconciling.
-                    // Queue changes can land while the stack is hidden, and the
-                    // first visible allocation must see the latest model.
-                    let content_stack = content_stack.clone();
-                    let sync = Rc::clone(&sync);
-                    glib::idle_add_local_once(move || {
-                        if content_stack.is_visible() {
-                            sync();
-                            content_stack.queue_resize();
-                        }
-                    });
-                }
-            });
-    }
-    content.append(&content_stack);
-    toolbar.set_content(Some(&content));
-    toasts.set_child(Some(&toolbar));
-    window.set_content(Some(toasts.as_ref()));
-
-    // Flip a named app action on/off; silently skips a missing one.
-    let set_action = |app: &adw::Application, name: &str, enabled: bool| {
-        if let Some(a) = app.lookup_action(name).and_downcast::<gio::SimpleAction>() {
-            a.set_enabled(enabled);
-        }
-    };
-    {
-        let app_weak = app.downgrade();
-        let m = Rc::clone(&manager);
-        let sync = Rc::clone(&sync);
-        let w = window.downgrade();
-        let armed = Rc::clone(&ever_shown);
-        let inhibit = Rc::clone(&sync_inhibit);
-        let hook: Rc<dyn Fn()> = Rc::new(move || {
-            sync();
-            inhibit();
-            if let Some(app) = app_weak.upgrade() {
-                set_action(&app, "cancel-all", m.has_active());
-                set_action(&app, "retry-failed", m.has_failed());
-                set_action(&app, "clear-finished", m.finished_count() > 0);
-            }
-            banner.set_revealed(m.has_errored());
-            // Same predicate as close-request: quit only when nothing is
-            // transferring, since paused rows persist across launches and
-            // counting them would strand a hidden zombie.
-            let idle_hidden = armed.get()
-                && !m.is_shutting_down()
-                && !m.has_transferring()
-                && w.upgrade().is_some_and(|win| !win.is_visible());
-            if idle_hidden && let Some(app) = app_weak.upgrade() {
-                app.withdraw_notification(BACKGROUND_NOTIF_ID);
-                // Reuse the action's async shutdown path even when the final
-                // background transfer finishes while the window is hidden.
-                app.activate_action("quit", None);
-            }
-        });
-        manager.set_on_change({
-            let hook = Rc::clone(&hook);
-            move || hook()
-        });
-        hook();
-    }
-
-    (window, search_toggle, add_card)
+    sync_inhibit
 }
 
 #[cfg(test)]

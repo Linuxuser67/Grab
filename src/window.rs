@@ -328,14 +328,14 @@ pub fn build_window(
         });
     }
 
-    let sync = build_queue_sync(
+    let sync = coalesce_queue_sync(build_queue_sync(
         &manager,
         &toasts,
         &add_btn,
         &content_stack,
         &parts,
         &search_toggle,
-    );
+    ));
 
     {
         let sync = Rc::clone(&sync);
@@ -877,6 +877,23 @@ fn build_queue_stack(
     }
 }
 
+/// Coalesce bursty sync requests (per-keystroke search text, per-tick
+/// progress callbacks) into at most one run per main-context idle turn.
+fn coalesce_queue_sync(sync: Rc<dyn Fn()>) -> Rc<dyn Fn()> {
+    let scheduled = Rc::new(Cell::new(false));
+    Rc::new(move || {
+        if scheduled.replace(true) {
+            return;
+        }
+        let sync = Rc::clone(&sync);
+        let scheduled = Rc::clone(&scheduled);
+        glib::idle_add_local_once(move || {
+            scheduled.set(false);
+            sync();
+        });
+    })
+}
+
 fn build_queue_sync(
     manager: &Rc<DownloadManager>,
     toasts: &Rc<adw::ToastOverlay>,
@@ -993,7 +1010,8 @@ fn build_queue_sync(
             let mut n_queued = 0;
             let mut n_downloaded = 0;
 
-            for item in &items {
+            let mut shown_flags = vec![false; items.len()];
+            for (index, item) in items.iter().enumerate() {
                 // Represent an owner with one expandable collection header,
                 // never a second ordinary download row.
                 if item.is_collection_parent() && collection_owner_ids.contains(&item.id()) {
@@ -1011,6 +1029,7 @@ fn build_queue_sync(
                 if shown && !q.is_empty() && !item.filename().to_lowercase().contains(q.as_str()) {
                     shown = false;
                 }
+                shown_flags[index] = shown;
                 if shown {
                     if item.is_collection_child() {
                         if let Some(group_id) = item.group_id()
@@ -1091,7 +1110,7 @@ fn build_queue_sync(
                 }
             }
 
-            for item in &items {
+            for (index, item) in items.iter().enumerate() {
                 if item.is_collection_parent() && collection_owner_ids.contains(&item.id()) {
                     continue;
                 }
@@ -1149,11 +1168,7 @@ fn build_queue_sync(
                     placements.borrow_mut().insert(item.id(), location);
                 }
 
-                let mut shown = sel == 0 || status_filter_bucket(status) == sel;
-                if shown && !q.is_empty() && !item.filename().to_lowercase().contains(q.as_str()) {
-                    shown = false;
-                }
-                row.set_visible(shown);
+                row.set_visible(shown_flags[index]);
             }
 
             let stale: Vec<u64> = r

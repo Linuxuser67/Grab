@@ -1573,3 +1573,28 @@ async fn truncated_staged_part_after_checkpoint_verification_is_discarded_for_re
         .await
         .expect("remove writer test directory");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hash_file_range_refuses_a_symlinked_source() {
+    let directory = tempfile::tempdir().expect("create hash verification directory");
+    let target = directory.path().join("target.bin");
+    tokio::fs::write(&target, b"payload")
+        .await
+        .expect("write hash target");
+    let link = directory.path().join("link.bin");
+    std::os::unix::fs::symlink(&target, &link).expect("create source symlink");
+
+    assert!(
+        hash_file_range(&link, 0, 7).await.is_err(),
+        "hashing must not follow a symlinked source"
+    );
+    let digest = hash_file_range(&target, 0, 7)
+        .await
+        .expect("hash the regular source");
+    assert_eq!(
+        digest,
+        "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5",
+        "the regular source hashes to its sha256"
+    );
+}

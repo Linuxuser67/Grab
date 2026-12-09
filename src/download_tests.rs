@@ -4422,8 +4422,6 @@ fn pump_dispatches_expanded_playlist_owner() {
 
 #[test]
 fn pump_fallback_single_io_failure_reports_the_real_error() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("fallback-detail");
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
@@ -4460,7 +4458,10 @@ fn pump_fallback_single_io_failure_reports_the_real_error() {
     // A FIFO at the destination makes the truncation worker's open fail
     // with ENXIO (Io) even when tests run as root, unlike permission bits.
     std::fs::remove_file(&file).unwrap();
-    std::os::unix::fs::mkfifo(&file).unwrap();
+    let fifo_c =
+        std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).expect("fifo path");
+    // SAFETY: fifo_c is NUL-terminated and outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o644) }, 0);
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);

@@ -5640,6 +5640,84 @@ async fn static_hls_resource_retries_403_without_source_headers() {
     );
 }
 
+/// Attach an optional subtitle rendition whose only resource can never be fetched.
+fn attach_failing_hls_subtitle(tracks: &mut Tracks) {
+    let mut plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.fixture.invalid/subtitles.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\ncaption.vtt\n#EXT-X-ENDLIST\n",
+    )
+    .expect("parse optional subtitle playlist");
+    let resource = plan
+        .resources
+        .first_mut()
+        .expect("subtitle playlist has one resource");
+    // Nothing listens on port 1: the fetch fails before any bytes are staged.
+    resource.url = Url::parse("http://127.0.0.1:1/caption.vtt").expect("loopback subtitle URL");
+    let Tracks::Hls {
+        subtitle,
+        subtitle_language,
+        subtitle_metadata,
+        ..
+    } = tracks
+    else {
+        panic!("the fixture is an HLS track selection");
+    };
+    *subtitle = Some(Box::new(plan));
+    *subtitle_language = Some("en".to_string());
+    *subtitle_metadata = Some(crate::manifest_types::ManifestSubtitleMetadata {
+        language: Some("en".to_string()),
+        name: Some("English".to_string()),
+        is_default: false,
+        is_forced: false,
+    });
+}
+
+#[tokio::test]
+async fn static_hls_subtitle_fetch_failure_does_not_fail_video_download() {
+    let root = TempRoot::new("optional-static-subtitle");
+    let (resource_base, server) = spawn_referer_sensitive_resource_server(true).await;
+    let (mut tracks, video_filename) = referer_sensitive_hls_tracks(&resource_base);
+    attach_failing_hls_subtitle(&mut tracks);
+    let clients = source_header_fixture_clients(&resource_base);
+
+    let result = run_referer_sensitive_static_hls_transfer(
+        &mut tracks,
+        &clients.primary,
+        clients.without_source_headers.as_ref(),
+        &root,
+        false,
+        4105,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("resource fixture must finish")
+        .expect("resource fixture task must succeed");
+
+    assert!(
+        matches!(result, Ok(true)),
+        "an optional subtitle failure must not fail the media download: {result:?}"
+    );
+    assert!(
+        tokio::fs::symlink_metadata(root.path().join("staging/video").join(video_filename))
+            .await
+            .is_ok(),
+        "the video segment is staged even when the subtitle fails"
+    );
+    let Tracks::Hls {
+        subtitle,
+        subtitle_language,
+        subtitle_metadata,
+        ..
+    } = &tracks
+    else {
+        panic!("the fixture is an HLS track selection");
+    };
+    assert!(subtitle.is_none(), "the failed optional subtitle is dropped");
+    assert!(subtitle_language.is_none());
+    assert!(subtitle_metadata.is_none());
+}
+
 #[tokio::test]
 async fn ordered_hls_fragment_retries_403_without_source_headers() {
     let root = TempRoot::new("referer-403-ordered-hls");

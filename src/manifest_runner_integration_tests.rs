@@ -6358,6 +6358,70 @@ async fn ordered_hls_empty_fragment_is_unsupported_not_failed() {
     server.await.expect("empty-fragment fixture task");
 }
 
+/// Fake ffprobe beside a nonexistent ffmpeg path: records argv per line
+/// and prints one canned stdout line. Returns (ffmpeg, argv_file).
+fn fake_ffprobe(dir: &std::path::Path, stdout_line: &str) -> (PathBuf, PathBuf) {
+    let argv_file = dir.join("argv.txt");
+    let ffprobe = dir.join("ffprobe");
+    std::fs::write(
+        &ffprobe,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\necho '{}'\n",
+            argv_file.display(),
+            stdout_line
+        ),
+    )
+    .expect("write fake ffprobe");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake ffprobe");
+    (dir.join("ffmpeg"), argv_file)
+}
+
+fn assert_file_whitelist_before_input(argv_file: &std::path::Path, input: &std::path::Path) {
+    let argv = std::fs::read_to_string(argv_file).expect("fake ffprobe argv recorded");
+    let args: Vec<&str> = argv.lines().collect();
+    let whitelist_at = args
+        .windows(2)
+        .position(|pair| pair == ["-protocol_whitelist", "file"])
+        .unwrap_or_else(|| panic!("ffprobe argv must whitelist the file protocol: {args:?}"));
+    let input_at = args
+        .iter()
+        .position(|arg| *arg == input.to_string_lossy())
+        .expect("ffprobe argv must contain the input path");
+    assert!(whitelist_at < input_at, "whitelist must precede the input");
+}
+
+#[tokio::test]
+async fn validate_ts_probe_whitelists_file_protocol() {
+    let root = TempRoot::new("validate-whitelist");
+    let (ffmpeg, argv_file) = fake_ffprobe(root.path(), "codec_type=video");
+    let input = root.path().join("stream.ts");
+    // One whole 188-byte TS packet: validation also checks packet alignment.
+    tokio::fs::write(&input, vec![0u8; 188])
+        .await
+        .expect("write fake TS input");
+    validate_pre_muxed_hls_transport_stream(&ffmpeg, &input)
+        .await
+        .expect("fake ffprobe validates the assembled stream");
+    assert_file_whitelist_before_input(&argv_file, &input);
+}
+
+#[tokio::test]
+async fn first_packet_pts_probe_whitelists_file_protocol() {
+    let root = TempRoot::new("pts-whitelist");
+    let (ffmpeg, argv_file) = fake_ffprobe(root.path(), "0.500000");
+    let input = root.path().join("stream.ts");
+    tokio::fs::write(&input, b"#EXTM3U\nnot really media")
+        .await
+        .expect("write fake TS input");
+    let pts = probe_first_video_pts(&ffmpeg, &input)
+        .await
+        .expect("fake ffprobe reports a first packet");
+    assert_eq!(pts, 0.5);
+    assert_file_whitelist_before_input(&argv_file, &input);
+}
+
 #[tokio::test]
 async fn static_hls_resource_403_without_source_headers_is_not_retried() {
     let root = TempRoot::new("referer-403-no-fallback");

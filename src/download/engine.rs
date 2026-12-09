@@ -835,7 +835,7 @@ impl DownloadManager {
                         destination_reusable,
                     } => this.pump_failed_version(&item, id, error, destination_reusable, &mut st),
                     EngineMsg::SegmentsInit { total, ack } => {
-                        this.pump_segments_init(id, total, ack).await
+                        this.pump_segments_init(&item, id, &mut st, total, ack).await
                     }
                     EngineMsg::PieceDone(idx) => {
                         if let Some(st) = this.segment_state.borrow_mut().get_mut(&id) {
@@ -1570,7 +1570,9 @@ impl DownloadManager {
 
     async fn pump_segments_init(
         self: Rc<Self>,
+        item: &DownloadItem,
         id: u64,
+        st: &mut PumpState,
         total: u64,
         ack: tokio::sync::mpsc::Sender<()>,
     ) -> PumpStep {
@@ -1583,7 +1585,15 @@ impl DownloadManager {
         // between would otherwise restore a full-size file with
         // no bitmap, and a 416 would pass it off as complete on
         // filesystems that zero-fill instead of leaving holes.
-        this.persist_queue_sync();
+        if !this.persist_queue_sync() {
+            let detail = gettext("Could not persist download queue");
+            item.set_detail(detail.clone());
+            item.set_status(DownloadStatus::Failed);
+            this.torrent_pieces.borrow_mut().remove(&id);
+            this.notify_finished(item, Err(detail));
+            st.done = true;
+            return PumpStep::Stop;
+        }
         drop(this);
         ack.send(()).await.ok();
         PumpStep::Next
@@ -1728,7 +1738,12 @@ impl DownloadManager {
             })
         };
         if let Some(state) = state {
-            this.persist_queue_sync();
+            if !this.persist_queue_sync() {
+                // Bitmap not durable: do not truncate against it. The
+                // segmented attempt continues with its intact bitmap.
+                let _ = ack.send(Ok(false));
+                return PumpStep::Next;
+            }
             let path = item.file_path();
             this.reserve_dest(&path);
             let worker_path = path.clone();
@@ -1757,7 +1772,16 @@ impl DownloadManager {
                     if let Some(state) = this.segment_state.borrow_mut().get_mut(&id) {
                         *state = SegmentState::new(state.total);
                     }
-                    this.persist_queue_sync();
+                    if !this.persist_queue_sync() {
+                        this.release_dest(&path);
+                        let detail = gettext("Could not persist download queue");
+                        item.set_detail(detail.clone());
+                        item.set_status(DownloadStatus::Failed);
+                        this.torrent_pieces.borrow_mut().remove(&id);
+                        this.notify_finished(item, Err(detail));
+                        st.done = true;
+                        return PumpStep::Stop;
+                    }
                     let reset_path = path.clone();
                     drop(this);
                     let reset = gio::spawn_blocking(move || {
@@ -1876,14 +1900,31 @@ impl DownloadManager {
                 Ok(Ok(PrefixTruncation::CompletedPrefix)) => {
                     this.release_dest(&path);
                     this.segment_state.borrow_mut().remove(&id);
-                    this.persist_queue_sync();
+                    if !this.persist_queue_sync() {
+                        let detail = gettext("Could not persist download queue");
+                        item.set_detail(detail.clone());
+                        item.set_status(DownloadStatus::Failed);
+                        this.torrent_pieces.borrow_mut().remove(&id);
+                        this.notify_finished(item, Err(detail));
+                        st.done = true;
+                        return PumpStep::Stop;
+                    }
                     this.start_next();
                     drop(this);
                     ack.send(Ok(())).await.ok();
                 }
                 Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
                     this.segment_state.borrow_mut().remove(&id);
-                    this.persist_queue_sync();
+                    if !this.persist_queue_sync() {
+                        this.release_dest(&path);
+                        let detail = gettext("Could not persist download queue");
+                        item.set_detail(detail.clone());
+                        item.set_status(DownloadStatus::Failed);
+                        this.torrent_pieces.borrow_mut().remove(&id);
+                        this.notify_finished(item, Err(detail));
+                        st.done = true;
+                        return PumpStep::Stop;
+                    }
                     let reset_path = path.clone();
                     drop(this);
                     let reset = gio::spawn_blocking(move || {

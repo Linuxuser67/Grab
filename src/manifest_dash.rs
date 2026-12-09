@@ -3727,6 +3727,30 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_timeline_rejects_cumulative_repeats_beyond_segment_cap() {
+        // Each entry repeats just under the per-entry cap, but the entries
+        // together expand far past MAX_SEGMENTS iterations whose segments
+        // all fall before the live window. The per-entry cap alone lets
+        // this spin; expansion must count cumulatively. (A zero-width
+        // window is rejected at parse, so use the narrowest accepted one.)
+        let timeline = (0..30)
+            .map(|i| format!("<S t=\"{}\" d=\"1\" r=\"99999\"/>", i * 100_000))
+            .collect::<String>();
+        let template = format!(
+            "<SegmentTemplate timescale=\"1\" startNumber=\"1\" media=\"seg-$Number$-$Time$.m4s\"><SegmentTimeline>{timeline}</SegmentTimeline></SegmentTemplate>"
+        );
+        let body = dynamic_mpd(&template, r#"timeShiftBufferDepth="PT1S""#);
+        let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(3_000_000))
+            .expect("hostile dynamic timeline MPD should parse");
+        let representation = &manifest.video_representations[0];
+        let plan = plan_dash_representation(&manifest, &representation.key);
+        assert!(
+            matches!(plan, Err(DashError::LimitExceeded)),
+            "cumulative timeline expansion beyond the segment cap must be rejected"
+        );
+    }
+
+    #[test]
     fn dynamic_timeline_negative_repeat_uses_ceiling_before_next_explicit_start() {
         let body = dynamic_mpd(
             r#"<SegmentTemplate timescale="1" startNumber="10" media="seg-$Number$-$Time$.m4s">

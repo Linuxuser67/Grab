@@ -6175,10 +6175,7 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
         let mut request = Vec::new();
         loop {
             let mut chunk = [0_u8; 1024];
-            let read = socket
-                .read(&mut chunk)
-                .await
-                .expect("read pace request");
+            let read = socket.read(&mut chunk).await.expect("read pace request");
             if read == 0 {
                 break;
             }

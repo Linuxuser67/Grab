@@ -5356,6 +5356,17 @@ impl Default for ResourceTransferLimits {
     }
 }
 
+/// Extend a transfer deadline after a deliberate pace sleep without
+/// letting cumulative sleeps push it out unboundedly: at most
+/// `now + min(idle, total)`, and never backwards.
+fn pace_extended_deadline(
+    deadline: Instant,
+    now: Instant,
+    limits: ResourceTransferLimits,
+) -> Instant {
+    deadline.max(now + limits.idle.min(limits.total))
+}
+
 async fn fetch_resource_once(
     client: &reqwest::Client,
     resource_retry_client: Option<&reqwest::Client>,
@@ -5491,7 +5502,6 @@ async fn fetch_resource_once(
         file.write_all(&chunk)
             .await
             .map_err(|error| manifest_storage_error("Could not save a stream segment", error))?;
-        let pace_started = Instant::now();
         crate::download_rate::pace_chunk(
             &mut paced,
             pace_start,
@@ -5499,8 +5509,9 @@ async fn fetch_resource_once(
             chunk.len(),
         )
         .await;
-        // Deliberate rate-limit sleeps do not count against the transfer ceiling.
-        transfer_deadline += pace_started.elapsed();
+        // Deliberate pace sleeps extend the deadline only to a bounded
+        // idle window ahead, never cumulatively without limit.
+        transfer_deadline = pace_extended_deadline(transfer_deadline, Instant::now(), limits);
         let total = reservation.reserve(chunk.len() as u64)?;
         if last_progress.elapsed() >= Duration::from_millis(100) {
             tx.send(progress_message(total)).ok();
@@ -6063,16 +6074,22 @@ async fn fetch_hls_resource_to_writer(
                 tx.send(progress_message(total)).ok();
                 last_progress = Instant::now();
             }
-            let pace_started = Instant::now();
-            crate::download_rate::pace_chunk(
+            let pacing = crate::download_rate::pace_chunk(
                 &mut paced,
                 pace_start,
                 crate::download_rate::live_rate_limit(),
                 chunk.len(),
-            )
-            .await;
-            // Deliberate rate-limit sleeps do not count against the transfer ceiling.
-            transfer_deadline += pace_started.elapsed();
+            );
+            tokio::pin!(pacing);
+            tokio::select! {
+                biased;
+                _ = &mut *abort => return Ok(false),
+                () = &mut pacing => {}
+            }
+            // Deliberate pace sleeps extend the deadline only to a bounded
+            // idle window ahead, never cumulatively without limit.
+            transfer_deadline =
+                pace_extended_deadline(transfer_deadline, Instant::now(), limits);
         }
 
         if !response_prefix_checked && !response_prefix.is_empty() {

@@ -1402,6 +1402,140 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
 }
 
 #[tokio::test]
+async fn finish_keeps_video_when_live_audio_has_no_committed_segments() {
+    let root = TempRoot::new("live-finish-no-audio");
+    let video_dir = root.path().join("video");
+    let audio_dir = root.path().join("audio");
+    let destination = root.path().join("recording.mp4");
+    // The plan includes an audio track, but nothing is ever committed for it.
+    crate::manifest_destination::ensure_plan(root.path(), &destination, 0, true, false)
+        .expect("persist saved live HLS destination plan with audio");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create offline live video staging");
+    tokio::fs::create_dir_all(&audio_dir)
+        .await
+        .expect("create empty audio staging");
+    {
+        use std::io::Write as _;
+        let mut audio_part = crate::manifest_destination::open_owned_part(
+            root.path(),
+            &destination,
+            0,
+            crate::manifest_destination::TrackKind::Audio,
+        )
+        .expect("create owned audio destination part");
+        audio_part
+            .write_all(b"never-committed-audio")
+            .expect("write uncommitted audio part");
+        audio_part.sync_all().expect("sync uncommitted audio part");
+    }
+
+    let remote = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:950\n#EXTINF:4,\n950.ts\n",
+    )
+    .expect("plan remote live playlist");
+    let resource = remote.resources.first().expect("one initial segment");
+    let segment_bytes = b"offline-committed-live-segment";
+    tokio::fs::write(video_dir.join(&resource.filename), segment_bytes)
+        .await
+        .expect("write completed segment into owned staging");
+
+    let mut accumulator = HlsLiveAccumulator::new();
+    let update = accumulator
+        .prepare_update(&remote)
+        .expect("prepare initial live capture");
+    accumulator
+        .commit_update_with_budget(update, segment_bytes.len() as u64, 0)
+        .expect("commit initial segment and byte count");
+    write_live_playlist(&video_dir, &accumulator)
+        .await
+        .expect("persist committed local live playlist");
+
+    let local_bytes = tokio::fs::read(video_dir.join("local.m3u8"))
+        .await
+        .expect("read committed local live playlist");
+    let local_plan =
+        HlsPlan::from_local_capture("https://origin.example.test/live.m3u8", &local_bytes)
+            .expect("rebuild completed local plan");
+    let audio_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/audio.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:950\n#EXTINF:4,\n950.ts\n",
+    )
+    .expect("plan remote audio playlist");
+
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let prepared = prepare_live_hls_finalization(ManifestLiveHlsFinalization {
+        transfer: LiveManifestTransfer {
+            client: &client,
+            resource_retry_client: None,
+            concurrency: 1,
+            tx: &tx,
+            downloaded: &downloaded,
+        },
+        source_url: "https://origin.example.test/master.m3u8",
+        dest_dir: root.path(),
+        destination: &destination,
+        item_id: 0,
+        staging: root.path(),
+        finish_only: true,
+        video: &local_plan,
+        audio: Some(&audio_plan),
+        video_dir: &video_dir,
+        audio_dir: &audio_dir,
+        has_audio: true,
+        guarded_child_hosts: &mut guarded_child_hosts,
+        abort: &mut abort,
+    })
+    .await
+    .expect("finish finalizes the video even without committed audio");
+
+    match prepared {
+        LiveCapturePreparation::Ready { has_audio, .. } => assert!(
+            !has_audio,
+            "an audio track with no committed segments is dropped"
+        ),
+        LiveCapturePreparation::Stopped(outcome) => {
+            panic!("finish must not stop the finalization: {outcome:?}")
+        }
+    }
+
+    let video_part = crate::manifest_destination::part_path(
+        root.path(),
+        &destination,
+        0,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .expect("resolve video destination part");
+    assert_eq!(
+        tokio::fs::read(video_part)
+            .await
+            .expect("read finalized video part"),
+        segment_bytes
+    );
+    let audio_part = crate::manifest_destination::part_path(
+        root.path(),
+        &destination,
+        0,
+        crate::manifest_destination::TrackKind::Audio,
+    )
+    .expect("resolve audio destination part");
+    match tokio::fs::symlink_metadata(audio_part).await {
+        Ok(_) => panic!("the uncommitted audio part is cleaned up"),
+        Err(error) => assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::NotFound,
+            "only a missing audio part proves the cleanup ran"
+        ),
+    }
+}
+
+#[tokio::test]
 async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
     let root = TempRoot::new("live-hls");
     let video_dir = root.path().join("video");

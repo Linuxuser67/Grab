@@ -4458,8 +4458,7 @@ fn pump_fallback_single_io_failure_reports_the_real_error() {
     // A FIFO at the destination makes the truncation worker's open fail
     // with ENXIO (Io) even when tests run as root, unlike permission bits.
     std::fs::remove_file(&file).unwrap();
-    let fifo_c =
-        std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).expect("fifo path");
+    let fifo_c = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).expect("fifo path");
     // SAFETY: fifo_c is NUL-terminated and outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o644) }, 0);
 

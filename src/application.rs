@@ -953,33 +953,6 @@ pub fn setup(app: &adw::Application) {
     }
 }
 
-/// Destructive confirm dialog: Cancel/confirm responses, destructive styling,
-/// Cancel as default and close. The body runs only on explicit confirmation,
-/// since dialogs sit open while the queue may change.
-fn destructive_confirm(
-    parent: &impl gtk4::glib::object::IsA<gtk4::Widget>,
-    heading: &str,
-    body: &str,
-    confirm_label: &str,
-    on_confirm: impl Fn() + 'static,
-) {
-    let dialog = adw::AlertDialog::builder()
-        .heading(heading)
-        .body(body)
-        .build();
-    dialog.add_response("cancel", &gettext("Cancel"));
-    dialog.add_response("confirm", confirm_label);
-    dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
-    dialog.connect_response(None, move |_, response| {
-        if response == "confirm" {
-            on_confirm();
-        }
-    });
-    dialog.present(Some(parent));
-}
-
 /// Confirm dialog for browser-extension handoffs. Any web page can fire
 /// `grab:` links, so handoffs that would enqueue on their own (plain files,
 /// magnets, remote `.torrent` fetches) only proceed after an explicit OK —
@@ -1114,7 +1087,7 @@ fn register_actions(
                     );
                     let manager = s.manager.clone();
                     let toasts = s.toasts.clone();
-                    destructive_confirm(
+                    crate::ui_util::destructive_confirm(
                         &s.window,
                         &gettext("Cancel All Downloads?"),
                         &body,
@@ -1173,7 +1146,7 @@ fn register_actions(
                     );
                     let manager = s.manager.clone();
                     let toasts = s.toasts.clone();
-                    destructive_confirm(
+                    crate::ui_util::destructive_confirm(
                         &s.window,
                         &gettext("Clear Finished Downloads?"),
                         &body,

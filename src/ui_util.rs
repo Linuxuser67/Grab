@@ -1,5 +1,6 @@
 //! Small GTK helpers shared by dialogs, toasts and status surfaces.
 
+use gettextrs::gettext;
 use libadwaita as adw;
 
 /// Construct a toast that treats its title as plain text. Dynamic content is
@@ -9,6 +10,33 @@ pub(crate) fn plain_toast(message: &str) -> adw::Toast {
         .title(message)
         .use_markup(false)
         .build()
+}
+
+/// Destructive confirm dialog: Cancel/confirm responses, destructive styling,
+/// Cancel as default and close. The body runs only on explicit confirmation,
+/// since dialogs sit open while the queue may change.
+pub(crate) fn destructive_confirm(
+    parent: &impl gtk4::glib::object::IsA<gtk4::Widget>,
+    heading: &str,
+    body: &str,
+    confirm_label: &str,
+    on_confirm: impl Fn() + 'static,
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .build();
+    dialog.add_response("cancel", &gettext("Cancel"));
+    dialog.add_response("confirm", confirm_label);
+    dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "confirm" {
+            on_confirm();
+        }
+    });
+    dialog.present(Some(parent));
 }
 
 /// Substitute named placeholders in one pass. Inserted values are appended

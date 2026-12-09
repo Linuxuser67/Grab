@@ -1710,13 +1710,34 @@ pub(crate) fn build_row(
                     item.status() != DownloadStatus::Done && m.is_manifest_download(id)
                 })
             {
+                // Live recordings and unfinished manifest downloads are
+                // discarded in place (not Trash): confirm first, since
+                // the bytes cannot be recovered.
                 let recording = m.is_live_video(id);
-                m.remove(id);
-                t.add_toast(crate::ui_util::plain_toast(&if recording {
-                    gettext("Deleting recording…")
-                } else {
-                    gettext("Deleting download…")
-                }));
+                let m_confirm = Rc::clone(&m);
+                let t_confirm = Rc::clone(&t);
+                crate::ui_util::destructive_confirm(
+                    button,
+                    &gettext(if recording {
+                        "Delete recording?"
+                    } else {
+                        "Delete download?"
+                    }),
+                    &gettext(if recording {
+                        "The recording will be discarded permanently."
+                    } else {
+                        "The incomplete download will be discarded permanently."
+                    }),
+                    &gettext("Delete"),
+                    move || {
+                        m_confirm.remove(id);
+                        t_confirm.add_toast(crate::ui_util::plain_toast(&if recording {
+                            gettext("Deleting recording…")
+                        } else {
+                            gettext("Deleting download…")
+                        }));
+                    },
+                );
                 return;
             }
             // Claim the row and its collection synchronously before spawning

@@ -78,6 +78,44 @@ fn mark_attempt_failed(item: &DownloadItem, error: &str) -> bool {
     true
 }
 
+/// Cross-message state threaded through one pump run.
+struct PumpState {
+    // Speed baseline: resumes seed `downloaded` with pre-existing bytes, which
+    // lifetime-average math would report as fantasy GB/s.
+    base: Option<(u64, Instant)>,
+    // Set on Finished/Failed. If the channel closes first the engine died
+    // without reporting: fail the row instead of stranding it.
+    done: bool,
+    last_seed_persist_at: Instant,
+    // Phase owns the detail text while set (torrent init: metadata/peers).
+    // Progress ticks preserve it until bytes flow, then resume normal detail.
+    phase_owned: bool,
+    // Row URL and selected-files suffix are fixed at intake for the row's lifetime.
+    url: String,
+    sel_suffix: String,
+    last_playlist_progress_refresh: Option<Instant>,
+}
+
+impl PumpState {
+    fn new() -> Self {
+        Self {
+            base: None,
+            done: false,
+            last_seed_persist_at: Instant::now(),
+            phase_owned: false,
+            url: String::new(),
+            sel_suffix: String::new(),
+            last_playlist_progress_refresh: None,
+        }
+    }
+}
+
+/// What a pump message handler decided: keep draining, or stop the pump.
+enum PumpStep {
+    Next,
+    Stop,
+}
+
 impl DownloadManager {
     /// Revoke this process's resume ownership when prefix recovery did not complete.
     ///
@@ -694,23 +732,17 @@ impl DownloadManager {
         // thread guard. When the manager is gone the pump has nothing to
         // update, so it exits.
         let weak = Rc::downgrade(self);
-        // Speed baseline: resumes seed `downloaded` with pre-existing bytes, which lifetime-average math would report as fantasy GB/s.
-        let mut base: Option<(u64, Instant)> = None;
-        // Set on Finished/Failed. If the channel closes first the engine died without reporting: fail the row instead of stranding it.
-        let mut done = false;
-        let mut last_seed_persist_at = Instant::now();
-        // Phase owns the detail text while set (torrent init: metadata/peers).
-        // Progress ticks preserve it until bytes flow, then resume normal detail.
-        let mut phase_owned = false;
+        let mut st = PumpState::new();
         // Row URL and file filter are fixed at intake: hoist both out of the per-tick path.
         let url = item.url().to_string();
         let sel_suffix = match crate::torrent::get_selection(&url) {
             Some(sel) => format!(" • {} files", sel.len()),
             None => String::new(),
         };
+        st.url = url.clone();
+        st.sel_suffix = sel_suffix;
         // Track the pump handle so tests can wait for pump completion: a `spawn_future_local` task reaped on another thread trips glib's thread guard.
         let handle = glib::spawn_future_local(async move {
-            let mut last_playlist_progress_refresh: Option<Instant> = None;
             while let Some(msg) = rx.recv().await {
                 let Some(this) = weak.upgrade() else {
                     break;
@@ -719,93 +751,14 @@ impl DownloadManager {
                 if !this.is_current(id, generation) {
                     break;
                 }
-                match msg {
+                let step = match msg {
                     EngineMsg::Progress {
                         downloaded,
                         total,
                         uploaded,
                         upload_bps,
                     } => {
-                        if !matches!(
-                            item.status(),
-                            DownloadStatus::Downloading | DownloadStatus::Seeding
-                        ) {
-                            continue;
-                        }
-                        let seeding = item.status() == DownloadStatus::Seeding;
-                        // Phase owns the detail text until bytes flow; then
-                        // Progress resumes normal detail.
-                        if phase_owned && downloaded > 0 {
-                            phase_owned = false;
-                        }
-                        let (d0, tb) = match base {
-                            Some((d0, tb)) if downloaded >= d0 => (d0, tb),
-                            _ => {
-                                let b = (downloaded, Instant::now());
-                                base = Some(b);
-                                b
-                            }
-                        };
-                        let bps = downloaded.saturating_sub(d0) as f64
-                            / Instant::now().duration_since(tb).as_secs_f64().max(0.001);
-                        let speed = format!("{}/s", fmt_bytes(bps as u64));
-                        // Torrent upload counters (HTTP rows send zeros, so their labels stay unchanged).
-                        let up_suffix = if seeding || uploaded > 0 || upload_bps > 0 {
-                            let ratio = total.filter(|&t| t > 0).map_or_else(String::new, |t| {
-                                format!(" · ratio {:.1}", uploaded as f64 / t as f64)
-                            });
-                            gettext(" • ↑ {upspeed}/s · {up} up{ratio}")
-                                .replace("{upspeed}", &fmt_bytes(upload_bps))
-                                .replace("{up}", &fmt_bytes(uploaded))
-                                .replace("{ratio}", &ratio)
-                        } else {
-                            String::new()
-                        };
-                        // Torrent rows with a file filter show the count (hoisted above: fixed for the row's lifetime).
-                        if seeding {
-                            if let Some(total) = total.filter(|total| *total > 0) {
-                                item.set_progress(
-                                    (downloaded as f64 / total as f64).clamp(0.0, 1.0),
-                                );
-                            }
-                            item.set_detail(gettext("Seeding{up}").replace("{up}", &up_suffix));
-                        } else {
-                            match total {
-                                Some(t) if t > 0 => {
-                                    let frac = (downloaded as f64 / t as f64).clamp(0.0, 1.0);
-                                    item.set_progress(frac);
-                                    if !phase_owned {
-                                        let eta = if bps > 0.0 {
-                                            fmt_eta(
-                                                (t.saturating_sub(downloaded) as f64 / bps) as u64,
-                                            )
-                                        } else {
-                                            "—".to_string()
-                                        };
-                                        item.set_detail(
-                                            gettext("{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}")
-                                                .replace("{pct}", &((frac * 100.0) as u64).to_string())
-                                                .replace("{amounts}", &format_amounts(downloaded, t))
-                                                .replace("{speed}", &speed)
-                                                .replace("{eta}", &eta)
-                                                .replace("{filter}", &sel_suffix)
-                                                .replace("{up}", &up_suffix),
-                                        );
-                                    }
-                                }
-                                _ => {
-                                    if !phase_owned {
-                                        item.set_detail(
-                                            gettext("{done} • {speed}{filter}{up}")
-                                                .replace("{done}", &fmt_bytes(downloaded))
-                                                .replace("{speed}", &speed)
-                                                .replace("{filter}", &sel_suffix)
-                                                .replace("{up}", &up_suffix),
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        this.pump_progress(&item, &mut st, downloaded, total, uploaded, upload_bps)
                     }
                     EngineMsg::SeedProgress {
                         elapsed_seconds,
@@ -820,14 +773,15 @@ impl DownloadManager {
                         // Persist at a fixed five-second cadence. The byte threshold
                         // rebuilt a full queue snapshot on the GTK thread as often as
                         // every poll tick during fast seeding.
-                        if last_seed_persist_at.elapsed() >= Duration::from_secs(5) {
+                        if st.last_seed_persist_at.elapsed() >= Duration::from_secs(5) {
                             this.persist_queue();
-                            last_seed_persist_at = Instant::now();
+                            st.last_seed_persist_at = Instant::now();
                         }
+                        PumpStep::Next
                     }
                     EngineMsg::Seeding => {
                         if item.status() == DownloadStatus::Downloading {
-                            phase_owned = false;
+                            st.phase_owned = false;
                             item.set_progress(1.0);
                             item.set_detail(gettext("Seeding"));
                             item.set_status(DownloadStatus::Seeding);
@@ -837,969 +791,85 @@ impl DownloadManager {
                             // slot; immediately dispatch the next queued item.
                             this.start_next();
                         }
+                        PumpStep::Next
                     }
                     EngineMsg::Finished {
                         size,
                         caption_sidecars,
                     } => {
-                        if item.status() != DownloadStatus::Cancelled
-                            && item.status() != DownloadStatus::Paused
-                        {
-                            // A pause keeps its pending name: resumed single-stream attempts never re-suggest.
-                            let pending = this.pending_names.borrow_mut().remove(&id);
-                            // Drop the strong manager reference across the blocking directory
-                            // listing. Re-upgrade into the arm's continuing binding afterward.
-                            let (this, pending, existing) = if let Some(name) = pending {
-                                // Re-apply the final name policy before yielding; idempotent on finalized names.
-                                let name = this.finalize_filename(&name);
-                                let current = item.filename().to_string();
-                                let dir = item.dest_dir().to_string();
-                                let listing_dir = dir.clone();
-                                drop(this);
-                                let existing = match gio::spawn_blocking(move || {
-                                    crate::video_staging::dir_file_names(std::path::Path::new(
-                                        &listing_dir,
-                                    ))
-                                })
-                                .await
-                                {
-                                    Ok(names) => names,
-                                    Err(error) => {
-                                        tracing::warn!(error = ?error, dir = %dir, "finished-name directory listing failed");
-                                        Vec::new()
-                                    }
-                                };
-                                let Some(this) = weak.upgrade() else {
-                                    done = true;
-                                    break;
-                                };
-                                if !this.is_current(id, generation) {
-                                    done = true;
-                                    break;
-                                }
-                                (this, Some((name, current, dir)), Some(existing))
-                            } else {
-                                (this, None, None)
-                            };
-                            if let Some((name, current, dir)) = pending {
-                                let existing = existing.unwrap_or_default();
-                                // The main context was yielded while the directory was read. Do not finalize a row that was
-                                // paused/cancelled, removed, or replaced while the worker ran.
-                                if item.status() == DownloadStatus::Cancelled
-                                    || item.status() == DownloadStatus::Paused
-                                {
-                                    done = true;
-                                    break;
-                                }
-                                // If the current file is present, the collision path must
-                                // claim-then-move it. Keep GTK objects on this context and send
-                                // only plain paths/candidate names to the blocking worker.
-                                if existing.iter().any(|entry| entry == &current) {
-                                    match this.reserve_final_name_candidates(&dir, &name, &existing)
-                                    {
-                                        Some((candidates, mut claims)) => {
-                                            let old_path = item.file_path();
-                                            let sidecar_suffixes = caption_sidecars.clone();
-                                            let worker_old_path = old_path.clone();
-                                            let worker_dir = std::path::PathBuf::from(dir.as_str());
-                                            let worker_sidecar_suffixes = sidecar_suffixes.clone();
-                                            #[cfg(test)]
-                                            let after_move_hook =
-                                                this.final_name_after_move_hook.borrow_mut().take();
-                                            drop(this);
-                                            let worker_result = gio::spawn_blocking(move || {
-                                                let adopted = Self::adopt_final_name_candidates(
-                                                    &worker_old_path,
-                                                    &worker_dir,
-                                                    &candidates,
-                                                    &worker_sidecar_suffixes,
-                                                );
-                                                #[cfg(test)]
-                                                if let Some(hook) = after_move_hook {
-                                                    hook();
-                                                }
-                                                adopted
-                                            })
-                                            .await;
-                                            let adopted = match worker_result {
-                                                Ok(name) => name,
-                                                Err(error) => {
-                                                    tracing::warn!(
-                                                        item_id = id,
-                                                        error = ?error,
-                                                        "finished-name rename worker failed"
-                                                    );
-                                                    None
-                                                }
-                                            };
-                                            let Some(this) = weak.upgrade() else {
-                                                // The manager is gone. Restore the original path
-                                                // when possible rather than leaving an untracked move.
-                                                if let Some(final_name) = adopted {
-                                                    let moved_path = std::path::Path::new(&dir)
-                                                        .join(&final_name);
-                                                    let rollback_old_path = old_path.clone();
-                                                    let rollback_sidecar_suffixes =
-                                                        sidecar_suffixes.clone();
-                                                    let rollback = gio::spawn_blocking(move || {
-                                                        crate::caption_intake::rename_media_with_caption_sidecars(
-                                                            &moved_path,
-                                                            &rollback_old_path,
-                                                            &rollback_sidecar_suffixes,
-                                                        )
-                                                    })
-                                                    .await;
-                                                    if !matches!(rollback, Ok(Ok(()))) {
-                                                        item.set_filename(final_name);
-                                                        update_output_dir_after_finished_rename(
-                                                            &item, &old_path,
-                                                        );
-                                                    }
-                                                }
-                                                done = true;
-                                                break;
-                                            };
-                                            let current_attempt = this.is_current(id, generation);
-                                            let stopped = matches!(
-                                                item.status(),
-                                                DownloadStatus::Cancelled | DownloadStatus::Paused
-                                            );
-                                            if !current_attempt || stopped {
-                                                // Preserve the pre-yield path on removal/pause
-                                                // when possible. If an external file took it,
-                                                // retain the moved path for discard cleanup.
-                                                let row_removed = this.find(id).is_none();
-                                                let update_detached_path = stopped || row_removed;
-                                                if let Some(final_name) = adopted {
-                                                    let moved_path = std::path::Path::new(&dir)
-                                                        .join(&final_name);
-                                                    let rollback_moved_path = moved_path.clone();
-                                                    let rollback_old_path = old_path.clone();
-                                                    drop(this);
-                                                    let rollback_sidecar_suffixes =
-                                                        sidecar_suffixes.clone();
-                                                    let rollback = gio::spawn_blocking(move || {
-                                                        crate::caption_intake::rename_media_with_caption_sidecars(
-                                                            &rollback_moved_path,
-                                                            &rollback_old_path,
-                                                            &rollback_sidecar_suffixes,
-                                                        )
-                                                    })
-                                                    .await;
-                                                    if !matches!(rollback, Ok(Ok(())))
-                                                        && update_detached_path
-                                                    {
-                                                        item.set_filename(final_name);
-                                                        update_output_dir_after_finished_rename(
-                                                            &item, &old_path,
-                                                        );
-                                                        if row_removed {
-                                                            // Removal already reserved old_path. Keep the
-                                                            // new path until its discard finalizer finishes.
-                                                            claims.retain_path(&moved_path);
-                                                        }
-                                                    }
-                                                }
-                                                done = true;
-                                                break;
-                                            }
-                                            if let Some(final_name) = adopted
-                                                && final_name != current
-                                            {
-                                                item.set_filename(final_name);
-                                                // Keep the recorded torrent output path aligned
-                                                // with the new row path for Trash and finish cleanup.
-                                                update_output_dir_after_finished_rename(
-                                                    &item, &old_path,
-                                                );
-                                            }
-                                        }
-                                        None => {
-                                            tracing::warn!(
-                                                item_id = id,
-                                                "could not reserve a finished filename candidate; keeping the current name"
-                                            );
-                                        }
-                                    }
-                                } else {
-                                    // The engine no longer has the old path; only update the
-                                    // suggested name using the original in-memory dedupe policy.
-                                    let final_name = dedupe_filename(&name, |candidate| {
-                                        this.is_name_taken(&dir, &existing, candidate)
-                                    });
-                                    if final_name != current {
-                                        item.set_filename(final_name);
-                                    }
-                                }
-                            }
-                            let Some(this) = weak.upgrade() else {
-                                done = true;
-                                break;
-                            };
-                            // Torrent stats report the complete metainfo size, including files
-                            // the user deselected. Their bytes are removed below, so measure the
-                            // output only after cleanup. Other engines' size remains authoritative.
-                            let cleanup_torrent = crate::torrent::is_torrent(&url);
-                            if cleanup_torrent {
-                                item.set_detail(gettext("Finished"));
-                            } else {
-                                // The engine measured the pre-rename path; the on-disk size
-                                // refines this after final-name adoption.
-                                this.set_finished_detail(&item, size);
-                            }
-                            // Server-date stamping and torrent directory cleanup can perform filesystem
-                            // metadata reads and recursive walks; snapshot plain inputs and defer them.
-                            let mtime = this.server_mtime.borrow_mut().remove(&id);
-                            let keep_server_date = this.settings.keep_server_date();
-                            // Snapshot the filter before dropping its row-scoped state.
-                            let cleanup_selection = cleanup_torrent
-                                .then(|| crate::torrent::get_selection(&url))
-                                .flatten();
-                            let finished_path = item.file_path();
-                            let torrent_dest_dir = item.dest_dir().to_string();
-                            let torrent_output_dir = item.output_dir().to_string();
-                            let sizing_guard = cleanup_torrent
-                                .then(|| super::SizingGuard::new(Rc::clone(&this.sizing_inflight)));
-                            let weak_manager = Rc::downgrade(&this);
-                            let weak_item = item.downgrade();
-                            item.set_progress(1.0);
-                            item.set_caption_sidecars(caption_sidecars);
-                            item.set_status(DownloadStatus::Done);
-                            this.persist_queue();
-                            this.segment_state.borrow_mut().remove(&id);
-                            this.torrent_pieces.borrow_mut().remove(&id);
-                            if cleanup_torrent {
-                                // The intake filter is spent: keeping it would pin the index list for a done row.
-                                crate::torrent::drop_selection(&url);
-                            }
-                            if this.find(id).is_some() {
-                                this.notify_finished(&item, Ok(()));
-                            }
-                            if (keep_server_date && mtime.is_some()) || cleanup_torrent {
-                                let worker_url = url.clone();
-                                glib::spawn_future_local(async move {
-                                    // Keep the in-flight count balanced when this
-                                    // fire-and-forget future completes or is cancelled.
-                                    let _sizing_guard = sizing_guard;
-                                    let measured_size = gio::spawn_blocking(move || {
-                                        if keep_server_date
-                                            && let Some(time) = mtime
-                                            && let Ok(file) = std::fs::File::open(&finished_path)
-                                        {
-                                            let _ = file.set_modified(time);
-                                        }
-                                        if cleanup_torrent {
-                                            let destination = std::path::Path::new(&torrent_dest_dir);
-                                            match super::deletion::resolve_torrent_output_folder(
-                                                destination,
-                                                &worker_url,
-                                                &torrent_output_dir,
-                                            ) {
-                                                Ok(Some(folder)) => {
-                                                    crate::torrent::cleanup_unselected_and_measure(
-                                                        &folder,
-                                                        &worker_url,
-                                                        cleanup_selection.as_deref(),
-                                                    )
-                                                }
-                                                Ok(None) => crate::torrent::single_file_path(
-                                                    destination,
-                                                    &worker_url,
-                                                )
-                                                .and_then(|path| crate::file_names::path_size(&path)),
-                                                Err(error) => {
-                                                    tracing::warn!(
-                                                        error = %error,
-                                                        "torrent cleanup refused an unsafe output path"
-                                                    );
-                                                    None
-                                                }
-                                            }
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .await;
-                                    if cleanup_torrent
-                                        && let (Ok(Some(size)), Some(manager), Some(item)) = (
-                                            measured_size,
-                                            weak_manager.upgrade(),
-                                            weak_item.upgrade(),
-                                        )
-                                        && manager.find(id).is_some()
-                                    {
-                                        item.set_detail(
-                                            gettext("Finished • {size}")
-                                                .replace("{size}", &fmt_bytes(size)),
-                                        );
-                                    }
-                                });
-                            }
-                        }
-                        done = true;
-                        break;
+                        this.pump_finished(&item, id, generation, size, caption_sidecars, &mut st)
+                            .await
                     }
                     EngineMsg::ExpandPlaylist(pl) => {
-                        // Pause/cancel during resolve must not enqueue: the carrier stays put and nothing new appears.
-                        if item.status() == DownloadStatus::Cancelled
-                            || item.status() == DownloadStatus::Paused
-                        {
-                            done = true;
-                            break;
-                        }
-                        // Playlist expansion runs on the main thread where queueing is legal; the new rows are the feedback.
-                        let weak = Rc::downgrade(&this);
-                        drop(this);
-                        let (added, total, skipped_by_host_limit) =
-                            Self::expand_playlist_rows_async(
-                                weak.clone(),
-                                id,
-                                generation,
-                                &item,
-                                &pl,
-                            )
-                            .await;
-                        let Some(this) = weak.upgrade() else {
-                            done = true;
-                            break;
-                        };
-                        if !this.is_current(id, generation) {
-                            done = true;
-                            break;
-                        }
-                        let skipped_detail = || {
-                            ngettext(
-                                "{skipped} item skipped because a public-host protection limit was reached",
-                                "{skipped} items skipped because a public-host protection limit was reached",
-                                skipped_by_host_limit as u32,
-                            )
-                            .replace("{skipped}", &skipped_by_host_limit.to_string())
-                        };
-                        if added == 0 {
-                            let e = if skipped_by_host_limit > 0 {
-                                format!(
-                                    "{}; {}",
-                                    crate::video_probe::playlist_resolve_error(None),
-                                    skipped_detail()
-                                )
-                            } else {
-                                crate::video_probe::playlist_resolve_error(None).to_string()
-                            };
-                            if item.status() != DownloadStatus::Cancelled
-                                && item.status() != DownloadStatus::Paused
-                            {
-                                item.set_detail(e.clone());
-                                item.set_status(DownloadStatus::Failed);
-                                this.torrent_pieces.borrow_mut().remove(&id);
-                                this.notify_finished(&item, Err(e));
-                            }
-                        } else if item.status() != DownloadStatus::Cancelled
-                            && item.status() != DownloadStatus::Paused
-                        {
-                            let detail = ngettext(
-                                "Expanded into {added} of {total} item",
-                                "Expanded into {added} of {total} items",
-                                added as u32,
-                            )
-                            .replace("{added}", &added.to_string())
-                            .replace("{total}", &total.to_string());
-                            item.set_detail(if skipped_by_host_limit > 0 {
-                                format!("{detail}; {}", skipped_detail())
-                            } else {
-                                detail
-                            });
-                            // The carrier is now a playlist owner whose children are
-                            // projections: start_next only schedules Queued owners, so
-                            // retiring it Done would strand the expanded entries. The
-                            // pump tail dispatches it.
-                            if item.is_collection_owner() {
-                                item.set_status(DownloadStatus::Queued);
-                            } else {
-                                item.set_status(DownloadStatus::Done);
-                                item.set_progress(1.0);
-                            }
-                            this.pending_names.borrow_mut().remove(&id);
-                            this.server_mtime.borrow_mut().remove(&id);
-                        }
-                        done = true;
-                        break;
+                        this.pump_expand_playlist(&item, id, generation, pl, &mut st)
+                            .await
                     }
                     EngineMsg::ManifestFallback(error) => {
-                        drop(this);
-                        Self::fallback_manifest_to_ytdlp(
-                            weak.clone(),
-                            item.clone(),
+                        this.pump_manifest_fallback(
+                            &item,
                             id,
                             generation,
                             url.clone(),
                             error,
+                            &mut st,
                         )
-                        .await;
-                        done = true;
-                        break;
+                        .await
                     }
                     EngineMsg::ManifestRetryable(error) => {
-                        let fallback_is_explicitly_allowed = matches!(
-                            this.video_source(id),
-                            Some(crate::media_types::VideoSource::Manifest { source })
-                                if source.authenticated_manifest_hint
-                        );
-                        // The epoch is this row's native attempt counter. A hinted
-                        // manifest gets one native retry on its first attempt, which
-                        // re-enters the runner and resumes its staging; only a later
-                        // transient failure switches to yt-dlp.
-                        if fallback_is_explicitly_allowed && generation > 1 {
-                            drop(this);
-                            Self::fallback_manifest_to_ytdlp(
-                                weak.clone(),
-                                item.clone(),
-                                id,
-                                generation,
-                                url.clone(),
-                                error,
-                            )
-                            .await;
-                            done = true;
-                            break;
-                        }
-                        this.pending_names.borrow_mut().remove(&id);
-                        this.server_mtime.borrow_mut().remove(&id);
-                        if matches!(
-                            item.status(),
-                            DownloadStatus::Cancelled | DownloadStatus::Paused
-                        ) {
-                            done = true;
-                            break;
-                        }
-                        if fallback_is_explicitly_allowed {
-                            item.set_detail(
-                                gettext("Temporary stream failure: {error}. Retrying…")
-                                    .replace("{error}", &error),
-                            );
-                            item.set_status(DownloadStatus::Queued);
-                            this.persist_queue();
-                            this.changed();
-                            done = true;
-                            break;
-                        }
-
-                        // Preserve the native source and completed staging resources.
-                        // DownloadManager::retry will re-enter the native runner.
-                        item.set_detail(
-                            gettext("Temporary stream failure: {error}. Retry to resume.")
-                                .replace("{error}", &error),
-                        );
-                        item.set_status(DownloadStatus::Failed);
-                        this.torrent_pieces.borrow_mut().remove(&id);
-                        this.persist_queue();
-                        this.notify_finished(&item, Err(error));
-                        this.changed();
-                        done = true;
-                        break;
+                        this.pump_manifest_retryable(
+                            &item,
+                            id,
+                            generation,
+                            url.clone(),
+                            error,
+                            &mut st,
+                        )
+                        .await
                     }
                     EngineMsg::FailedDestination(problem) => {
-                        if item.is_collection_owner() {
-                            this.finish_video_playlist_file_rows(id, DownloadStatus::Failed);
-                        }
-                        // The worker no longer owns this path. Clear every piece
-                        // of persisted resume identity before a later retry can
-                        // mistake a replacement file for our partial download.
-                        this.invalidate_started_destination(id);
-                        this.segment_state.borrow_mut().remove(&id);
-                        this.pending_names.borrow_mut().remove(&id);
-                        this.server_mtime.borrow_mut().remove(&id);
-                        item.set_etag(String::new());
-                        item.set_last_modified(String::new());
-                        this.persist_queue();
-                        if item.status() != DownloadStatus::Cancelled
-                            && item.status() != DownloadStatus::Paused
-                        {
-                            let error = problem.message();
-                            item.set_detail(error.clone());
-                            item.set_status(DownloadStatus::Failed);
-                            this.torrent_pieces.borrow_mut().remove(&id);
-                            this.notify_finished(&item, Err(error));
-                        }
-                        this.start_next();
-                        done = true;
-                        break;
+                        this.pump_failed_destination(&item, id, problem, &mut st)
                     }
-                    EngineMsg::Failed(e) => {
-                        if item.is_collection_owner() {
-                            this.finish_video_playlist_file_rows(id, DownloadStatus::Failed);
-                        }
-                        // A failed download keeps its URL-derived name.
-                        this.pending_names.borrow_mut().remove(&id);
-                        this.server_mtime.borrow_mut().remove(&id);
-                        // DEST_EXISTS (a foreign file at our path) fails the row:
-                        // Parabolic-style, duplicates surface instead of
-                        // requeueing under a fresh name.
-                        // Set detail BEFORE status inside the helper: the status notify
-                        // pops the failure dialog, which reads detail.
-                        if mark_attempt_failed(&item, &e) {
-                            this.torrent_pieces.borrow_mut().remove(&id);
-                            this.notify_finished(&item, Err(e));
-                        }
-                        done = true;
-                        break;
-                    }
+                    EngineMsg::Failed(e) => this.pump_failed(&item, id, e, &mut st),
                     EngineMsg::FailedVersion {
                         error,
                         destination_reusable,
-                    } => {
-                        // The transfer has already reset the captured inode through
-                        // its open descriptor. Never unlink this pathname here: it
-                        // may have been replaced after the HTTP response was read.
-                        this.segment_state.borrow_mut().remove(&id);
-                        this.pending_names.borrow_mut().remove(&id);
-                        item.set_etag(String::new());
-                        item.set_last_modified(String::new());
-                        if !destination_reusable {
-                            // The transfer could not prove that the path still names
-                            // its captured inode. A later retry must treat any file at
-                            // this path as foreign instead of resuming it.
-                            this.invalidate_started_destination(id);
-                        }
-                        this.persist_queue();
-                        if item.status() != DownloadStatus::Cancelled
-                            && item.status() != DownloadStatus::Paused
-                        {
-                            // Set detail BEFORE status: the status notify
-                            // pops the failure dialog, which reads detail.
-                            item.set_detail(error.clone());
-                            item.set_status(DownloadStatus::Failed);
-                            this.notify_finished(&item, Err(error));
-                        }
-                        this.start_next();
-                        done = true;
-                        break;
-                    }
+                    } => this.pump_failed_version(&item, id, error, destination_reusable, &mut st),
                     EngineMsg::SegmentsInit { total, ack } => {
-                        this.segment_state
-                            .borrow_mut()
-                            .insert(id, SegmentState::new(total));
-                        // Queue the bitmap before the engine preallocates the
-                        // full-size file (it waits for this ack): a crash in
-                        // between would otherwise restore a full-size file with
-                        // no bitmap, and a 416 would pass it off as complete on
-                        // filesystems that zero-fill instead of leaving holes.
-                        this.persist_queue();
-                        drop(this);
-                        ack.send(()).await.ok();
+                        this.pump_segments_init(id, total, ack).await
                     }
                     EngineMsg::PieceDone(idx) => {
                         if let Some(st) = this.segment_state.borrow_mut().get_mut(&id) {
                             st.mark(idx);
                         }
+                        PumpStep::Next
                     }
                     EngineMsg::TorrentPieces(have) => {
                         this.torrent_pieces.borrow_mut().insert(id, have);
+                        PumpStep::Next
                     }
-                    EngineMsg::PlaylistFile(event) => match *event {
-                        crate::engine_msg::PlaylistFileEvent::Started {
-                            file_id,
-                            filename: _filename,
-                        } => {
-                            if can_apply_playlist_file_event(
-                                item.is_collection_owner(),
-                                item.status(),
-                                this.is_current(id, generation),
-                            ) {
-                                this.upsert_video_playlist_file_row(
-                                    &item,
-                                    &file_id,
-                                    DownloadStatus::Downloading,
-                                    0.0,
-                                    &gettext("Downloading"),
-                                    None,
-                                );
-                                this.persist_queue();
-                                this.changed();
-                                last_playlist_progress_refresh = Some(Instant::now());
-                            }
-                        }
-                        crate::engine_msg::PlaylistFileEvent::Progress {
-                            file_id,
-                            downloaded,
-                            total,
-                        } => {
-                            if can_apply_playlist_file_event(
-                                item.is_collection_owner(),
-                                item.status(),
-                                this.is_current(id, generation),
-                            ) && last_playlist_progress_refresh
-                                .is_none_or(|last| last.elapsed() >= Duration::from_millis(100))
-                            {
-                                let progress = total
-                                    .filter(|total| *total > 0)
-                                    .map(|total| (downloaded as f64 / total as f64).clamp(0.0, 1.0))
-                                    .unwrap_or(0.0);
-                                let detail = total
-                                    .filter(|total| *total > 0)
-                                    .map(|total| {
-                                        format!(
-                                            "{} • {} / {}",
-                                            (progress * 100.0) as u64,
-                                            fmt_bytes(downloaded),
-                                            fmt_bytes(total)
-                                        )
-                                    })
-                                    .unwrap_or_else(|| fmt_bytes(downloaded));
-                                this.upsert_video_playlist_file_row(
-                                    &item,
-                                    &file_id,
-                                    DownloadStatus::Downloading,
-                                    progress,
-                                    &detail,
-                                    None,
-                                );
-                                this.changed();
-                                last_playlist_progress_refresh = Some(Instant::now());
-                            }
-                        }
-                        crate::engine_msg::PlaylistFileEvent::Finished {
-                            file_id,
-                            path,
-                            size,
-                        } => {
-                            if can_apply_playlist_file_event(
-                                item.is_collection_owner(),
-                                item.status(),
-                                this.is_current(id, generation),
-                            ) {
-                                this.upsert_video_playlist_file_row(
-                                    &item,
-                                    &file_id,
-                                    DownloadStatus::Done,
-                                    1.0,
-                                    &gettext("Finished • {size}")
-                                        .replace("{size}", &fmt_bytes(size)),
-                                    Some(&path),
-                                );
-                                this.persist_queue();
-                                this.changed();
-                                last_playlist_progress_refresh = Some(Instant::now());
-                            }
-                        }
-                        crate::engine_msg::PlaylistFileEvent::Failed { file_id, error } => {
-                            if can_apply_playlist_file_event(
-                                item.is_collection_owner(),
-                                item.status(),
-                                this.is_current(id, generation),
-                            ) {
-                                this.upsert_video_playlist_file_row(
-                                    &item,
-                                    &file_id,
-                                    DownloadStatus::Failed,
-                                    0.0,
-                                    &error,
-                                    None,
-                                );
-                                this.persist_queue();
-                                this.changed();
-                                last_playlist_progress_refresh = Some(Instant::now());
-                            }
-                        }
-                    },
+                    EngineMsg::PlaylistFile(event) => {
+                        this.pump_playlist_file(&item, id, generation, &mut st, *event)
+                    }
                     EngineMsg::Phase(detail) => {
                         if item.status() == DownloadStatus::Downloading {
                             item.set_detail(detail);
-                            phase_owned = true;
+                            st.phase_owned = true;
                         }
+                        PumpStep::Next
                     }
                     EngineMsg::TruncatePrefix { expected, ack } => {
-                        // Commit the matching bitmap first: Undo/retry during the worker must never see a
-                        // prefix-truncated file paired with bits beyond the first gap.
-                        let state = {
-                            let mut states = this.segment_state.borrow_mut();
-                            states.get_mut(&id).map(|st| {
-                                st.forget_beyond_prefix();
-                                st.clone()
-                            })
-                        };
-                        if let Some(state) = state {
-                            this.persist_queue();
-                            let path = item.file_path();
-                            this.reserve_dest(&path);
-                            let worker_path = path.clone();
-                            drop(this);
-                            let truncation = gio::spawn_blocking(move || {
-                                truncate_to_prefix_owned(&worker_path, &state, expected)
-                            })
-                            .await;
-                            let Some(this) = weak.upgrade() else {
-                                done = true;
-                                break;
-                            };
-                            if !this.is_current(id, generation) {
-                                this.release_dest(&path);
-                                done = true;
-                                break;
-                            }
-                            match truncation {
-                                Ok(Ok(PrefixTruncation::CompletedPrefix)) => {
-                                    this.release_dest(&path);
-                                    this.start_next();
-                                    drop(this);
-                                    let _ = ack.send(Ok(false));
-                                }
-                                Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
-                                    if let Some(state) =
-                                        this.segment_state.borrow_mut().get_mut(&id)
-                                    {
-                                        *state = SegmentState::new(state.total);
-                                    }
-                                    this.persist_queue();
-                                    let reset_path = path.clone();
-                                    drop(this);
-                                    let reset = gio::spawn_blocking(move || {
-                                        truncate_open_file_to_zero_owned(
-                                            file,
-                                            &reset_path,
-                                            expected,
-                                        )
-                                    })
-                                    .await;
-                                    let Some(this) = weak.upgrade() else {
-                                        done = true;
-                                        break;
-                                    };
-                                    this.release_dest(&path);
-                                    if !this.is_current(id, generation) {
-                                        done = true;
-                                        break;
-                                    }
-                                    match reset {
-                                        Ok(Ok(())) => {
-                                            this.start_next();
-                                            drop(this);
-                                            let _ = ack.send(Ok(true));
-                                        }
-                                        Ok(Err(PrefixTruncationError::Destination(problem))) => {
-                                            drop(this);
-                                            let _ = ack.send(Err(problem));
-                                        }
-                                        Ok(Err(PrefixTruncationError::Io(error))) => {
-                                            tracing::warn!(
-                                                path = %path.display(),
-                                                error = %error,
-                                                "could not reset unsafe segmented destination to zero"
-                                            );
-                                            this.start_next();
-                                            drop(this);
-                                            let _ = ack.send(Ok(false));
-                                        }
-                                        Err(error) => {
-                                            tracing::warn!(
-                                                path = %path.display(),
-                                                error = ?error,
-                                                "segmented destination zero-reset worker failed"
-                                            );
-                                            this.start_next();
-                                            drop(this);
-                                            let _ = ack.send(Ok(false));
-                                        }
-                                    }
-                                }
-                                Ok(Err(PrefixTruncationError::Destination(problem))) => {
-                                    this.release_dest(&path);
-                                    drop(this);
-                                    let _ = ack.send(Err(problem));
-                                }
-                                Ok(Err(PrefixTruncationError::Io(error))) => {
-                                    this.release_dest(&path);
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = %error,
-                                        "could not truncate segmented destination to its completed prefix"
-                                    );
-                                    this.start_next();
-                                    drop(this);
-                                    let _ = ack.send(Ok(false));
-                                }
-                                Err(error) => {
-                                    this.release_dest(&path);
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = ?error,
-                                        "segmented destination truncation worker failed"
-                                    );
-                                    this.start_next();
-                                    drop(this);
-                                    let _ = ack.send(Ok(false));
-                                }
-                            }
-                        } else {
-                            let _ = ack.send(Ok(false));
-                        }
+                        this.pump_truncate_prefix(&item, id, generation, &mut st, expected, ack)
+                            .await
                     }
                     EngineMsg::FallbackSingle { expected, ack } => {
-                        // Keep the bitmap persisted until the prefix truncation is durable.
-                        // For a shorter-than-prefix file, clear and persist the bitmap first,
-                        // then reset the still-open descriptor to zero.
-                        let segment_state = { this.segment_state.borrow().get(&id).cloned() };
-                        if let Some(state) = segment_state {
-                            let path = item.file_path();
-                            this.reserve_dest(&path);
-                            let worker_path = path.clone();
-                            drop(this);
-                            let truncation = gio::spawn_blocking(move || {
-                                truncate_to_prefix_owned(&worker_path, &state, expected)
-                            })
-                            .await;
-                            let Some(this) = weak.upgrade() else {
-                                done = true;
-                                break;
-                            };
-                            if !this.is_current(id, generation) {
-                                this.release_dest(&path);
-                                done = true;
-                                break;
-                            }
-                            match truncation {
-                                Ok(Ok(PrefixTruncation::CompletedPrefix)) => {
-                                    this.release_dest(&path);
-                                    this.segment_state.borrow_mut().remove(&id);
-                                    this.persist_queue();
-                                    this.start_next();
-                                    drop(this);
-                                    ack.send(Ok(())).await.ok();
-                                }
-                                Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
-                                    this.segment_state.borrow_mut().remove(&id);
-                                    this.persist_queue();
-                                    let reset_path = path.clone();
-                                    drop(this);
-                                    let reset = gio::spawn_blocking(move || {
-                                        truncate_open_file_to_zero_owned(
-                                            file,
-                                            &reset_path,
-                                            expected,
-                                        )
-                                    })
-                                    .await;
-                                    let Some(this) = weak.upgrade() else {
-                                        done = true;
-                                        break;
-                                    };
-                                    this.release_dest(&path);
-                                    if !this.is_current(id, generation) {
-                                        done = true;
-                                        break;
-                                    }
-                                    match reset {
-                                        Ok(Ok(())) => {
-                                            this.start_next();
-                                            drop(this);
-                                            ack.send(Ok(())).await.ok();
-                                        }
-                                        Ok(Err(PrefixTruncationError::Destination(problem))) => {
-                                            drop(this);
-                                            ack.send(Err(problem)).await.ok();
-                                        }
-                                        Ok(Err(PrefixTruncationError::Io(error))) => {
-                                            tracing::warn!(
-                                                path = %path.display(),
-                                                error = %error,
-                                                "could not reset unsafe segmented file before single-stream fallback"
-                                            );
-                                            this.invalidate_started_destination(id);
-                                            // Leave ack unsent: the worker stops instead of
-                                            // writing to an unreset partial. The existing path
-                                            // must not be adopted by a later single-stream retry.
-                                            break;
-                                        }
-                                        Err(error) => {
-                                            tracing::warn!(
-                                                path = %path.display(),
-                                                error = ?error,
-                                                "segmented-file zero-reset worker failed before single-stream fallback"
-                                            );
-                                            this.invalidate_started_destination(id);
-                                            break;
-                                        }
-                                    }
-                                }
-                                Ok(Err(PrefixTruncationError::Destination(problem))) => {
-                                    this.release_dest(&path);
-                                    drop(this);
-                                    ack.send(Err(problem)).await.ok();
-                                }
-                                Ok(Err(PrefixTruncationError::Io(error))) => {
-                                    this.release_dest(&path);
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = %error,
-                                        "could not truncate segmented file before single-stream fallback"
-                                    );
-                                    this.segment_state.borrow_mut().remove(&id);
-                                    this.invalidate_started_destination(id);
-                                    this.persist_queue();
-                                    break;
-                                }
-                                Err(error) => {
-                                    this.release_dest(&path);
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = ?error,
-                                        "segmented-file truncation worker failed before single-stream fallback"
-                                    );
-                                    this.segment_state.borrow_mut().remove(&id);
-                                    this.invalidate_started_destination(id);
-                                    this.persist_queue();
-                                    break;
-                                }
-                            }
-                        } else {
-                            this.segment_state.borrow_mut().remove(&id);
-                            this.persist_queue();
-                            drop(this);
-                            ack.send(Ok(())).await.ok();
-                        }
+                        this.pump_fallback_single(&item, id, generation, &mut st, expected, ack)
+                            .await
                     }
-                    EngineMsg::SuggestName(name) => {
-                        // Stash the server-advertised name for adoption at Finished:
-                        // moving mid-transfer desyncs the engine (stale size reads,
-                        // split files), so only fresh single-stream attempts suggest.
-                        if item.status() != DownloadStatus::Downloading {
-                            continue;
-                        }
-                        let current = item.filename().to_string();
-                        if name == current || !sane_filename(&name) {
-                            continue;
-                        }
-                        // Container truth from video engines: same stem, truer extension. Gated on video rows so plain-engine behavior stays bit-identical.
-                        let is_video_row = matches!(
-                            this.video_source(id),
-                            Some(
-                                crate::media_types::VideoSource::Page { .. }
-                                    | crate::media_types::VideoSource::Manifest { .. }
-                            )
-                        );
-                        if is_video_row
-                            && name.contains('.')
-                            && name_stem(&name) == name_stem(&current)
-                            && name != current
-                        {
-                            // Routed through the shared final policy so the opt-in ASCII fold covers container-truth names.
-                            let name = this.finalize_filename(&name);
-                            this.pending_names.borrow_mut().insert(id, name);
-                            continue;
-                        }
-                        // Chromium parity: adopt when current is a placeholder/extensionless, or the server name is shorter with an extension.
-                        let placeholder = current == "index.html" || !current.contains('.');
-                        if !placeholder && !(name.contains('.') && name.len() < current.len()) {
-                            continue;
-                        }
-                        let name = this.finalize_filename(&name);
-                        if name == current || !sane_filename(&name) {
-                            continue;
-                        }
-                        this.pending_names.borrow_mut().insert(id, name);
-                    }
+                    EngineMsg::SuggestName(name) => this.pump_suggest_name(&item, id, name),
                     EngineMsg::LastModified(t) => {
                         // Latest attempt wins; applied at Finished when keep-server-date is on.
                         this.server_mtime.borrow_mut().insert(id, t);
+                        PumpStep::Next
                     }
                     EngineMsg::Validator(info) => {
                         // Resume validator for If-Range, captured once per download
@@ -1807,19 +877,25 @@ impl DownloadManager {
                         // must not survive when the new response has only an ETag.
                         item.set_etag(info.etag.unwrap_or_default());
                         item.set_last_modified(info.last_modified.unwrap_or_default());
+                        PumpStep::Next
                     }
                     EngineMsg::LiveDetected => {
                         // Downloading only: a stop/pause during resolve must not leave a stale live_rows member (it would skip staging cleanup and take live signal paths).
                         if item.status() == DownloadStatus::Downloading {
                             this.live_rows.borrow_mut().insert(id);
                         }
+                        PumpStep::Next
                     }
                     EngineMsg::LiveFinalizing => {
                         if item.status() == DownloadStatus::Downloading {
                             this.live_rows.borrow_mut().remove(&id);
                             item.set_detail(gettext("Finalizing recording…"));
                         }
+                        PumpStep::Next
                     }
+                };
+                if matches!(step, PumpStep::Stop) {
+                    break;
                 }
             }
             // Post-loop cleanup: the manager may have been dropped while the
@@ -1839,7 +915,7 @@ impl DownloadManager {
                     this.pump_handles.borrow_mut().remove(&id);
                     return;
                 }
-                if !done
+                if !st.done
                     && matches!(
                         item.status(),
                         DownloadStatus::Downloading | DownloadStatus::Seeding
@@ -1864,6 +940,1076 @@ impl DownloadManager {
         if let Some(old) = self.pump_handles.borrow_mut().insert(id, handle) {
             old.abort();
         }
+    }
+
+    fn pump_progress(
+        &self,
+        item: &DownloadItem,
+        st: &mut PumpState,
+        downloaded: u64,
+        total: Option<u64>,
+        uploaded: u64,
+        upload_bps: u64,
+    ) -> PumpStep {
+        if !matches!(
+            item.status(),
+            DownloadStatus::Downloading | DownloadStatus::Seeding
+        ) {
+            return PumpStep::Next;
+        }
+        let seeding = item.status() == DownloadStatus::Seeding;
+        // Phase owns the detail text until bytes flow; then
+        // Progress resumes normal detail.
+        if st.phase_owned && downloaded > 0 {
+            st.phase_owned = false;
+        }
+        let (d0, tb) = match st.base {
+            Some((d0, tb)) if downloaded >= d0 => (d0, tb),
+            _ => {
+                let b = (downloaded, Instant::now());
+                st.base = Some(b);
+                b
+            }
+        };
+        let bps = downloaded.saturating_sub(d0) as f64
+            / Instant::now().duration_since(tb).as_secs_f64().max(0.001);
+        let speed = format!("{}/s", fmt_bytes(bps as u64));
+        // Torrent upload counters (HTTP rows send zeros, so their labels stay unchanged).
+        let up_suffix = if seeding || uploaded > 0 || upload_bps > 0 {
+            let ratio = total.filter(|&t| t > 0).map_or_else(String::new, |t| {
+                format!(" · ratio {:.1}", uploaded as f64 / t as f64)
+            });
+            gettext(" • ↑ {upspeed}/s · {up} up{ratio}")
+                .replace("{upspeed}", &fmt_bytes(upload_bps))
+                .replace("{up}", &fmt_bytes(uploaded))
+                .replace("{ratio}", &ratio)
+        } else {
+            String::new()
+        };
+        // Torrent rows with a file filter show the count (hoisted above: fixed for the row's lifetime).
+        if seeding {
+            if let Some(total) = total.filter(|total| *total > 0) {
+                item.set_progress((downloaded as f64 / total as f64).clamp(0.0, 1.0));
+            }
+            item.set_detail(gettext("Seeding{up}").replace("{up}", &up_suffix));
+        } else {
+            match total {
+                Some(t) if t > 0 => {
+                    let frac = (downloaded as f64 / t as f64).clamp(0.0, 1.0);
+                    item.set_progress(frac);
+                    if !st.phase_owned {
+                        let eta = if bps > 0.0 {
+                            fmt_eta((t.saturating_sub(downloaded) as f64 / bps) as u64)
+                        } else {
+                            "—".to_string()
+                        };
+                        item.set_detail(
+                            gettext("{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}")
+                                .replace("{pct}", &((frac * 100.0) as u64).to_string())
+                                .replace("{amounts}", &format_amounts(downloaded, t))
+                                .replace("{speed}", &speed)
+                                .replace("{eta}", &eta)
+                                .replace("{filter}", &st.sel_suffix)
+                                .replace("{up}", &up_suffix),
+                        );
+                    }
+                }
+                _ => {
+                    if !st.phase_owned {
+                        item.set_detail(
+                            gettext("{done} • {speed}{filter}{up}")
+                                .replace("{done}", &fmt_bytes(downloaded))
+                                .replace("{speed}", &speed)
+                                .replace("{filter}", &st.sel_suffix)
+                                .replace("{up}", &up_suffix),
+                        );
+                    }
+                }
+            }
+        }
+        PumpStep::Next
+    }
+
+    async fn pump_finished(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        size: u64,
+        caption_sidecars: Vec<String>,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        let weak = Rc::downgrade(&this);
+        if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused {
+            // A pause keeps its pending name: resumed single-stream attempts never re-suggest.
+            let pending = this.pending_names.borrow_mut().remove(&id);
+            // Drop the strong manager reference across the blocking directory
+            // listing. Re-upgrade into the arm's continuing binding afterward.
+            let (this, pending, existing) = if let Some(name) = pending {
+                // Re-apply the final name policy before yielding; idempotent on finalized names.
+                let name = this.finalize_filename(&name);
+                let current = item.filename().to_string();
+                let dir = item.dest_dir().to_string();
+                let listing_dir = dir.clone();
+                drop(this);
+                let existing = match gio::spawn_blocking(move || {
+                    crate::video_staging::dir_file_names(std::path::Path::new(&listing_dir))
+                })
+                .await
+                {
+                    Ok(names) => names,
+                    Err(error) => {
+                        tracing::warn!(error = ?error, dir = %dir, "finished-name directory listing failed");
+                        Vec::new()
+                    }
+                };
+                let Some(this) = weak.upgrade() else {
+                    st.done = true;
+                    return PumpStep::Stop;
+                };
+                if !this.is_current(id, generation) {
+                    st.done = true;
+                    return PumpStep::Stop;
+                }
+                (this, Some((name, current, dir)), Some(existing))
+            } else {
+                (this, None, None)
+            };
+            if let Some((name, current, dir)) = pending {
+                let existing = existing.unwrap_or_default();
+                // The main context was yielded while the directory was read. Do not finalize a row that was
+                // paused/cancelled, removed, or replaced while the worker ran.
+                if item.status() == DownloadStatus::Cancelled
+                    || item.status() == DownloadStatus::Paused
+                {
+                    st.done = true;
+                    return PumpStep::Stop;
+                }
+                // If the current file is present, the collision path must
+                // claim-then-move it. Keep GTK objects on this context and send
+                // only plain paths/candidate names to the blocking worker.
+                if existing.iter().any(|entry| entry == &current) {
+                    match this.reserve_final_name_candidates(&dir, &name, &existing) {
+                        Some((candidates, mut claims)) => {
+                            let old_path = item.file_path();
+                            let sidecar_suffixes = caption_sidecars.clone();
+                            let worker_old_path = old_path.clone();
+                            let worker_dir = std::path::PathBuf::from(dir.as_str());
+                            let worker_sidecar_suffixes = sidecar_suffixes.clone();
+                            #[cfg(test)]
+                            let after_move_hook =
+                                this.final_name_after_move_hook.borrow_mut().take();
+                            drop(this);
+                            let worker_result = gio::spawn_blocking(move || {
+                                let adopted = Self::adopt_final_name_candidates(
+                                    &worker_old_path,
+                                    &worker_dir,
+                                    &candidates,
+                                    &worker_sidecar_suffixes,
+                                );
+                                #[cfg(test)]
+                                if let Some(hook) = after_move_hook {
+                                    hook();
+                                }
+                                adopted
+                            })
+                            .await;
+                            let adopted = match worker_result {
+                                Ok(name) => name,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        item_id = id,
+                                        error = ?error,
+                                        "finished-name rename worker failed"
+                                    );
+                                    None
+                                }
+                            };
+                            let Some(this) = weak.upgrade() else {
+                                // The manager is gone. Restore the original path
+                                // when possible rather than leaving an untracked move.
+                                if let Some(final_name) = adopted {
+                                    let moved_path = std::path::Path::new(&dir).join(&final_name);
+                                    let rollback_old_path = old_path.clone();
+                                    let rollback_sidecar_suffixes = sidecar_suffixes.clone();
+                                    let rollback = gio::spawn_blocking(move || {
+                                        crate::caption_intake::rename_media_with_caption_sidecars(
+                                            &moved_path,
+                                            &rollback_old_path,
+                                            &rollback_sidecar_suffixes,
+                                        )
+                                    })
+                                    .await;
+                                    if !matches!(rollback, Ok(Ok(()))) {
+                                        item.set_filename(final_name);
+                                        update_output_dir_after_finished_rename(item, &old_path);
+                                    }
+                                }
+                                st.done = true;
+                                return PumpStep::Stop;
+                            };
+                            let current_attempt = this.is_current(id, generation);
+                            let stopped = matches!(
+                                item.status(),
+                                DownloadStatus::Cancelled | DownloadStatus::Paused
+                            );
+                            if !current_attempt || stopped {
+                                // Preserve the pre-yield path on removal/pause
+                                // when possible. If an external file took it,
+                                // retain the moved path for discard cleanup.
+                                let row_removed = this.find(id).is_none();
+                                let update_detached_path = stopped || row_removed;
+                                if let Some(final_name) = adopted {
+                                    let moved_path = std::path::Path::new(&dir).join(&final_name);
+                                    let rollback_moved_path = moved_path.clone();
+                                    let rollback_old_path = old_path.clone();
+                                    drop(this);
+                                    let rollback_sidecar_suffixes = sidecar_suffixes.clone();
+                                    let rollback = gio::spawn_blocking(move || {
+                                        crate::caption_intake::rename_media_with_caption_sidecars(
+                                            &rollback_moved_path,
+                                            &rollback_old_path,
+                                            &rollback_sidecar_suffixes,
+                                        )
+                                    })
+                                    .await;
+                                    if !matches!(rollback, Ok(Ok(()))) && update_detached_path {
+                                        item.set_filename(final_name);
+                                        update_output_dir_after_finished_rename(item, &old_path);
+                                        if row_removed {
+                                            // Removal already reserved old_path. Keep the
+                                            // new path until its discard finalizer finishes.
+                                            claims.retain_path(&moved_path);
+                                        }
+                                    }
+                                }
+                                st.done = true;
+                                return PumpStep::Stop;
+                            }
+                            if let Some(final_name) = adopted
+                                && final_name != current
+                            {
+                                item.set_filename(final_name);
+                                // Keep the recorded torrent output path aligned
+                                // with the new row path for Trash and finish cleanup.
+                                update_output_dir_after_finished_rename(item, &old_path);
+                            }
+                        }
+                        None => {
+                            tracing::warn!(
+                                item_id = id,
+                                "could not reserve a finished filename candidate; keeping the current name"
+                            );
+                        }
+                    }
+                } else {
+                    // The engine no longer has the old path; only update the
+                    // suggested name using the original in-memory dedupe policy.
+                    let final_name = dedupe_filename(&name, |candidate| {
+                        this.is_name_taken(&dir, &existing, candidate)
+                    });
+                    if final_name != current {
+                        item.set_filename(final_name);
+                    }
+                }
+            }
+            let Some(this) = weak.upgrade() else {
+                st.done = true;
+                return PumpStep::Stop;
+            };
+            // Torrent stats report the complete metainfo size, including files
+            // the user deselected. Their bytes are removed below, so measure the
+            // output only after cleanup. Other engines' size remains authoritative.
+            let cleanup_torrent = crate::torrent::is_torrent(&st.url);
+            if cleanup_torrent {
+                item.set_detail(gettext("Finished"));
+            } else {
+                // The engine measured the pre-rename path; the on-disk size
+                // refines this after final-name adoption.
+                this.set_finished_detail(item, size);
+            }
+            // Server-date stamping and torrent directory cleanup can perform filesystem
+            // metadata reads and recursive walks; snapshot plain inputs and defer them.
+            let mtime = this.server_mtime.borrow_mut().remove(&id);
+            let keep_server_date = this.settings.keep_server_date();
+            // Snapshot the filter before dropping its row-scoped state.
+            let cleanup_selection = cleanup_torrent
+                .then(|| crate::torrent::get_selection(&st.url))
+                .flatten();
+            let finished_path = item.file_path();
+            let torrent_dest_dir = item.dest_dir().to_string();
+            let torrent_output_dir = item.output_dir().to_string();
+            let sizing_guard =
+                cleanup_torrent.then(|| super::SizingGuard::new(Rc::clone(&this.sizing_inflight)));
+            let weak_manager = Rc::downgrade(&this);
+            let weak_item = item.downgrade();
+            item.set_progress(1.0);
+            item.set_caption_sidecars(caption_sidecars);
+            item.set_status(DownloadStatus::Done);
+            this.persist_queue();
+            this.segment_state.borrow_mut().remove(&id);
+            this.torrent_pieces.borrow_mut().remove(&id);
+            if cleanup_torrent {
+                // The intake filter is spent: keeping it would pin the index list for a done row.
+                crate::torrent::drop_selection(&st.url);
+            }
+            if this.find(id).is_some() {
+                this.notify_finished(item, Ok(()));
+            }
+            if (keep_server_date && mtime.is_some()) || cleanup_torrent {
+                let worker_url = st.url.clone();
+                glib::spawn_future_local(async move {
+                    // Keep the in-flight count balanced when this
+                    // fire-and-forget future completes or is cancelled.
+                    let _sizing_guard = sizing_guard;
+                    let measured_size = gio::spawn_blocking(move || {
+                        if keep_server_date
+                            && let Some(time) = mtime
+                            && let Ok(file) = std::fs::File::open(&finished_path)
+                        {
+                            let _ = file.set_modified(time);
+                        }
+                        if cleanup_torrent {
+                            let destination = std::path::Path::new(&torrent_dest_dir);
+                            match super::deletion::resolve_torrent_output_folder(
+                                destination,
+                                &worker_url,
+                                &torrent_output_dir,
+                            ) {
+                                Ok(Some(folder)) => crate::torrent::cleanup_unselected_and_measure(
+                                    &folder,
+                                    &worker_url,
+                                    cleanup_selection.as_deref(),
+                                ),
+                                Ok(None) => {
+                                    crate::torrent::single_file_path(destination, &worker_url)
+                                        .and_then(|path| crate::file_names::path_size(&path))
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        error = %error,
+                                        "torrent cleanup refused an unsafe output path"
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        }
+                    })
+                    .await;
+                    if cleanup_torrent
+                        && let (Ok(Some(size)), Some(manager), Some(item)) =
+                            (measured_size, weak_manager.upgrade(), weak_item.upgrade())
+                        && manager.find(id).is_some()
+                    {
+                        item.set_detail(
+                            gettext("Finished • {size}").replace("{size}", &fmt_bytes(size)),
+                        );
+                    }
+                });
+            }
+        }
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    async fn pump_expand_playlist(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        pl: Box<crate::media_types::PlaylistInfo>,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        // Pause/cancel during resolve must not enqueue: the carrier stays put and nothing new appears.
+        if item.status() == DownloadStatus::Cancelled || item.status() == DownloadStatus::Paused {
+            st.done = true;
+            return PumpStep::Stop;
+        }
+        // Playlist expansion runs on the main thread where queueing is legal; the new rows are the feedback.
+        let weak = Rc::downgrade(&this);
+        drop(this);
+        let (added, total, skipped_by_host_limit) =
+            Self::expand_playlist_rows_async(weak.clone(), id, generation, item, &pl).await;
+        let Some(this) = weak.upgrade() else {
+            st.done = true;
+            return PumpStep::Stop;
+        };
+        if !this.is_current(id, generation) {
+            st.done = true;
+            return PumpStep::Stop;
+        }
+        let skipped_detail = || {
+            ngettext(
+                "{skipped} item skipped because a public-host protection limit was reached",
+                "{skipped} items skipped because a public-host protection limit was reached",
+                skipped_by_host_limit as u32,
+            )
+            .replace("{skipped}", &skipped_by_host_limit.to_string())
+        };
+        if added == 0 {
+            let e = if skipped_by_host_limit > 0 {
+                format!(
+                    "{}; {}",
+                    crate::video_probe::playlist_resolve_error(None),
+                    skipped_detail()
+                )
+            } else {
+                crate::video_probe::playlist_resolve_error(None).to_string()
+            };
+            if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused
+            {
+                item.set_detail(e.clone());
+                item.set_status(DownloadStatus::Failed);
+                this.torrent_pieces.borrow_mut().remove(&id);
+                this.notify_finished(item, Err(e));
+            }
+        } else if item.status() != DownloadStatus::Cancelled
+            && item.status() != DownloadStatus::Paused
+        {
+            let detail = ngettext(
+                "Expanded into {added} of {total} item",
+                "Expanded into {added} of {total} items",
+                added as u32,
+            )
+            .replace("{added}", &added.to_string())
+            .replace("{total}", &total.to_string());
+            item.set_detail(if skipped_by_host_limit > 0 {
+                format!("{detail}; {}", skipped_detail())
+            } else {
+                detail
+            });
+            // The carrier is now a playlist owner whose children are
+            // projections: start_next only schedules Queued owners, so
+            // retiring it Done would strand the expanded entries. The
+            // pump tail dispatches it.
+            if item.is_collection_owner() {
+                item.set_status(DownloadStatus::Queued);
+            } else {
+                item.set_status(DownloadStatus::Done);
+                item.set_progress(1.0);
+            }
+            this.pending_names.borrow_mut().remove(&id);
+            this.server_mtime.borrow_mut().remove(&id);
+        }
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    async fn pump_manifest_fallback(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        url: String,
+        error: String,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        let weak = Rc::downgrade(&this);
+        drop(this);
+        Self::fallback_manifest_to_ytdlp(weak, item.clone(), id, generation, url, error).await;
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    async fn pump_manifest_retryable(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        url: String,
+        error: String,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        let weak = Rc::downgrade(&this);
+        let fallback_is_explicitly_allowed = matches!(
+            this.video_source(id),
+            Some(crate::media_types::VideoSource::Manifest { source })
+                if source.authenticated_manifest_hint
+        );
+        // The epoch is this row's native attempt counter. A hinted
+        // manifest gets one native retry on its first attempt, which
+        // re-enters the runner and resumes its staging; only a later
+        // transient failure switches to yt-dlp.
+        if fallback_is_explicitly_allowed && generation > 1 {
+            drop(this);
+            Self::fallback_manifest_to_ytdlp(weak, item.clone(), id, generation, url, error).await;
+            st.done = true;
+            return PumpStep::Stop;
+        }
+        this.pending_names.borrow_mut().remove(&id);
+        this.server_mtime.borrow_mut().remove(&id);
+        if matches!(
+            item.status(),
+            DownloadStatus::Cancelled | DownloadStatus::Paused
+        ) {
+            st.done = true;
+            return PumpStep::Stop;
+        }
+        if fallback_is_explicitly_allowed {
+            item.set_detail(
+                gettext("Temporary stream failure: {error}. Retrying…").replace("{error}", &error),
+            );
+            item.set_status(DownloadStatus::Queued);
+            this.persist_queue();
+            this.changed();
+            st.done = true;
+            return PumpStep::Stop;
+        }
+
+        // Preserve the native source and completed staging resources.
+        // DownloadManager::retry will re-enter the native runner.
+        item.set_detail(
+            gettext("Temporary stream failure: {error}. Retry to resume.")
+                .replace("{error}", &error),
+        );
+        item.set_status(DownloadStatus::Failed);
+        this.torrent_pieces.borrow_mut().remove(&id);
+        this.persist_queue();
+        this.notify_finished(item, Err(error));
+        this.changed();
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    fn pump_failed_destination(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        problem: crate::download_fetch::DestinationProblem,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        if item.is_collection_owner() {
+            this.finish_video_playlist_file_rows(id, DownloadStatus::Failed);
+        }
+        // The worker no longer owns this path. Clear every piece
+        // of persisted resume identity before a later retry can
+        // mistake a replacement file for our partial download.
+        this.invalidate_started_destination(id);
+        this.segment_state.borrow_mut().remove(&id);
+        this.pending_names.borrow_mut().remove(&id);
+        this.server_mtime.borrow_mut().remove(&id);
+        item.set_etag(String::new());
+        item.set_last_modified(String::new());
+        this.persist_queue();
+        if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused {
+            let error = problem.message();
+            item.set_detail(error.clone());
+            item.set_status(DownloadStatus::Failed);
+            this.torrent_pieces.borrow_mut().remove(&id);
+            this.notify_finished(item, Err(error));
+        }
+        this.start_next();
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    fn pump_failed(&self, item: &DownloadItem, id: u64, e: String, st: &mut PumpState) -> PumpStep {
+        let this = self;
+        if item.is_collection_owner() {
+            this.finish_video_playlist_file_rows(id, DownloadStatus::Failed);
+        }
+        // A failed download keeps its URL-derived name.
+        this.pending_names.borrow_mut().remove(&id);
+        this.server_mtime.borrow_mut().remove(&id);
+        // DEST_EXISTS (a foreign file at our path) fails the row:
+        // Parabolic-style, duplicates surface instead of
+        // requeueing under a fresh name.
+        // Set detail BEFORE status inside the helper: the status notify
+        // pops the failure dialog, which reads detail.
+        if mark_attempt_failed(item, &e) {
+            this.torrent_pieces.borrow_mut().remove(&id);
+            this.notify_finished(item, Err(e));
+        }
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    fn pump_failed_version(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        error: String,
+        destination_reusable: bool,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        // The transfer has already reset the captured inode through
+        // its open descriptor. Never unlink this pathname here: it
+        // may have been replaced after the HTTP response was read.
+        this.segment_state.borrow_mut().remove(&id);
+        this.pending_names.borrow_mut().remove(&id);
+        item.set_etag(String::new());
+        item.set_last_modified(String::new());
+        if !destination_reusable {
+            // The transfer could not prove that the path still names
+            // its captured inode. A later retry must treat any file at
+            // this path as foreign instead of resuming it.
+            this.invalidate_started_destination(id);
+        }
+        this.persist_queue();
+        if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused {
+            // Set detail BEFORE status: the status notify
+            // pops the failure dialog, which reads detail.
+            item.set_detail(error.clone());
+            item.set_status(DownloadStatus::Failed);
+            this.notify_finished(item, Err(error));
+        }
+        this.start_next();
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    async fn pump_segments_init(
+        self: Rc<Self>,
+        id: u64,
+        total: u64,
+        ack: tokio::sync::mpsc::Sender<()>,
+    ) -> PumpStep {
+        let this = self;
+        this.segment_state
+            .borrow_mut()
+            .insert(id, SegmentState::new(total));
+        // Queue the bitmap before the engine preallocates the
+        // full-size file (it waits for this ack): a crash in
+        // between would otherwise restore a full-size file with
+        // no bitmap, and a 416 would pass it off as complete on
+        // filesystems that zero-fill instead of leaving holes.
+        this.persist_queue();
+        drop(this);
+        ack.send(()).await.ok();
+        PumpStep::Next
+    }
+
+    fn pump_playlist_file(
+        &self,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        st: &mut PumpState,
+        event: crate::engine_msg::PlaylistFileEvent,
+    ) -> PumpStep {
+        let this = self;
+        match event {
+            crate::engine_msg::PlaylistFileEvent::Started {
+                file_id,
+                filename: _filename,
+            } => {
+                if can_apply_playlist_file_event(
+                    item.is_collection_owner(),
+                    item.status(),
+                    this.is_current(id, generation),
+                ) {
+                    this.upsert_video_playlist_file_row(
+                        item,
+                        &file_id,
+                        DownloadStatus::Downloading,
+                        0.0,
+                        &gettext("Downloading"),
+                        None,
+                    );
+                    this.persist_queue();
+                    this.changed();
+                    st.last_playlist_progress_refresh = Some(Instant::now());
+                }
+            }
+            crate::engine_msg::PlaylistFileEvent::Progress {
+                file_id,
+                downloaded,
+                total,
+            } => {
+                if can_apply_playlist_file_event(
+                    item.is_collection_owner(),
+                    item.status(),
+                    this.is_current(id, generation),
+                ) && st
+                    .last_playlist_progress_refresh
+                    .is_none_or(|last| last.elapsed() >= Duration::from_millis(100))
+                {
+                    let progress = total
+                        .filter(|total| *total > 0)
+                        .map(|total| (downloaded as f64 / total as f64).clamp(0.0, 1.0))
+                        .unwrap_or(0.0);
+                    let detail = total
+                        .filter(|total| *total > 0)
+                        .map(|total| {
+                            format!(
+                                "{} • {} / {}",
+                                (progress * 100.0) as u64,
+                                fmt_bytes(downloaded),
+                                fmt_bytes(total)
+                            )
+                        })
+                        .unwrap_or_else(|| fmt_bytes(downloaded));
+                    this.upsert_video_playlist_file_row(
+                        item,
+                        &file_id,
+                        DownloadStatus::Downloading,
+                        progress,
+                        &detail,
+                        None,
+                    );
+                    this.changed();
+                    st.last_playlist_progress_refresh = Some(Instant::now());
+                }
+            }
+            crate::engine_msg::PlaylistFileEvent::Finished {
+                file_id,
+                path,
+                size,
+            } => {
+                if can_apply_playlist_file_event(
+                    item.is_collection_owner(),
+                    item.status(),
+                    this.is_current(id, generation),
+                ) {
+                    this.upsert_video_playlist_file_row(
+                        item,
+                        &file_id,
+                        DownloadStatus::Done,
+                        1.0,
+                        &gettext("Finished • {size}").replace("{size}", &fmt_bytes(size)),
+                        Some(&path),
+                    );
+                    this.persist_queue();
+                    this.changed();
+                    st.last_playlist_progress_refresh = Some(Instant::now());
+                }
+            }
+            crate::engine_msg::PlaylistFileEvent::Failed { file_id, error } => {
+                if can_apply_playlist_file_event(
+                    item.is_collection_owner(),
+                    item.status(),
+                    this.is_current(id, generation),
+                ) {
+                    this.upsert_video_playlist_file_row(
+                        item,
+                        &file_id,
+                        DownloadStatus::Failed,
+                        0.0,
+                        &error,
+                        None,
+                    );
+                    this.persist_queue();
+                    this.changed();
+                    st.last_playlist_progress_refresh = Some(Instant::now());
+                }
+            }
+        }
+        PumpStep::Next
+    }
+
+    async fn pump_truncate_prefix(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        st: &mut PumpState,
+        expected: crate::download_fetch::FileIdentity,
+        ack: tokio::sync::oneshot::Sender<Result<bool, crate::download_fetch::DestinationProblem>>,
+    ) -> PumpStep {
+        let this = self;
+        let weak = Rc::downgrade(&this);
+        // Commit the matching bitmap first: Undo/retry during the worker must never see a
+        // prefix-truncated file paired with bits beyond the first gap.
+        let state = {
+            let mut states = this.segment_state.borrow_mut();
+            states.get_mut(&id).map(|st| {
+                st.forget_beyond_prefix();
+                st.clone()
+            })
+        };
+        if let Some(state) = state {
+            this.persist_queue();
+            let path = item.file_path();
+            this.reserve_dest(&path);
+            let worker_path = path.clone();
+            drop(this);
+            let truncation = gio::spawn_blocking(move || {
+                truncate_to_prefix_owned(&worker_path, &state, expected)
+            })
+            .await;
+            let Some(this) = weak.upgrade() else {
+                st.done = true;
+                return PumpStep::Stop;
+            };
+            if !this.is_current(id, generation) {
+                this.release_dest(&path);
+                st.done = true;
+                return PumpStep::Stop;
+            }
+            match truncation {
+                Ok(Ok(PrefixTruncation::CompletedPrefix)) => {
+                    this.release_dest(&path);
+                    this.start_next();
+                    drop(this);
+                    let _ = ack.send(Ok(false));
+                }
+                Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
+                    if let Some(state) = this.segment_state.borrow_mut().get_mut(&id) {
+                        *state = SegmentState::new(state.total);
+                    }
+                    this.persist_queue();
+                    let reset_path = path.clone();
+                    drop(this);
+                    let reset = gio::spawn_blocking(move || {
+                        truncate_open_file_to_zero_owned(file, &reset_path, expected)
+                    })
+                    .await;
+                    let Some(this) = weak.upgrade() else {
+                        st.done = true;
+                        return PumpStep::Stop;
+                    };
+                    this.release_dest(&path);
+                    if !this.is_current(id, generation) {
+                        st.done = true;
+                        return PumpStep::Stop;
+                    }
+                    match reset {
+                        Ok(Ok(())) => {
+                            this.start_next();
+                            drop(this);
+                            let _ = ack.send(Ok(true));
+                        }
+                        Ok(Err(PrefixTruncationError::Destination(problem))) => {
+                            drop(this);
+                            let _ = ack.send(Err(problem));
+                        }
+                        Ok(Err(PrefixTruncationError::Io(error))) => {
+                            tracing::warn!(
+                                path = %path.display(),
+                                error = %error,
+                                "could not reset unsafe segmented destination to zero"
+                            );
+                            this.start_next();
+                            drop(this);
+                            let _ = ack.send(Ok(false));
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                path = %path.display(),
+                                error = ?error,
+                                "segmented destination zero-reset worker failed"
+                            );
+                            this.start_next();
+                            drop(this);
+                            let _ = ack.send(Ok(false));
+                        }
+                    }
+                }
+                Ok(Err(PrefixTruncationError::Destination(problem))) => {
+                    this.release_dest(&path);
+                    drop(this);
+                    let _ = ack.send(Err(problem));
+                }
+                Ok(Err(PrefixTruncationError::Io(error))) => {
+                    this.release_dest(&path);
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %error,
+                        "could not truncate segmented destination to its completed prefix"
+                    );
+                    this.start_next();
+                    drop(this);
+                    let _ = ack.send(Ok(false));
+                }
+                Err(error) => {
+                    this.release_dest(&path);
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = ?error,
+                        "segmented destination truncation worker failed"
+                    );
+                    this.start_next();
+                    drop(this);
+                    let _ = ack.send(Ok(false));
+                }
+            }
+        } else {
+            let _ = ack.send(Ok(false));
+        }
+        PumpStep::Next
+    }
+
+    async fn pump_fallback_single(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        st: &mut PumpState,
+        expected: crate::download_fetch::FileIdentity,
+        ack: tokio::sync::mpsc::Sender<Result<(), crate::download_fetch::DestinationProblem>>,
+    ) -> PumpStep {
+        let this = self;
+        let weak = Rc::downgrade(&this);
+        // Keep the bitmap persisted until the prefix truncation is durable.
+        // For a shorter-than-prefix file, clear and persist the bitmap first,
+        // then reset the still-open descriptor to zero.
+        let segment_state = { this.segment_state.borrow().get(&id).cloned() };
+        if let Some(state) = segment_state {
+            let path = item.file_path();
+            this.reserve_dest(&path);
+            let worker_path = path.clone();
+            drop(this);
+            let truncation = gio::spawn_blocking(move || {
+                truncate_to_prefix_owned(&worker_path, &state, expected)
+            })
+            .await;
+            let Some(this) = weak.upgrade() else {
+                st.done = true;
+                return PumpStep::Stop;
+            };
+            if !this.is_current(id, generation) {
+                this.release_dest(&path);
+                st.done = true;
+                return PumpStep::Stop;
+            }
+            match truncation {
+                Ok(Ok(PrefixTruncation::CompletedPrefix)) => {
+                    this.release_dest(&path);
+                    this.segment_state.borrow_mut().remove(&id);
+                    this.persist_queue();
+                    this.start_next();
+                    drop(this);
+                    ack.send(Ok(())).await.ok();
+                }
+                Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
+                    this.segment_state.borrow_mut().remove(&id);
+                    this.persist_queue();
+                    let reset_path = path.clone();
+                    drop(this);
+                    let reset = gio::spawn_blocking(move || {
+                        truncate_open_file_to_zero_owned(file, &reset_path, expected)
+                    })
+                    .await;
+                    let Some(this) = weak.upgrade() else {
+                        st.done = true;
+                        return PumpStep::Stop;
+                    };
+                    this.release_dest(&path);
+                    if !this.is_current(id, generation) {
+                        st.done = true;
+                        return PumpStep::Stop;
+                    }
+                    match reset {
+                        Ok(Ok(())) => {
+                            this.start_next();
+                            drop(this);
+                            ack.send(Ok(())).await.ok();
+                        }
+                        Ok(Err(PrefixTruncationError::Destination(problem))) => {
+                            drop(this);
+                            ack.send(Err(problem)).await.ok();
+                        }
+                        Ok(Err(PrefixTruncationError::Io(error))) => {
+                            tracing::warn!(
+                                path = %path.display(),
+                                error = %error,
+                                "could not reset unsafe segmented file before single-stream fallback"
+                            );
+                            this.invalidate_started_destination(id);
+                            // Leave ack unsent: the worker stops instead of
+                            // writing to an unreset partial. The existing path
+                            // must not be adopted by a later single-stream retry.
+                            return PumpStep::Stop;
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                path = %path.display(),
+                                error = ?error,
+                                "segmented-file zero-reset worker failed before single-stream fallback"
+                            );
+                            this.invalidate_started_destination(id);
+                            return PumpStep::Stop;
+                        }
+                    }
+                }
+                Ok(Err(PrefixTruncationError::Destination(problem))) => {
+                    this.release_dest(&path);
+                    drop(this);
+                    ack.send(Err(problem)).await.ok();
+                }
+                Ok(Err(PrefixTruncationError::Io(error))) => {
+                    this.release_dest(&path);
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %error,
+                        "could not truncate segmented file before single-stream fallback"
+                    );
+                    this.segment_state.borrow_mut().remove(&id);
+                    this.invalidate_started_destination(id);
+                    this.persist_queue();
+                    return PumpStep::Stop;
+                }
+                Err(error) => {
+                    this.release_dest(&path);
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = ?error,
+                        "segmented-file truncation worker failed before single-stream fallback"
+                    );
+                    this.segment_state.borrow_mut().remove(&id);
+                    this.invalidate_started_destination(id);
+                    this.persist_queue();
+                    return PumpStep::Stop;
+                }
+            }
+        } else {
+            this.segment_state.borrow_mut().remove(&id);
+            this.persist_queue();
+            drop(this);
+            ack.send(Ok(())).await.ok();
+        }
+        PumpStep::Next
+    }
+
+    fn pump_suggest_name(&self, item: &DownloadItem, id: u64, name: String) -> PumpStep {
+        let this = self;
+        // Stash the server-advertised name for adoption at Finished:
+        // moving mid-transfer desyncs the engine (stale size reads,
+        // split files), so only fresh single-stream attempts suggest.
+        if item.status() != DownloadStatus::Downloading {
+            return PumpStep::Next;
+        }
+        let current = item.filename().to_string();
+        if name == current || !sane_filename(&name) {
+            return PumpStep::Next;
+        }
+        // Container truth from video engines: same stem, truer extension. Gated on video rows so plain-engine behavior stays bit-identical.
+        let is_video_row = matches!(
+            this.video_source(id),
+            Some(
+                crate::media_types::VideoSource::Page { .. }
+                    | crate::media_types::VideoSource::Manifest { .. }
+            )
+        );
+        if is_video_row
+            && name.contains('.')
+            && name_stem(&name) == name_stem(&current)
+            && name != current
+        {
+            // Routed through the shared final policy so the opt-in ASCII fold covers container-truth names.
+            let name = this.finalize_filename(&name);
+            this.pending_names.borrow_mut().insert(id, name);
+            return PumpStep::Next;
+        }
+        // Chromium parity: adopt when current is a placeholder/extensionless, or the server name is shorter with an extension.
+        let placeholder = current == "index.html" || !current.contains('.');
+        if !placeholder && !(name.contains('.') && name.len() < current.len()) {
+            return PumpStep::Next;
+        }
+        let name = this.finalize_filename(&name);
+        if name == current || !sane_filename(&name) {
+            return PumpStep::Next;
+        }
+        this.pending_names.borrow_mut().insert(id, name);
+        PumpStep::Next
     }
 
     /// Spawn the torrent engine for a magnet row. Mirrors `spawn`'s contract so pause/cancel/retry and the stale-pump guard keep working.

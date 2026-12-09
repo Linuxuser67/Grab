@@ -1078,7 +1078,9 @@ fn register_actions(
             let st = Rc::clone(st);
             gio::ActionEntry::builder("search")
                 .activate(move |_, _, _| {
-                    if let Some(s) = st.borrow().as_ref() {
+                    if let Some(s) = st.borrow().as_ref()
+                        && s.search_toggle.is_visible()
+                    {
                         s.search_toggle.set_active(!s.search_toggle.is_active());
                     }
                 })

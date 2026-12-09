@@ -425,7 +425,6 @@ fn downloads_page(
         });
     }
 
-
     let notif_group = adw::PreferencesGroup::builder()
         .title(gettext("Notifications"))
         .build();
@@ -924,7 +923,11 @@ fn media_page(
     dialog: &adw::PreferencesDialog,
     settings: &crate::settings::AppSettings,
     advanced_media_group: &adw::PreferencesGroup,
-) -> (adw::PreferencesPage, adw::PreferencesGroup, adw::PreferencesGroup) {
+) -> (
+    adw::PreferencesPage,
+    adw::PreferencesGroup,
+    adw::PreferencesGroup,
+) {
     let video_page = adw::PreferencesPage::builder()
         .title(gettext("Media"))
         .icon_name("video-display-symbolic")
@@ -1511,4 +1514,3 @@ fn media_page(
     video_page.add(&video_tools_group);
     (video_page, video_post_group, video_live_group)
 }
-

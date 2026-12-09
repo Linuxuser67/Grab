@@ -3732,12 +3732,13 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_timeline_rejects_cumulative_repeats_beyond_segment_cap() {
+    fn dynamic_timeline_skips_pre_window_repeats_arithmetically() {
         // Each entry repeats just under the per-entry cap, but the entries
-        // together expand far past MAX_SEGMENTS iterations whose segments
-        // all fall before the live window. The per-entry cap alone lets
-        // this spin; expansion must count cumulatively. (A zero-width
-        // window is rejected at parse, so use the narrowest accepted one.)
+        // together expand to 3,000,000 segments of which only the final
+        // one falls in the live window. Expansion must skip pre-window
+        // repeats arithmetically: no iteration blowup, and no rejection
+        // of long-history timelines. (A zero-width window is rejected at
+        // parse, so use the narrowest accepted one.)
         let timeline = (0..30)
             .map(|i| format!("<S t=\"{}\" d=\"1\" r=\"99999\"/>", i * 100_000))
             .collect::<String>();
@@ -3748,11 +3749,15 @@ mod tests {
         let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(3_000_000))
             .expect("hostile dynamic timeline MPD should parse");
         let representation = &manifest.video_representations[0];
-        let plan = plan_dash_representation(&manifest, &representation.key);
-        assert!(
-            matches!(plan, Err(DashError::LimitExceeded)),
-            "cumulative timeline expansion beyond the segment cap must be rejected"
-        );
+        let plan = plan_dash_representation(&manifest, &representation.key)
+            .expect("only the final segment is in the live window");
+        let numbers = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .map(|resource| resource.segment_number.expect("segment number"))
+            .collect::<Vec<_>>();
+        assert_eq!(numbers, [3_000_000]);
     }
 
     #[test]

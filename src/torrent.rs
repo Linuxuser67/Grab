@@ -2121,7 +2121,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                     metadata
                         .info
                         .iter_file_details()
-                        .any(|file| is_hostile_entry(&file.filename.join("/")))
+                        .any(|file| is_hostile_entry(&file.filename.to_vec().join("/")))
                 })
                 .unwrap_or(false);
             if hostile {

@@ -795,8 +795,8 @@ impl DownloadManager {
                     EngineMsg::Finished {
                         size,
                         caption_sidecars,
-                    } => this
-                        .pump_finished(
+                    } => {
+                        this.pump_finished(
                             &item,
                             id,
                             generation,
@@ -805,12 +805,14 @@ impl DownloadManager {
                             caption_sidecars,
                             &mut st,
                         )
-                        .await,
-                    EngineMsg::ExpandPlaylist(pl) => this
-                        .pump_expand_playlist(&item, id, generation, pl, &mut st)
-                        .await,
-                    EngineMsg::ManifestFallback(error) => this
-                        .pump_manifest_fallback(
+                        .await
+                    }
+                    EngineMsg::ExpandPlaylist(pl) => {
+                        this.pump_expand_playlist(&item, id, generation, pl, &mut st)
+                            .await
+                    }
+                    EngineMsg::ManifestFallback(error) => {
+                        this.pump_manifest_fallback(
                             &item,
                             id,
                             generation,
@@ -818,9 +820,10 @@ impl DownloadManager {
                             error,
                             &mut st,
                         )
-                        .await,
-                    EngineMsg::ManifestRetryable(error) => this
-                        .pump_manifest_retryable(
+                        .await
+                    }
+                    EngineMsg::ManifestRetryable(error) => {
+                        this.pump_manifest_retryable(
                             &item,
                             id,
                             generation,
@@ -828,7 +831,8 @@ impl DownloadManager {
                             error,
                             &mut st,
                         )
-                        .await,
+                        .await
+                    }
                     EngineMsg::FailedDestination(problem) => {
                         this.pump_failed_destination(&item, id, problem, &mut st)
                     }
@@ -836,13 +840,7 @@ impl DownloadManager {
                     EngineMsg::FailedVersion {
                         error,
                         destination_reusable,
-                    } => this.pump_failed_version(
-                        &item,
-                        id,
-                        error,
-                        destination_reusable,
-                        &mut st,
-                    ),
+                    } => this.pump_failed_version(&item, id, error, destination_reusable, &mut st),
                     EngineMsg::SegmentsInit { total, ack } => {
                         this.pump_segments_init(id, total, ack).await
                     }
@@ -866,29 +864,15 @@ impl DownloadManager {
                         }
                         PumpStep::Next
                     }
-                    EngineMsg::TruncatePrefix { expected, ack } => this
-                        .pump_truncate_prefix(
-                            &item,
-                            id,
-                            generation,
-                            &mut st,
-                            expected,
-                            ack,
-                        )
-                        .await,
-                    EngineMsg::FallbackSingle { expected, ack } => this
-                        .pump_fallback_single(
-                            &item,
-                            id,
-                            generation,
-                            &mut st,
-                            expected,
-                            ack,
-                        )
-                        .await,
-                    EngineMsg::SuggestName(name) => {
-                        this.pump_suggest_name(&item, id, name)
+                    EngineMsg::TruncatePrefix { expected, ack } => {
+                        this.pump_truncate_prefix(&item, id, generation, &mut st, expected, ack)
+                            .await
                     }
+                    EngineMsg::FallbackSingle { expected, ack } => {
+                        this.pump_fallback_single(&item, id, generation, &mut st, expected, ack)
+                            .await
+                    }
+                    EngineMsg::SuggestName(name) => this.pump_suggest_name(&item, id, name),
                     EngineMsg::LastModified(t) => {
                         // Latest attempt wins; applied at Finished when keep-server-date is on.
                         this.server_mtime.borrow_mut().insert(id, t);
@@ -1013,9 +997,7 @@ impl DownloadManager {
         // Torrent rows with a file filter show the count (hoisted above: fixed for the row's lifetime).
         if seeding {
             if let Some(total) = total.filter(|total| *total > 0) {
-                item.set_progress(
-                    (downloaded as f64 / total as f64).clamp(0.0, 1.0),
-                );
+                item.set_progress((downloaded as f64 / total as f64).clamp(0.0, 1.0));
             }
             item.set_detail(gettext("Seeding{up}").replace("{up}", &up_suffix));
         } else {
@@ -1025,9 +1007,7 @@ impl DownloadManager {
                     item.set_progress(frac);
                     if !st.phase_owned {
                         let eta = if bps > 0.0 {
-                            fmt_eta(
-                                (t.saturating_sub(downloaded) as f64 / bps) as u64,
-                            )
+                            fmt_eta((t.saturating_sub(downloaded) as f64 / bps) as u64)
                         } else {
                             "—".to_string()
                         };
@@ -1070,9 +1050,7 @@ impl DownloadManager {
     ) -> PumpStep {
         let this = self;
         let weak = Rc::downgrade(&this);
-        if item.status() != DownloadStatus::Cancelled
-            && item.status() != DownloadStatus::Paused
-        {
+        if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused {
             // A pause keeps its pending name: resumed single-stream attempts never re-suggest.
             let pending = this.pending_names.borrow_mut().remove(&id);
             // Drop the strong manager reference across the blocking directory
@@ -1085,9 +1063,7 @@ impl DownloadManager {
                 let listing_dir = dir.clone();
                 drop(this);
                 let existing = match gio::spawn_blocking(move || {
-                    crate::video_staging::dir_file_names(std::path::Path::new(
-                        &listing_dir,
-                    ))
+                    crate::video_staging::dir_file_names(std::path::Path::new(&listing_dir))
                 })
                 .await
                 {
@@ -1123,8 +1099,7 @@ impl DownloadManager {
                 // claim-then-move it. Keep GTK objects on this context and send
                 // only plain paths/candidate names to the blocking worker.
                 if existing.iter().any(|entry| entry == &current) {
-                    match this.reserve_final_name_candidates(&dir, &name, &existing)
-                    {
+                    match this.reserve_final_name_candidates(&dir, &name, &existing) {
                         Some((candidates, mut claims)) => {
                             let old_path = item.file_path();
                             let sidecar_suffixes = caption_sidecars.clone();
@@ -1164,11 +1139,9 @@ impl DownloadManager {
                                 // The manager is gone. Restore the original path
                                 // when possible rather than leaving an untracked move.
                                 if let Some(final_name) = adopted {
-                                    let moved_path = std::path::Path::new(&dir)
-                                        .join(&final_name);
+                                    let moved_path = std::path::Path::new(&dir).join(&final_name);
                                     let rollback_old_path = old_path.clone();
-                                    let rollback_sidecar_suffixes =
-                                        sidecar_suffixes.clone();
+                                    let rollback_sidecar_suffixes = sidecar_suffixes.clone();
                                     let rollback = gio::spawn_blocking(move || {
                                         crate::caption_intake::rename_media_with_caption_sidecars(
                                             &moved_path,
@@ -1179,9 +1152,7 @@ impl DownloadManager {
                                     .await;
                                     if !matches!(rollback, Ok(Ok(()))) {
                                         item.set_filename(final_name);
-                                        update_output_dir_after_finished_rename(
-                                            &item, &old_path,
-                                        );
+                                        update_output_dir_after_finished_rename(&item, &old_path);
                                     }
                                 }
                                 st.done = true;
@@ -1199,13 +1170,11 @@ impl DownloadManager {
                                 let row_removed = this.find(id).is_none();
                                 let update_detached_path = stopped || row_removed;
                                 if let Some(final_name) = adopted {
-                                    let moved_path = std::path::Path::new(&dir)
-                                        .join(&final_name);
+                                    let moved_path = std::path::Path::new(&dir).join(&final_name);
                                     let rollback_moved_path = moved_path.clone();
                                     let rollback_old_path = old_path.clone();
                                     drop(this);
-                                    let rollback_sidecar_suffixes =
-                                        sidecar_suffixes.clone();
+                                    let rollback_sidecar_suffixes = sidecar_suffixes.clone();
                                     let rollback = gio::spawn_blocking(move || {
                                         crate::caption_intake::rename_media_with_caption_sidecars(
                                             &rollback_moved_path,
@@ -1214,13 +1183,9 @@ impl DownloadManager {
                                         )
                                     })
                                     .await;
-                                    if !matches!(rollback, Ok(Ok(())))
-                                        && update_detached_path
-                                    {
+                                    if !matches!(rollback, Ok(Ok(()))) && update_detached_path {
                                         item.set_filename(final_name);
-                                        update_output_dir_after_finished_rename(
-                                            &item, &old_path,
-                                        );
+                                        update_output_dir_after_finished_rename(&item, &old_path);
                                         if row_removed {
                                             // Removal already reserved old_path. Keep the
                                             // new path until its discard finalizer finishes.
@@ -1237,9 +1202,7 @@ impl DownloadManager {
                                 item.set_filename(final_name);
                                 // Keep the recorded torrent output path aligned
                                 // with the new row path for Trash and finish cleanup.
-                                update_output_dir_after_finished_rename(
-                                    &item, &old_path,
-                                );
+                                update_output_dir_after_finished_rename(&item, &old_path);
                             }
                         }
                         None => {
@@ -1286,8 +1249,8 @@ impl DownloadManager {
             let finished_path = item.file_path();
             let torrent_dest_dir = item.dest_dir().to_string();
             let torrent_output_dir = item.output_dir().to_string();
-            let sizing_guard = cleanup_torrent
-                .then(|| super::SizingGuard::new(Rc::clone(&this.sizing_inflight)));
+            let sizing_guard =
+                cleanup_torrent.then(|| super::SizingGuard::new(Rc::clone(&this.sizing_inflight)));
             let weak_manager = Rc::downgrade(&this);
             let weak_item = item.downgrade();
             item.set_progress(1.0);
@@ -1323,18 +1286,15 @@ impl DownloadManager {
                                 &worker_url,
                                 &torrent_output_dir,
                             ) {
-                                Ok(Some(folder)) => {
-                                    crate::torrent::cleanup_unselected_and_measure(
-                                        &folder,
-                                        &worker_url,
-                                        cleanup_selection.as_deref(),
-                                    )
-                                }
-                                Ok(None) => crate::torrent::single_file_path(
-                                    destination,
+                                Ok(Some(folder)) => crate::torrent::cleanup_unselected_and_measure(
+                                    &folder,
                                     &worker_url,
-                                )
-                                .and_then(|path| crate::file_names::path_size(&path)),
+                                    cleanup_selection.as_deref(),
+                                ),
+                                Ok(None) => {
+                                    crate::torrent::single_file_path(destination, &worker_url)
+                                        .and_then(|path| crate::file_names::path_size(&path))
+                                }
                                 Err(error) => {
                                     tracing::warn!(
                                         error = %error,
@@ -1349,16 +1309,12 @@ impl DownloadManager {
                     })
                     .await;
                     if cleanup_torrent
-                        && let (Ok(Some(size)), Some(manager), Some(item)) = (
-                            measured_size,
-                            weak_manager.upgrade(),
-                            weak_item.upgrade(),
-                        )
+                        && let (Ok(Some(size)), Some(manager), Some(item)) =
+                            (measured_size, weak_manager.upgrade(), weak_item.upgrade())
                         && manager.find(id).is_some()
                     {
                         item.set_detail(
-                            gettext("Finished • {size}")
-                                .replace("{size}", &fmt_bytes(size)),
+                            gettext("Finished • {size}").replace("{size}", &fmt_bytes(size)),
                         );
                     }
                 });
@@ -1378,9 +1334,7 @@ impl DownloadManager {
     ) -> PumpStep {
         let this = self;
         // Pause/cancel during resolve must not enqueue: the carrier stays put and nothing new appears.
-        if item.status() == DownloadStatus::Cancelled
-            || item.status() == DownloadStatus::Paused
-        {
+        if item.status() == DownloadStatus::Cancelled || item.status() == DownloadStatus::Paused {
             st.done = true;
             return PumpStep::Stop;
         }
@@ -1388,14 +1342,7 @@ impl DownloadManager {
         let weak = Rc::downgrade(&this);
         drop(this);
         let (added, total, skipped_by_host_limit) =
-            Self::expand_playlist_rows_async(
-                weak.clone(),
-                id,
-                generation,
-                &item,
-                &pl,
-            )
-            .await;
+            Self::expand_playlist_rows_async(weak.clone(), id, generation, &item, &pl).await;
         let Some(this) = weak.upgrade() else {
             st.done = true;
             return PumpStep::Stop;
@@ -1422,8 +1369,7 @@ impl DownloadManager {
             } else {
                 crate::video_probe::playlist_resolve_error(None).to_string()
             };
-            if item.status() != DownloadStatus::Cancelled
-                && item.status() != DownloadStatus::Paused
+            if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused
             {
                 item.set_detail(e.clone());
                 item.set_status(DownloadStatus::Failed);
@@ -1474,15 +1420,7 @@ impl DownloadManager {
         let this = self;
         let weak = Rc::downgrade(&this);
         drop(this);
-        Self::fallback_manifest_to_ytdlp(
-            weak,
-            item.clone(),
-            id,
-            generation,
-            url,
-            error,
-        )
-        .await;
+        Self::fallback_manifest_to_ytdlp(weak, item.clone(), id, generation, url, error).await;
         st.done = true;
         return PumpStep::Stop;
     }
@@ -1509,15 +1447,7 @@ impl DownloadManager {
         // transient failure switches to yt-dlp.
         if fallback_is_explicitly_allowed && generation > 1 {
             drop(this);
-            Self::fallback_manifest_to_ytdlp(
-                weak,
-                item.clone(),
-                id,
-                generation,
-                url,
-                error,
-            )
-            .await;
+            Self::fallback_manifest_to_ytdlp(weak, item.clone(), id, generation, url, error).await;
             st.done = true;
             return PumpStep::Stop;
         }
@@ -1532,8 +1462,7 @@ impl DownloadManager {
         }
         if fallback_is_explicitly_allowed {
             item.set_detail(
-                gettext("Temporary stream failure: {error}. Retrying…")
-                    .replace("{error}", &error),
+                gettext("Temporary stream failure: {error}. Retrying…").replace("{error}", &error),
             );
             item.set_status(DownloadStatus::Queued);
             this.persist_queue();
@@ -1558,7 +1487,7 @@ impl DownloadManager {
     }
 
     fn pump_failed_destination(
-        &self,
+        self: Rc<Self>,
         item: &DownloadItem,
         id: u64,
         problem: crate::download_fetch::DestinationProblem,
@@ -1578,9 +1507,7 @@ impl DownloadManager {
         item.set_etag(String::new());
         item.set_last_modified(String::new());
         this.persist_queue();
-        if item.status() != DownloadStatus::Cancelled
-            && item.status() != DownloadStatus::Paused
-        {
+        if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused {
             let error = problem.message();
             item.set_detail(error.clone());
             item.set_status(DownloadStatus::Failed);
@@ -1592,13 +1519,7 @@ impl DownloadManager {
         return PumpStep::Stop;
     }
 
-    fn pump_failed(
-        &self,
-        item: &DownloadItem,
-        id: u64,
-        e: String,
-        st: &mut PumpState,
-    ) -> PumpStep {
+    fn pump_failed(&self, item: &DownloadItem, id: u64, e: String, st: &mut PumpState) -> PumpStep {
         let this = self;
         if item.is_collection_owner() {
             this.finish_video_playlist_file_rows(id, DownloadStatus::Failed);
@@ -1620,7 +1541,7 @@ impl DownloadManager {
     }
 
     fn pump_failed_version(
-        &self,
+        self: Rc<Self>,
         item: &DownloadItem,
         id: u64,
         error: String,
@@ -1642,9 +1563,7 @@ impl DownloadManager {
             this.invalidate_started_destination(id);
         }
         this.persist_queue();
-        if item.status() != DownloadStatus::Cancelled
-            && item.status() != DownloadStatus::Paused
-        {
+        if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused {
             // Set detail BEFORE status: the status notify
             // pops the failure dialog, which reads detail.
             item.set_detail(error.clone());
@@ -1718,7 +1637,8 @@ impl DownloadManager {
                     item.is_collection_owner(),
                     item.status(),
                     this.is_current(id, generation),
-                ) && st.last_playlist_progress_refresh
+                ) && st
+                    .last_playlist_progress_refresh
                     .is_none_or(|last| last.elapsed() >= Duration::from_millis(100))
                 {
                     let progress = total
@@ -1763,8 +1683,7 @@ impl DownloadManager {
                         &file_id,
                         DownloadStatus::Done,
                         1.0,
-                        &gettext("Finished • {size}")
-                            .replace("{size}", &fmt_bytes(size)),
+                        &gettext("Finished • {size}").replace("{size}", &fmt_bytes(size)),
                         Some(&path),
                     );
                     this.persist_queue();
@@ -1842,20 +1761,14 @@ impl DownloadManager {
                     let _ = ack.send(Ok(false));
                 }
                 Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
-                    if let Some(state) =
-                        this.segment_state.borrow_mut().get_mut(&id)
-                    {
+                    if let Some(state) = this.segment_state.borrow_mut().get_mut(&id) {
                         *state = SegmentState::new(state.total);
                     }
                     this.persist_queue();
                     let reset_path = path.clone();
                     drop(this);
                     let reset = gio::spawn_blocking(move || {
-                        truncate_open_file_to_zero_owned(
-                            file,
-                            &reset_path,
-                            expected,
-                        )
+                        truncate_open_file_to_zero_owned(file, &reset_path, expected)
                     })
                     .await;
                     let Some(this) = weak.upgrade() else {
@@ -1981,11 +1894,7 @@ impl DownloadManager {
                     let reset_path = path.clone();
                     drop(this);
                     let reset = gio::spawn_blocking(move || {
-                        truncate_open_file_to_zero_owned(
-                            file,
-                            &reset_path,
-                            expected,
-                        )
+                        truncate_open_file_to_zero_owned(file, &reset_path, expected)
                     })
                     .await;
                     let Some(this) = weak.upgrade() else {
@@ -2069,12 +1978,7 @@ impl DownloadManager {
         PumpStep::Next
     }
 
-    fn pump_suggest_name(
-        &self,
-        item: &DownloadItem,
-        id: u64,
-        name: String,
-    ) -> PumpStep {
+    fn pump_suggest_name(&self, item: &DownloadItem, id: u64, name: String) -> PumpStep {
         let this = self;
         // Stash the server-advertised name for adoption at Finished:
         // moving mid-transfer desyncs the engine (stale size reads,
@@ -2116,7 +2020,6 @@ impl DownloadManager {
         this.pending_names.borrow_mut().insert(id, name);
         PumpStep::Next
     }
-
 
     /// Spawn the torrent engine for a magnet row. Mirrors `spawn`'s contract so pause/cancel/retry and the stale-pump guard keep working.
     pub(super) fn spawn_torrent(

@@ -629,6 +629,58 @@ fn raw_path_collapses_distinct_invalid_utf8() {
     assert_eq!(entries[0].raw_path, entries[1].raw_path);
 }
 
+#[test]
+fn file_list_rejects_hostile_entry_paths() {
+    // Grab hands the metainfo to the torrent engine with only the output
+    // folder guarded; entry paths that escape it must be refused at
+    // intake, before any engine write.
+    let torrent_with_path = |path_bencode: &str| {
+        format!(
+            "d8:announce7:x-local4:infod5:filesld6:lengthi2e4:pathl{path_bencode}ee4:name4:test12:piece lengthi16384e6:pieces0:ee"
+        )
+        .into_bytes()
+    };
+    for hostile in [
+        "2:..8:evil.txte",    // ../evil.txt
+        "1:a2:..8:evil.txte", // a/../../evil.txt shape: a/../evil.txt
+        "0:8:evil.txte",      // leading empty component (absolute-ish)
+        "1:.8:evil.txte",     // ./evil.txt
+        "8:evil.txt0:",       // trailing empty component
+    ] {
+        let bytes = torrent_with_path(hostile);
+        assert!(
+            matches!(
+                torrent_file_list(&bytes),
+                Err(TorrentError::InvalidTorrent(_))
+            ),
+            "hostile entry path {hostile:?} must be rejected"
+        );
+    }
+    // A normal nested path still parses.
+    let ok = torrent_with_path("1:a8:evil.txte");
+    let (_name, entries) = torrent_file_list(&ok).expect("nested path must parse");
+    assert_eq!(entries[0].raw_path, "a/evil.txt");
+}
+
+#[test]
+fn reject_hostile_entries_matches_intake_paths() {
+    // Shared by the file listing, magnet listing, and run_torrent
+    // pre-add checks (the latter two need a live session to reach).
+    let hostile = [TorrentFileEntry {
+        raw_path: "../evil.txt".to_string(),
+        display_path: "evil.txt".to_string(),
+    }];
+    assert!(matches!(
+        reject_hostile_entries(&hostile),
+        Err(TorrentError::InvalidTorrent(_))
+    ));
+    let nested = [TorrentFileEntry {
+        raw_path: "a/b.txt".to_string(),
+        display_path: "a/b.txt".to_string(),
+    }];
+    assert!(reject_hostile_entries(&nested).is_ok());
+}
+
 #[cfg(unix)]
 #[test]
 fn descriptor_torrent_cleanup_refuses_intermediate_symlinks() {

@@ -2001,8 +2001,8 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                     upload_bps,
                     listen_port,
                     upnp,
-                    socks_proxy,
-                    blocklist_url,
+                    socks_proxy: socks_proxy.clone(),
+                    blocklist_url: blocklist_url.clone(),
                     lsd,
                 },
             )

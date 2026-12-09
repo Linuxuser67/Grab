@@ -1115,7 +1115,6 @@ fn build_queue_sync(
                     continue;
                 }
                 let bucket = effective_bucket(item);
-                let status = effective_status(item);
                 let target = match bucket {
                     QueueSection::Done => &l_downloaded,
                     QueueSection::Queued => &l_queued,

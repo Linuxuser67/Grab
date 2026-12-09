@@ -1915,6 +1915,15 @@ impl DownloadManager {
                             );
                             this.invalidate_started_destination(id);
                             this.persist_queue_sync();
+                            let detail = gettext(
+                                "Could not reset unsafe segmented file before single-stream fallback: {error}",
+                            )
+                            .replace("{error}", &error.to_string());
+                            item.set_detail(detail.clone());
+                            item.set_status(DownloadStatus::Failed);
+                            this.torrent_pieces.borrow_mut().remove(&id);
+                            this.notify_finished(item, Err(detail));
+                            st.done = true;
                             // Leave ack unsent: the worker stops instead of
                             // writing to an unreset partial. The existing path
                             // must not be adopted by a later single-stream retry.
@@ -1928,6 +1937,14 @@ impl DownloadManager {
                             );
                             this.invalidate_started_destination(id);
                             this.persist_queue_sync();
+                            let detail = gettext(
+                                "Segmented-file zero-reset worker failed before single-stream fallback",
+                            );
+                            item.set_detail(detail.clone());
+                            item.set_status(DownloadStatus::Failed);
+                            this.torrent_pieces.borrow_mut().remove(&id);
+                            this.notify_finished(item, Err(detail));
+                            st.done = true;
                             return PumpStep::Stop;
                         }
                     }
@@ -1947,6 +1964,15 @@ impl DownloadManager {
                     this.segment_state.borrow_mut().remove(&id);
                     this.invalidate_started_destination(id);
                     this.persist_queue_sync();
+                    let detail = gettext(
+                        "Could not truncate segmented file before single-stream fallback: {error}",
+                    )
+                    .replace("{error}", &error.to_string());
+                    item.set_detail(detail.clone());
+                    item.set_status(DownloadStatus::Failed);
+                    this.torrent_pieces.borrow_mut().remove(&id);
+                    this.notify_finished(item, Err(detail));
+                    st.done = true;
                     return PumpStep::Stop;
                 }
                 Err(error) => {
@@ -1959,6 +1985,14 @@ impl DownloadManager {
                     this.segment_state.borrow_mut().remove(&id);
                     this.invalidate_started_destination(id);
                     this.persist_queue_sync();
+                    let detail = gettext(
+                        "Segmented-file truncation worker failed before single-stream fallback",
+                    );
+                    item.set_detail(detail.clone());
+                    item.set_status(DownloadStatus::Failed);
+                    this.torrent_pieces.borrow_mut().remove(&id);
+                    this.notify_finished(item, Err(detail));
+                    st.done = true;
                     return PumpStep::Stop;
                 }
             }

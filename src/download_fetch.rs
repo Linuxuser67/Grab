@@ -1385,12 +1385,12 @@ fn destination_open_error(error: std::io::Error, claimed: bool) -> AttemptFail {
 /// unclaimed and may acquire ownership only through an exclusive create_new.
 /// This stateful claim is not `Copy`: an implicit copy could fork its ownership state.
 #[derive(Clone, Debug, Default)]
-struct DestinationClaim {
+pub(crate) struct DestinationClaim {
     identity: Option<FileIdentity>,
 }
 
 impl DestinationClaim {
-    async fn capture(path: &std::path::Path) -> Result<Self, AttemptFail> {
+    pub(crate) async fn capture(path: &std::path::Path) -> Result<Self, AttemptFail> {
         Ok(Self {
             identity: destination_identity(path).await?,
         })
@@ -1400,7 +1400,7 @@ impl DestinationClaim {
         self.identity.is_some()
     }
 
-    fn identity(&self) -> Option<FileIdentity> {
+    pub(crate) fn identity(&self) -> Option<FileIdentity> {
         self.identity
     }
 

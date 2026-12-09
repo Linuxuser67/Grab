@@ -5837,6 +5837,7 @@ async fn fetch_and_write_hls_track(
             tx,
             downloaded,
             abort,
+            ResourceTransferLimits::default(),
         )
         .await
         {
@@ -5873,6 +5874,7 @@ async fn fetch_hls_resource_to_writer(
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &AtomicU64,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    limits: ResourceTransferLimits,
 ) -> Result<bool, ManifestRunError> {
     let mut reservation = ResourceByteReservation::new(downloaded);
     let result = async {
@@ -5917,7 +5919,7 @@ async fn fetch_hls_resource_to_writer(
             let next = tokio::select! {
                 biased;
                 _ = &mut *abort => return Ok(false),
-                next = tokio::time::timeout(RESOURCE_IDLE_TIMEOUT, stream.next()) => {
+                next = tokio::time::timeout(limits.idle, stream.next()) => {
                     next.map_err(|_| ManifestRunError::Retryable(
                         "An HLS fragment stopped making progress".to_string(),
                     ))?

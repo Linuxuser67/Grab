@@ -5683,6 +5683,126 @@ async fn ordered_hls_fragment_retries_403_without_source_headers() {
 }
 
 #[tokio::test]
+async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind deadline fixture");
+    let address = listener.local_addr().expect("deadline fixture address");
+    let server = tokio::spawn(async move {
+        // Serve the total-deadline fetch, then the idle-deadline fetch.
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.expect("accept deadline request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read deadline request");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            // Promise a body, then hold the connection: only a transfer
+            // deadline can stop this fetch.
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write deadline response headers");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+
+    let root = TempRoot::new("ordered-hls-deadline");
+    let staging = root.path().join("staging");
+    let video_dir = staging.join("video");
+    let destination_dir = root.path().join("destination");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create deadline staging directory");
+    tokio::fs::create_dir_all(&destination_dir)
+        .await
+        .expect("create deadline destination directory");
+    let destination = destination_dir.join("recording.ts");
+    let item_id = 4110;
+    crate::manifest_destination::ensure_plan(&staging, &destination, item_id, false, false)
+        .expect("persist deadline destination plan");
+    let filename = "dash-segment-0.bin".to_string();
+    let (writer, _) = crate::manifest_writer::OrderedTrackWriter::open_destination_part(
+        vec![filename.clone()],
+        &video_dir,
+        &staging,
+        "video-track.ts",
+        &destination,
+        item_id,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .await
+    .expect("open ordered deadline writer");
+    let mut writer = writer.expect("a fresh destination part has a writer");
+    let resource = Resource {
+        url: Url::parse(&format!("http://{address}/segment.bin")).expect("loopback deadline URL"),
+        range: None,
+        filename,
+        key: false,
+    };
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let result = fetch_hls_resource_to_writer(
+        &client,
+        None,
+        &resource,
+        &mut writer,
+        &tx,
+        &downloaded,
+        &mut abort,
+        ResourceTransferLimits {
+            idle: Duration::from_secs(5),
+            total: Duration::from_millis(100),
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(ManifestRunError::Retryable(message)) if message == RESOURCE_DEADLINE_MESSAGE
+        ),
+        "a stalled response must fail on the total deadline, not the idle budget: {result:?}"
+    );
+
+    let idle_result = fetch_hls_resource_to_writer(
+        &client,
+        None,
+        &resource,
+        &mut writer,
+        &tx,
+        &downloaded,
+        &mut abort,
+        ResourceTransferLimits {
+            idle: Duration::from_millis(100),
+            total: Duration::from_secs(5),
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(
+            &idle_result,
+            Err(ManifestRunError::Retryable(message))
+                if message == "An HLS fragment stopped making progress"
+        ),
+        "an expired idle budget keeps its stall classification: {idle_result:?}"
+    );
+    server.await.expect("deadline fixture task");
+}
+
+#[tokio::test]
 async fn static_hls_resource_403_without_source_headers_is_not_retried() {
     let root = TempRoot::new("referer-403-no-fallback");
     let (resource_base, server) = spawn_referer_sensitive_resource_server(false).await;

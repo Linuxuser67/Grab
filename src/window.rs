@@ -336,22 +336,24 @@ pub fn build_window(
         let all_page = parts.all_page.clone();
         let active_page = parts.active_page.clone();
         let downloaded_page = parts.downloaded_page.clone();
-        parts.view_stack.connect_visible_child_name_notify(move |stack| {
-            let Some(name) = stack.visible_child_name() else {
-                return;
-            };
-            let (bucket, page) = match name.as_str() {
-                "active" => (1, &active_page),
-                "downloaded" => (2, &downloaded_page),
-                _ => (0, &all_page),
-            };
-            status_sel.set(bucket);
-            if let Some(parent) = scroll.parent().and_downcast::<gtk4::Box>() {
-                parent.remove(&scroll);
-            }
-            page.append(&scroll);
-            sync();
-        });
+        parts
+            .view_stack
+            .connect_visible_child_name_notify(move |stack| {
+                let Some(name) = stack.visible_child_name() else {
+                    return;
+                };
+                let (bucket, page) = match name.as_str() {
+                    "active" => (1, &active_page),
+                    "downloaded" => (2, &downloaded_page),
+                    _ => (0, &all_page),
+                };
+                status_sel.set(bucket);
+                if let Some(parent) = scroll.parent().and_downcast::<gtk4::Box>() {
+                    parent.remove(&scroll);
+                }
+                page.append(&scroll);
+                sync();
+            });
     }
 
     let ever_shown = install_close_request(&window, &manager);
@@ -540,10 +542,7 @@ fn build_main_window(
     window
 }
 
-fn build_header(
-    manager: &Rc<DownloadManager>,
-    window: &adw::ApplicationWindow,
-) -> HeaderParts {
+fn build_header(manager: &Rc<DownloadManager>, window: &adw::ApplicationWindow) -> HeaderParts {
     let header = adw::HeaderBar::new();
     header.set_widget_name("main-header");
     // Inline New Download card, pinned under the header above the list (and

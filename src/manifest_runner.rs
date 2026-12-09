@@ -7559,6 +7559,11 @@ printf '11.400000000\n'
         assert_eq!(local_mux_input_demuxer(Path::new("video.ts")), "mpegts");
         assert_eq!(local_mux_input_demuxer(Path::new("captions.vtt")), "webvtt");
         assert_eq!(local_mux_input_demuxer(Path::new("captions.srt")), "srt");
+        assert_eq!(
+            local_mux_input_demuxer(Path::new("capture.bin")),
+            "data",
+            "unknown extensions stay opaque instead of being content-probed"
+        );
     }
 
     #[test]

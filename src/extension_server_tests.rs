@@ -25,10 +25,8 @@ fn stateless_hello_challenge_validates_mac_and_clock_window() {
         "the documented future-skew boundary is inclusive"
     );
     assert!(
-        !pairing.verify_hello_challenge(
-            &make_challenge(now_ms - HANDOFF_CLOCK_SKEW_MS - 1),
-            now_ms
-        )
+        !pairing
+            .verify_hello_challenge(&make_challenge(now_ms - HANDOFF_CLOCK_SKEW_MS - 1), now_ms)
     );
     assert!(!pairing.verify_hello_challenge(
         &make_challenge(now_ms + HELLO_CHALLENGE_FUTURE_SKEW_MS + 1),
@@ -134,8 +132,7 @@ async fn start_with_limits(
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = channel(depth);
-    let listener_task =
-        serve_listener_with_cap_and_timeouts(listener, tx, pairing, wait, limits);
+    let listener_task = serve_listener_with_cap_and_timeouts(listener, tx, pairing, wait, limits);
     tokio::spawn(listener_task);
     Server { port, rx }
 }
@@ -326,8 +323,7 @@ async fn stateless_hello_challenge_is_valid_and_reusable_with_distinct_add_nonce
         JSON,
         ("X-Grab-Token", second_token.as_str()),
     ];
-    let second_response =
-        request_to(srv.port, "POST", "/add", &second_headers, &second_body).await;
+    let second_response = request_to(srv.port, "POST", "/add", &second_headers, &second_body).await;
     assert_eq!(status(&second_response), "200", "{second_response}");
     let second = srv.rx.recv().await.expect("second authenticated handoff");
     assert!(
@@ -749,18 +745,15 @@ async fn hls_inspection_rejects_dns_answers_that_rebind_to_loopback() {
     let _lease =
         crate::download_net::acquire_public_resolution(host).expect("public hostname lease");
     let override_address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
-    let (client, resolver_used) =
-        crate::download_net::http_client_for_with_dns_overrides_for_test(
-            None,
-            std::collections::HashMap::from([(host.to_string(), vec![override_address])]),
-        )
-        .expect("build resolver test client");
-
-    let result = inspect_hls_master_children_with_client(
-        &client,
-        &format!("https://{host}/master.m3u8"),
+    let (client, resolver_used) = crate::download_net::http_client_for_with_dns_overrides_for_test(
+        None,
+        std::collections::HashMap::from([(host.to_string(), vec![override_address])]),
     )
-    .await;
+    .expect("build resolver test client");
+
+    let result =
+        inspect_hls_master_children_with_client(&client, &format!("https://{host}/master.m3u8"))
+            .await;
     assert!(
         resolver_used.load(Ordering::Relaxed),
         "the guarded resolver was used"
@@ -1058,8 +1051,7 @@ fn write_handoff_cookies_preserves_browser_scope() {
         secure: Some(true),
         expiration_date: Some(1893456000.0),
     }];
-    let path =
-        write_handoff_cookies("https://videos.example.com/watch/1", &cookies).expect("path");
+    let path = write_handoff_cookies("https://videos.example.com/watch/1", &cookies).expect("path");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     let rows: Vec<&str> = text.lines().skip(1).collect();
@@ -1197,10 +1189,8 @@ fn same_host_fallback_uses_request_order_not_staging_completion_order() {
     let older_url = "https://ordered-host.example/collection";
     let newer_url = "https://ordered-host.example/newer-collection";
     // The newer request finishes staging first.
-    let newer_path =
-        write_handoff_cookies(newer_url, &[cookie("c", "new")]).expect("newer jar");
-    let older_path =
-        write_handoff_cookies(older_url, &[cookie("c", "old")]).expect("older jar");
+    let newer_path = write_handoff_cookies(newer_url, &[cookie("c", "new")]).expect("newer jar");
+    let older_path = write_handoff_cookies(older_url, &[cookie("c", "old")]).expect("older jar");
     assert!(store_handoff_cookies_at(
         newer_url,
         newer_path.clone(),
@@ -1243,8 +1233,7 @@ fn approved_cookieless_handoff_hides_an_older_inflight_cookie_stage() {
         .expect("newer cookieless request sees the older in-flight stage");
     suppression.keep();
 
-    let late_old_path =
-        write_handoff_cookies(url, &[cookie("c", "old")]).expect("late old jar");
+    let late_old_path = write_handoff_cookies(url, &[cookie("c", "old")]).expect("late old jar");
     assert!(store_handoff_cookies_at(
         url,
         late_old_path.clone(),
@@ -1276,8 +1265,7 @@ fn declined_cookieless_handoff_restores_an_older_inflight_cookie_stage() {
         .expect("newer cookieless request sees the older in-flight stage");
     suppression.release();
 
-    let late_old_path =
-        write_handoff_cookies(url, &[cookie("c", "old")]).expect("late old jar");
+    let late_old_path = write_handoff_cookies(url, &[cookie("c", "old")]).expect("late old jar");
     assert!(store_handoff_cookies_at(
         url,
         late_old_path.clone(),
@@ -1378,9 +1366,8 @@ fn an_offline_stale_jar_remains_an_authenticated_cache_identity() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let binary = directory.path().join("yt-dlp");
     std::fs::write(&binary, b"fake yt-dlp binary").expect("write fake binary");
-    let key =
-        crate::video_cache::cache_key(url, &binary, "2026.10.23", "none", None, &args, None)
-            .expect("an offline handoff jar should still produce an extraction key");
+    let key = crate::video_cache::cache_key(url, &binary, "2026.10.23", "none", None, &args, None)
+        .expect("an offline handoff jar should still produce an extraction key");
     assert!(
         key.starts_with("grab-ytdlp-video-auth-v1:"),
         "handoff-cookie metadata must stay in the authenticated in-memory namespace"
@@ -1546,8 +1533,7 @@ async fn handle_add_cookieless_handoff_discards_stale_entry() {
     let host = format!("127.0.0.1:{}", srv.port);
     let url = "https://example.com/watch?v=8";
     // First: authenticated handoff with cookies stages the entry.
-    let body =
-        r#"{"url":"https://example.com/watch?v=8","cookies":[{"name":"cf","value":"abc"}]}"#;
+    let body = r#"{"url":"https://example.com/watch?v=8","cookies":[{"name":"cf","value":"abc"}]}"#;
     let tok = token(body);
     let r = request(
         srv.port,
@@ -1618,8 +1604,7 @@ async fn cookieless_handoff_blocks_same_host_fallback_until_new_jar() {
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let old_url = "https://same-host.example/old";
-    let body =
-        r#"{"url":"https://same-host.example/old","cookies":[{"name":"c","value":"old"}]}"#;
+    let body = r#"{"url":"https://same-host.example/old","cookies":[{"name":"c","value":"old"}]}"#;
     let tok = token(body);
     let r = request(
         srv.port,
@@ -1794,8 +1779,7 @@ fn declined_suppression_restores_approved_cutoff_and_allows_newer_fallback() {
         .keep();
 
     let fresh_url = "https://cutoff.example/fresh";
-    let fresh_path =
-        write_handoff_cookies(fresh_url, &[cookie("c", "fresh")]).expect("fresh jar");
+    let fresh_path = write_handoff_cookies(fresh_url, &[cookie("c", "fresh")]).expect("fresh jar");
     store_handoff_cookies(fresh_url, fresh_path.clone(), None);
     let fresh_args = handoff_cookie_args(fresh_url);
     assert_eq!(fresh_args.len(), 2);
@@ -2264,8 +2248,7 @@ fn pairing_fifo_is_recovered_without_blocking() {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt as _;
 
-    let dir =
-        std::env::temp_dir().join(format!("grab-pairing-fifo-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("grab-pairing-fifo-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("extension-pairing");
@@ -2566,8 +2549,7 @@ fn purge_handoff_cookies_async_deletes_every_staged_file() {
 #[test]
 fn store_handoff_cookies_deletes_the_file_when_the_url_has_no_key() {
     let _g = exclusive_blocking();
-    let path =
-        write_handoff_cookies("https://example.com/k", &[cookie("c", "v")]).expect("path");
+    let path = write_handoff_cookies("https://example.com/k", &[cookie("c", "v")]).expect("path");
     store_handoff_cookies("not a url", path.clone(), None);
     assert!(
         !path.exists(),
@@ -3016,8 +2998,7 @@ fn caption() -> serde_json::Value {
 }
 
 fn body_with_captions(captions: serde_json::Value) -> String {
-    static NEXT_CAPTION_NONCE: std::sync::atomic::AtomicU64 =
-        std::sync::atomic::AtomicU64::new(1);
+    static NEXT_CAPTION_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let timestamp_ms = unix_time_ms().expect("system clock");
     let nonce = NEXT_CAPTION_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     serde_json::json!({

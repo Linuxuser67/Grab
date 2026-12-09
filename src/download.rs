@@ -619,11 +619,14 @@ pub struct DownloadManager {
     /// Multi-subscriber readiness signal; external URL intake waits until IDs are restored.
     restore_ready: tokio::sync::watch::Sender<bool>,
     /// Queue persist channel: `watch` keeps only the latest value, so rapid
-    /// state changes coalesce to a single write. The tokio task (below) is the
-    /// sole writer, which makes writes ordered by construction.
+    /// state changes coalesce to a single write. Writes (async task and the
+    /// synchronous ack-gated persists) are generation-guarded in
+    /// `write_queue_file`, so a stale async snapshot cannot roll back a
+    /// newer sync write.
     /// Coalesced queue-persistence channel, owned by the production writer.
     #[cfg(not(test))]
-    persist_tx: RefCell<Option<tokio::sync::watch::Sender<Option<StoredQueue>>>>,
+    persist_tx:
+        RefCell<Option<tokio::sync::watch::Sender<Option<queue_persistence::SequencedQueue>>>>,
     /// Production writer task, awaited during orderly shutdown.
     #[cfg(not(test))]
     persist_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
@@ -925,17 +928,21 @@ impl DownloadManager {
     /// Create a manager over `store`; call [`DownloadManager::restore_queue`] once.
     pub fn new(store: gio::ListStore, settings: crate::settings::AppSettings) -> Rc<Self> {
         // Queue persist worker: `watch` keeps only the latest value (coalescing
-        // built in); the task is the sole writer, so writes are ordered.
+        // built in); renames are generation-guarded against the synchronous
+        // ack-gated writes (see `write_queue_file`).
         // `changed()` delivers the final value before the closed-channel Err,
         // so the last persist completes before shutdown awaits the task.
         #[cfg(not(test))]
         let (persist_tx, persist_task) = {
-            let (tx, rx) = tokio::sync::watch::channel(None::<StoredQueue>);
-            let task = tokio_rt().spawn(Self::persist_task_loop(rx, |queue: StoredQueue| {
-                if let Some(text) = Self::serialize_snapshot(queue) {
-                    Self::write_queue_file(&text);
-                }
-            }));
+            let (tx, rx) = tokio::sync::watch::channel(None::<queue_persistence::SequencedQueue>);
+            let task = tokio_rt().spawn(Self::persist_task_loop(
+                rx,
+                |(seq, queue): queue_persistence::SequencedQueue| {
+                    if let Some(text) = Self::serialize_snapshot(queue) {
+                        Self::write_queue_file(&text, seq);
+                    }
+                },
+            ));
             (Some(tx), Some(task))
         };
         let (restore_ready, _) = tokio::sync::watch::channel(false);
@@ -4186,10 +4193,11 @@ impl DownloadManager {
         #[cfg(not(test))]
         {
             if persist_snapshot && self.restore_state.get() == RestoreState::Ready {
-                if let (Some(queue), Some(tx)) =
-                    (self.snapshot_queue_inner(true), &*self.persist_tx.borrow())
+                if let Some(queue) = self.snapshot_queue_inner(true)
+                    && let Some(tx) = &*self.persist_tx.borrow()
                 {
-                    tx.send_replace(Some(queue));
+                    let seq = queue_persistence::next_queue_write_seq();
+                    tx.send_replace(Some((seq, queue)));
                 }
             } else if !persist_snapshot {
                 tracing::warn!(

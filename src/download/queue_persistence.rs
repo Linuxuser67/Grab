@@ -8,9 +8,26 @@ use super::{
 #[cfg(not(test))]
 use crate::runtime::tokio_rt;
 use gtk4::glib;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(test))]
 use std::time::Duration;
+
+/// Generation assigned to each queue snapshot at persist-call time. The
+/// synchronous segment-lifecycle writes race the async persist task, so
+/// renames are generation-guarded: a write whose generation is not newer
+/// than the last landed rename is dropped instead of rolling the file back.
+static QUEUE_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+static QUEUE_LAST_WRITTEN_SEQ: AtomicU64 = AtomicU64::new(0);
+static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A queue snapshot tagged with its persist generation. Only the
+/// production persist channel is typed with it; test builds write synchronously.
+#[cfg(not(test))]
+pub(super) type SequencedQueue = (u64, StoredQueue);
+
+pub(super) fn next_queue_write_seq() -> u64 {
+    QUEUE_WRITE_SEQ.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 impl DownloadManager {
     pub(super) fn queue_file() -> std::path::PathBuf {
@@ -88,14 +105,34 @@ impl DownloadManager {
         // Tests need determinism: they persist then immediately restore in a
         // new manager, so write synchronously in test builds.
         #[cfg(test)]
-        if let Some(text) = self.serialize_queue() {
-            Self::write_queue_file(&text);
-        }
+        self.persist_queue_sync();
         #[cfg(not(test))]
-        if let (Some(queue), Some(tx)) =
-            (self.snapshot_queue_inner(false), &*self.persist_tx.borrow())
+        if let Some(queue) = self.snapshot_queue_inner(false)
+            && let Some(tx) = &*self.persist_tx.borrow()
         {
-            tx.send_replace(Some(queue));
+            let seq = next_queue_write_seq();
+            tx.send_replace(Some((seq, queue)));
+        }
+    }
+
+    /// Persist synchronously on the calling thread.
+    ///
+    /// Only for segment-lifecycle transitions whose acks gate file
+    /// operations (SegmentsInit preallocation, prefix truncation,
+    /// single-stream fallback): the queue file must be durable before
+    /// the ack or the file change, unlike the coalesced async path.
+    pub(super) fn persist_queue_sync(&self) {
+        if self.restore_state.get() != RestoreState::Ready {
+            self.restore_dirty.set(true);
+            return;
+        }
+        // Force the snapshot: an ack-gated persist must not skip just
+        // because a batch is open.
+        if let Some(queue) = self.snapshot_queue_inner(true) {
+            let seq = next_queue_write_seq();
+            if let Some(text) = Self::serialize_snapshot(queue) {
+                Self::write_queue_file(&text, seq);
+            }
         }
     }
 
@@ -128,7 +165,7 @@ impl DownloadManager {
         if self.restore_state.get() == RestoreState::Ready
             && let Some(text) = self.serialize_queue_inner(true)
         {
-            Self::write_queue_file(&text);
+            Self::write_queue_file(&text, next_queue_write_seq());
         }
         #[cfg(not(test))]
         {
@@ -136,10 +173,11 @@ impl DownloadManager {
                 tracing::warn!(
                     "shutdown: queue restore did not complete; preserving the saved queue file"
                 );
-            } else if let (Some(queue), Some(tx)) =
-                (self.snapshot_queue_inner(true), &*self.persist_tx.borrow())
+            } else if let Some(queue) = self.snapshot_queue_inner(true)
+                && let Some(tx) = &*self.persist_tx.borrow()
             {
-                tx.send_replace(Some(queue));
+                let seq = next_queue_write_seq();
+                tx.send_replace(Some((seq, queue)));
             }
             drop(self.persist_tx.borrow_mut().take());
             // This fallback runs after the main loop has exited, when blocking
@@ -329,12 +367,15 @@ impl DownloadManager {
     }
 
     /// Write the serialized queue atomically: temp file + sync_all + rename +
-    /// dir sync. The persist task is the sole writer, so writes are ordered by
-    /// construction. Runs via `spawn_blocking`, never on the async runtime or
-    /// the UI thread.
-    pub(super) fn write_queue_file(text: &str) {
+    /// dir sync. Renames are serialized and generation-guarded (`seq` is
+    /// assigned at snapshot time): a stale async write landing after a newer
+    /// synchronous one is dropped instead of rolling the file back. Runs via
+    /// `spawn_blocking`, never on the async runtime — except the deliberate
+    /// synchronous ack-gated persists, which call this on the GTK thread.
+    pub(super) fn write_queue_file(text: &str, seq: u64) {
         // Resolve and prepare the parent here: this function runs on the writer
-        // task (or synchronously in unit tests), not from the normal GTK path.
+        // task, synchronously in unit tests, or on the GTK thread for the
+        // rare ack-gated persists.
         let queue_file = Self::queue_file();
         if let Some(parent) = queue_file.parent()
             && let Err(e) = std::fs::create_dir_all(parent)
@@ -365,11 +406,20 @@ impl DownloadManager {
         };
         match write_tmp() {
             Ok(()) => {
+                // Serialize renames and drop stale generations: a sync
+                // write must never be rolled back by an older snapshot
+                // whose async write landed later.
+                let _write_guard = crate::runtime::lock_recover(&QUEUE_WRITE_LOCK);
+                if seq <= QUEUE_LAST_WRITTEN_SEQ.load(Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return;
+                }
                 if let Err(e) = std::fs::rename(&tmp, &queue_file) {
                     tracing::error!("could not replace download queue: {e}");
                     let _ = std::fs::remove_file(&tmp);
                     return;
                 }
+                QUEUE_LAST_WRITTEN_SEQ.store(seq, Ordering::Relaxed);
                 if let Some(parent) = queue_file.parent()
                     && let Ok(dir) = std::fs::File::open(parent)
                 {

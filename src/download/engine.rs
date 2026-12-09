@@ -1581,7 +1581,7 @@ impl DownloadManager {
         // between would otherwise restore a full-size file with
         // no bitmap, and a 416 would pass it off as complete on
         // filesystems that zero-fill instead of leaving holes.
-        this.persist_queue();
+        this.persist_queue_sync();
         drop(this);
         ack.send(()).await.ok();
         PumpStep::Next
@@ -1726,7 +1726,7 @@ impl DownloadManager {
             })
         };
         if let Some(state) = state {
-            this.persist_queue();
+            this.persist_queue_sync();
             let path = item.file_path();
             this.reserve_dest(&path);
             let worker_path = path.clone();
@@ -1755,7 +1755,7 @@ impl DownloadManager {
                     if let Some(state) = this.segment_state.borrow_mut().get_mut(&id) {
                         *state = SegmentState::new(state.total);
                     }
-                    this.persist_queue();
+                    this.persist_queue_sync();
                     let reset_path = path.clone();
                     drop(this);
                     let reset = gio::spawn_blocking(move || {
@@ -1874,14 +1874,14 @@ impl DownloadManager {
                 Ok(Ok(PrefixTruncation::CompletedPrefix)) => {
                     this.release_dest(&path);
                     this.segment_state.borrow_mut().remove(&id);
-                    this.persist_queue();
+                    this.persist_queue_sync();
                     this.start_next();
                     drop(this);
                     ack.send(Ok(())).await.ok();
                 }
                 Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
                     this.segment_state.borrow_mut().remove(&id);
-                    this.persist_queue();
+                    this.persist_queue_sync();
                     let reset_path = path.clone();
                     drop(this);
                     let reset = gio::spawn_blocking(move || {
@@ -1914,6 +1914,7 @@ impl DownloadManager {
                                 "could not reset unsafe segmented file before single-stream fallback"
                             );
                             this.invalidate_started_destination(id);
+                            this.persist_queue_sync();
                             // Leave ack unsent: the worker stops instead of
                             // writing to an unreset partial. The existing path
                             // must not be adopted by a later single-stream retry.
@@ -1926,6 +1927,7 @@ impl DownloadManager {
                                 "segmented-file zero-reset worker failed before single-stream fallback"
                             );
                             this.invalidate_started_destination(id);
+                            this.persist_queue_sync();
                             return PumpStep::Stop;
                         }
                     }
@@ -1944,7 +1946,7 @@ impl DownloadManager {
                     );
                     this.segment_state.borrow_mut().remove(&id);
                     this.invalidate_started_destination(id);
-                    this.persist_queue();
+                    this.persist_queue_sync();
                     return PumpStep::Stop;
                 }
                 Err(error) => {
@@ -1956,13 +1958,13 @@ impl DownloadManager {
                     );
                     this.segment_state.borrow_mut().remove(&id);
                     this.invalidate_started_destination(id);
-                    this.persist_queue();
+                    this.persist_queue_sync();
                     return PumpStep::Stop;
                 }
             }
         } else {
             this.segment_state.borrow_mut().remove(&id);
-            this.persist_queue();
+            this.persist_queue_sync();
             drop(this);
             ack.send(Ok(())).await.ok();
         }

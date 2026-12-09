@@ -5785,6 +5785,45 @@ fn segmented_pause_resume_keeps_bytes() {
 }
 
 #[test]
+fn sync_persist_writes_bitmap_durably_on_return() {
+    // The SegmentsInit/TruncatePrefix acks must only follow a queue file
+    // that already carries the bitmap: a crash after the ack must not
+    // restore a preallocated/truncated file against a stale bitmap.
+    let _lock = lock_queue_file();
+    let qf = test_queue_file("syncpersist");
+    let settings = test_settings();
+    let m1 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let item = DownloadItem::new(1, "https://example.com/big.bin", "big.bin", "/tmp/dl");
+    item.set_status(DownloadStatus::Paused);
+    m1.store().append(&item);
+    let mut st = SegmentState::new(4 * PIECE_MIN);
+    st.mark(0);
+    m1.segment_state.borrow_mut().insert(1, st);
+    m1.persist_queue_sync();
+    let text = std::fs::read_to_string(&qf).expect("queue file written synchronously");
+    let queue: StoredQueue = serde_json::from_str(&text).expect("queue should deserialize");
+    let segments = queue.items[0]
+        .segments
+        .as_ref()
+        .expect("bitmap durable before return");
+    assert_eq!(
+        segments.missing(),
+        vec![
+            (1, PIECE_MIN, 2 * PIECE_MIN - 1),
+            (2, 2 * PIECE_MIN, 3 * PIECE_MIN - 1),
+            (3, 3 * PIECE_MIN, 4 * PIECE_MIN - 1),
+        ],
+        "persisted bitmap marks exactly piece 0"
+    );
+    // A stale async write (older generation) landing after the sync write
+    // must not roll the queue file back.
+    DownloadManager::write_queue_file("{\"stale\":true}", 0);
+    let after = std::fs::read_to_string(&qf).expect("queue file still readable");
+    assert_eq!(after, text, "stale-generation write must be dropped");
+    let _ = std::fs::remove_file(&qf);
+}
+
+#[test]
 fn bitmap_persists_across_managers() {
     let _lock = lock_queue_file();
     let qf = test_queue_file("segpersist");

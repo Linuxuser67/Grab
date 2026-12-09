@@ -1362,6 +1362,8 @@ async fn probe_stream_kinds(ffmpeg_bin: &Path, input: &Path) -> Option<ProbedStr
             "stream=codec_type",
             "-of",
             "default=nw=1:nk=1",
+            "-protocol_whitelist",
+            "file",
         ])
         .arg(input)
         .output(),

@@ -5708,6 +5708,8 @@ async fn validate_pre_muxed_hls_transport_stream(
             "stream=codec_type",
             "-of",
             "default=noprint_wrappers=1",
+            "-protocol_whitelist",
+            "file",
         ])
         .arg(input)
         .output()
@@ -6575,6 +6577,8 @@ async fn probe_first_video_pts(ffmpeg: &Path, input: &Path) -> Result<f64, Manif
         let mut command = tokio::process::Command::new(&ffprobe);
         if is_hls_playlist_input(probe_input) {
             add_hls_staging_options(&mut command);
+        } else {
+            command.args(["-protocol_whitelist", "file"]);
         }
         command.kill_on_drop(true);
         let output = tokio::time::timeout(

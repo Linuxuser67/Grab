@@ -6253,7 +6253,8 @@ async fn validate_ts_probe_whitelists_file_protocol() {
     let root = TempRoot::new("validate-whitelist");
     let (ffmpeg, argv_file) = fake_ffprobe(root.path(), "codec_type=video");
     let input = root.path().join("stream.ts");
-    tokio::fs::write(&input, b"#EXTM3U\nnot really media")
+    // One whole 188-byte TS packet: validation also checks packet alignment.
+    tokio::fs::write(&input, vec![0u8; 188])
         .await
         .expect("write fake TS input");
     validate_pre_muxed_hls_transport_stream(&ffmpeg, &input)

@@ -5785,6 +5785,27 @@ fn segmented_pause_resume_keeps_bytes() {
 }
 
 #[test]
+fn sync_persist_writes_bitmap_durably_on_return() {
+    // The SegmentsInit/TruncatePrefix acks must only follow a queue file
+    // that already carries the bitmap: a crash after the ack must not
+    // restore a preallocated/truncated file against a stale bitmap.
+    let _lock = lock_queue_file();
+    let qf = test_queue_file("syncpersist");
+    let settings = test_settings();
+    let m1 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let item = DownloadItem::new(1, "https://example.com/big.bin", "big.bin", "/tmp/dl");
+    item.set_status(DownloadStatus::Paused);
+    m1.store().append(&item);
+    let mut st = SegmentState::new(4 * PIECE_MIN);
+    st.mark(0);
+    m1.segment_state.borrow_mut().insert(1, st);
+    m1.persist_queue_sync();
+    let text = std::fs::read_to_string(&qf).expect("queue file written synchronously");
+    assert!(text.contains("\"segments\""), "bitmap durable before return");
+    let _ = std::fs::remove_file(&qf);
+}
+
+#[test]
 fn bitmap_persists_across_managers() {
     let _lock = lock_queue_file();
     let qf = test_queue_file("segpersist");

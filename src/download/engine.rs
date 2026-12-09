@@ -1934,7 +1934,7 @@ impl DownloadManager {
                             );
                             this.invalidate_started_destination(id);
                             this.persist_queue_sync();
-                            let detail = gettext("Segmented-file zero-reset worker failed before single-stream fallback: {error}").replace("{error}", &format!("{error}"));
+                            let detail = gettext("Segmented-file zero-reset worker failed before single-stream fallback");
                             item.set_detail(detail.clone());
                             item.set_status(DownloadStatus::Failed);
                             this.torrent_pieces.borrow_mut().remove(&id);
@@ -1980,7 +1980,7 @@ impl DownloadManager {
                     this.segment_state.borrow_mut().remove(&id);
                     this.invalidate_started_destination(id);
                     this.persist_queue_sync();
-                    let detail = gettext("Segmented-file truncation worker failed before single-stream fallback: {error}").replace("{error}", &format!("{error}"));
+                    let detail = gettext("Segmented-file truncation worker failed before single-stream fallback");
                     item.set_detail(detail.clone());
                     item.set_status(DownloadStatus::Failed);
                     this.torrent_pieces.borrow_mut().remove(&id);

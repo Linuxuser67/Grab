@@ -43,19 +43,23 @@ fn valid_rate_text(text: &str) -> bool {
 
 /// Show inline validation without relying on color alone.
 fn mark_rate_row(live: &adw::EntryRow) {
+    let message =
+        gettext("Invalid rate — use e.g. 500K, 500KB, or 1.5 MiB/s; leave empty for unlimited");
     let icon = gtk4::Image::from_icon_name("dialog-error-symbolic");
-    icon.set_tooltip_text(Some(&gettext(
-        "Invalid rate — use e.g. 500K, 500KB, or 1.5 MiB/s; leave empty for unlimited",
-    )));
+    icon.set_tooltip_text(Some(&message));
     icon.set_visible(false);
     live.add_suffix(&icon);
     let mark = move |row: &adw::EntryRow| {
         if valid_rate_text(row.text().as_str()) {
             row.remove_css_class("error");
             icon.set_visible(false);
+            row.upcast_ref::<gtk4::Widget>()
+                .update_property(&[gtk4::accessible::Property::Description("")]);
         } else {
             row.add_css_class("error");
             icon.set_visible(true);
+            row.upcast_ref::<gtk4::Widget>()
+                .update_property(&[gtk4::accessible::Property::Description(&message)]);
         }
     };
     mark(live);
@@ -290,6 +294,7 @@ pub fn show(
 ) {
     let dialog = adw::PreferencesDialog::builder()
         .title(gettext("Preferences"))
+        .search_enabled(true)
         .build();
 
     // Advanced page keeps main pages approachable; every advanced row keeps its safe default.
@@ -906,9 +911,14 @@ fn torrent_page(
             if ok {
                 l.remove_css_class("error");
                 icon.set_visible(false);
+                row.upcast_ref::<gtk4::Widget>()
+                    .update_property(&[gtk4::accessible::Property::Description("")]);
             } else {
                 l.add_css_class("error");
                 icon.set_visible(true);
+                row.upcast_ref::<gtk4::Widget>().update_property(&[
+                    gtk4::accessible::Property::Description(&gettext("Invalid URL")),
+                ]);
             }
         };
         mark(&blocklist);

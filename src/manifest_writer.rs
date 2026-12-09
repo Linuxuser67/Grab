@@ -1601,16 +1601,7 @@ fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, std::io::Er
 }
 
 async fn hash_file_range(path: &Path, offset: u64, length: u64) -> Result<String, String> {
-    let mut file = tokio::fs::OpenOptions::new()
-        .read(true)
-        .open(path)
-        .await
-        .map_err(|error| {
-            format!(
-                "Could not open {} for manifest byte verification: {error}",
-                path.display()
-            )
-        })?;
+    let mut file = open_regular_file_no_follow_async(path).await?;
     file.seek(std::io::SeekFrom::Start(offset))
         .await
         .map_err(|error| {

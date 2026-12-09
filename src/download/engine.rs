@@ -1546,6 +1546,7 @@ impl DownloadManager {
         // may have been replaced after the HTTP response was read.
         this.segment_state.borrow_mut().remove(&id);
         this.pending_names.borrow_mut().remove(&id);
+        this.server_mtime.borrow_mut().remove(&id);
         item.set_etag(String::new());
         item.set_last_modified(String::new());
         if !destination_reusable {

@@ -426,7 +426,10 @@ impl DownloadManager {
                     let _ = dir.sync_all();
                 }
             }
-            Err(e) => tracing::error!("could not persist download queue: {e}"),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                tracing::error!("could not persist download queue: {e}");
+            }
         }
     }
 }

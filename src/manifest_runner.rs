@@ -1850,6 +1850,48 @@ mod parallel_manifest_track_tests {
     }
 }
 
+/// Outcome of staging one optional HLS subtitle rendition.
+enum OptionalSubtitleStage {
+    /// The user stopped the transfer before the subtitle completed.
+    Stopped,
+    /// The subtitle was staged; `timestamp_map_applied` is `None` when its
+    /// timestamp map could not be verified and the subtitle must be skipped.
+    Staged { timestamp_map_applied: Option<bool> },
+}
+
+/// Fetch and timestamp-map one optional HLS subtitle rendition.
+///
+/// A subtitle failure is not a media failure: the caller drops the subtitle and
+/// keeps the download. A stopped transfer is reported separately so it still
+/// aborts the whole attempt.
+async fn stage_optional_hls_subtitle(
+    context: &ManifestStaticTrackContext<'_>,
+    plan: &HlsPlan,
+    directory: &Path,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<OptionalSubtitleStage, ManifestRunError> {
+    ensure_track_dir(directory).await?;
+    if !fetch_resources_with_retry(
+        ManifestResourceClients {
+            primary: context.client,
+            without_source_headers: context.resource_retry_client,
+        },
+        hls_resources(plan),
+        directory,
+        HLS_STATIC_RESOURCE_CONNECTIONS,
+        context.tx,
+        context.downloaded,
+        abort,
+    )
+    .await?
+    {
+        return Ok(OptionalSubtitleStage::Stopped);
+    }
+    Ok(OptionalSubtitleStage::Staged {
+        timestamp_map_applied: hls_subtitle::map_staged_webvtt_segments(directory, plan).await?,
+    })
+}
+
 /// Transfer selected static HLS/DASH resources and assemble their local track inputs.
 ///
 /// Returns `false` when the attempt was stopped before all selected tracks were staged.
@@ -1993,24 +2035,32 @@ async fn transfer_static_manifest_tracks(
             }
             let subtitle_dir = staging.join("subtitles");
             let subtitle_mapping = if let Some(subtitle_plan) = subtitle.as_deref() {
-                ensure_track_dir(&subtitle_dir).await?;
-                if !fetch_resources_with_retry(
-                    ManifestResourceClients {
-                        primary: client,
-                        without_source_headers: resource_retry_client,
-                    },
-                    hls_resources(subtitle_plan),
+                match stage_optional_hls_subtitle(
+                    &track_context,
+                    subtitle_plan,
                     &subtitle_dir,
-                    HLS_STATIC_RESOURCE_CONNECTIONS,
-                    tx,
-                    downloaded,
                     abort,
                 )
-                .await?
+                .await
                 {
-                    return Ok(false);
+                    Ok(OptionalSubtitleStage::Stopped) => return Ok(false),
+                    Ok(OptionalSubtitleStage::Staged {
+                        timestamp_map_applied,
+                    }) => Some(timestamp_map_applied),
+                    Err(error) => {
+                        tracing::warn!(
+                            item_id,
+                            error = %error,
+                            "optional HLS subtitle staging failed; continuing without subtitles"
+                        );
+                        clear_untrusted_optional_hls_subtitle(
+                            subtitle,
+                            subtitle_language,
+                            subtitle_metadata,
+                        );
+                        None
+                    }
                 }
-                Some(hls_subtitle::map_staged_webvtt_segments(&subtitle_dir, subtitle_plan).await?)
             } else {
                 None
             };

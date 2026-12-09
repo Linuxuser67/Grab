@@ -1785,4 +1785,3 @@ fn probe_stream_kinds_whitelists_file_protocol() {
     assert!(whitelist_at < input_at, "whitelist must precede the input");
     let _ = std::fs::remove_dir_all(&dir);
 }
-

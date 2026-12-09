@@ -1303,6 +1303,7 @@ impl DownloadManager {
                         && let (Ok(Some(size)), Some(manager), Some(item)) =
                             (measured_size, weak_manager.upgrade(), weak_item.upgrade())
                         && manager.find(id).is_some()
+                        && manager.is_current(id, generation)
                     {
                         item.set_detail(
                             gettext("Finished • {size}").replace("{size}", &fmt_bytes(size)),

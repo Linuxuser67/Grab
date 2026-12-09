@@ -625,7 +625,7 @@ pub struct DownloadManager {
     /// newer sync write.
     /// Coalesced queue-persistence channel, owned by the production writer.
     #[cfg(not(test))]
-    persist_tx: RefCell<Option<tokio::sync::watch::Sender<Option<(u64, StoredQueue)>>>>,
+    persist_tx: RefCell<Option<tokio::sync::watch::Sender<Option<queue_persistence::SequencedQueue>>>>,
     /// Production writer task, awaited during orderly shutdown.
     #[cfg(not(test))]
     persist_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
@@ -933,12 +933,15 @@ impl DownloadManager {
         // so the last persist completes before shutdown awaits the task.
         #[cfg(not(test))]
         let (persist_tx, persist_task) = {
-            let (tx, rx) = tokio::sync::watch::channel(None::<(u64, StoredQueue)>);
-            let task = tokio_rt().spawn(Self::persist_task_loop(rx, |(seq, queue): (u64, StoredQueue)| {
-                if let Some(text) = Self::serialize_snapshot(queue) {
-                    Self::write_queue_file(&text, seq);
-                }
-            }));
+            let (tx, rx) = tokio::sync::watch::channel(None::<queue_persistence::SequencedQueue>);
+            let task = tokio_rt().spawn(Self::persist_task_loop(
+                rx,
+                |(seq, queue): queue_persistence::SequencedQueue| {
+                    if let Some(text) = Self::serialize_snapshot(queue) {
+                        Self::write_queue_file(&text, seq);
+                    }
+                },
+            ));
             (Some(tx), Some(task))
         };
         let (restore_ready, _) = tokio::sync::watch::channel(false);

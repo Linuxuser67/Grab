@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(test))]
 use std::time::Duration;
 
-
 /// Generation assigned to each queue snapshot at persist-call time. The
 /// synchronous segment-lifecycle writes race the async persist task, so
 /// renames are generation-guarded: a write whose generation is not newer
@@ -21,7 +20,10 @@ static QUEUE_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 static QUEUE_LAST_WRITTEN_SEQ: AtomicU64 = AtomicU64::new(0);
 static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub(super) fn next_queue_write_seq() -> u64 {
+pub(super) /// A queue snapshot tagged with its persist generation.
+pub(super) type SequencedQueue = (u64, StoredQueue);
+
+fn next_queue_write_seq() -> u64 {
     QUEUE_WRITE_SEQ.fetch_add(1, Ordering::Relaxed) + 1
 }
 

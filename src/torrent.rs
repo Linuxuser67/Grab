@@ -522,6 +522,20 @@ fn sanitize_display_path(path: &str) -> String {
     out
 }
 
+/// Refuse entry paths that could escape the output folder. The engine
+/// follows its output folder blindly, so validation happens at intake
+/// and again before every add/unpause.
+fn reject_hostile_entries(entries: &[TorrentFileEntry]) -> Result<(), TorrentError> {
+    if let Some(hostile) = entries.iter().find(|e| is_hostile_entry(&e.raw_path)) {
+        return Err(TorrentError::InvalidTorrent(format!(
+            "{}: {}",
+            gettext("Invalid torrent file"),
+            sanitize_display_path(&hostile.raw_path)
+        )));
+    }
+    Ok(())
+}
+
 pub fn torrent_file_list(bytes: &[u8]) -> Result<(String, Vec<TorrentFileEntry>), TorrentError> {
     let meta = librqbit::torrent_from_bytes(bytes).map_err(|error| {
         TorrentError::InvalidTorrent(format!("{}: {error}", gettext("Invalid torrent file")))
@@ -553,6 +567,7 @@ pub fn torrent_file_list(bytes: &[u8]) -> Result<(String, Vec<TorrentFileEntry>)
                 })
                 .collect()
         });
+    reject_hostile_entries(&entries)?;
     Ok((name, entries))
 }
 
@@ -624,6 +639,7 @@ pub(crate) async fn list_magnet_files(
             }
         })
         .collect();
+    reject_hostile_entries(&entries)?;
     if entries.is_empty() {
         return Err(TorrentError::EmptyTorrent(gettext(
             "Torrent contains no files",
@@ -1969,6 +1985,35 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         let _ = tx.send(EngineMsg::Failed(msg));
     };
     let cache_magnet_metadata = matches!(&source, TorrentSource::Magnet(_));
+    // Magnets can reach the engine without intake listing (browser
+    // handoff, queue restore): validate the metadata file list before
+    // any add. Cached metadata is checked directly; otherwise resolve
+    // the listing first (which also persists it for later reuse).
+    if let TorrentSource::Magnet(magnet) = &source {
+        let valid = match read_archive_bytes(magnet) {
+            Some(bytes) => torrent_file_list(&bytes).map(|_| ()),
+            None => list_magnet_files(
+                magnet,
+                SessionConfig {
+                    dht,
+                    peer_limit,
+                    download_bps,
+                    upload_bps,
+                    listen_port,
+                    upnp,
+                    socks_proxy,
+                    blocklist_url,
+                    lsd,
+                },
+            )
+            .await
+            .map(|_| ()),
+        };
+        if let Err(e) = valid {
+            fail(e.to_string());
+            return;
+        }
+    }
     // Resolve identity before touching the registry: magnets parse the link, files parse their archived bytes.
     enum Adder {
         Magnet(String),
@@ -2003,6 +2048,10 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             };
             match librqbit::torrent_from_bytes(&bytes) {
                 Ok(meta) => {
+                    if let Err(e) = torrent_file_list(&bytes) {
+                        fail(e.to_string());
+                        return;
+                    }
                     let hash_id = meta.info_hash;
                     let hash_hex = hash_id.as_string();
                     let raw_name = raw_torrent_name(meta.info.data.name.as_ref());
@@ -2065,6 +2114,21 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     };
     if resumed {
         if let Some(h) = ACTIVE.lock().await.get(&id).and_then(|a| a.handle.clone()) {
+            // Session-restored handles bypass intake entirely: refuse to
+            // unpause one whose metadata names paths outside its folder.
+            let hostile = h
+                .with_metadata(|metadata| {
+                    metadata
+                        .info
+                        .iter_file_details()
+                        .any(|file| is_hostile_entry(&file.filename.join("/")))
+                })
+                .unwrap_or(false);
+            if hostile {
+                ACTIVE.lock().await.remove(&id);
+                fail(gettext("Invalid torrent file"));
+                return;
+            }
             unpause_adopted(&session, id, &h).await;
             let finished =
                 poll_loop(session.clone(), h, &stub, seed, cache_magnet_metadata, &tx).await;

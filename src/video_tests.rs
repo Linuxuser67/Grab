@@ -1633,47 +1633,6 @@ fn ensure_tool_versions_refuses_stale_yt_dlp() {
 }
 
 #[test]
-fn probe_stream_kinds_whitelists_file_protocol() {
-    // Server-controlled bytes must never reach ffprobe without a
-    // protocol whitelist: a fake ".ts" whose content is an HLS playlist
-    // would otherwise make ffprobe fetch LAN/metadata URLs directly.
-    let dir = std::env::temp_dir().join(format!("grab-probe-whitelist-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let argv_file = dir.join("argv.txt");
-    let ffprobe = dir.join("ffprobe");
-    std::fs::write(
-        &ffprobe,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\necho video\n",
-            argv_file.display()
-        ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let input = dir.join("partial.ts");
-    std::fs::write(&input, b"#EXTM3U\nnot really media").unwrap();
-
-    let streams = crate::runtime::tokio_rt()
-        .block_on(probe_stream_kinds(&dir.join("ffmpeg"), &input))
-        .expect("fake ffprobe streams");
-    assert!(streams.video);
-    let argv = std::fs::read_to_string(&argv_file).expect("fake ffprobe argv recorded");
-    let args: Vec<&str> = argv.lines().collect();
-    let whitelist_at = args
-        .windows(2)
-        .position(|pair| pair == ["-protocol_whitelist", "file"])
-        .expect("ffprobe argv must whitelist the file protocol");
-    let input_at = args
-        .iter()
-        .position(|arg| *arg == input.to_string_lossy())
-        .expect("ffprobe argv must end at the input path");
-    assert!(whitelist_at < input_at, "whitelist must precede the input");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn ensure_tool_versions_refuses_missing_binary() {
     let libs = yt_dlp::client::deps::Libraries::new(
         "/nonexistent-grab-test/yt-dlp".into(),

@@ -223,6 +223,23 @@ fn apply_navigation_state(
     }
 }
 
+/// Which queue content page to show for the current counts: the empty
+/// state, a no-results page when filtering hides every section, or the list.
+fn queue_visible_child(
+    has_items: bool,
+    n_active: usize,
+    n_queued: usize,
+    n_downloaded: usize,
+) -> &'static str {
+    if !has_items {
+        "empty"
+    } else if n_active + n_queued + n_downloaded == 0 {
+        "no-results"
+    } else {
+        "list"
+    }
+}
+
 /// The window cannot render narrower or shorter than its size requests.
 const WINDOW_MIN_WIDTH: i32 = 360;
 const WINDOW_MIN_HEIGHT: i32 = 300;
@@ -825,6 +842,12 @@ fn build_queue_stack(
     }
     window.add_breakpoint(breakpoint);
     content_stack.add_named(&view_stack, Some("list"));
+    let no_results = adw::StatusPage::builder()
+        .icon_name("system-search-symbolic")
+        .title(gettext("No Results"))
+        .description(gettext("No downloads match your search"))
+        .build();
+    content_stack.add_named(&no_results, Some("no-results"));
     content_stack.set_visible_child_name("empty");
     view_stack.set_vexpand(true);
 
@@ -1185,7 +1208,12 @@ fn build_queue_sync(
                 // List is gone, so nothing to search.
                 search_btn.set_active(false);
             }
-            s.set_visible_child_name(if has_items { "list" } else { "empty" });
+            s.set_visible_child_name(queue_visible_child(
+                has_items,
+                n_active,
+                n_queued,
+                n_downloaded,
+            ));
         })
     };
     *sync_self.borrow_mut() = Some(Rc::downgrade(&sync));

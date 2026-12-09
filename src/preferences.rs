@@ -53,11 +53,11 @@ fn mark_rate_row(live: &adw::EntryRow) {
         if valid_rate_text(row.text().as_str()) {
             row.remove_css_class("error");
             icon.set_visible(false);
-            row.update_property(&[gtk4::accessible::Property::Description("")]);
+            row.upcast_ref::<gtk4::Widget>().update_property(&[gtk4::accessible::Property::Description("")]);
         } else {
             row.add_css_class("error");
             icon.set_visible(true);
-            row.update_property(&[gtk4::accessible::Property::Description(&message)]);
+            row.upcast_ref::<gtk4::Widget>().update_property(&[gtk4::accessible::Property::Description(&message)]);
         }
     };
     mark(live);
@@ -909,11 +909,11 @@ fn torrent_page(
             if ok {
                 l.remove_css_class("error");
                 icon.set_visible(false);
-                row.update_property(&[gtk4::accessible::Property::Description("")]);
+                row.upcast_ref::<gtk4::Widget>().update_property(&[gtk4::accessible::Property::Description("")]);
             } else {
                 l.add_css_class("error");
                 icon.set_visible(true);
-                row.update_property(&[gtk4::accessible::Property::Description(&gettext(
+                row.upcast_ref::<gtk4::Widget>().update_property(&[gtk4::accessible::Property::Description(&gettext(
                     "Invalid URL",
                 ))]);
             }

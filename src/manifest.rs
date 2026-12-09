@@ -5279,7 +5279,11 @@ segment.ts
         let restored = HlsLiveAccumulator::from_local_playlist_bytes(staged.as_bytes())
             .expect("staged MAP playlist restores");
         assert_eq!(
-            restored.local_playlist.as_ref().expect("local playlist").version,
+            restored
+                .local_playlist
+                .as_ref()
+                .expect("local playlist")
+                .version,
             Some(6)
         );
     }

@@ -90,6 +90,9 @@ struct PumpState {
     // Phase owns the detail text while set (torrent init: metadata/peers).
     // Progress ticks preserve it until bytes flow, then resume normal detail.
     phase_owned: bool,
+    // Row URL and selected-files suffix are fixed at intake for the row's lifetime.
+    url: String,
+    sel_suffix: String,
     last_playlist_progress_refresh: Option<Instant>,
 }
 
@@ -100,6 +103,8 @@ impl PumpState {
             done: false,
             last_seed_persist_at: Instant::now(),
             phase_owned: false,
+            url: String::new(),
+            sel_suffix: String::new(),
             last_playlist_progress_refresh: None,
         }
     }
@@ -734,6 +739,8 @@ impl DownloadManager {
             Some(sel) => format!(" • {} files", sel.len()),
             None => String::new(),
         };
+        st.url = url.clone();
+        st.sel_suffix = sel_suffix;
         // Track the pump handle so tests can wait for pump completion: a `spawn_future_local` task reaped on another thread trips glib's thread guard.
         let handle = glib::spawn_future_local(async move {
             while let Some(msg) = rx.recv().await {
@@ -753,7 +760,6 @@ impl DownloadManager {
                     } => this.pump_progress(
                         &item,
                         &mut st,
-                        &sel_suffix,
                         downloaded,
                         total,
                         uploaded,
@@ -800,7 +806,6 @@ impl DownloadManager {
                             &item,
                             id,
                             generation,
-                            url.clone(),
                             size,
                             caption_sidecars,
                             &mut st,
@@ -855,7 +860,7 @@ impl DownloadManager {
                         PumpStep::Next
                     }
                     EngineMsg::PlaylistFile(event) => {
-                        this.pump_playlist_file(&item, id, generation, &mut st, event)
+                        this.pump_playlist_file(&item, id, generation, &mut st, *event)
                     }
                     EngineMsg::Phase(detail) => {
                         if item.status() == DownloadStatus::Downloading {
@@ -953,7 +958,6 @@ impl DownloadManager {
         &self,
         item: &DownloadItem,
         st: &mut PumpState,
-        sel_suffix: &str,
         downloaded: u64,
         total: Option<u64>,
         uploaded: u64,
@@ -1017,7 +1021,7 @@ impl DownloadManager {
                                 .replace("{amounts}", &format_amounts(downloaded, t))
                                 .replace("{speed}", &speed)
                                 .replace("{eta}", &eta)
-                                .replace("{filter}", &sel_suffix)
+                                .replace("{filter}", &st.sel_suffix)
                                 .replace("{up}", &up_suffix),
                         );
                     }
@@ -1028,7 +1032,7 @@ impl DownloadManager {
                             gettext("{done} • {speed}{filter}{up}")
                                 .replace("{done}", &fmt_bytes(downloaded))
                                 .replace("{speed}", &speed)
-                                .replace("{filter}", &sel_suffix)
+                                .replace("{filter}", &st.sel_suffix)
                                 .replace("{up}", &up_suffix),
                         );
                     }
@@ -1043,7 +1047,6 @@ impl DownloadManager {
         item: &DownloadItem,
         id: u64,
         generation: u64,
-        url: String,
         size: u64,
         caption_sidecars: Vec<String>,
         st: &mut PumpState,
@@ -1152,7 +1155,7 @@ impl DownloadManager {
                                     .await;
                                     if !matches!(rollback, Ok(Ok(()))) {
                                         item.set_filename(final_name);
-                                        update_output_dir_after_finished_rename(&item, &old_path);
+                                        update_output_dir_after_finished_rename(item, &old_path);
                                     }
                                 }
                                 st.done = true;
@@ -1185,7 +1188,7 @@ impl DownloadManager {
                                     .await;
                                     if !matches!(rollback, Ok(Ok(()))) && update_detached_path {
                                         item.set_filename(final_name);
-                                        update_output_dir_after_finished_rename(&item, &old_path);
+                                        update_output_dir_after_finished_rename(item, &old_path);
                                         if row_removed {
                                             // Removal already reserved old_path. Keep the
                                             // new path until its discard finalizer finishes.
@@ -1202,7 +1205,7 @@ impl DownloadManager {
                                 item.set_filename(final_name);
                                 // Keep the recorded torrent output path aligned
                                 // with the new row path for Trash and finish cleanup.
-                                update_output_dir_after_finished_rename(&item, &old_path);
+                                update_output_dir_after_finished_rename(item, &old_path);
                             }
                         }
                         None => {
@@ -1230,13 +1233,13 @@ impl DownloadManager {
             // Torrent stats report the complete metainfo size, including files
             // the user deselected. Their bytes are removed below, so measure the
             // output only after cleanup. Other engines' size remains authoritative.
-            let cleanup_torrent = crate::torrent::is_torrent(&url);
+            let cleanup_torrent = crate::torrent::is_torrent(&st.url);
             if cleanup_torrent {
                 item.set_detail(gettext("Finished"));
             } else {
                 // The engine measured the pre-rename path; the on-disk size
                 // refines this after final-name adoption.
-                this.set_finished_detail(&item, size);
+                this.set_finished_detail(item, size);
             }
             // Server-date stamping and torrent directory cleanup can perform filesystem
             // metadata reads and recursive walks; snapshot plain inputs and defer them.
@@ -1244,7 +1247,7 @@ impl DownloadManager {
             let keep_server_date = this.settings.keep_server_date();
             // Snapshot the filter before dropping its row-scoped state.
             let cleanup_selection = cleanup_torrent
-                .then(|| crate::torrent::get_selection(&url))
+                .then(|| crate::torrent::get_selection(&st.url))
                 .flatten();
             let finished_path = item.file_path();
             let torrent_dest_dir = item.dest_dir().to_string();
@@ -1261,13 +1264,13 @@ impl DownloadManager {
             this.torrent_pieces.borrow_mut().remove(&id);
             if cleanup_torrent {
                 // The intake filter is spent: keeping it would pin the index list for a done row.
-                crate::torrent::drop_selection(&url);
+                crate::torrent::drop_selection(&st.url);
             }
             if this.find(id).is_some() {
-                this.notify_finished(&item, Ok(()));
+                this.notify_finished(item, Ok(()));
             }
             if (keep_server_date && mtime.is_some()) || cleanup_torrent {
-                let worker_url = url;
+                let worker_url = st.url.clone();
                 glib::spawn_future_local(async move {
                     // Keep the in-flight count balanced when this
                     // fire-and-forget future completes or is cancelled.
@@ -1321,7 +1324,7 @@ impl DownloadManager {
             }
         }
         st.done = true;
-        return PumpStep::Stop;
+        PumpStep::Stop
     }
 
     async fn pump_expand_playlist(
@@ -1342,7 +1345,7 @@ impl DownloadManager {
         let weak = Rc::downgrade(&this);
         drop(this);
         let (added, total, skipped_by_host_limit) =
-            Self::expand_playlist_rows_async(weak.clone(), id, generation, &item, &pl).await;
+            Self::expand_playlist_rows_async(weak.clone(), id, generation, item, &pl).await;
         let Some(this) = weak.upgrade() else {
             st.done = true;
             return PumpStep::Stop;
@@ -1374,7 +1377,7 @@ impl DownloadManager {
                 item.set_detail(e.clone());
                 item.set_status(DownloadStatus::Failed);
                 this.torrent_pieces.borrow_mut().remove(&id);
-                this.notify_finished(&item, Err(e));
+                this.notify_finished(item, Err(e));
             }
         } else if item.status() != DownloadStatus::Cancelled
             && item.status() != DownloadStatus::Paused
@@ -1405,7 +1408,7 @@ impl DownloadManager {
             this.server_mtime.borrow_mut().remove(&id);
         }
         st.done = true;
-        return PumpStep::Stop;
+        PumpStep::Stop
     }
 
     async fn pump_manifest_fallback(
@@ -1422,7 +1425,7 @@ impl DownloadManager {
         drop(this);
         Self::fallback_manifest_to_ytdlp(weak, item.clone(), id, generation, url, error).await;
         st.done = true;
-        return PumpStep::Stop;
+        PumpStep::Stop
     }
 
     async fn pump_manifest_retryable(
@@ -1480,10 +1483,10 @@ impl DownloadManager {
         item.set_status(DownloadStatus::Failed);
         this.torrent_pieces.borrow_mut().remove(&id);
         this.persist_queue();
-        this.notify_finished(&item, Err(error));
+        this.notify_finished(item, Err(error));
         this.changed();
         st.done = true;
-        return PumpStep::Stop;
+        PumpStep::Stop
     }
 
     fn pump_failed_destination(
@@ -1512,11 +1515,11 @@ impl DownloadManager {
             item.set_detail(error.clone());
             item.set_status(DownloadStatus::Failed);
             this.torrent_pieces.borrow_mut().remove(&id);
-            this.notify_finished(&item, Err(error));
+            this.notify_finished(item, Err(error));
         }
         this.start_next();
         st.done = true;
-        return PumpStep::Stop;
+        PumpStep::Stop
     }
 
     fn pump_failed(&self, item: &DownloadItem, id: u64, e: String, st: &mut PumpState) -> PumpStep {
@@ -1532,12 +1535,12 @@ impl DownloadManager {
         // requeueing under a fresh name.
         // Set detail BEFORE status inside the helper: the status notify
         // pops the failure dialog, which reads detail.
-        if mark_attempt_failed(&item, &e) {
+        if mark_attempt_failed(item, &e) {
             this.torrent_pieces.borrow_mut().remove(&id);
-            this.notify_finished(&item, Err(e));
+            this.notify_finished(item, Err(e));
         }
         st.done = true;
-        return PumpStep::Stop;
+        PumpStep::Stop
     }
 
     fn pump_failed_version(
@@ -1568,11 +1571,11 @@ impl DownloadManager {
             // pops the failure dialog, which reads detail.
             item.set_detail(error.clone());
             item.set_status(DownloadStatus::Failed);
-            this.notify_finished(&item, Err(error));
+            this.notify_finished(item, Err(error));
         }
         this.start_next();
         st.done = true;
-        return PumpStep::Stop;
+        PumpStep::Stop
     }
 
     async fn pump_segments_init(
@@ -1602,10 +1605,10 @@ impl DownloadManager {
         id: u64,
         generation: u64,
         st: &mut PumpState,
-        event: Box<crate::engine_msg::PlaylistFileEvent>,
+        event: crate::engine_msg::PlaylistFileEvent,
     ) -> PumpStep {
         let this = self;
-        match *event {
+        match event {
             crate::engine_msg::PlaylistFileEvent::Started {
                 file_id,
                 filename: _filename,
@@ -1616,7 +1619,7 @@ impl DownloadManager {
                     this.is_current(id, generation),
                 ) {
                     this.upsert_video_playlist_file_row(
-                        &item,
+                        item,
                         &file_id,
                         DownloadStatus::Downloading,
                         0.0,
@@ -1657,7 +1660,7 @@ impl DownloadManager {
                         })
                         .unwrap_or_else(|| fmt_bytes(downloaded));
                     this.upsert_video_playlist_file_row(
-                        &item,
+                        item,
                         &file_id,
                         DownloadStatus::Downloading,
                         progress,
@@ -1679,7 +1682,7 @@ impl DownloadManager {
                     this.is_current(id, generation),
                 ) {
                     this.upsert_video_playlist_file_row(
-                        &item,
+                        item,
                         &file_id,
                         DownloadStatus::Done,
                         1.0,
@@ -1698,7 +1701,7 @@ impl DownloadManager {
                     this.is_current(id, generation),
                 ) {
                     this.upsert_video_playlist_file_row(
-                        &item,
+                        item,
                         &file_id,
                         DownloadStatus::Failed,
                         0.0,

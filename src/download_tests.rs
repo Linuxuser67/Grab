@@ -5893,6 +5893,71 @@ fn sync_persist_writes_bitmap_durably_on_return() {
 }
 
 #[test]
+fn sync_persist_reports_failure_when_queue_dir_unwritable() {
+    let _lock = lock_queue_file();
+    // Queue file parent is a regular file: directory creation/writes fail
+    // even as root, unlike permission bits.
+    let blocker = std::env::temp_dir().join(format!(
+        "grab-q-blocker-{:?}.json",
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&blocker);
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    // SAFETY: test setup runs before any test thread spawns.
+    unsafe { std::env::set_var("GRAB_QUEUE_FILE", blocker.join("queue.json")) };
+    let manager = DownloadManager::new(
+        gio::ListStore::new::<DownloadItem>(),
+        crate::settings::AppSettings::new(),
+    );
+    let item = DownloadItem::new(1, "https://example.com/big.bin", "big.bin", "/tmp/dl");
+    manager.store().append(&item);
+    assert!(
+        !manager.persist_queue_sync(),
+        "an unwritable queue dir must report failure instead of acking blindly"
+    );
+    let _ = std::fs::remove_file(&blocker);
+}
+
+#[test]
+fn segments_init_persist_failure_fails_row_without_ack() {
+    let (_q, _l) = test_locks();
+    let blocker = std::env::temp_dir().join(format!(
+        "grab-q-blocker-ack-{:?}.json",
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&blocker);
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    // SAFETY: test setup runs before any test thread spawns.
+    unsafe { std::env::set_var("GRAB_QUEUE_FILE", blocker.join("queue.json")) };
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 921_800 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/big.bin", "big.bin", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    let (ack_tx, mut ack_rx) = tokio::sync::mpsc::channel(1);
+    tx.send(EngineMsg::SegmentsInit {
+        total: 4 * PIECE_MIN,
+        ack: ack_tx,
+    })
+    .expect("send segments-init");
+    drain_engine(&manager, id);
+    assert_eq!(item.status(), DownloadStatus::Failed);
+    assert!(
+        item.detail().contains("Could not persist download queue"),
+        "detail must name the persist failure, got: {}",
+        item.detail()
+    );
+    assert!(
+        ack_rx.try_recv().is_err(),
+        "no ack may be sent when the bitmap could not be made durable"
+    );
+    let _ = std::fs::remove_file(&blocker);
+}
+
+#[test]
 fn bitmap_persists_across_managers() {
     let _lock = lock_queue_file();
     let qf = test_queue_file("segpersist");

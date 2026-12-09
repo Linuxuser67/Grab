@@ -6121,30 +6121,28 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
 }
 
 #[test]
-fn pace_extended_deadline_caps_extension_at_idle_already_beyond_now() {
+fn pace_extended_deadline_caps_cumulative_extension_at_total() {
     let base = Instant::now();
     let limits = ResourceTransferLimits {
         idle: Duration::from_secs(5),
-        total: Duration::from_secs(60),
-    };
-    // A far-out deadline is unchanged by pacing.
-    assert_eq!(
-        pace_extended_deadline(base + Duration::from_secs(3600), base, limits),
-        base + Duration::from_secs(3600)
-    );
-    // A due deadline extends only to now + idle.
-    assert_eq!(
-        pace_extended_deadline(base, base, limits),
-        base + Duration::from_secs(5)
-    );
-    // The extension is capped by the total budget.
-    let capped = ResourceTransferLimits {
-        idle: Duration::from_secs(60),
         total: Duration::from_secs(10),
     };
+    // No sleep (unpaced slow drip) means no extension: the total
+    // deadline must still fire.
+    let mut used = Duration::ZERO;
     assert_eq!(
-        pace_extended_deadline(base, base, capped),
-        base + Duration::from_secs(10)
+        pace_extended_deadline(base, Duration::ZERO, &mut used, limits),
+        base
+    );
+    assert_eq!(used, Duration::ZERO);
+    // A long sleep extends only up to the cumulative total budget.
+    let extended = pace_extended_deadline(base, Duration::from_secs(100), &mut used, limits);
+    assert_eq!(extended, base + Duration::from_secs(10));
+    assert_eq!(used, Duration::from_secs(10));
+    // Budget exhausted: further sleeps extend nothing.
+    assert_eq!(
+        pace_extended_deadline(extended, Duration::from_secs(100), &mut used, limits),
+        extended
     );
 }
 

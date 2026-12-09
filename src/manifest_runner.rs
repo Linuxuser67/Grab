@@ -5356,15 +5356,19 @@ impl Default for ResourceTransferLimits {
     }
 }
 
-/// Extend a transfer deadline after a deliberate pace sleep without
-/// letting cumulative sleeps push it out unboundedly: at most
-/// `now + min(idle, total)`, and never backwards.
+/// Extend a transfer deadline by a deliberate pace sleep, capped so
+/// cumulative extensions never exceed `limits.total`: rate limiting can
+/// stretch the ceiling once, but a slow drip without pacing (sleep ~0)
+/// still hits the total deadline.
 fn pace_extended_deadline(
     deadline: Instant,
-    now: Instant,
+    slept: Duration,
+    extension_used: &mut Duration,
     limits: ResourceTransferLimits,
 ) -> Instant {
-    deadline.max(now + limits.idle.min(limits.total))
+    let extension = slept.min(limits.total.saturating_sub(*extension_used));
+    *extension_used += extension;
+    deadline + extension
 }
 
 async fn fetch_resource_once(
@@ -5450,6 +5454,7 @@ async fn fetch_resource_once(
     let mut paced = 0_u64;
     let mut last_progress = Instant::now();
     let mut transfer_deadline = Instant::now() + limits.total;
+    let mut pace_extension_used = Duration::ZERO;
     loop {
         let remaining = transfer_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -5502,6 +5507,7 @@ async fn fetch_resource_once(
         file.write_all(&chunk)
             .await
             .map_err(|error| manifest_storage_error("Could not save a stream segment", error))?;
+        let pace_started = Instant::now();
         crate::download_rate::pace_chunk(
             &mut paced,
             pace_start,
@@ -5509,9 +5515,12 @@ async fn fetch_resource_once(
             chunk.len(),
         )
         .await;
-        // Deliberate pace sleeps extend the deadline only to a bounded
-        // idle window ahead, never cumulatively without limit.
-        transfer_deadline = pace_extended_deadline(transfer_deadline, Instant::now(), limits);
+        transfer_deadline = pace_extended_deadline(
+            transfer_deadline,
+            pace_started.elapsed(),
+            &mut pace_extension_used,
+            limits,
+        );
         let total = reservation.reserve(chunk.len() as u64)?;
         if last_progress.elapsed() >= Duration::from_millis(100) {
             tx.send(progress_message(total)).ok();
@@ -5983,6 +5992,7 @@ async fn fetch_hls_resource_to_writer(
         let mut paced = 0_u64;
         let mut last_progress = Instant::now();
         let mut transfer_deadline = Instant::now() + limits.total;
+    let mut pace_extension_used = Duration::ZERO;
         loop {
             let remaining = transfer_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -6074,6 +6084,7 @@ async fn fetch_hls_resource_to_writer(
                 tx.send(progress_message(total)).ok();
                 last_progress = Instant::now();
             }
+            let pace_started = Instant::now();
             let pacing = crate::download_rate::pace_chunk(
                 &mut paced,
                 pace_start,
@@ -6086,9 +6097,12 @@ async fn fetch_hls_resource_to_writer(
                 _ = &mut *abort => return Ok(false),
                 () = &mut pacing => {}
             }
-            // Deliberate pace sleeps extend the deadline only to a bounded
-            // idle window ahead, never cumulatively without limit.
-            transfer_deadline = pace_extended_deadline(transfer_deadline, Instant::now(), limits);
+            transfer_deadline = pace_extended_deadline(
+                transfer_deadline,
+                pace_started.elapsed(),
+                &mut pace_extension_used,
+                limits,
+            );
         }
 
         if !response_prefix_checked && !response_prefix.is_empty() {

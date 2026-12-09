@@ -1915,7 +1915,8 @@ impl DownloadManager {
                             );
                             this.invalidate_started_destination(id);
                             this.persist_queue_sync();
-                            let detail = gettext("Could not reset unsafe segmented file before single-stream fallback: {error}").replace("{error}", &error.to_string());
+                            let detail = gettext("Could not reset unsafe segmented file before single-stream fallback: {error}")
+                                .replace("{error}", &error.to_string());
                             item.set_detail(detail.clone());
                             item.set_status(DownloadStatus::Failed);
                             this.torrent_pieces.borrow_mut().remove(&id);

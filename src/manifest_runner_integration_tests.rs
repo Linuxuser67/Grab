@@ -246,6 +246,63 @@ fn ffmpeg_encoder_available(encoder: &str) -> bool {
 }
 
 #[tokio::test]
+async fn unknown_extension_local_input_is_opaque_and_never_opens_nested_resources() {
+    let ffmpeg = match resolve_manifest_ffmpeg(&crate::video_tools::ffmpeg_search_dirs()) {
+        Ok(path) => path,
+        Err(error) if std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none() => {
+            tracing::debug!(%error, "skipping the data-demuxer test without FFmpeg");
+            return;
+        }
+        Err(error) => panic!("FFmpeg is required for the data-demuxer test: {error}"),
+    };
+
+    // Defense in depth for the pinned `data` demuxer: if content probing and
+    // the file-protocol whitelist both regressed, FFmpeg would fetch the
+    // nested URL. The unit test above pins the demuxer mapping itself.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind nested-resource listener");
+    let address = listener.local_addr().expect("nested-resource address");
+    let root = TempRoot::new("local-data-demuxer");
+    let input = root.path().join("capture.bin");
+    std::fs::write(
+        &input,
+        format!("#EXTM3U\n#EXTINF:1,\nhttp://{address}/nested.ts\n#EXT-X-ENDLIST\n"),
+    )
+    .expect("write playlist-like local input");
+    let output = root.path().join("output.mp4");
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+
+    // The timeout guards a regression to content probing: an unpinned input
+    // would block on the nested request instead of failing fast.
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
+        run_ffmpeg(
+            &ffmpeg,
+            &input,
+            None,
+            SubtitleOutput::default(),
+            &output,
+            &mut abort,
+        ),
+    )
+    .await
+    .expect("the opaque input must not stall the mux");
+
+    // The file is opaque data, so it cannot mux into MP4: fail closed.
+    assert!(
+        matches!(&result, Err(_)),
+        "an opaque data input must fail the mux: {result:?}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), listener.accept())
+            .await
+            .is_err(),
+        "the pinned data demuxer must never open the nested resource URL"
+    );
+}
+
+#[tokio::test]
 async fn mainstream_apple_hls_profiles_remux_with_stream_copy() {
     if !tools_available() {
         return;

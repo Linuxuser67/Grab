@@ -6115,6 +6115,61 @@ mod tests {
 
     #[test]
     #[ignore = "needs a display; run under Xvfb (see ci.yml)"]
+    fn add_card_close_resets_destination_to_current_download_dir() {
+        gtk4::init().expect("gtk::init (run under Xvfb)");
+        // SAFETY: test setup runs serially before constructing GSettings.
+        unsafe {
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_BACKEND", "memory");
+        }
+
+        fn label_texts(widget: &gtk4::Widget) -> Vec<String> {
+            let mut out = Vec::new();
+            if let Ok(label) = widget.clone().downcast::<gtk4::Label>() {
+                out.push(label.text().to_string());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                out.extend(label_texts(&current));
+                child = current.next_sibling();
+            }
+            out
+        }
+
+        let settings = crate::settings::AppSettings::new();
+        let writer = gio::Settings::new(crate::APP_ID);
+        assert!(writer.set_string(
+            crate::settings::key::DOWNLOAD_DIR,
+            "/tmp/grab-first-default",
+        ));
+        let store = gio::ListStore::new::<DownloadItem>();
+        let manager = DownloadManager::new(store, settings);
+        let add_card = build_add_card(Rc::clone(&manager));
+
+        // The user changes the download folder in Preferences while the
+        // card exists; closing the card must reset to the *current*
+        // effective directory, not the one captured at build time.
+        assert!(writer.set_string(
+            crate::settings::key::DOWNLOAD_DIR,
+            "/tmp/grab-second-default",
+        ));
+        assert_eq!(manager.effective_download_dir(), "/tmp/grab-second-default");
+        add_card.toggle();
+        add_card.toggle();
+
+        let texts = label_texts(add_card.widget());
+        assert!(
+            texts.iter().any(|t| t == "/tmp/grab-second-default"),
+            "destination label must reset to the current download dir, got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "/tmp/grab-first-default"),
+            "destination label must not retain the build-time dir, got {texts:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run under Xvfb (see ci.yml)"]
     fn add_card_install_button_is_retained_for_progress() {
         gtk4::init().expect("gtk::init (run under Xvfb)");
         // SAFETY: test setup runs serially before constructing GSettings.

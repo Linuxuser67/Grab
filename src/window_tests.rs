@@ -889,3 +889,12 @@ fn status_views_use_gnome_adaptive_view_switcher() {
         drain_gtk_events();
     }
 }
+
+#[test]
+fn queue_visible_child_selects_no_results_when_filtered_empty() {
+    assert_eq!(super::queue_visible_child(false, 0, 0, 0), "empty");
+    assert_eq!(super::queue_visible_child(true, 0, 0, 0), "no-results");
+    assert_eq!(super::queue_visible_child(true, 1, 0, 0), "list");
+    assert_eq!(super::queue_visible_child(true, 0, 2, 0), "list");
+    assert_eq!(super::queue_visible_child(true, 0, 0, 3), "list");
+}

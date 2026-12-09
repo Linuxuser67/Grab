@@ -6120,6 +6120,154 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
     server.await.expect("deadline fixture task");
 }
 
+#[test]
+fn pace_extended_deadline_caps_extension_at_idle_already_beyond_now() {
+    let base = Instant::now();
+    let limits = ResourceTransferLimits {
+        idle: Duration::from_secs(5),
+        total: Duration::from_secs(60),
+    };
+    // A far-out deadline is unchanged by pacing.
+    assert_eq!(
+        pace_extended_deadline(base + Duration::from_secs(3600), base, limits),
+        base + Duration::from_secs(3600)
+    );
+    // A due deadline extends only to now + idle.
+    assert_eq!(
+        pace_extended_deadline(base, base, limits),
+        base + Duration::from_secs(5)
+    );
+    // The extension is capped by the total budget.
+    let capped = ResourceTransferLimits {
+        idle: Duration::from_secs(60),
+        total: Duration::from_secs(10),
+    };
+    assert_eq!(
+        pace_extended_deadline(base, base, capped),
+        base + Duration::from_secs(10)
+    );
+}
+
+#[tokio::test]
+async fn ordered_hls_abort_interrupts_pace_sleep() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    // Publish a 1 KiB/s limit: after the first 256 KiB chunk the pace
+    // sleep would run for minutes unless the abort races it.
+    // SAFETY: serial test setup (cargo runs with --test-threads=1).
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+    }
+    let settings = crate::settings::AppSettings::new();
+    settings
+        .set_string(crate::settings::key::SPEED_LIMIT, "1KiB/s")
+        .expect("set speed limit");
+    crate::download_rate::publish_rate_limit(&settings);
+    assert_eq!(crate::download_rate::live_rate_limit(), Some(1024));
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind pace-abort fixture");
+    let address = listener.local_addr().expect("pace-abort fixture address");
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept pace request");
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 1024];
+            let read = socket
+                .read(&mut chunk)
+                .await
+                .expect("read pace request");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&chunk[..read]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 262144\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write pace response headers");
+        socket
+            .write_all(&vec![7u8; 262_144])
+            .await
+            .expect("write pace response body");
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+
+    let root = TempRoot::new("ordered-hls-pace-abort");
+    let staging = root.path().join("staging");
+    let video_dir = staging.join("video");
+    let destination_dir = root.path().join("destination");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create pace-abort staging directory");
+    tokio::fs::create_dir_all(&destination_dir)
+        .await
+        .expect("create pace-abort destination directory");
+    let destination = destination_dir.join("recording.ts");
+    let item_id = 4112;
+    crate::manifest_destination::ensure_plan(&staging, &destination, item_id, false, false)
+        .expect("persist pace-abort destination plan");
+    let filename = "dash-segment-0.bin".to_string();
+    let (writer, _) = crate::manifest_writer::OrderedTrackWriter::open_destination_part(
+        vec![filename.clone()],
+        &video_dir,
+        &staging,
+        "video-track.ts",
+        &destination,
+        item_id,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .await
+    .expect("open ordered pace-abort writer");
+    let mut writer = writer.expect("a fresh destination part has a writer");
+    let resource = Resource {
+        url: Url::parse(&format!("http://{address}/segment.bin")).expect("loopback pace URL"),
+        range: None,
+        filename,
+        key: false,
+    };
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let fetch = fetch_hls_resource_to_writer(
+        ManifestResourceClients {
+            primary: &client,
+            without_source_headers: None,
+        },
+        &resource,
+        &mut writer,
+        &tx,
+        &downloaded,
+        &mut abort,
+        ResourceTransferLimits::default(),
+    );
+    tokio::pin!(fetch);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stop_tx
+        .send(crate::video::StopIntent::Pause)
+        .expect("send pace abort");
+    let result = tokio::time::timeout(Duration::from_secs(3), &mut fetch)
+        .await
+        .expect("abort must interrupt the pace sleep promptly");
+    assert!(
+        matches!(result, Ok(false)),
+        "aborted during pacing must stop the fetch: {result:?}"
+    );
+    server.abort();
+
+    // Restore the shared limit or later tests inherit the throttle.
+    settings
+        .set_string(crate::settings::key::SPEED_LIMIT, "")
+        .expect("clear speed limit");
+    crate::download_rate::publish_rate_limit(&settings);
+}
+
 #[tokio::test]
 async fn static_hls_resource_403_without_source_headers_is_not_retried() {
     let root = TempRoot::new("referer-403-no-fallback");

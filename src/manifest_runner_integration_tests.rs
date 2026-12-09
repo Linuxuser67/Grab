@@ -6159,6 +6159,7 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
         std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
         std::env::set_var("GSETTINGS_BACKEND", "memory");
     }
+    use gtk4::gio::prelude::SettingsExt as _;
     let settings = crate::settings::AppSettings::new();
     settings
         .set_string(crate::settings::key::SPEED_LIMIT, "1KiB/s")

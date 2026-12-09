@@ -6088,8 +6088,7 @@ async fn fetch_hls_resource_to_writer(
             }
             // Deliberate pace sleeps extend the deadline only to a bounded
             // idle window ahead, never cumulatively without limit.
-            transfer_deadline =
-                pace_extended_deadline(transfer_deadline, Instant::now(), limits);
+            transfer_deadline = pace_extended_deadline(transfer_deadline, Instant::now(), limits);
         }
 
         if !response_prefix_checked && !response_prefix.is_empty() {

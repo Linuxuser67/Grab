@@ -5353,7 +5353,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         let dest_dir = Rc::clone(&dest_dir);
         let dest_label = dest_label.clone();
         let opts_revealer = opts_revealer.clone();
-        let default_dir = manager.effective_download_dir();
+        let manager = Rc::clone(&manager);
         let scheduled_at = Rc::clone(&scheduled_at);
         let schedule_switch = schedule_switch.clone();
         let public_host_leases = Rc::clone(&public_host_leases);
@@ -5370,6 +5370,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
             clear_field_error(&url_entry);
             clear_field_error(&torrent_row);
             set_lookup_add(&lookup_add, true);
+            let default_dir = manager.effective_download_dir();
             dest_dir.replace(default_dir.clone());
             dest_label.set_text(&default_dir);
             // The options reopen collapsed with the default destination,
@@ -6111,6 +6112,65 @@ mod tests {
             child = current.next_sibling();
         }
         None
+    }
+
+    #[test]
+    #[ignore = "needs a display; run under Xvfb (see ci.yml)"]
+    fn add_card_close_resets_destination_to_current_download_dir() {
+        gtk4::init().expect("gtk::init (run under Xvfb)");
+        // SAFETY: test setup runs serially before constructing GSettings.
+        unsafe {
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_BACKEND", "memory");
+        }
+
+        fn label_texts(widget: &gtk4::Widget) -> Vec<String> {
+            let mut out = Vec::new();
+            if let Ok(label) = widget.clone().downcast::<gtk4::Label>() {
+                out.push(label.text().to_string());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                out.extend(label_texts(&current));
+                child = current.next_sibling();
+            }
+            out
+        }
+
+        let settings = crate::settings::AppSettings::new();
+        let writer = gio::Settings::new(crate::APP_ID);
+        writer
+            .set_string(
+                crate::settings::key::DOWNLOAD_DIR,
+                "/tmp/grab-first-default",
+            )
+            .expect("set download-dir");
+        let store = gio::ListStore::new::<DownloadItem>();
+        let manager = DownloadManager::new(store, settings);
+        let add_card = build_add_card(Rc::clone(&manager));
+
+        // The user changes the download folder in Preferences while the
+        // card exists; closing the card must reset to the *current*
+        // effective directory, not the one captured at build time.
+        writer
+            .set_string(
+                crate::settings::key::DOWNLOAD_DIR,
+                "/tmp/grab-second-default",
+            )
+            .expect("set download-dir");
+        assert_eq!(manager.effective_download_dir(), "/tmp/grab-second-default");
+        add_card.toggle();
+        add_card.toggle();
+
+        let texts = label_texts(add_card.widget());
+        assert!(
+            texts.iter().any(|t| t == "/tmp/grab-second-default"),
+            "destination label must reset to the current download dir, got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "/tmp/grab-first-default"),
+            "destination label must not retain the build-time dir, got {texts:?}"
+        );
     }
 
     #[test]

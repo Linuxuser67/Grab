@@ -987,6 +987,14 @@ impl HlsLiveAccumulator {
         if playlist.segments.len() > segment_limit {
             return Err(ManifestError::LiveCaptureLimit);
         }
+        // Normalize the declared version against the actual segments so
+        // later incremental commits can trust it as the running maximum.
+        playlist.version = Some(
+            playlist
+                .version
+                .unwrap_or_default()
+                .max(minimum_hls_playlist_version(&playlist)),
+        );
 
         Ok(Self {
             local_playlist: Some(playlist),
@@ -1194,14 +1202,11 @@ impl HlsLiveAccumulator {
         playlist
             .segments
             .extend(update.new_segments.iter().cloned());
-        let required_version = minimum_hls_playlist_version(&playlist);
+        // Only the new segments can raise the required version: the
+        // existing playlist version already carries the max over every
+        // previously committed segment.
+        let required_version = minimum_version_for_segments(&update.new_segments);
         playlist.version = Some(playlist.version.unwrap_or_default().max(required_version));
-        let key_resources: HashSet<String> = playlist
-            .segments
-            .iter()
-            .filter_map(|segment| segment.key.as_ref()?.uri.as_deref())
-            .map(str::to_string)
-            .collect();
 
         // Validate the bounded serialized result before mutating the accumulator.
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
@@ -1237,6 +1242,26 @@ impl HlsLiveAccumulator {
             state.unit_ids.extend(new_unit_ids);
         }
         self.seen_resources.extend(update.referenced_resources);
+        // Extend the retained key set with only the new segments' URIs
+        // instead of rebuilding it over the whole playlist per commit.
+        let mut key_resources = std::mem::take(&mut self.seen_key_resources);
+        key_resources.extend(
+            update
+                .new_segments
+                .iter()
+                .filter_map(|segment| segment.key.as_ref()?.uri.as_deref())
+                .map(str::to_string),
+        );
+        // Repair commits re-stage resources for segments already in the
+        // playlist (their keys are not in new_segments); forget_resource
+        // may have dropped the key meanwhile, so re-add from resources.
+        key_resources.extend(
+            update
+                .resources
+                .iter()
+                .filter(|resource| resource.kind == HlsResourceKind::Key)
+                .map(|resource| resource.filename.clone()),
+        );
         self.seen_key_resources = key_resources;
         self.total_resource_bytes = next_resource_bytes - other_rendition_bytes;
         Ok(())
@@ -2933,11 +2958,12 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
 }
 
 fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
-    let has_initialization_map = playlist
-        .segments
-        .iter()
-        .any(|segment| segment.map.is_some());
-    let has_key_format_attributes = playlist.segments.iter().any(|segment| {
+    minimum_version_for_segments(&playlist.segments)
+}
+
+fn minimum_version_for_segments(segments: &[m3u8_rs::MediaSegment]) -> usize {
+    let has_initialization_map = segments.iter().any(|segment| segment.map.is_some());
+    let has_key_format_attributes = segments.iter().any(|segment| {
         segment
             .key
             .as_ref()
@@ -5223,6 +5249,70 @@ segment.ts
                 .iter()
                 .any(|resource| resource.filename == missing),
             "the old local filename must be repaired from the matching new MSN resource"
+        );
+    }
+
+    #[test]
+    fn live_accumulator_restores_map_playlist_version() {
+        // A staged playlist declaring VERSION:3 but carrying EXT-X-MAP
+        // must be normalized on restore so later incremental commits
+        // (which only max over new segments) cannot keep the under-version.
+        let staged = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-ENDLIST\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n100.ts\n";
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(staged)
+            .expect("staged MAP playlist restores");
+        assert_eq!(
+            restored.local_playlist.as_ref().expect("local playlist").version,
+            Some(6)
+        );
+    }
+
+    #[test]
+    fn live_accumulator_repair_commit_restores_forgotten_key() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial encrypted live snapshot");
+        let key_filename = initial
+            .resources
+            .iter()
+            .find(|resource| resource.kind == HlsResourceKind::Key)
+            .expect("key resource")
+            .filename
+            .clone();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+        assert!(accumulator.is_key_resource(&key_filename));
+
+        accumulator.forget_resource(&key_filename);
+        assert!(!accumulator.is_key_resource(&key_filename));
+
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
+        )
+        .expect("overlapping encrypted snapshot");
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("prepare repair snapshot");
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.filename == key_filename),
+            "the forgotten key must be scheduled for repair"
+        );
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit repair snapshot");
+        assert!(
+            accumulator.is_key_resource(&key_filename),
+            "repair commit must re-register the key resource"
         );
     }
 

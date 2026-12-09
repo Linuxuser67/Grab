@@ -5713,7 +5713,10 @@ async fn static_hls_subtitle_fetch_failure_does_not_fail_video_download() {
     else {
         panic!("the fixture is an HLS track selection");
     };
-    assert!(subtitle.is_none(), "the failed optional subtitle is dropped");
+    assert!(
+        subtitle.is_none(),
+        "the failed optional subtitle is dropped"
+    );
     assert!(subtitle_language.is_none());
     assert!(subtitle_metadata.is_none());
 }

@@ -5257,8 +5257,26 @@ segment.ts
         // A staged playlist declaring VERSION:3 but carrying EXT-X-MAP
         // must be normalized on restore so later incremental commits
         // (which only max over new segments) cannot keep the under-version.
-        let staged = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-ENDLIST\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n100.ts\n";
-        let restored = HlsLiveAccumulator::from_local_playlist_bytes(staged)
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n100.ts\n",
+        )
+        .expect("live snapshot with init map");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare MAP snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit MAP snapshot");
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize MAP capture");
+        let staged = String::from_utf8(staged)
+            .expect("staged playlist is UTF-8")
+            .replacen("#EXT-X-VERSION:6", "#EXT-X-VERSION:3", 1);
+        assert!(staged.contains("#EXT-X-VERSION:3"));
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(staged.as_bytes())
             .expect("staged MAP playlist restores");
         assert_eq!(
             restored.local_playlist.as_ref().expect("local playlist").version,

@@ -913,9 +913,9 @@ fn torrent_page(
             } else {
                 l.add_css_class("error");
                 icon.set_visible(true);
-                row.update_property(&[gtk4::accessible::Property::Description(
-                    &gettext("Invalid URL"),
-                )]);
+                row.update_property(&[gtk4::accessible::Property::Description(&gettext(
+                    "Invalid URL",
+                ))]);
             }
         };
         mark(&blocklist);

@@ -20,10 +20,10 @@ static QUEUE_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 static QUEUE_LAST_WRITTEN_SEQ: AtomicU64 = AtomicU64::new(0);
 static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub(super) /// A queue snapshot tagged with its persist generation.
+/// A queue snapshot tagged with its persist generation.
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
-fn next_queue_write_seq() -> u64 {
+pub(super) fn next_queue_write_seq() -> u64 {
     QUEUE_WRITE_SEQ.fetch_add(1, Ordering::Relaxed) + 1
 }
 

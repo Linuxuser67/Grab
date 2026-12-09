@@ -4427,10 +4427,7 @@ fn pump_fallback_single_io_failure_reports_the_real_error() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("fallback-detail");
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
-    let dest = std::env::temp_dir().join(format!(
-        "grab-fallback-detail-{}",
-        std::process::id()
-    ));
+    let dest = std::env::temp_dir().join(format!("grab-fallback-detail-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     let file = dest.join("big.bin");
@@ -4453,14 +4450,13 @@ fn pump_fallback_single_io_failure_reports_the_real_error() {
     manager.store().append(&item);
     manager.epoch.borrow_mut().insert(id, 1);
     manager.segment_state.borrow_mut().insert(id, state);
-    let expected = crate::runtime::tokio_rt()
-        .block_on(async {
-            crate::download_fetch::DestinationClaim::capture(&file)
-                .await
-                .expect("capture destination claim")
-                .identity()
-                .expect("claim has an inode")
-        });
+    let expected = crate::runtime::tokio_rt().block_on(async {
+        crate::download_fetch::DestinationClaim::capture(&file)
+            .await
+            .expect("capture destination claim")
+            .identity()
+            .expect("claim has an inode")
+    });
     // Read-only destination: the prefix truncation worker fails with Io.
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
 

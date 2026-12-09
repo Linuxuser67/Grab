@@ -5389,7 +5389,12 @@ async fn fetch_resource_once(
                 "A manifest resource path is not a regular file".to_string(),
             ));
         }
-        Err(StagedFileError::Io(_)) => {}
+        Err(StagedFileError::Io(error)) => {
+            return Err(manifest_storage_error(
+                "Could not inspect a manifest resource",
+                error,
+            ));
+        }
     }
 
     let part = directory.join(format!("{}.part", resource.filename));

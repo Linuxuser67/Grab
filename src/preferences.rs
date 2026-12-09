@@ -183,6 +183,107 @@ fn is_manual_proxy(mode: &str) -> bool {
     mode == crate::download::PROXY_MODE_MANUAL
 }
 
+// Video pages resolve via yt-dlp tools; this page holds defaults plus tool setup.
+async fn inspect_tool_version(
+    name: &str,
+    version_arg: &str,
+    dirs: &[std::path::PathBuf],
+) -> Option<(
+    std::path::PathBuf,
+    Result<String, crate::video_tools::ToolProbeError>,
+)> {
+    // PATH can contain slow mounts; keep executable checks off the GTK
+    // context along with the asynchronous version subprocess.
+    let name = name.to_owned();
+    let dirs = dirs.to_vec();
+    let path = crate::runtime::tokio_rt()
+        .spawn_blocking(move || crate::video_tools::find_in_dirs(&name, &dirs))
+        .await
+        .ok()
+        .flatten()?;
+    let version = crate::video_tools::probe_first_line(&path, version_arg).await;
+    Some((path, version))
+}
+/// The row only needs to know whether both required video tools are present.
+/// Check filesystem paths only: do not launch subprocesses or contact upstream
+/// services just to choose between Install and Check for Updates.
+fn core_tools_installed() -> bool {
+    crate::video_tools::managed_core_tools_installed()
+}
+/// What the tools-row button does: Install when tools are missing, Check to
+/// probe each tool's upstream for a newer release, Update once one is
+/// known. The check-then-act shape keeps a permanent Update button off
+/// fresh installs while leaving on-demand updates one click away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolAction {
+    Install,
+    Check,
+    Update,
+}
+fn paint_tools_state(
+    row: &adw::ActionRow,
+    btn: &gtk4::Button,
+    action: &std::rc::Rc<std::cell::Cell<ToolAction>>,
+    installed: bool,
+) {
+    // Outside Flatpak, installation is user-managed: don't present an
+    // update action that actually opens installation instructions.
+    if !crate::video_tools::in_flatpak() {
+        row.set_subtitle(&gettext(if installed {
+            "Tools available"
+        } else {
+            "Not installed"
+        }));
+        btn.set_label(&gettext("Show Install Instructions"));
+        btn.set_tooltip_text(Some(&gettext("Show terminal install instructions")));
+        action.set(ToolAction::Install);
+        return;
+    }
+    btn.set_tooltip_text(None);
+    // Tool names live in the group description; the row carries state
+    // only, with no versions or optional-tool noise.
+    if installed {
+        row.set_subtitle(&gettext("Ready"));
+        btn.set_label(&gettext("Check for Updates"));
+        action.set(ToolAction::Check);
+    } else {
+        row.set_subtitle(&gettext("Not installed"));
+        btn.set_label(&gettext("Install"));
+        action.set(ToolAction::Install);
+    }
+}
+fn refresh_video_tools(
+    row: &adw::ActionRow,
+    btn: &gtk4::Button,
+    spin: &adw::Spinner,
+    action: &std::rc::Rc<std::cell::Cell<ToolAction>>,
+    generation: &std::rc::Rc<std::cell::Cell<u64>>,
+    status_override: Option<String>,
+) {
+    spin.set_visible(false);
+    btn.set_sensitive(false);
+    btn.set_label(&gettext("Checking…"));
+    // A click or a newer refresh invalidates older presence probes, so a
+    // late completion cannot overwrite an action's state or re-enable it.
+    let probe_id = generation.get().wrapping_add(1);
+    generation.set(probe_id);
+    let (row, btn, action, generation) =
+        (row.clone(), btn.clone(), action.clone(), generation.clone());
+    gtk4::glib::spawn_future_local(async move {
+        let installed = gio::spawn_blocking(core_tools_installed)
+            .await
+            .unwrap_or(false);
+        if generation.get() != probe_id {
+            return;
+        }
+        paint_tools_state(&row, &btn, &action, installed);
+        if let Some(subtitle) = status_override {
+            row.set_subtitle(&subtitle);
+        }
+        btn.set_sensitive(true);
+    });
+}
+
 pub fn show(
     parent: &impl gtk4::glib::object::IsA<gtk4::Widget>,
     settings: &crate::settings::AppSettings,
@@ -203,6 +304,34 @@ pub fn show(
     let advanced_media_group = adw::PreferencesGroup::builder()
         .title(gettext("Media"))
         .build();
+
+    let page = downloads_page(parent, settings, &advanced_page, &advanced_general_group);
+    dialog.add(&page);
+    let net_page = network_page(settings, &advanced_general_group);
+    let (torrent_page, share_group) = torrent_page(settings);
+    let (video_page, video_post_group, video_live_group) =
+        media_page(&dialog, settings, &advanced_media_group);
+    dialog.add(&video_page);
+    // In-page group order: the General/Network/Media/Torrent taxonomy, keeping
+    // each family's related groups adjacent.
+    advanced_page.add(&advanced_general_group);
+    advanced_page.add(&advanced_media_group);
+    advanced_page.add(&video_post_group);
+    advanced_page.add(&video_live_group);
+    advanced_page.add(&share_group);
+    // Page order: Downloads, Media, Torrent, Network, Advanced (Advanced last).
+    dialog.add(&torrent_page);
+    dialog.add(&net_page);
+    dialog.add(&advanced_page);
+    dialog.present(Some(parent));
+}
+
+fn downloads_page(
+    parent: &impl gtk4::glib::object::IsA<gtk4::Widget>,
+    settings: &crate::settings::AppSettings,
+    advanced_page: &adw::PreferencesPage,
+    advanced_general_group: &adw::PreferencesGroup,
+) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder()
         .title(gettext("Downloads"))
         .icon_name("folder-download-symbolic")
@@ -296,136 +425,6 @@ pub fn show(
         });
     }
 
-    let net_page = adw::PreferencesPage::builder()
-        .title(gettext("Network"))
-        .icon_name("network-wired-symbolic")
-        .build();
-
-    let net_group = adw::PreferencesGroup::builder()
-        .title(gettext("Network and Queue"))
-        .build();
-
-    let concurrent = adw::SpinRow::builder()
-        .title(gettext("Simultaneous downloads"))
-        .adjustment(&gtk4::Adjustment::new(3.0, 1.0, 10.0, 1.0, 1.0, 0.0))
-        .build();
-    settings
-        .bind(crate::settings::key::MAX_CONCURRENT, &concurrent, "value")
-        .build();
-    net_group.add(&concurrent);
-
-    let connections = adw::SpinRow::builder()
-        .title(gettext("Connections per download"))
-        .subtitle(gettext("Parallel connections for large files"))
-        .adjustment(&gtk4::Adjustment::new(4.0, 1.0, 16.0, 1.0, 1.0, 0.0))
-        .build();
-    connections.set_tooltip_text(Some(&gettext(
-        "Files under ~16 MB always use one connection",
-    )));
-    settings
-        .bind(crate::settings::key::CONNECTIONS, &connections, "value")
-        .build();
-    net_group.add(&connections);
-
-    let limit = adw::EntryRow::builder()
-        .title(gettext("Speed limit"))
-        .build();
-    limit.set_tooltip_text(Some(&gettext(
-        "Per download, e.g. 500K, 500KB, or 1.5 MiB/s; empty means unlimited",
-    )));
-    limit.set_input_purpose(gtk4::InputPurpose::FreeForm);
-    bind_rate_row(&limit, settings, crate::settings::key::SPEED_LIMIT);
-    net_group.add(&limit);
-
-    let keep_date = adw::SwitchRow::builder()
-        .title(gettext("Keep original file dates"))
-        .subtitle(gettext("Use the server's date instead of download time"))
-        .build();
-    keep_date.set_tooltip_text(Some(&gettext(
-        "Handy for archives; otherwise files are dated when you downloaded them",
-    )));
-    settings
-        .bind(crate::settings::key::KEEP_SERVER_DATE, &keep_date, "active")
-        .build();
-    advanced_general_group.add(&keep_date);
-
-    let proxy_mode = adw::ComboRow::builder()
-        .title(gettext("Proxy"))
-        .subtitle(gettext(
-            "Torrents follow SOCKS5 proxies only. Changes take effect after restarting Grab.",
-        ))
-        .build();
-    {
-        let labels = crate::download::proxy_mode_labels();
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        proxy_mode.set_model(Some(&gtk4::StringList::new(&refs)));
-    }
-    bind_combo_row(
-        &proxy_mode,
-        settings,
-        crate::settings::key::PROXY_MODE,
-        crate::settings::AppSettings::proxy_mode,
-        crate::download::proxy_mode_index,
-        crate::download::proxy_mode_value,
-    );
-    net_group.add(&proxy_mode);
-    let proxy_group = adw::PreferencesGroup::builder()
-        .title(gettext("Manual proxy"))
-        .build();
-    let proxy_type = adw::ComboRow::builder().title(gettext("Type")).build();
-    {
-        let labels = crate::download::proxy_type_labels();
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        proxy_type.set_model(Some(&gtk4::StringList::new(&refs)));
-    }
-    bind_combo_row(
-        &proxy_type,
-        settings,
-        crate::settings::key::PROXY_TYPE,
-        crate::settings::AppSettings::proxy_type,
-        crate::download::proxy_type_index,
-        crate::download::proxy_type_value,
-    );
-    proxy_group.add(&proxy_type);
-    let proxy_host = adw::EntryRow::builder().title(gettext("Host")).build();
-    settings
-        .bind(crate::settings::key::PROXY_HOST, &proxy_host, "text")
-        .build();
-    proxy_group.add(&proxy_host);
-    let proxy_port = adw::SpinRow::builder()
-        .title(gettext("Port"))
-        .adjustment(&gtk4::Adjustment::new(9050.0, 1.0, 65535.0, 1.0, 10.0, 0.0))
-        .build();
-    settings
-        .bind(crate::settings::key::PROXY_PORT, &proxy_port, "value")
-        .build();
-    proxy_group.add(&proxy_port);
-    // Manual rows exist only in manual mode; group hides otherwise.
-    fn sync_proxy_group(group: &gtk4::glib::WeakRef<adw::PreferencesGroup>, manual: bool) {
-        if let Some(group) = group.upgrade() {
-            group.set_visible(manual);
-        }
-    }
-    {
-        let group = proxy_group.downgrade();
-        settings.connect_changed(Some(crate::settings::key::PROXY_MODE), move |s, _| {
-            sync_proxy_group(
-                &group,
-                is_manual_proxy(s.string(crate::settings::key::PROXY_MODE).as_str()),
-            );
-        });
-    }
-    proxy_mode.connect_selected_notify({
-        let s = settings.clone();
-        let group = proxy_group.downgrade();
-        move |_row| {
-            sync_proxy_group(&group, is_manual_proxy(&s.proxy_mode()));
-        }
-    });
-    sync_proxy_group(
-        &proxy_group.downgrade(),
-        is_manual_proxy(&settings.proxy_mode()),
-    );
 
     let notif_group = adw::PreferencesGroup::builder()
         .title(gettext("Notifications"))
@@ -601,12 +600,153 @@ pub fn show(
         ext_group.add(&code_row);
         advanced_page.add(&ext_group);
     }
-    dialog.add(&page);
+    page
+}
+
+fn network_page(
+    settings: &crate::settings::AppSettings,
+    advanced_general_group: &adw::PreferencesGroup,
+) -> adw::PreferencesPage {
+    let net_page = adw::PreferencesPage::builder()
+        .title(gettext("Network"))
+        .icon_name("network-wired-symbolic")
+        .build();
+
+    let net_group = adw::PreferencesGroup::builder()
+        .title(gettext("Network and Queue"))
+        .build();
+
+    let concurrent = adw::SpinRow::builder()
+        .title(gettext("Simultaneous downloads"))
+        .adjustment(&gtk4::Adjustment::new(3.0, 1.0, 10.0, 1.0, 1.0, 0.0))
+        .build();
+    settings
+        .bind(crate::settings::key::MAX_CONCURRENT, &concurrent, "value")
+        .build();
+    net_group.add(&concurrent);
+
+    let connections = adw::SpinRow::builder()
+        .title(gettext("Connections per download"))
+        .subtitle(gettext("Parallel connections for large files"))
+        .adjustment(&gtk4::Adjustment::new(4.0, 1.0, 16.0, 1.0, 1.0, 0.0))
+        .build();
+    connections.set_tooltip_text(Some(&gettext(
+        "Files under ~16 MB always use one connection",
+    )));
+    settings
+        .bind(crate::settings::key::CONNECTIONS, &connections, "value")
+        .build();
+    net_group.add(&connections);
+
+    let limit = adw::EntryRow::builder()
+        .title(gettext("Speed limit"))
+        .build();
+    limit.set_tooltip_text(Some(&gettext(
+        "Per download, e.g. 500K, 500KB, or 1.5 MiB/s; empty means unlimited",
+    )));
+    limit.set_input_purpose(gtk4::InputPurpose::FreeForm);
+    bind_rate_row(&limit, settings, crate::settings::key::SPEED_LIMIT);
+    net_group.add(&limit);
+
+    let keep_date = adw::SwitchRow::builder()
+        .title(gettext("Keep original file dates"))
+        .subtitle(gettext("Use the server's date instead of download time"))
+        .build();
+    keep_date.set_tooltip_text(Some(&gettext(
+        "Handy for archives; otherwise files are dated when you downloaded them",
+    )));
+    settings
+        .bind(crate::settings::key::KEEP_SERVER_DATE, &keep_date, "active")
+        .build();
+    advanced_general_group.add(&keep_date);
+
+    let proxy_mode = adw::ComboRow::builder()
+        .title(gettext("Proxy"))
+        .subtitle(gettext(
+            "Torrents follow SOCKS5 proxies only. Changes take effect after restarting Grab.",
+        ))
+        .build();
+    {
+        let labels = crate::download::proxy_mode_labels();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        proxy_mode.set_model(Some(&gtk4::StringList::new(&refs)));
+    }
+    bind_combo_row(
+        &proxy_mode,
+        settings,
+        crate::settings::key::PROXY_MODE,
+        crate::settings::AppSettings::proxy_mode,
+        crate::download::proxy_mode_index,
+        crate::download::proxy_mode_value,
+    );
+    net_group.add(&proxy_mode);
+    let proxy_group = adw::PreferencesGroup::builder()
+        .title(gettext("Manual proxy"))
+        .build();
+    let proxy_type = adw::ComboRow::builder().title(gettext("Type")).build();
+    {
+        let labels = crate::download::proxy_type_labels();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        proxy_type.set_model(Some(&gtk4::StringList::new(&refs)));
+    }
+    bind_combo_row(
+        &proxy_type,
+        settings,
+        crate::settings::key::PROXY_TYPE,
+        crate::settings::AppSettings::proxy_type,
+        crate::download::proxy_type_index,
+        crate::download::proxy_type_value,
+    );
+    proxy_group.add(&proxy_type);
+    let proxy_host = adw::EntryRow::builder().title(gettext("Host")).build();
+    settings
+        .bind(crate::settings::key::PROXY_HOST, &proxy_host, "text")
+        .build();
+    proxy_group.add(&proxy_host);
+    let proxy_port = adw::SpinRow::builder()
+        .title(gettext("Port"))
+        .adjustment(&gtk4::Adjustment::new(9050.0, 1.0, 65535.0, 1.0, 10.0, 0.0))
+        .build();
+    settings
+        .bind(crate::settings::key::PROXY_PORT, &proxy_port, "value")
+        .build();
+    proxy_group.add(&proxy_port);
+    // Manual rows exist only in manual mode; group hides otherwise.
+    fn sync_proxy_group(group: &gtk4::glib::WeakRef<adw::PreferencesGroup>, manual: bool) {
+        if let Some(group) = group.upgrade() {
+            group.set_visible(manual);
+        }
+    }
+    {
+        let group = proxy_group.downgrade();
+        settings.connect_changed(Some(crate::settings::key::PROXY_MODE), move |s, _| {
+            sync_proxy_group(
+                &group,
+                is_manual_proxy(s.string(crate::settings::key::PROXY_MODE).as_str()),
+            );
+        });
+    }
+    proxy_mode.connect_selected_notify({
+        let s = settings.clone();
+        let group = proxy_group.downgrade();
+        move |_row| {
+            sync_proxy_group(&group, is_manual_proxy(&s.proxy_mode()));
+        }
+    });
+    sync_proxy_group(
+        &proxy_group.downgrade(),
+        is_manual_proxy(&settings.proxy_mode()),
+    );
 
     net_page.add(&net_group);
     // Place conditional controls after the Proxy selector group.
     net_page.add(&proxy_group);
+    net_page
+}
 
+fn torrent_page(
+    settings: &crate::settings::AppSettings,
+) -> (adw::PreferencesPage, adw::PreferencesGroup) {
     let torrent_page = adw::PreferencesPage::builder()
         .title(gettext("Torrent"))
         .icon_name("network-workgroup-symbolic")
@@ -777,107 +917,14 @@ pub fn show(
     }
     torrent_net_group.add(&blocklist);
     torrent_page.add(&torrent_net_group);
+    (torrent_page, share_group)
+}
 
-    // Video pages resolve via yt-dlp tools; this page holds defaults plus tool setup.
-    async fn inspect_tool_version(
-        name: &str,
-        version_arg: &str,
-        dirs: &[std::path::PathBuf],
-    ) -> Option<(
-        std::path::PathBuf,
-        Result<String, crate::video_tools::ToolProbeError>,
-    )> {
-        // PATH can contain slow mounts; keep executable checks off the GTK
-        // context along with the asynchronous version subprocess.
-        let name = name.to_owned();
-        let dirs = dirs.to_vec();
-        let path = crate::runtime::tokio_rt()
-            .spawn_blocking(move || crate::video_tools::find_in_dirs(&name, &dirs))
-            .await
-            .ok()
-            .flatten()?;
-        let version = crate::video_tools::probe_first_line(&path, version_arg).await;
-        Some((path, version))
-    }
-    /// The row only needs to know whether both required video tools are present.
-    /// Check filesystem paths only: do not launch subprocesses or contact upstream
-    /// services just to choose between Install and Check for Updates.
-    fn core_tools_installed() -> bool {
-        crate::video_tools::managed_core_tools_installed()
-    }
-    /// What the tools-row button does: Install when tools are missing, Check to
-    /// probe each tool's upstream for a newer release, Update once one is
-    /// known. The check-then-act shape keeps a permanent Update button off
-    /// fresh installs while leaving on-demand updates one click away.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum ToolAction {
-        Install,
-        Check,
-        Update,
-    }
-    fn paint_tools_state(
-        row: &adw::ActionRow,
-        btn: &gtk4::Button,
-        action: &std::rc::Rc<std::cell::Cell<ToolAction>>,
-        installed: bool,
-    ) {
-        // Outside Flatpak, installation is user-managed: don't present an
-        // update action that actually opens installation instructions.
-        if !crate::video_tools::in_flatpak() {
-            row.set_subtitle(&gettext(if installed {
-                "Tools available"
-            } else {
-                "Not installed"
-            }));
-            btn.set_label(&gettext("Show Install Instructions"));
-            btn.set_tooltip_text(Some(&gettext("Show terminal install instructions")));
-            action.set(ToolAction::Install);
-            return;
-        }
-        btn.set_tooltip_text(None);
-        // Tool names live in the group description; the row carries state
-        // only, with no versions or optional-tool noise.
-        if installed {
-            row.set_subtitle(&gettext("Ready"));
-            btn.set_label(&gettext("Check for Updates"));
-            action.set(ToolAction::Check);
-        } else {
-            row.set_subtitle(&gettext("Not installed"));
-            btn.set_label(&gettext("Install"));
-            action.set(ToolAction::Install);
-        }
-    }
-    fn refresh_video_tools(
-        row: &adw::ActionRow,
-        btn: &gtk4::Button,
-        spin: &adw::Spinner,
-        action: &std::rc::Rc<std::cell::Cell<ToolAction>>,
-        generation: &std::rc::Rc<std::cell::Cell<u64>>,
-        status_override: Option<String>,
-    ) {
-        spin.set_visible(false);
-        btn.set_sensitive(false);
-        btn.set_label(&gettext("Checking…"));
-        // A click or a newer refresh invalidates older presence probes, so a
-        // late completion cannot overwrite an action's state or re-enable it.
-        let probe_id = generation.get().wrapping_add(1);
-        generation.set(probe_id);
-        let (row, btn, action, generation) =
-            (row.clone(), btn.clone(), action.clone(), generation.clone());
-        gtk4::glib::spawn_future_local(async move {
-            let installed = gio::spawn_blocking(core_tools_installed)
-                .await
-                .unwrap_or(false);
-            if generation.get() != probe_id {
-                return;
-            }
-            paint_tools_state(&row, &btn, &action, installed);
-            if let Some(subtitle) = status_override {
-                row.set_subtitle(&subtitle);
-            }
-            btn.set_sensitive(true);
-        });
-    }
+fn media_page(
+    dialog: &adw::PreferencesDialog,
+    settings: &crate::settings::AppSettings,
+    advanced_media_group: &adw::PreferencesGroup,
+) -> (adw::PreferencesPage, adw::PreferencesGroup, adw::PreferencesGroup) {
     let video_page = adw::PreferencesPage::builder()
         .title(gettext("Media"))
         .icon_name("video-display-symbolic")
@@ -1462,17 +1509,6 @@ pub fn show(
     video_page.add(&video_quality_group);
     video_page.add(&video_auth_group);
     video_page.add(&video_tools_group);
-    dialog.add(&video_page);
-    // In-page group order: the General/Network/Media/Torrent taxonomy, keeping
-    // each family's related groups adjacent.
-    advanced_page.add(&advanced_general_group);
-    advanced_page.add(&advanced_media_group);
-    advanced_page.add(&video_post_group);
-    advanced_page.add(&video_live_group);
-    advanced_page.add(&share_group);
-    // Page order: Downloads, Media, Torrent, Network, Advanced (Advanced last).
-    dialog.add(&torrent_page);
-    dialog.add(&net_page);
-    dialog.add(&advanced_page);
-    dialog.present(Some(parent));
+    (video_page, video_post_group, video_live_group)
 }
+

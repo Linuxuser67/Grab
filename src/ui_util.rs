@@ -1,5 +1,6 @@
 //! Small GTK helpers shared by dialogs, toasts and status surfaces.
 
+use adw::prelude::*;
 use gettextrs::gettext;
 use libadwaita as adw;
 

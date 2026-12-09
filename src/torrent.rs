@@ -1608,6 +1608,13 @@ fn selected_piece_ranges(handle: &ManagedTorrentHandle) -> anyhow::Result<Vec<Ra
 /// File ranges may overlap when adjacent selected files share a torrent piece.
 /// Keep that piece once so every visible cell represents one selected piece.
 /// Invalid ranges disable the map instead of displaying a misleading projection.
+/// Whether a freshly projected piece map differs from the last one
+/// sent: unchanged projections are not resent every poll tick (the
+/// engine channel is unbounded and the pump consumes sequentially).
+fn piece_projection_is_new(last_sent: &Option<Vec<bool>>, next: &[bool]) -> bool {
+    last_sent.as_deref() != Some(next)
+}
+
 fn project_piece_haves(have: &[bool], selected_ranges: &[Range<usize>]) -> Option<Vec<bool>> {
     let mut projected = Vec::new();
     let mut previous_end = 0;
@@ -1679,6 +1686,7 @@ async fn poll_loop(
     let mut piece_selection: Option<Vec<Range<usize>>> = None;
     let mut selection_wait_logged = false;
     let mut piece_map_usable = true;
+    let mut last_piece_projection: Option<Vec<bool>> = None;
     // Per-piece haves borrow the session only, polled on the same 500ms tick (a failed poll just skips a frame).
     let api = Api::new(session.clone(), None);
     let mut last_phase: Option<String> = None;
@@ -1811,8 +1819,11 @@ async fn poll_loop(
             let have: Vec<bool> = have.iter().by_vals().collect();
             match project_piece_haves(&have, selected_ranges) {
                 Some(projected) => {
-                    if tx.send(EngineMsg::TorrentPieces(projected)).is_err() {
-                        break;
+                    if piece_projection_is_new(&last_piece_projection, &projected) {
+                        last_piece_projection = Some(projected.clone());
+                        if tx.send(EngineMsg::TorrentPieces(projected)).is_err() {
+                            break;
+                        }
                     }
                 }
                 None => {

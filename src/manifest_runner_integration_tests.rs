@@ -5697,7 +5697,10 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
             let mut request = Vec::new();
             loop {
                 let mut chunk = [0_u8; 1024];
-                let read = socket.read(&mut chunk).await.expect("read deadline request");
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read deadline request");
                 if read == 0 {
                     break;
                 }
@@ -5754,8 +5757,10 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
     let result = fetch_hls_resource_to_writer(
-        &client,
-        None,
+        ManifestResourceClients {
+            primary: &client,
+            without_source_headers: None,
+        },
         &resource,
         &mut writer,
         &tx,
@@ -5777,8 +5782,10 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
     );
 
     let idle_result = fetch_hls_resource_to_writer(
-        &client,
-        None,
+        ManifestResourceClients {
+            primary: &client,
+            without_source_headers: None,
+        },
         &resource,
         &mut writer,
         &tx,

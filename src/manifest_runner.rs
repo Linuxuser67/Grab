@@ -5830,8 +5830,10 @@ async fn fetch_and_write_hls_track(
 
     for resource in resources.into_iter().skip(writer.next_resource_index()) {
         match fetch_hls_resource_to_writer(
-            client,
-            resource_retry_client,
+            ManifestResourceClients {
+                primary: client,
+                without_source_headers: resource_retry_client,
+            },
             &resource,
             &mut writer,
             tx,
@@ -5867,8 +5869,7 @@ async fn fetch_and_write_hls_track(
 
 /// Fetch exactly one static HLS resource into the owned destination part.
 async fn fetch_hls_resource_to_writer(
-    client: &reqwest::Client,
-    resource_retry_client: Option<&reqwest::Client>,
+    clients: ManifestResourceClients<'_>,
     resource: &Resource,
     writer: &mut crate::manifest_writer::OrderedTrackWriter,
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
@@ -5888,8 +5889,8 @@ async fn fetch_hls_resource_to_writer(
             biased;
             _ = &mut *abort => return Ok(false),
             response = send_manifest_resource_request(
-                client,
-                resource_retry_client,
+                clients.primary,
+                clients.without_source_headers,
                 resource,
                 "HLS fragment",
                 "Timed out while requesting an HLS fragment",

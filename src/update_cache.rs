@@ -63,12 +63,11 @@ async fn read_cache(path: &Path) -> Option<Stored> {
 }
 
 async fn write_cache(path: &Path, stored: &Stored) {
-    if let Some(dir) = path.parent() {
-        let _ = tokio::fs::create_dir_all(dir).await;
-    }
     if let Ok(text) = serde_json::to_string(stored) {
         // Best effort: a failed write only means the next check fetches again.
-        let _ = tokio::fs::write(path, text).await;
+        // write_private writes a create_new 0600 temp and renames, so a
+        // planted symlink at the cache path is never followed/truncated.
+        let _ = crate::video_staging::write_private(path, text.as_bytes()).await;
     }
 }
 

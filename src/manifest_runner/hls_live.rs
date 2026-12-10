@@ -1096,10 +1096,10 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
             format: audio_format,
             filename: TrackKind::Audio.part_filename(audio_format),
         });
-    if let Some(intent) = append_live_hls_destination_part(&audio, abort).await? {
-        return Ok(Some(intent));
+        if let Some(intent) = append_live_hls_destination_part(&audio, abort).await? {
+            return Ok(Some(intent));
+        }
     }
-}
 
     Ok(None)
 }

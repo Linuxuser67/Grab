@@ -6529,8 +6529,7 @@ a.ts
             .expect("repeated identity keys before one segment must plan");
         assert!(
             plan.resources.iter().any(|resource| {
-                resource.kind == HlsResourceKind::Key
-                    && resource.url.path().ends_with("second.key")
+                resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("second.key")
             }),
             "the second identity key (last wins) must be planned"
         );

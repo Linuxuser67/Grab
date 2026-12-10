@@ -103,10 +103,13 @@ not claim Dolby Vision, AV1, or spatial-video verification.
 
 For ordinary HLS, `EXT-X-START` is ignored during recording: all listed
 segments are retained and the playback hint is omitted from the local playlist.
-`EXT-X-CONTENT-STEERING` is rejected to the yt-dlp fallback: Grab does not
-fetch the steering manifest or select a Pathway, and a master that offers
-PATHWAY-ID variants must not be silently reduced to whichever URIs it
-happens to advertise. Pathway-driven host or URI rewriting is not applied.
+`EXT-X-CONTENT-STEERING` is ignored: Grab does not fetch the steering
+manifest, select a Pathway, or apply pathway-driven host or URI rewriting.
+The variants a master advertises are downloaded directly as listed, which
+is the correct semantics for a recorder (steering only reprioritizes
+redundant pathways for playback). Variants differing only by pathway
+collapse to the first advertised URI; if that pathway is dead the
+download fails instead of switching pathways like a steering client.
 Media-playlist NAME/VALUE and QUERYPARAM variable substitution is supported
 for ordinary HLS and LL-HLS. Master-playlist
 NAME/VALUE and QUERYPARAM variables are expanded in variant and rendition

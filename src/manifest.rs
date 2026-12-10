@@ -938,10 +938,7 @@ impl HlsLiveAccumulator {
         for segment in &playlist.segments {
             // Gap journal units are inert markers only: a KEY or attributed
             // EXT-X-GAP on a retained gap segment is malformed journal data.
-            let is_gap_segment = segment
-                .unknown_tags
-                .iter()
-                .any(|tag| tag.tag == "X-GAP");
+            let is_gap_segment = segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP");
             if is_gap_segment
                 && (segment.key.is_some()
                     || segment.unknown_tags.iter().any(|tag| {
@@ -1819,10 +1816,7 @@ fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
             )
         })
         .unwrap_or_default();
-    let is_gap = segment
-        .unknown_tags
-        .iter()
-        .any(|tag| tag.tag == "X-GAP");
+    let is_gap = segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP");
     let identity = format!(
         "{}|{}|{}|{}|{}|{}|{}",
         segment.uri,

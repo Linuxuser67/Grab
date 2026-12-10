@@ -1183,9 +1183,9 @@ pub(crate) async fn lookup_hls_media_with_variables(
 /// target (if advertised), the target duration it is sized against, and
 /// the delta-update skip boundary (if advertised).
 pub(crate) struct LivePlaylistReload {
-    blocking_reload: Option<(u64, Option<u64>)>,
-    target_duration: u64,
-    can_skip_until: Option<Duration>,
+    pub(crate) blocking_reload: Option<(u64, Option<u64>)>,
+    pub(crate) target_duration: u64,
+    pub(crate) can_skip_until: Option<Duration>,
 }
 
 pub(crate) async fn lookup_hls_live_media(
@@ -1196,16 +1196,12 @@ pub(crate) async fn lookup_hls_live_media(
     inherited_variables: &[(String, String)],
     transport_policy: ManifestTransportPolicy,
 ) -> Result<HlsPlan, ManifestIntakeError> {
-    let requested_url = hls_live_reload_url(
-        raw_url,
-        reload.blocking_reload,
-        reload.can_skip_until,
-    )?;
+    let requested_url =
+        hls_live_reload_url(raw_url, reload.blocking_reload, reload.can_skip_until)?;
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
     let mut fetch_options = ManifestFetchOptions::download(transport_policy);
     if reload.blocking_reload.is_some() {
-        fetch_options.request_timeout =
-            live_playlist_request_timeout(reload.target_duration, true);
+        fetch_options.request_timeout = live_playlist_request_timeout(reload.target_duration, true);
     }
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,

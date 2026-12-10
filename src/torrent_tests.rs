@@ -5,6 +5,15 @@ const MAGNET: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbb
 const BARE_HASH: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
 
 #[test]
+fn resumed_metadata_absence_fails_closed() {
+    // A session-restored handle whose metadata has not loaded must be
+    // treated as unverified, never as clean.
+    assert!(resumed_metadata_hostile(None));
+    assert!(resumed_metadata_hostile(Some(true)));
+    assert!(!resumed_metadata_hostile(Some(false)));
+}
+
+#[test]
 fn classifies_magnets() {
     assert!(is_magnet("magnet:?xt=urn:btih:abc"));
     assert!(is_magnet("MAGNET:?xt=urn:btih:abc"));
@@ -1367,9 +1376,9 @@ fn piece_map_preserves_empty_selection_and_rejects_invalid_ranges() {
 #[test]
 fn piece_projection_sends_only_on_change() {
     // First projection always sends; identical re-polls do not.
-    assert!(piece_projection_is_new(&None, &[true, false]));
+    assert!(piece_projection_is_new(None, &[true, false]));
     let sent = Some(vec![true, false]);
-    assert!(!piece_projection_is_new(&sent, &[true, false]));
-    assert!(piece_projection_is_new(&sent, &[true, true]));
-    assert!(piece_projection_is_new(&sent, &[true]));
+    assert!(!piece_projection_is_new(sent.as_deref(), &[true, false]));
+    assert!(piece_projection_is_new(sent.as_deref(), &[true, true]));
+    assert!(piece_projection_is_new(sent.as_deref(), &[true]));
 }

@@ -962,9 +962,26 @@ pub(crate) async fn cleanup_destination_part(
     track: crate::manifest_destination::TrackKind,
     filename: &str,
 ) -> Result<(), String> {
-    remove_regular_file_if_present(&track_directory.join(format!("{filename}.checkpoint.json")))
+    // Checkpoint/journal files are named after the track part file, whose
+    // format (TS or MP4) the caller may not know here; remove both.
+    let stem = match track {
+        crate::manifest_destination::TrackKind::Video => "video-track",
+        crate::manifest_destination::TrackKind::Audio => "audio-track",
+        crate::manifest_destination::TrackKind::Subtitles => "subtitle-track",
+    };
+    for candidate in [
+        filename.to_string(),
+        format!("{stem}.ts"),
+        format!("{stem}.mp4"),
+        format!("{stem}.vtt"),
+    ] {
+        remove_regular_file_if_present(
+            &track_directory.join(format!("{candidate}.checkpoint.json")),
+        )
         .await?;
-    remove_regular_file_if_present(&track_directory.join(format!("{filename}.resources"))).await?;
+        remove_regular_file_if_present(&track_directory.join(format!("{candidate}.resources")))
+            .await?;
+    }
     sync_directory(track_directory).await?;
     crate::manifest_destination::remove_owned_part_async(
         staging.to_path_buf(),

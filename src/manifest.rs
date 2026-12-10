@@ -639,14 +639,22 @@ impl HlsPlan {
     pub(crate) fn single_staged_init_filename(&self) -> Option<&str> {
         let mut init: Option<&str> = None;
         for segment in &self.local_playlist.segments {
-            if segment
-                .key
-                .as_ref()
-                .is_some_and(|key| key.method != KeyMethod::None)
+            if segment.discontinuity
+                || segment.byte_range.is_some()
+                || !segment.duration.is_finite()
+                || segment.duration <= 0.0
+                || segment
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| key.method != KeyMethod::None)
             {
                 return None;
             }
-            let map_uri = segment.map.as_ref()?.uri.as_str();
+            let map = segment.map.as_ref()?;
+            if map.byte_range.is_some() {
+                return None;
+            }
+            let map_uri = map.uri.as_str();
             match init {
                 None => init = Some(map_uri),
                 Some(existing) if existing != map_uri => return None,
@@ -654,6 +662,17 @@ impl HlsPlan {
             }
         }
         init
+    }
+
+    /// Whether any segment in the local playlist carries an EXT-X-MAP.
+    /// Delta/blocking snapshots may omit MAP tags entirely once the client
+    /// holds the init section; callers distinguish that from a mixed MAP.
+    #[must_use]
+    pub(crate) fn has_any_segment_map(&self) -> bool {
+        self.local_playlist
+            .segments
+            .iter()
+            .any(|segment| segment.map.is_some())
     }
 
     /// Output container signaled by the selected HLS media playlist.
@@ -1377,7 +1396,11 @@ impl HlsLiveAccumulator {
     /// staged files in order yields a playable fMP4 stream.
     #[must_use]
     pub(crate) fn fmp4_destination_resource_names(&self) -> Option<Vec<String>> {
-        let playlist = self.local_playlist.as_ref()?;
+        // Mirror plain_mpegts_resource_names: no committed playlist yet is
+        // eligible-empty, not ineligible.
+        let Some(playlist) = self.local_playlist.as_ref() else {
+            return Some(Vec::new());
+        };
         if playlist.segments.is_empty() || !self.seen_key_resources.is_empty() {
             return None;
         }
@@ -1385,6 +1408,7 @@ impl HlsLiveAccumulator {
         let mut names = Vec::with_capacity(playlist.segments.len());
         for segment in &playlist.segments {
             if segment.discontinuity
+                || segment.byte_range.is_some()
                 || segment
                     .key
                     .as_ref()
@@ -1395,7 +1419,11 @@ impl HlsLiveAccumulator {
             {
                 return None;
             }
-            let map_uri = segment.map.as_ref()?.uri.as_str();
+            let map = segment.map.as_ref()?;
+            if map.byte_range.is_some() {
+                return None;
+            }
+            let map_uri = map.uri.as_str();
             match init {
                 None => init = Some(map_uri),
                 Some(existing) if existing != map_uri => return None,

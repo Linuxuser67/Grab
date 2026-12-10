@@ -101,6 +101,13 @@ pub(crate) enum ManifestError {
     LiveSequenceGap,
 }
 
+/// KEYFORMATVERSIONS lists every version a key instance complies with;
+/// an identity client supports the instance when version 1 is listed
+/// (RFC 8216 Section 4.3.2.4), not only for the exact string "1".
+fn hls_keyformatversions_include_1(versions: &str) -> bool {
+    versions.split('/').any(|version| version == "1")
+}
+
 /// Accept only identity AES-128 session keys; media-playlist keys remain authoritative.
 fn reject_unsupported_hls_session_keys(
     session_keys: &[m3u8_rs::SessionKey],
@@ -502,7 +509,7 @@ impl HlsPlan {
                         || key
                             .keyformatversions
                             .as_deref()
-                            .is_some_and(|versions| versions != "1")
+                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
                     {
                         return false;
                     }
@@ -932,7 +939,7 @@ impl HlsLiveAccumulator {
                         || key
                             .keyformatversions
                             .as_deref()
-                            .is_some_and(|versions| versions != "1")
+                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
                     {
                         return Err(ManifestError::UnsupportedEncryption);
                     }
@@ -2302,9 +2309,14 @@ fn validate_rfc8216_playlist_structure(
     let mut seen_singletons = HashSet::<&[u8]>::new();
     let mut saw_media_segment = false;
     let mut saw_discontinuity = false;
+    let mut key_tags_since_uri = 0_usize;
 
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
+        if !line.is_empty() && !line.starts_with(b"#") {
+            // URI line: the next segment starts a fresh key-tag group.
+            key_tags_since_uri = 0;
+        }
         if !line.starts_with(b"#EXT") {
             continue;
         }
@@ -2315,6 +2327,16 @@ fn validate_rfc8216_playlist_structure(
             .unwrap_or(line.len());
         let tag = &line[..tag_end];
         let attributes = line.get(tag_end + 1..).unwrap_or_default();
+
+        if playlist_kind == HlsPlaylistKind::Media && tag == b"#EXT-X-KEY" {
+            key_tags_since_uri += 1;
+            if key_tags_since_uri > 1 {
+                // Parallel KEY tags (multiple KEYFORMATs for one segment)
+                // exceed the single-active-key model; fall back instead of
+                // depending on parser last-wins order.
+                return Err(ManifestError::UnsupportedEncryption);
+            }
+        }
 
         let is_master_tag = tag == b"#EXT-X-MEDIA"
             || tag == b"#EXT-X-STREAM-INF"
@@ -2896,7 +2918,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                     || key
                         .keyformatversions
                         .as_deref()
-                        .is_some_and(|versions| versions != "1")
+                        .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
                 {
                     return Err(ManifestError::UnsupportedEncryption);
                 }
@@ -6305,6 +6327,60 @@ one.ts
 "#;
         assert_eq!(
             plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+    }
+
+    #[test]
+    fn accepts_keyformatversions_lists_containing_version_1() {
+        // RFC 8216 Section 4.3.2.4: KEYFORMATVERSIONS lists every version
+        // the key instance complies with, so a list containing "1" is
+        // usable by an identity version-1 client.
+        for versions in ["1/2", "2/1"] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"{versions}\"\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n"
+            );
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body.as_bytes()).is_ok(),
+                "KEYFORMATVERSIONS={versions} includes supported version 1"
+            );
+        }
+        let unsupported = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"2\"\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n";
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, unsupported.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+    }
+
+    #[test]
+    fn rejects_parallel_key_tags_for_one_segment() {
+        // RFC 8216 permits parallel EXT-X-KEY tags with different KEYFORMATs
+        // for one segment; Grab's single-key model must fall back rather
+        // than silently picking one of them.
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="identity.key",KEYFORMAT="identity"
+#EXT-X-KEY:METHOD=AES-128,URI="vendor.key",KEYFORMAT="com.example.vendor"
+#EXTINF:2,
+a.ts
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+
+        // Reversed order must reject too, not silently keep the identity key.
+        let reversed = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="vendor.key",KEYFORMAT="com.example.vendor"
+#EXT-X-KEY:METHOD=AES-128,URI="identity.key",KEYFORMAT="identity"
+#EXTINF:2,
+a.ts
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, reversed).err(),
             Some(ManifestError::UnsupportedEncryption)
         );
     }

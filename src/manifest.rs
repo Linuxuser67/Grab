@@ -4648,24 +4648,20 @@ one.ts
     }
 
     #[test]
-    fn unsupported_hls_session_key_methods_and_formats_fall_back() {
-        for (session_key_tag, expected_error) in [
-            (
-                "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"keys/media.key\"\n",
-                ManifestError::UnsupportedSessionKeyMethod,
-            ),
-            (
-                "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/media.key\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n",
-                ManifestError::UnsupportedSessionKeyFormat,
-            ),
+    fn unsupported_hls_session_key_methods_and_formats_are_unused_hints() {
+        // Session keys are preloading hints Grab never fetches; an
+        // unsupported method/format in a hint cannot affect capture, only
+        // the selected media playlist's EXT-X-KEY can.
+        for session_key_tag in [
+            "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"keys/media.key\"\n",
+            "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/media.key\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n",
         ] {
             let master = format!(
                 "#EXTM3U\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
             );
-            assert_eq!(
-                parse_hls_master_playlist(BASE_URL, master.as_bytes()).err(),
-                Some(expected_error)
-            );
+            let plan = parse_hls_master_playlist(BASE_URL, master.as_bytes())
+                .expect("unused session-key hints must not reject the master");
+            assert_eq!(plan.variants.len(), 1);
         }
     }
 

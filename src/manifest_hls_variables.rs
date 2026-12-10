@@ -643,7 +643,7 @@ segment.ts
 
         for value in ["nothex!", "00,KEYFORMAT=evil"] {
             let body = format!(
-                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DEFINE:NAME=\"iv\",VALUE=\"{value}\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/key.bin\",IV=0x{$iv}\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n"
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DEFINE:NAME=\"iv\",VALUE=\"{value}\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/key.bin\",IV=0x{{$iv}}\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n"
             );
             assert!(
                 matches!(

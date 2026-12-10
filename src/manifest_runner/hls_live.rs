@@ -1076,33 +1076,30 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
                 ));
             }
         };
+        let mut audio = load_live_hls_track(&audio_plan, audio_dir).await?;
+        if audio_format == TrackFileFormat::Mp4
+            && audio
+                .accumulator
+                .fmp4_destination_resource_names()
+                .is_none()
         {
-            let audio_format = audio_format;
-            let mut audio = load_live_hls_track(&audio_plan, audio_dir).await?;
-            if audio_format == TrackFileFormat::Mp4
-                && audio
-                    .accumulator
-                    .fmp4_destination_resource_names()
-                    .is_none()
-            {
-                return Err(ManifestRunError::Failed(
-                    "The saved live HLS recording no longer matches its fMP4 destination part"
-                        .to_string(),
-                ));
-            }
-            audio.destination_part = Some(LiveHlsDestination {
-                staging: staging.to_path_buf(),
-                destination: destination.to_path_buf(),
-                item_id,
-                track: TrackKind::Audio,
-                format: audio_format,
-                filename: TrackKind::Audio.part_filename(audio_format),
-            });
-            if let Some(intent) = append_live_hls_destination_part(&audio, abort).await? {
-                return Ok(Some(intent));
-            }
+            return Err(ManifestRunError::Failed(
+                "The saved live HLS recording no longer matches its fMP4 destination part"
+                    .to_string(),
+            ));
         }
+        audio.destination_part = Some(LiveHlsDestination {
+            staging: staging.to_path_buf(),
+            destination: destination.to_path_buf(),
+            item_id,
+            track: TrackKind::Audio,
+            format: audio_format,
+            filename: TrackKind::Audio.part_filename(audio_format),
+        });
+    if let Some(intent) = append_live_hls_destination_part(&audio, abort).await? {
+        return Ok(Some(intent));
     }
+}
 
     Ok(None)
 }

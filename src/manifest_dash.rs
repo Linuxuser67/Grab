@@ -2375,7 +2375,6 @@ fn dynamic_segment_times(
         let mut next_start = 0_u64;
         let mut previous_start = None;
         let mut previous_run_uses_negative_repeat = false;
-        let mut expanded_count: u64 = 0;
         for (index, entry) in timeline.iter().enumerate() {
             let start = entry.start.unwrap_or(next_start);
             let starts_before_previous = previous_start.is_some_and(|previous| start < previous);
@@ -2419,30 +2418,48 @@ fn dynamic_segment_times(
                     .end_number
                     .map_or(u64::MAX, |end| end.saturating_sub(number).saturating_add(1)),
             );
-            // Cap expansion cumulatively, like the static path: filtering
-            // by the live window must not let many just-under-cap entries
-            // iterate unboundedly while pushing nothing.
-            expanded_count = expanded_count
-                .checked_add(total_count)
-                .filter(|count| *count <= MAX_SEGMENTS as u64)
-                .ok_or(DashError::LimitExceeded)?;
-
-            for offset in 0..total_count {
-                let time = offset
-                    .checked_mul(entry.duration)
-                    .and_then(|offset| start.checked_add(offset))
+            if entry.duration == 0 {
+                return Err(DashError::InvalidSegment);
+            }
+            // Skip arithmetically to the first in-window segment instead
+            // of iterating pre-window repeats: segment k ends at
+            // start + (k+1)*duration, in-window iff that end lies in
+            // (window_start, elapsed]. Long-history timelines stay cheap
+            // and are not rejected for pre-window length; work is
+            // O(entries + in-window segments).
+            let first_in_window = if window_start_ticks >= start {
+                (window_start_ticks - start) / entry.duration
+            } else {
+                0
+            };
+            let in_window_end = if elapsed_ticks > start {
+                ((elapsed_ticks - start) / entry.duration).min(total_count)
+            } else {
+                0
+            };
+            let entry_first_number = number;
+            number = entry_first_number
+                .checked_add(first_in_window)
+                .ok_or(DashError::InvalidSegment)?;
+            let mut offset = first_in_window;
+            while offset < in_window_end {
+                let time = start
+                    .checked_add(
+                        offset
+                            .checked_mul(entry.duration)
+                            .ok_or(DashError::InvalidSegment)?,
+                    )
                     .ok_or(DashError::InvalidSegment)?;
-                let end = time
-                    .checked_add(entry.duration)
-                    .ok_or(DashError::InvalidSegment)?;
-                if end <= elapsed_ticks && end > window_start_ticks {
-                    available.push((number, time));
-                    if available.len() > MAX_SEGMENTS {
-                        return Err(DashError::LimitExceeded);
-                    }
+                available.push((number, time));
+                if available.len() > MAX_SEGMENTS {
+                    return Err(DashError::LimitExceeded);
                 }
                 number = number.checked_add(1).ok_or(DashError::InvalidSegment)?;
+                offset += 1;
             }
+            number = entry_first_number
+                .checked_add(total_count)
+                .ok_or(DashError::InvalidSegment)?;
 
             let span = total_count
                 .checked_mul(entry.duration)
@@ -3732,12 +3749,13 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_timeline_rejects_cumulative_repeats_beyond_segment_cap() {
+    fn dynamic_timeline_skips_pre_window_repeats_arithmetically() {
         // Each entry repeats just under the per-entry cap, but the entries
-        // together expand far past MAX_SEGMENTS iterations whose segments
-        // all fall before the live window. The per-entry cap alone lets
-        // this spin; expansion must count cumulatively. (A zero-width
-        // window is rejected at parse, so use the narrowest accepted one.)
+        // together expand to 3,000,000 segments of which only the final
+        // one falls in the live window. Expansion must skip pre-window
+        // repeats arithmetically: no iteration blowup, and no rejection
+        // of long-history timelines. (A zero-width window is rejected at
+        // parse, so use the narrowest accepted one.)
         let timeline = (0..30)
             .map(|i| format!("<S t=\"{}\" d=\"1\" r=\"99999\"/>", i * 100_000))
             .collect::<String>();
@@ -3748,11 +3766,15 @@ mod tests {
         let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(3_000_000))
             .expect("hostile dynamic timeline MPD should parse");
         let representation = &manifest.video_representations[0];
-        let plan = plan_dash_representation(&manifest, &representation.key);
-        assert!(
-            matches!(plan, Err(DashError::LimitExceeded)),
-            "cumulative timeline expansion beyond the segment cap must be rejected"
-        );
+        let plan = plan_dash_representation(&manifest, &representation.key)
+            .expect("only the final segment is in the live window");
+        let numbers = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .map(|resource| resource.segment_number.expect("segment number"))
+            .collect::<Vec<_>>();
+        assert_eq!(numbers, [3_000_000]);
     }
 
     #[test]

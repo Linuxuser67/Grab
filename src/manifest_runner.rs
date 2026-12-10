@@ -743,6 +743,7 @@ struct LiveHlsDestination {
     destination: PathBuf,
     item_id: u64,
     track: TrackKind,
+    format: TrackFileFormat,
     filename: &'static str,
 }
 

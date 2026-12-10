@@ -530,7 +530,8 @@ https://{$host}/segment.ts?token={$token}
 #EXT-X-TARGETDURATION:4
 #EXT-X-DEFINE:NAME="folder",VALUE="media"
 #EXT-X-UNKNOWN:VALUE={$not_a_variable}
-#EXT-X-KEY:METHOD=AES-128,URI="keys/{$folder}.key"
+#EXT-X-DEFINE:NAME="iv",VALUE="000102030405060708090a0b0c0d0e0f"
+#EXT-X-KEY:METHOD=AES-128,URI="keys/{$folder}.key",IV=0x{$iv}
 #EXTINF:4,
 {$folder}/segment.ts
 #EXT-X-ENDLIST
@@ -542,7 +543,26 @@ https://{$host}/segment.ts?token={$token}
         assert!(text.contains("# comment {$not_a_variable}"));
         assert!(text.contains("#EXT-X-UNKNOWN:VALUE={$not_a_variable}"));
         assert!(text.contains("URI=\"keys/media.key\""));
+        assert!(
+            text.contains("IV=0x000102030405060708090a0b0c0d0e0f"),
+            "hexadecimal-sequence values are substituted too: {text}"
+        );
         assert!(text.contains("media/segment.ts"));
+    }
+
+    #[test]
+    fn undefined_hex_variable_reference_fails_closed_without_definitions() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="keys/key.bin",IV=0x{$iv}
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(matches!(
+            expand_media_playlist(BASE, body),
+            Err(ManifestError::UnsupportedPlaylistFeature(_))
+        ));
     }
 
     #[test]

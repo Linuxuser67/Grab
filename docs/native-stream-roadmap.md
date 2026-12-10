@@ -102,9 +102,10 @@ not claim Dolby Vision, AV1, or spatial-video verification.
 
 For ordinary HLS, `EXT-X-START` is ignored during recording: all listed
 segments are retained and the playback hint is omitted from the local playlist.
-`EXT-X-CONTENT-STEERING` is ignored as inert metadata: Grab does not fetch
-the steering manifest, does not select a Pathway, and downloads the variants
-the master advertises. Pathway-driven host or URI rewriting is not applied.
+`EXT-X-CONTENT-STEERING` is rejected to the yt-dlp fallback: Grab does not
+fetch the steering manifest or select a Pathway, and a master that offers
+PATHWAY-ID variants must not be silently reduced to whichever URIs it
+happens to advertise. Pathway-driven host or URI rewriting is not applied.
 Media-playlist NAME/VALUE and QUERYPARAM variable substitution is supported
 for ordinary HLS and LL-HLS. Master-playlist
 NAME/VALUE and QUERYPARAM variables are expanded in variant and rendition
@@ -116,6 +117,25 @@ I-frame-only media playlists, non-identity
 session-key formats, all SAMPLE-AES key methods, and unsupported encryption
 remain on fallback. Identity AES-128 keys in ordinary HLS continue to use the
 existing bounded key-resource path; no license or CDM acquisition is added.
+
+Deliberate RFC 8216 deviations in the native path:
+
+- Native intake is HTTPS-only. Plain-HTTP HLS (which RFC 8216 requires
+  clients to support) and URLs with userinfo stay on the yt-dlp fallback;
+  this is a deliberate credential/MITM posture, not an oversight.
+- Under-declared `EXT-X-VERSION` values are tolerated (a playlist declaring
+  version 3 but carrying `EXT-X-MAP` is still planned, and the local
+  playlist is rewritten at the computed minimum version). Versions above 9
+  are rejected by the native planner.
+- An `EXT-X-MAP` `BYTERANGE` without an explicit offset is rejected; the
+  implicit-offset definition only covers media segments.
+- Live reload scheduling caps the effective target duration at 60 s for
+  poll/stall decisions, so for very long segments Grab may poll sooner than
+  RFC 8216 Section 6.3.4's minimum wait. The unchanged-playlist interval
+  remains one-half of the (capped) target duration.
+- Packed-audio renditions are outside the supported profile except ADTS
+  AAC, MP3, AC-3, and E-AC-3 segments, which FFmpeg demuxes by URL
+  extension. No ID3 PRIV first-sample timestamp handling is implemented.
 
 ## Native Low-Latency HLS supported profile
 
@@ -137,7 +157,8 @@ capture. Preload hints remain speculative and are not fetched until the part is
 confirmed in a later playlist. LL-HLS `EXT-X-PROGRAM-DATE-TIME` anchors are
 retained on the first captured unit of each closed or open segment; malformed
 or unanchored date-time tags fall back rather than being dropped. Native LL-HLS
-enforces Apple's authoring-profile minimum `PART-HOLD-BACK >= 3 * PART-TARGET`.
+enforces the draft minimum `PART-HOLD-BACK >= 2 * PART-TARGET` (Apple's
+authoring profile recommends three Part Targets).
 
 This LL-HLS profile remains deliberately bounded. The first captured part must
 be independently decodable (or covered by EXT-X-INDEPENDENT-SEGMENTS).

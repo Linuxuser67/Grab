@@ -3487,6 +3487,29 @@ video.m3u8
     }
 
     #[test]
+    fn master_independent_segments_tag_is_retained_for_child_planning() {
+        let with_tag = br#"#EXTM3U
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, with_tag)
+            .expect("master declaring independent segments should parse");
+        assert!(
+            master.independent_segments,
+            "the master-level declaration must survive master planning"
+        );
+
+        let without_tag = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, without_tag)
+            .expect("master without the declaration should parse");
+        assert!(!master.independent_segments);
+    }
+
+    #[test]
     fn rejects_media_sequence_tags_after_the_first_media_segment() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

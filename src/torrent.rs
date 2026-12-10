@@ -1080,6 +1080,12 @@ pub(crate) fn deletion_target(
     Some(folder.join(&entry.raw_path))
 }
 
+/// Fail-closed verdict for a session-restored handle: metadata that has
+/// not loaded yet (`None`) is unverified, hence hostile, never clean.
+fn resumed_metadata_hostile(metadata_hostile: Option<bool>) -> bool {
+    metadata_hostile.unwrap_or(true)
+}
+
 /// Whether a torrent entry path may escape its folder (hostile entries are never joined).
 fn is_hostile_entry(path: &str) -> bool {
     path.split('/')
@@ -1603,18 +1609,18 @@ fn selected_piece_ranges(handle: &ManagedTorrentHandle) -> anyhow::Result<Vec<Ra
     })
 }
 
+/// Whether a freshly projected piece map differs from the last one
+/// sent: unchanged projections are not resent every poll tick (the
+/// engine channel is unbounded and the pump consumes sequentially).
+fn piece_projection_is_new(last_sent: Option<&[bool]>, next: &[bool]) -> bool {
+    last_sent != Some(next)
+}
+
 /// Project the global have-bitfield onto selected file ranges.
 ///
 /// File ranges may overlap when adjacent selected files share a torrent piece.
 /// Keep that piece once so every visible cell represents one selected piece.
 /// Invalid ranges disable the map instead of displaying a misleading projection.
-/// Whether a freshly projected piece map differs from the last one
-/// sent: unchanged projections are not resent every poll tick (the
-/// engine channel is unbounded and the pump consumes sequentially).
-fn piece_projection_is_new(last_sent: &Option<Vec<bool>>, next: &[bool]) -> bool {
-    last_sent.as_deref() != Some(next)
-}
-
 fn project_piece_haves(have: &[bool], selected_ranges: &[Range<usize>]) -> Option<Vec<bool>> {
     let mut projected = Vec::new();
     let mut previous_end = 0;
@@ -1819,7 +1825,7 @@ async fn poll_loop(
             let have: Vec<bool> = have.iter().by_vals().collect();
             match project_piece_haves(&have, selected_ranges) {
                 Some(projected) => {
-                    if piece_projection_is_new(&last_piece_projection, &projected) {
+                    if piece_projection_is_new(last_piece_projection.as_deref(), &projected) {
                         last_piece_projection = Some(projected.clone());
                         if tx.send(EngineMsg::TorrentPieces(projected)).is_err() {
                             break;
@@ -2127,16 +2133,27 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         if let Some(h) = ACTIVE.lock().await.get(&id).and_then(|a| a.handle.clone()) {
             // Session-restored handles bypass intake entirely: refuse to
             // unpause one whose metadata names paths outside its folder.
-            let hostile = h
-                .with_metadata(|metadata| {
-                    metadata
-                        .info
-                        .iter_file_details()
-                        .any(|file| is_hostile_entry(&file.filename.to_vec().join("/")))
-                })
-                .unwrap_or(false);
-            if hostile {
+            // Metadata may still be loading after a restart, so poll
+            // briefly and fail closed if it never arrives.
+            let mut metadata_hostile = None;
+            for _ in 0..40 {
+                metadata_hostile =
+                    h.with_metadata(|metadata| {
+                        metadata
+                            .info
+                            .iter_file_details()
+                            .any(|file| is_hostile_entry(&file.filename.to_vec().join("/")))
+                    });
+                if metadata_hostile.is_some() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            if resumed_metadata_hostile(metadata_hostile) {
                 ACTIVE.lock().await.remove(&id);
+                // Also evict from the librqbit session, or the hostile
+                // torrent is re-adopted and re-fails on every launch.
+                let _ = session.delete(TorrentIdOrHash::Hash(hash_id), false).await;
                 fail(gettext("Invalid torrent file"));
                 return;
             }

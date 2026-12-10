@@ -835,6 +835,7 @@ fn validate_ll_hls_playlist(
 struct LlHlsPlanBuilder {
     base_url: Url,
     source_target_duration: u64,
+    part_target: Option<Duration>,
     end_list: bool,
     first_visible_sequence: u64,
     plan: PlanAcc,
@@ -848,6 +849,7 @@ impl LlHlsPlanBuilder {
         Self {
             base_url: validated.base_url.clone(),
             source_target_duration: validated.source_target_duration,
+            part_target: validated.part_target,
             end_list: validated.end_list,
             first_visible_sequence: validated.first_visible_sequence,
             plan: PlanAcc::default(),
@@ -950,6 +952,7 @@ impl LlHlsPlanBuilder {
                     base_url: &self.base_url,
                     media_sequence,
                     source_target_duration: self.source_target_duration,
+                    part_target: self.part_target,
                     map,
                     discontinuity,
                     independent_segments: playlist.independent_segments,
@@ -997,6 +1000,7 @@ impl LlHlsPlanBuilder {
                 base_url: &self.base_url,
                 media_sequence,
                 source_target_duration: self.source_target_duration,
+                part_target: self.part_target,
                 map,
                 discontinuity: open_segment_discontinuity,
                 independent_segments: playlist.independent_segments,
@@ -1147,6 +1151,7 @@ struct PartContext<'a> {
     base_url: &'a Url,
     media_sequence: u64,
     source_target_duration: u64,
+    part_target: Option<Duration>,
     map: Option<LocalMap>,
     discontinuity: bool,
     independent_segments: bool,
@@ -1166,6 +1171,25 @@ impl PlanAcc {
             }
             validate_part(part)?;
             let duration = checked_duration(part.duration.get(), context.source_target_duration)?;
+            if let Some(part_target) = context.part_target {
+                // Draft Section 4.4.4.9 bounds part durations by the Part
+                // Target: at most the target, and at least 85% of it
+                // outside the INDEPENDENT/final-part exceptions.
+                let target = part_target.as_secs_f64();
+                let seconds = duration.as_secs_f64();
+                if seconds > target + PART_DURATION_TOLERANCE {
+                    return Err(ManifestError::InvalidDuration);
+                }
+                let is_final = index + 1 == parts.len();
+                let followed_by_gap = parts.get(index + 1).is_some_and(|next| next.gap);
+                if !part.independent
+                    && !is_final
+                    && !followed_by_gap
+                    && seconds + PART_DURATION_TOLERANCE < target * 0.85
+                {
+                    return Err(ManifestError::InvalidDuration);
+                }
+            }
             let url = resolve_hls_media_resource_url(context.base_url, &part.uri)?;
             let range = plan_range(part.byte_range.as_ref(), &url, &mut self.previous_range)?;
             let filename =

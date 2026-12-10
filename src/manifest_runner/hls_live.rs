@@ -1714,7 +1714,7 @@ mod destination_part_tests {
 
         let renumbered = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:900\n#EXT-X-MAP:URI=\"renamed-init-a.mp4\"\n#EXTINF:2,\n200.m4s\n#EXTINF:2,\n201.m4s\n#EXTINF:2,\n202.m4s\n#EXTINF:2,\n203.m4s\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:900\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n200.m4s\n#EXTINF:2,\n201.m4s\n#EXTINF:2,\n202.m4s\n#EXTINF:2,\n203.m4s\n",
         )
         .expect("renumbered standard-HLS snapshot");
         let restored = load_live_hls_track(&renumbered, directory.path())

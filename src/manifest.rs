@@ -632,6 +632,30 @@ impl HlsPlan {
         })
     }
 
+    /// The one staged init filename when every segment shares a single
+    /// EXT-X-MAP and no segment is encrypted: the shape whose init+parts
+    /// byte concatenation is a playable fMP4 stream.
+    #[must_use]
+    pub(crate) fn single_staged_init_filename(&self) -> Option<&str> {
+        let mut init: Option<&str> = None;
+        for segment in &self.local_playlist.segments {
+            if segment
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method != KeyMethod::None)
+            {
+                return None;
+            }
+            let map_uri = segment.map.as_ref()?.uri.as_str();
+            match init {
+                None => init = Some(map_uri),
+                Some(existing) if existing != map_uri => return None,
+                Some(_) => {}
+            }
+        }
+        init
+    }
+
     /// Output container signaled by the selected HLS media playlist.
     ///
     /// fMP4/CMAF playlists carry an EXT-X-MAP initialization section; ordinary
@@ -1333,6 +1357,70 @@ impl HlsLiveAccumulator {
         }
 
         Some(names)
+    }
+
+    /// Init filename of the first committed segment, when it has a MAP.
+    #[must_use]
+    pub(crate) fn staged_init_filename(&self) -> Option<&str> {
+        self.local_playlist
+            .as_ref()?
+            .segments
+            .first()?
+            .map
+            .as_ref()
+            .map(|map| map.uri.as_str())
+    }
+
+    /// Return init-first resource names for a single-init fMP4 recording:
+    /// every committed segment shares one staged MAP, nothing is encrypted,
+    /// and no discontinuity splits the byte stream. Concatenating these
+    /// staged files in order yields a playable fMP4 stream.
+    #[must_use]
+    pub(crate) fn fmp4_destination_resource_names(&self) -> Option<Vec<String>> {
+        let playlist = self.local_playlist.as_ref()?;
+        if playlist.segments.is_empty() || !self.seen_key_resources.is_empty() {
+            return None;
+        }
+        let mut init: Option<&str> = None;
+        let mut names = Vec::with_capacity(playlist.segments.len());
+        for segment in &playlist.segments {
+            if segment.discontinuity
+                || segment
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| key.method != KeyMethod::None)
+                || !segment.duration.is_finite()
+                || segment.duration <= 0.0
+                || !is_safe_staged_resource_name(&segment.uri)
+            {
+                return None;
+            }
+            let map_uri = segment.map.as_ref()?.uri.as_str();
+            match init {
+                None => init = Some(map_uri),
+                Some(existing) if existing != map_uri => return None,
+                Some(_) => {}
+            }
+            names.push(segment.uri.clone());
+        }
+        let init = init?;
+        if !is_safe_staged_resource_name(init) || !self.seen_resources.contains(init) {
+            return None;
+        }
+        let ordered_names = names.iter().map(String::as_str).collect::<HashSet<_>>();
+        if ordered_names.len() != names.len()
+            || ordered_names.len() + 1 != self.seen_resources.len()
+            || self
+                .seen_resources
+                .iter()
+                .any(|name| name != init && !ordered_names.contains(name.as_str()))
+        {
+            return None;
+        }
+        let mut result = Vec::with_capacity(names.len() + 1);
+        result.push(init.to_string());
+        result.extend(names);
+        Some(result)
     }
 
     /// Forget a staged resource that is missing but may still appear in a remote window.

@@ -160,7 +160,12 @@ confirmed in a later playlist. LL-HLS `EXT-X-PROGRAM-DATE-TIME` anchors are
 retained on the first captured unit of each closed or open segment; malformed
 or unanchored date-time tags fall back rather than being dropped. Native LL-HLS
 enforces the draft minimum `PART-HOLD-BACK >= 2 * PART-TARGET` (Apple's
-authoring profile recommends three Part Targets).
+authoring profile recommends three Part Targets). Single-init fMP4 live
+tracks (one staged EXT-X-MAP, no encryption) also write destination parts
+during capture — init first, then committed parts in order — like plain
+MPEG-TS tracks, so the destination file grows while recording; a
+mid-capture init-map change ends capture and finalizes from the completed
+destination parts instead of publishing a partial part.
 
 Grab does not implement the Appendix C Age-header tune-in algorithm: the
 first plain fetch plus the first blocking successor request reconciles CDN

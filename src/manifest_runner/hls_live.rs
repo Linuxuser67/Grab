@@ -538,15 +538,27 @@ async fn apply_live_hls_snapshot_step(
             "The live HLS playlist state is inconsistent".to_string(),
         ));
     }
-    if track.destination_part.is_some() && !plan.is_plain_mpegts_presentation() {
-        if track.accumulator.segment_count() > 0 {
-            return Ok(LiveHlsApplyOutcome::Snapshot(
-                LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
+    if let Some(destination) = track.destination_part.as_ref() {
+        let eligible = match destination.format {
+            TrackFileFormat::Ts => plan.is_plain_mpegts_presentation(),
+            TrackFileFormat::Mp4 => plan.single_staged_init_filename().is_some_and(|init| {
+                track
+                    .accumulator
+                    .staged_init_filename()
+                    .is_none_or(|current| current == init)
+            }),
+            TrackFileFormat::Vtt => false,
+        };
+        if !eligible {
+            if track.accumulator.segment_count() > 0 {
+                return Ok(LiveHlsApplyOutcome::Snapshot(
+                    LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
+                ));
+            }
+            return Err(ManifestRunError::Unsupported(
+                "The live HLS playlist no longer matches its destination part".to_string(),
             ));
         }
-        return Err(ManifestRunError::Unsupported(
-            "The live HLS playlist is not a plain MPEG-TS presentation".to_string(),
-        ));
     }
     let playlist_url = plan.playlist_url.clone();
     let update = match track.accumulator.prepare_update(plan) {
@@ -920,14 +932,16 @@ async fn append_live_hls_destination_part(
     let Some(destination) = track.destination_part.as_ref() else {
         return Ok(None);
     };
-    let resources = track
-        .accumulator
-        .plain_mpegts_resource_names()
-        .ok_or_else(|| {
-            ManifestRunError::Failed(
-                "The live HLS recording no longer matches its MPEG-TS destination part".to_string(),
-            )
-        })?;
+    let resources = match destination.format {
+        TrackFileFormat::Ts => track.accumulator.plain_mpegts_resource_names(),
+        TrackFileFormat::Mp4 => track.accumulator.fmp4_destination_resource_names(),
+        TrackFileFormat::Vtt => None,
+    }
+    .ok_or_else(|| {
+        ManifestRunError::Failed(
+            "The live HLS recording no longer matches its destination part".to_string(),
+        )
+    })?;
     if resources.is_empty() {
         return Ok(None);
     }
@@ -997,17 +1011,30 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
     let Some(video_plan) = read_local_live_hls_plan(source_url, video_dir).await? else {
         return Ok(None);
     };
-    if !video_plan.is_plain_mpegts_presentation() {
+    let format = if video_plan.is_plain_mpegts_presentation() {
+        TrackFileFormat::Ts
+    } else if video_plan.single_staged_init_filename().is_some() {
+        TrackFileFormat::Mp4
+    } else {
         return Ok(None);
-    }
+    };
 
     let mut video = load_live_hls_track(&video_plan, video_dir).await?;
+    if format == TrackFileFormat::Mp4
+        && video.accumulator.fmp4_destination_resource_names().is_none()
+    {
+        return Err(ManifestRunError::Failed(
+            "The saved live HLS recording no longer matches its fMP4 destination part"
+                .to_string(),
+        ));
+    }
     video.destination_part = Some(LiveHlsDestination {
         staging: staging.to_path_buf(),
         destination: destination.to_path_buf(),
         item_id,
         track: TrackKind::Video,
-        filename: TrackKind::Video.part_filename(TrackFileFormat::Ts),
+        format,
+        filename: TrackKind::Video.part_filename(format),
     });
     if let Some(intent) = append_live_hls_destination_part(&video, abort).await? {
         return Ok(Some(intent));
@@ -1015,18 +1042,37 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
 
     if has_audio
         && let Some(audio_plan) = read_local_live_hls_plan(source_url, audio_dir).await?
-        && audio_plan.is_plain_mpegts_presentation()
     {
-        let mut audio = load_live_hls_track(&audio_plan, audio_dir).await?;
-        audio.destination_part = Some(LiveHlsDestination {
-            staging: staging.to_path_buf(),
-            destination: destination.to_path_buf(),
-            item_id,
-            track: TrackKind::Audio,
-            filename: TrackKind::Audio.part_filename(TrackFileFormat::Ts),
-        });
-        if let Some(intent) = append_live_hls_destination_part(&audio, abort).await? {
-            return Ok(Some(intent));
+        let audio_format = match format {
+            TrackFileFormat::Ts if audio_plan.is_plain_mpegts_presentation() => {
+                Some(TrackFileFormat::Ts)
+            }
+            TrackFileFormat::Mp4 if audio_plan.single_staged_init_filename().is_some() => {
+                Some(TrackFileFormat::Mp4)
+            }
+            _ => None,
+        };
+        if let Some(audio_format) = audio_format {
+            let mut audio = load_live_hls_track(&audio_plan, audio_dir).await?;
+            if audio_format == TrackFileFormat::Mp4
+                && audio.accumulator.fmp4_destination_resource_names().is_none()
+            {
+                return Err(ManifestRunError::Failed(
+                    "The saved live HLS recording no longer matches its fMP4 destination part"
+                        .to_string(),
+                ));
+            }
+            audio.destination_part = Some(LiveHlsDestination {
+                staging: staging.to_path_buf(),
+                destination: destination.to_path_buf(),
+                item_id,
+                track: TrackKind::Audio,
+                format: audio_format,
+                filename: TrackKind::Audio.part_filename(audio_format),
+            });
+            if let Some(intent) = append_live_hls_destination_part(&audio, abort).await? {
+                return Ok(Some(intent));
+            }
         }
     }
 
@@ -1266,21 +1312,43 @@ pub(super) async fn run_live_hls_tracks(
         Some(plan) => Some(load_live_hls_track(plan, audio_dir).await?),
         None => None,
     };
-    let mut use_destination_parts = video_plan.is_plain_mpegts_presentation()
+    let plain_ts_parts = video_plan.is_plain_mpegts_presentation()
         && audio_plan.is_none_or(HlsPlan::is_plain_mpegts_presentation);
-    if use_destination_parts {
+    let fmp4_parts = !plain_ts_parts
+        && video_plan.single_staged_init_filename().is_some()
+        && audio_plan.is_none_or(|plan| plan.single_staged_init_filename().is_some());
+    let mut use_destination_parts = plain_ts_parts || fmp4_parts;
+    if use_destination_parts && plain_ts_parts {
         use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(&video);
         if use_destination_parts && let Some(track) = audio.as_ref() {
             use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track);
         }
     }
+    if use_destination_parts && fmp4_parts {
+        use_destination_parts = video
+            .accumulator
+            .fmp4_destination_resource_names()
+            .is_some();
+        if use_destination_parts && let Some(track) = audio.as_ref() {
+            use_destination_parts = track
+                .accumulator
+                .fmp4_destination_resource_names()
+                .is_some();
+        }
+    }
+    let destination_format = if plain_ts_parts {
+        TrackFileFormat::Ts
+    } else {
+        TrackFileFormat::Mp4
+    };
     if use_destination_parts {
         video.destination_part = Some(LiveHlsDestination {
             staging: staging.to_path_buf(),
             destination: destination.to_path_buf(),
             item_id,
             track: TrackKind::Video,
-            filename: TrackKind::Video.part_filename(TrackFileFormat::Ts),
+            format: destination_format,
+            filename: TrackKind::Video.part_filename(destination_format),
         });
         if let Some(track) = audio.as_mut() {
             track.destination_part = Some(LiveHlsDestination {
@@ -1288,7 +1356,8 @@ pub(super) async fn run_live_hls_tracks(
                 destination: destination.to_path_buf(),
                 item_id,
                 track: TrackKind::Audio,
-                filename: TrackKind::Audio.part_filename(TrackFileFormat::Ts),
+                format: destination_format,
+                filename: TrackKind::Audio.part_filename(destination_format),
             });
         }
     }
@@ -2253,6 +2322,7 @@ mod destination_part_tests {
             destination: staging.path().join("recording.mp4"),
             item_id: 7,
             track: TrackKind::Video,
+            format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         });
 
@@ -2663,6 +2733,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 73,
             track: TrackKind::Video,
+            format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
         let mut track = LiveHlsTrack {
@@ -2767,7 +2838,8 @@ mod destination_part_tests {
             assert!(
                 tokio::fs::symlink_metadata(video_dir.join(resource))
                     .await
-                    .is.ok(),
+                    .is
+                    .ok(),
                 "committed HLS source resources remain in XDG staging"
             );
         }

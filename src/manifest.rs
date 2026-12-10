@@ -2000,6 +2000,7 @@ pub(crate) fn parse_hls_master_playlist(
         if variant.bandwidth == 0
             || variant
                 .hdcp_level
+                .as_ref()
                 .is_some_and(|level| !matches!(level, m3u8_rs::HDCPLevel::None))
         {
             continue;

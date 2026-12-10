@@ -1453,10 +1453,7 @@ fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String
         segment.duration.to_bits(),
         segment.title.as_deref().unwrap_or_default(),
         segment.discontinuity,
-        segment
-            .map
-            .as_ref()
-            .map_or("", |map| map.uri.as_str()),
+        segment.map.as_ref().map_or("", |map| map.uri.as_str()),
         key_identity
     )
 }

@@ -36,7 +36,7 @@ const MANIFEST_PREVIEW_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// Cap for blocking-reload request budgets, so a hostile declared target
 /// duration cannot park a poll forever.
-const MAX_BLOCKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_BLOCKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(185);
 
 /// Request timeout for one live playlist poll. Blocking reloads may be held
 /// by the server for up to three target durations before a 503 (draft
@@ -1179,22 +1179,33 @@ pub(crate) async fn lookup_hls_media_with_variables(
 
 /// Poll one live HLS playlist snapshot, allowing one source-header-free
 /// alternate only when the primary response is HTTP 403.
+/// Delivery directives for one live playlist poll: the blocking-reload
+/// target (if advertised), the target duration it is sized against, and
+/// the delta-update skip boundary (if advertised).
+pub(crate) struct LivePlaylistReload {
+    blocking_reload: Option<(u64, Option<u64>)>,
+    target_duration: u64,
+    can_skip_until: Option<Duration>,
+}
+
 pub(crate) async fn lookup_hls_live_media(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
-    blocking_reload: Option<(u64, Option<u64>)>,
-    target_duration: u64,
-    can_skip_until: Option<Duration>,
+    reload: LivePlaylistReload,
     inherited_variables: &[(String, String)],
     transport_policy: ManifestTransportPolicy,
 ) -> Result<HlsPlan, ManifestIntakeError> {
-    let requested_url = hls_live_reload_url(raw_url, blocking_reload, can_skip_until)?;
+    let requested_url = hls_live_reload_url(
+        raw_url,
+        reload.blocking_reload,
+        reload.can_skip_until,
+    )?;
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
     let mut fetch_options = ManifestFetchOptions::download(transport_policy);
-    if blocking_reload.is_some() {
+    if reload.blocking_reload.is_some() {
         fetch_options.request_timeout =
-            live_playlist_request_timeout(target_duration, true);
+            live_playlist_request_timeout(reload.target_duration, true);
     }
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
@@ -1806,7 +1817,7 @@ video.m3u8
         );
         assert_eq!(
             live_playlist_request_timeout(u64::MAX, true),
-            Duration::from_secs(120),
+            Duration::from_secs(185),
             "a hostile target duration stays capped"
         );
     }

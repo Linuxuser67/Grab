@@ -98,13 +98,53 @@ fn query_parameter(url: &Url, name: &str) -> Result<String, ManifestError> {
 fn contains_variable_reference(text: &str) -> bool {
     text.lines().any(|line| {
         if line.starts_with("#EXT") {
-            line.split('"')
-                .enumerate()
-                .any(|(index, part)| index % 2 == 1 && part.contains("{$"))
+            // Quoted-string values and unquoted hexadecimal-sequence values
+            // are both substitution contexts (RFC 8216bis Section 4.3).
+            line.split('"').enumerate().any(|(index, part)| {
+                (index % 2 == 1 && part.contains("{$"))
+                    || (index % 2 == 0 && part.contains("{$") && has_hex_segment(part))
+            })
         } else {
             !line.starts_with('#') && !line.is_empty() && line.contains("{$")
         }
     })
+}
+
+/// Whether an outside-quotes fragment carries a variable reference inside a
+/// `0x...` attribute value (the only unquoted substitution context).
+fn has_hex_segment(fragment: &str) -> bool {
+    fragment.split(',').any(|chunk| {
+        chunk
+            .split_once('=')
+            .is_some_and(|(_, value)| is_hex_prefix(value) && value.contains("{$"))
+    })
+}
+
+fn is_hex_prefix(value: &str) -> bool {
+    value.starts_with("0x") || value.starts_with("0X")
+}
+
+/// Substitute variable references only inside hexadecimal-sequence attribute
+/// values of an outside-quotes fragment; everything else stays literal.
+fn substitute_hex_segments(
+    fragment: &str,
+    variables: &HashMap<String, String>,
+) -> Result<String, ManifestError> {
+    let mut output = String::with_capacity(fragment.len());
+    for (index, chunk) in fragment.split(',').enumerate() {
+        if index > 0 {
+            output.push(',');
+        }
+        let is_hex_value = chunk
+            .split_once('=')
+            .is_some_and(|(_, value)| is_hex_prefix(value));
+        if is_hex_value {
+            output.push_str(&substitute(chunk, variables)?);
+        } else {
+            output.push_str(chunk);
+        }
+    }
+    Ok(output)
 }
 
 fn substitute_playlist_line(
@@ -122,7 +162,8 @@ fn substitute_playlist_line(
     let mut output = String::with_capacity(line.len());
     let mut remaining = line;
     while let Some(start) = remaining.find('"') {
-        output.push_str(&remaining[..=start]);
+        output.push_str(&substitute_hex_segments(&remaining[..start], variables)?);
+        output.push('"');
         let after_quote = &remaining[start + 1..];
         let Some(end) = after_quote.find('"') else {
             output.push_str(after_quote);
@@ -132,7 +173,7 @@ fn substitute_playlist_line(
         output.push('"');
         remaining = &after_quote[end + 1..];
     }
-    output.push_str(remaining);
+    output.push_str(&substitute_hex_segments(remaining, variables)?);
     Ok(output)
 }
 

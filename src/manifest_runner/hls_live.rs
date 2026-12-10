@@ -1888,6 +1888,64 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn blocking_reload_http_400_clears_target_and_resyncs() {
+        // Draft Section 6.2.5.2: servers answer 400 when a blocking target
+        // races past the Advance Part Limit. The client must drop the
+        // target and resync with a plain request instead of ending capture.
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n",
+        )
+        .expect("initial LL live playlist");
+        let accumulator = committed_part_accumulator(&initial);
+        let (request_url, server, server_address) =
+            spawn_live_playlist_status_server(400, "Bad Request").await;
+        let mut track = live_track_from_plan(&initial, accumulator);
+        track.playlist_url = request_url;
+        track.set_blocking_reload(Some((705, Some(3))));
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", server_address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let outcome = poll_live_hls_track(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            BASE_URL,
+            &mut track,
+            &mut abort,
+            &mut guarded_child_hosts,
+            0,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+        )
+        .await
+        .expect("a 400 blocking rejection must resync rather than fail");
+
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::RetryScheduled);
+        assert_eq!(
+            track.blocking_reload(),
+            None,
+            "the rejected blocking target must be cleared"
+        );
+        assert!(
+            track.next_poll_at.is_some_and(|at| at <= Instant::now()),
+            "resync must be scheduled immediately"
+        );
+        server.await.expect("playlist status server task");
+    }
+
+    #[tokio::test]
     async fn delta_missing_captured_history_requests_a_complete_playlist() {
         let first = crate::manifest::plan_hls_media_playlist(
             BASE_URL,

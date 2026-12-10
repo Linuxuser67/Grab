@@ -1822,6 +1822,55 @@ mod tests {
     }
 
     #[test]
+    fn rejects_parts_outside_part_target_duration_bounds() {
+        // Draft Section 4.4.4.9: a part duration MUST NOT exceed the Part
+        // Target, and (outside INDEPENDENT/final-part exceptions) MUST be
+        // at least 85% of it.
+        let under = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0
+#EXT-X-PART-INF:PART-TARGET=1.0
+#EXT-X-PART:DURATION=0.4,URI="100.0.m4s"
+#EXT-X-PART:DURATION=0.6,URI="100.1.m4s"
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE, under).is_err(),
+            "a non-final part below 85% of PART-TARGET must fall back"
+        );
+        let over = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0
+#EXT-X-PART-INF:PART-TARGET=1.0
+#EXT-X-PART:DURATION=1.2,URI="100.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.8,URI="100.1.m4s"
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE, over).is_err(),
+            "a part above PART-TARGET must fall back"
+        );
+        let valid = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0
+#EXT-X-PART-INF:PART-TARGET=1.0
+#EXT-X-PART:DURATION=1.0,URI="100.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="100.1.m4s"
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE, valid).is_ok(),
+            "full-size first part plus exempt final part remains supported"
+        );
+    }
+
+    #[test]
     fn plans_parts_and_open_segment_without_fetching_preload_hint_or_parent() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:9

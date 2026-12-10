@@ -2339,6 +2339,18 @@ fn validate_rfc8216_playlist_structure(
             return Err(ManifestError::UnsupportedPlaylist);
         }
 
+        if tag == b"#EXT-X-VERSION" {
+            let version = std::str::from_utf8(attributes.trim_ascii())
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok());
+            // Grab supports RFC 8216 version 7 and the draft extensions
+            // declaring versions 8 and 9. Higher versions may redefine
+            // tag semantics, so they must fall back (Section 6.3.1).
+            if !matches!(version, Some(1..=9)) {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
+        }
+
         if playlist_kind == HlsPlaylistKind::Media {
             if tag == b"#EXT-X-MEDIA-SEQUENCE" && saw_media_segment {
                 return Err(ManifestError::UnsupportedPlaylist);

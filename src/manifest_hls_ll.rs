@@ -2480,8 +2480,22 @@ mod tests {
         let update = accumulator
             .prepare_update(&second_plan)
             .expect("slid snapshot reconciles across the retained gap unit");
-        assert_eq!(update.resources.len(), 1, "only the new segment is fetched");
-        assert!(update.resources[0].url.as_str().ends_with("/10.m4s"));
+        // Referenced overlap resources ride along for missing-file repair;
+        // the only newly fetched segment is 10.
+        assert_eq!(update.resources.len(), 2);
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.as_str().ends_with("/10.m4s"))
+        );
+        assert!(
+            update
+                .resources
+                .iter()
+                .all(|resource| !resource.url.as_str().ends_with("/8.m4s")),
+            "the gap segment is never fetched"
+        );
         accumulator
             .commit_update_with_budget(update, 0, 0)
             .expect("commit second snapshot");

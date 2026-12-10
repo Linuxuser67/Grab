@@ -1399,6 +1399,18 @@ mod tests {
     }
 
     #[test]
+    fn cue_identifiers_starting_with_note_are_not_note_blocks() {
+        // A cue identifier such as NOTEBOOK must not swallow its cue: the
+        // image payloads still belong to an image-cue track.
+        let storyboard = b"WEBVTT\n\nNOTEBOOK\n00:00:00.000 --> 00:00:05.000\nhttps://img-place.example/t.jpg#xywh=0,0,200,112\n\nNOTE2\n00:00:05.000 --> 00:00:10.000\nhttps://img-place.example/t.jpg#xywh=200,0,200,112\n";
+        assert!(
+            webvtt_is_image_cue_track(std::str::from_utf8(storyboard).expect("utf8")),
+            "NOTEBOOK/NOTE2 cue identifiers must not hide image payloads"
+        );
+        assert!(!valid_vtt(storyboard));
+    }
+
+    #[test]
     fn prepare_caption_timestamps_maps_external_webvtt_onto_source_clock() {
         let mapped_source = b"\xef\xbb\xbf \nWEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:1026000\n\n00:00:01.000 --> 00:00:02.000\nMapped\n";
         let (mapped, timestamp_map_applied) =

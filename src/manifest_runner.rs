@@ -6431,6 +6431,8 @@ fn packed_audio_demuxer(plan: &HlsPlan) -> &'static str {
         let candidate = match extension.as_deref() {
             Some("aac") => "aac",
             Some("mp3") => "mp3",
+            Some("ac3") => "ac3",
+            Some("ec3") => "eac3",
             _ => return "data",
         };
         if demuxer.is_some_and(|existing| existing != candidate) {
@@ -7164,7 +7166,11 @@ mod tests {
                 body.as_bytes(),
             )
             .expect("packed audio playlist should plan");
-            assert_eq!(packed_audio_demuxer(&plan), expected, "extension {extension}");
+            assert_eq!(
+                packed_audio_demuxer(&plan),
+                expected,
+                "extension {extension}"
+            );
         }
     }
 

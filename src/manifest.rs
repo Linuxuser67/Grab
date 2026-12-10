@@ -1995,6 +1995,15 @@ pub(crate) fn parse_hls_master_playlist(
 
     let mut expanded_variant_count = 0usize;
     for variant in master.variants.iter().filter(|variant| !variant.is_i_frame) {
+        // Variants skipped downstream (zero BANDWIDTH, HDCP-restricted)
+        // do not count toward the expanded-variant bound.
+        if variant.bandwidth == 0
+            || variant
+                .hdcp_level
+                .is_some_and(|level| !matches!(level, m3u8_rs::HDCPLevel::None))
+        {
+            continue;
+        }
         let additional_variants = variant.video.as_deref().map_or(1, |group_id| {
             video_renditions_by_group.get(group_id).map_or(0, Vec::len)
         });
@@ -2011,14 +2020,27 @@ pub(crate) fn parse_hls_master_playlist(
         .into_iter()
         .filter(|variant| !variant.is_i_frame)
         .map(|variant| {
-            if variant.uri.is_empty() {
-                return Err(ManifestError::UnsupportedPlaylist);
-            }
+            // Per-variant usability gates run first: an unusable variant is
+            // skipped even if its own URI/group fields are malformed.
             if variant.bandwidth == 0 {
                 // BANDWIDTH is REQUIRED and carries the peak segment bit
                 // rate (RFC 8216 Section 4.3.4.2); zero makes only this
                 // variant unusable, so skip it and keep its siblings.
                 return Ok(vec![]);
+            }
+            // HDCP-LEVEL is consumed by m3u8-rs into the typed
+            // `hdcp_level` field; it never reaches `other_attributes`.
+            if variant
+                .hdcp_level
+                .is_some_and(|level| !matches!(level, m3u8_rs::HDCPLevel::None))
+            {
+                // RFC 8216 Section 4.3.4.2: clients without output copy
+                // protection SHOULD NOT load variants requiring HDCP. Skip
+                // this variant alone; unrestricted siblings still plan.
+                return Ok(vec![]);
+            }
+            if variant.uri.is_empty() {
+                return Err(ManifestError::UnsupportedPlaylist);
             }
             let variant_url = resolve_resource_url(&base_url, &variant.uri)?;
             let (width, height) = variant
@@ -2034,17 +2056,6 @@ pub(crate) fn parse_hls_master_playlist(
             };
             let stable_variant_id =
                 attribute("STABLE-VARIANT-ID").filter(|value| !value.is_empty());
-            // HDCP-LEVEL is consumed by m3u8-rs into the typed
-            // `hdcp_level` field; it never reaches `other_attributes`.
-            if variant
-                .hdcp_level
-                .is_some_and(|level| !matches!(level, m3u8_rs::HDCPLevel::None))
-            {
-                // RFC 8216 Section 4.3.4.2: clients without output copy
-                // protection SHOULD NOT load variants requiring HDCP. Skip
-                // this variant alone; unrestricted siblings still plan.
-                return Ok(vec![]);
-            }
             let video_range = attribute("VIDEO-RANGE");
             if video_range
                 .as_deref()
@@ -4091,6 +4102,17 @@ video/hd.m3u8
 "#;
         let master = parse_hls_master_playlist(BASE_URL, mixed)
             .expect("unrestricted variants must survive an HDCP sibling");
+        assert_eq!(master.variants.len(), 1);
+        assert_eq!(master.variants[0].bandwidth, 1_000_000);
+        let grouped = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="angles",NAME="Main",URI="video/main.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,HDCP-LEVEL=TYPE-0,VIDEO="angles"
+video/uhd.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/hd.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, grouped)
+            .expect("an HDCP group variant must not sink the plain sibling");
         assert_eq!(master.variants.len(), 1);
         assert_eq!(master.variants[0].bandwidth, 1_000_000);
         let allowed = br#"#EXTM3U

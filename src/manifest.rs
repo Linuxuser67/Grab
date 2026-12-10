@@ -6458,6 +6458,33 @@ a.ts
             Some(ManifestError::UnsupportedEncryption)
         );
 
+        // Same-format repeats before one segment are harmless last-wins:
+        // a redundant METHOD=NONE reset followed by the real identity key.
+        let sequential = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=NONE
+#EXT-X-KEY:METHOD=AES-128,URI="identity.key",KEYFORMAT="identity"
+#EXTINF:2,
+a.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, sequential).is_ok(),
+            "NONE followed by an identity key must plan with the identity key"
+        );
+        let same_format = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="first.key",KEYFORMAT="identity"
+#EXT-X-KEY:METHOD=AES-128,URI="second.key",KEYFORMAT="identity"
+#EXTINF:2,
+a.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, same_format).is_ok(),
+            "repeated identity keys before one segment keep last-wins"
+        );
+
         // Reversed order must reject too, not silently keep the identity key.
         let reversed = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

@@ -117,13 +117,32 @@ impl DownloadManager {
 
     /// Persist synchronously on the calling thread.
     ///
-    /// Only for segment-lifecycle transitions whose acks gate file
-    /// operations (SegmentsInit preallocation, prefix truncation,
-    /// single-stream fallback): the queue file must be durable before
-    /// the ack or the file change, unlike the coalesced async path.
-    /// Returns false when the queue file could not be made durable
-    /// (restore not ready, serialization failed, or the write failed):
-    /// ack-gated callers must not proceed on false.
+    /// Test builds and the cfg(test) coalesced path only; production
+    /// ack-gated callers use `persist_queue_durable` so the write/fsync
+    /// never blocks the GTK thread. Same durability contract and false
+    /// semantics as the async variant.
+    /// Async ack-gated persist: snapshot on the calling thread, then
+    /// serialize + write (temp file, fsync, rename, directory fsync) on a
+    /// blocking worker so queue-size-scaled I/O never stalls the GTK
+    /// thread. Callers await the same durability `persist_queue_sync`
+    /// reports; false means "not durable, do not ack".
+    pub(super) async fn persist_queue_durable(&self) -> bool {
+        if self.restore_state.get() != RestoreState::Ready {
+            self.restore_dirty.set(true);
+            return false;
+        }
+        let Some(queue) = self.snapshot_queue_inner(true) else {
+            return false;
+        };
+        let seq = next_queue_write_seq();
+        gio::spawn_blocking(move || {
+            Self::serialize_snapshot(queue)
+                .is_some_and(|text| Self::write_queue_file(&text, seq))
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     pub(super) fn persist_queue_sync(&self) -> bool {
         if self.restore_state.get() != RestoreState::Ready {
             self.restore_dirty.set(true);
@@ -378,7 +397,7 @@ impl DownloadManager {
     /// synchronous ack-gated persists, which call this on the GTK thread.
     pub(super) fn write_queue_file(text: &str, seq: u64) -> bool {
         // Resolve and prepare the parent here: this function runs on the writer
-        // task, synchronously in unit tests, or on the GTK thread for the
+        // task, synchronously in unit tests, or on a blocking worker for the
         // rare ack-gated persists.
         let queue_file = Self::queue_file();
         if let Some(parent) = queue_file.parent()

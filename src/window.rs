@@ -889,7 +889,10 @@ fn build_queue_stack(
 
 /// Coalesce bursty sync requests (per-keystroke search text, per-tick
 /// progress callbacks) into at most one run per main-context idle turn.
-fn coalesce_queue_sync(sync: Rc<dyn Fn()>) -> (Rc<dyn Fn()>, Rc<dyn Fn() -> bool>) {
+type QueueSync = Rc<dyn Fn()>;
+type QueueSyncFlush = Rc<dyn Fn() -> bool>;
+
+fn coalesce_queue_sync(sync: Rc<dyn Fn()>) -> (QueueSync, QueueSyncFlush) {
     let scheduled = Rc::new(Cell::new(false));
     let run = {
         let scheduled = Rc::clone(&scheduled);

@@ -3206,6 +3206,22 @@ video.m3u8
     }
 
     #[test]
+    fn accepts_extm3u_first_line_with_trailing_whitespace() {
+        // Trailing ASCII whitespace after EXTM3U is tolerated (as on every
+        // other playlist line); leading whitespace and BOM stay rejected
+        // by rejects_playlists_without_extm3u_first_line_or_with_bom.
+        for body in [
+            b"#EXTM3U \n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            b"#EXTM3U\t\r\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+        ] {
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body).is_ok(),
+                "trailing whitespace after EXTM3U must be tolerated"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_duplicate_singleton_playlist_tags() {
         let cases = [
             (

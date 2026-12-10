@@ -2219,6 +2219,11 @@ video.m3u8
             "EXTM3U must be the exact first line, not a prefix"
         );
         assert_eq!(
+            sniff_manifest_kind(b"#EXTM3U \n#EXT-X-ENDLIST"),
+            Some(crate::media_types::ManifestKind::Hls),
+            "trailing whitespace after EXTM3U is tolerated"
+        );
+        assert_eq!(
             sniff_manifest_kind(
                 b"\xef\xbb\xbf<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"/>"
             ),

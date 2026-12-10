@@ -1438,6 +1438,9 @@ fn standard_live_resource_sequence(filename: &str) -> Option<u64> {
     standard_live_resource_parts(filename)?.0.parse().ok()
 }
 
+/// The staged MAP filename hashes the stable URL identity plus the byte
+/// range (see `resource_filename`), so comparing MAP filenames compares
+/// both; the range never survives into the local playlist as a field.
 fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
     let media_identity = standard_live_resource_identity(&segment.uri).unwrap_or(&segment.uri);
     let key_identity = segment
@@ -5493,6 +5496,35 @@ segment.ts
             restored.prepare_update(&renamed_map).err(),
             Some(ManifestError::LiveSequenceGap),
             "restored accumulator must reject MAP URI changes"
+        );
+    }
+
+    #[test]
+    fn live_accumulator_rejects_map_byte_range_changes() {
+        // The staged MAP filename hashes URI+range, so a byte-range change
+        // under the same MAP URI must halt reconciliation like a rename.
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:4,\nsame.m4s\n#EXTINF:4,\nnext.m4s\n",
+        )
+        .expect("initial ranged-map live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let reranged = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"200@0\"\n#EXTINF:4,\nsame.m4s\n#EXTINF:4,\nnext.m4s\n#EXTINF:4,\nnew.m4s\n",
+        )
+        .expect("reranged-map live snapshot");
+        assert_eq!(
+            accumulator.prepare_update(&reranged).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a MAP byte-range change under a retained segment must halt"
         );
     }
 

@@ -2286,6 +2286,41 @@ enum HlsPlaylistKind {
     Media,
 }
 
+/// Return the KEYFORMAT of one EXT-X-KEY attribute list (implicit
+/// "identity" when absent), quote-aware like the other attribute scans.
+fn hls_key_keyformat(attributes: &[u8]) -> Vec<u8> {
+    fn entry_format(entry: &[u8]) -> Option<Vec<u8>> {
+        let entry = entry.trim_ascii();
+        let equals = entry.iter().position(|byte| *byte == b'=')?;
+        if entry[..equals].trim_ascii() != b"KEYFORMAT" {
+            return None;
+        }
+        let value = entry[equals + 1..].trim_ascii();
+        let value = if value.len() >= 2 && value[0] == b'"' && value[value.len() - 1] == b'"' {
+            &value[1..value.len() - 1]
+        } else {
+            value
+        };
+        Some(value.to_vec())
+    }
+
+    let mut quoted = false;
+    let mut start = 0;
+    for (index, byte) in attributes.iter().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                if let Some(format) = entry_format(&attributes[start..index]) {
+                    return format;
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    entry_format(&attributes[start..]).unwrap_or_else(|| b"identity".to_vec())
+}
+
 /// Return true when an attribute list contains the same attribute name twice.
 ///
 /// The scan is quote-aware because quoted attribute values may contain commas.
@@ -2338,13 +2373,13 @@ fn validate_rfc8216_playlist_structure(
     let mut seen_singletons = HashSet::<&[u8]>::new();
     let mut saw_media_segment = false;
     let mut saw_discontinuity = false;
-    let mut key_tags_since_uri = 0_usize;
+    let mut key_format_since_uri: Option<Vec<u8>> = None;
 
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
         if !line.is_empty() && !line.starts_with(b"#") {
             // URI line: the next segment starts a fresh key-tag group.
-            key_tags_since_uri = 0;
+            key_format_since_uri = None;
         }
         if !line.starts_with(b"#EXT") {
             continue;
@@ -2358,12 +2393,17 @@ fn validate_rfc8216_playlist_structure(
         let attributes = line.get(tag_end + 1..).unwrap_or_default();
 
         if playlist_kind == HlsPlaylistKind::Media && tag == b"#EXT-X-KEY" {
-            key_tags_since_uri += 1;
-            if key_tags_since_uri > 1 {
-                // Parallel KEY tags (multiple KEYFORMATs for one segment)
-                // exceed the single-active-key model; fall back instead of
-                // depending on parser last-wins order.
-                return Err(ManifestError::UnsupportedEncryption);
+            // Parallel KEY tags with different KEYFORMATs for one segment
+            // exceed the single-active-key model; fall back instead of
+            // depending on parser last-wins order. Same-format repeats are
+            // harmless last-wins (e.g. a redundant METHOD=NONE reset).
+            let keyformat = hls_key_keyformat(attributes);
+            match &key_format_since_uri {
+                None => key_format_since_uri = Some(keyformat),
+                Some(existing) if *existing != keyformat => {
+                    return Err(ManifestError::UnsupportedEncryption);
+                }
+                Some(_) => {}
             }
         }
 
@@ -6523,6 +6563,42 @@ a.ts
         assert_eq!(
             plan_hls_media_playlist(BASE_URL, body).err(),
             Some(ManifestError::UnsupportedEncryption)
+        );
+
+        // Same-format repeats before one segment are harmless last-wins:
+        // a redundant METHOD=NONE reset followed by the real identity key.
+        let sequential = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=NONE
+#EXT-X-KEY:METHOD=AES-128,URI="identity.key",KEYFORMAT="identity"
+#EXTINF:2,
+a.ts
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, sequential)
+            .expect("NONE followed by an identity key must plan");
+        assert!(
+            plan.resources.iter().any(|resource| {
+                resource.kind == HlsResourceKind::Key
+                    && resource.url.path().ends_with("identity.key")
+            }),
+            "the identity key (last wins) must be the planned key resource"
+        );
+        let same_format = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="first.key",KEYFORMAT="identity"
+#EXT-X-KEY:METHOD=AES-128,URI="second.key",KEYFORMAT="identity"
+#EXTINF:2,
+a.ts
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, same_format)
+            .expect("repeated identity keys before one segment must plan");
+        assert!(
+            plan.resources.iter().any(|resource| {
+                resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("second.key")
+            }),
+            "the second identity key (last wins) must be planned"
         );
 
         // Reversed order must reject too, not silently keep the identity key.

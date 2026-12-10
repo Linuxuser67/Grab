@@ -147,7 +147,11 @@ fn substitute_hex_segments(
             let hex = substituted
                 .split_once('=')
                 .map(|(_, value)| value.trim_start())
-                .and_then(|value| value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")))
+                .and_then(|value| {
+                    value
+                        .strip_prefix("0x")
+                        .or_else(|| value.strip_prefix("0X"))
+                })
                 .unwrap_or_default();
             if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(unsupported(

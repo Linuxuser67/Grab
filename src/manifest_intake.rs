@@ -1883,6 +1883,27 @@ video.m3u8
     }
 
     #[test]
+    fn manifest_status_error_carries_the_status_code() {
+        // Poll resync logic keys off a typed 400 (blocking-reload advance
+        // limit), not formatted message text.
+        assert!(matches!(
+            manifest_status_error(reqwest::StatusCode::BAD_REQUEST, ManifestFetchMode::Download),
+            ManifestIntakeError::HttpStatus(400, _)
+        ));
+        assert!(matches!(
+            manifest_status_error(reqwest::StatusCode::NOT_FOUND, ManifestFetchMode::Download),
+            ManifestIntakeError::HttpStatus(404, _)
+        ));
+        assert!(matches!(
+            manifest_status_error(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                ManifestFetchMode::Download
+            ),
+            ManifestIntakeError::Retryable(_)
+        ));
+    }
+
+    #[test]
     fn typed_protocol_hints_require_the_matching_manifest_signature() {
         use crate::extension_server::ManifestHint;
         let hls = crate::media_types::ManifestKind::Hls;

@@ -1328,6 +1328,23 @@ mod tests {
     }
 
     #[test]
+    fn storyboard_image_cue_vtt_is_not_a_caption_track() {
+        // Players also load storyboard/thumbnail WebVTT whose cue payloads
+        // are sprite URLs (#xywh=...). Muxing that as dialogue captions
+        // renders raw image URLs on screen; it must be skipped so intake
+        // falls through to the real dialogue candidate.
+        let storyboard = b"WEBVTT\n\n00:00:00.000 --> 00:00:25.430\nhttps://img-place.example/thumb0000.jpg#xywh=0,0,200,112\n\n00:00:25.430 --> 00:00:50.860\nhttps://img-place.example/thumb0000.jpg#xywh=200,0,200,112\n";
+        assert!(!valid_vtt(storyboard), "image-cue WebVTT is not dialogue");
+        assert!(!valid_caption(storyboard, "vtt"));
+
+        let dialogue = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello.\n\n00:00:03.000 --> 00:00:04.000\nSee https://img-place.example/x.jpg#xywh=0,0,200,112 for details.\n";
+        assert!(
+            valid_vtt(dialogue),
+            "a mostly-text track stays valid even with an image-cue line"
+        );
+    }
+
+    #[test]
     fn prepare_caption_timestamps_maps_external_webvtt_onto_source_clock() {
         let mapped_source = b"\xef\xbb\xbf \nWEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:1026000\n\n00:00:01.000 --> 00:00:02.000\nMapped\n";
         let (mapped, timestamp_map_applied) =

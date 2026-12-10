@@ -107,7 +107,9 @@ segments are retained and the playback hint is omitted from the local playlist.
 manifest, select a Pathway, or apply pathway-driven host or URI rewriting.
 The variants a master advertises are downloaded directly as listed, which
 is the correct semantics for a recorder (steering only reprioritizes
-redundant pathways for playback).
+redundant pathways for playback). Variants differing only by pathway
+collapse to the first advertised URI; if that pathway is dead the
+download fails instead of switching pathways like a steering client.
 Media-playlist NAME/VALUE and QUERYPARAM variable substitution is supported
 for ordinary HLS and LL-HLS. Master-playlist
 NAME/VALUE and QUERYPARAM variables are expanded in variant and rendition

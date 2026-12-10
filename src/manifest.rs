@@ -2268,6 +2268,28 @@ pub(crate) fn parse_hls_master_playlist(
         .flatten()
         .collect::<Vec<_>>();
 
+    // Content-steering masters may advertise the same presentation on
+    // several pathways. Grab does not fetch the steering manifest, so
+    // collapse variants that differ only by pathway/host, keeping the
+    // first advertised URI for each distinct presentation.
+    let mut seen_variants = HashSet::new();
+    variants.retain(|variant| {
+        seen_variants.insert((
+            variant.bandwidth,
+            variant.average_bandwidth,
+            variant.width,
+            variant.height,
+            variant.codecs.clone(),
+            variant.video_range.clone(),
+            variant.frame_rate.map(f64::to_bits),
+            variant.audio_group.clone(),
+            variant.subtitles_group.clone(),
+            variant.video_rendition_group.clone(),
+            variant.video_rendition_name.clone(),
+            variant.stable_variant_id.clone(),
+        ))
+    });
+
     if variants.is_empty() {
         return Err(ManifestError::NoVideoVariants);
     }
@@ -2538,6 +2560,7 @@ fn validate_rfc8216_playlist_structure(
         let is_master_tag = tag == b"#EXT-X-MEDIA"
             || tag == b"#EXT-X-STREAM-INF"
             || tag == b"#EXT-X-I-FRAME-STREAM-INF"
+            || tag == b"#EXT-X-CONTENT-STEERING"
             || tag == b"#EXT-X-SESSION-DATA"
             || tag == b"#EXT-X-SESSION-KEY";
         let is_media_tag = tag == b"#EXTINF"
@@ -2563,6 +2586,7 @@ fn validate_rfc8216_playlist_structure(
 
         let singleton = tag == b"#EXT-X-VERSION"
             || tag == b"#EXT-X-INDEPENDENT-SEGMENTS"
+            || tag == b"#EXT-X-CONTENT-STEERING"
             || tag == b"#EXT-X-START"
             || (playlist_kind == HlsPlaylistKind::Media
                 && (tag == b"#EXT-X-TARGETDURATION"
@@ -6801,12 +6825,33 @@ a.ts
 #EXT-X-CONTENT-STEERING:SERVER-URI="steering.json",PATHWAY-ID="cdn-a"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,PATHWAY-ID="cdn-a"
 video/a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,PATHWAY-ID="cdn-b"
+video/a-alt.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=2000000
 video/default.m3u8
 "#;
         let master = parse_hls_master_playlist(BASE_URL, body)
             .expect("steering only reprioritizes pathways; advertised variants download directly");
-        assert_eq!(master.variants.len(), 2);
+        assert_eq!(
+            master.variants.len(),
+            2,
+            "pathway-only duplicates collapse to the first advertised variant"
+        );
+        assert_eq!(
+            master.variants[0].url.as_str(),
+            "https://cdn.example.test/path/video/a.m3u8"
+        );
+    }
+
+    #[test]
+    fn duplicate_content_steering_tags_are_rejected() {
+        let body = br#"#EXTM3U
+#EXT-X-CONTENT-STEERING:SERVER-URI="one.json",PATHWAY-ID="cdn-a"
+#EXT-X-CONTENT-STEERING:SERVER-URI="two.json",PATHWAY-ID="cdn-b"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/a.m3u8
+"#;
+        assert!(parse_hls_master_playlist(BASE_URL, body).is_err());
     }
 
     #[test]

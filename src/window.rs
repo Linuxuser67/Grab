@@ -910,6 +910,7 @@ fn coalesce_queue_sync(sync: Rc<dyn Fn()>) -> (Rc<dyn Fn()>, Rc<dyn Fn() -> bool
             if scheduled.replace(true) {
                 return;
             }
+            let run = Rc::clone(&run);
             glib::idle_add_local_once(move || {
                 run();
             });

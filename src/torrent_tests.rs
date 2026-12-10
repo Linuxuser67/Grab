@@ -5,6 +5,15 @@ const MAGNET: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbb
 const BARE_HASH: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
 
 #[test]
+fn resumed_metadata_absence_fails_closed() {
+    // A session-restored handle whose metadata has not loaded must be
+    // treated as unverified, never as clean.
+    assert!(resumed_metadata_hostile(None));
+    assert!(resumed_metadata_hostile(Some(true)));
+    assert!(!resumed_metadata_hostile(Some(false)));
+}
+
+#[test]
 fn classifies_magnets() {
     assert!(is_magnet("magnet:?xt=urn:btih:abc"));
     assert!(is_magnet("MAGNET:?xt=urn:btih:abc"));

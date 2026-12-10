@@ -125,7 +125,7 @@ Deliberate RFC 8216 deviations in the native path:
   this is a deliberate credential/MITM posture, not an oversight.
 - Under-declared `EXT-X-VERSION` values are tolerated (a playlist declaring
   version 3 but carrying `EXT-X-MAP` is still planned, and the local
-  playlist is rewritten at the computed minimum version). Versions above 9
+  playlist is rewritten at the computed minimum version). Versions above 11
   are rejected by the native planner.
 - An `EXT-X-MAP` `BYTERANGE` without an explicit offset is rejected; the
   implicit-offset definition only covers media segments.

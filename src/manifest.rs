@@ -2395,10 +2395,11 @@ fn validate_rfc8216_playlist_structure(
             let version = std::str::from_utf8(attributes.trim_ascii())
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok());
-            // Grab supports RFC 8216 version 7 and the draft extensions
-            // declaring versions 8 and 9. Higher versions may redefine
-            // tag semantics, so they must fall back (Section 6.3.1).
-            if !matches!(version, Some(1..=9)) {
+            // Grab supports RFC 8216 version 7 plus draft extensions
+            // through version 11 (QUERYPARAM). Version 10 daterange delta
+            // and version 12+ REQ semantics stay gated by their feature
+            // checks; higher versions may redefine tags (Section 6.3.1).
+            if !matches!(version, Some(1..=11)) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
         }
@@ -3247,11 +3248,12 @@ video.m3u8
 
     #[test]
     fn rejects_playlist_versions_above_the_supported_ceiling() {
-        // Grab supports RFC 8216 version 7 plus the draft LL-HLS and
-        // variable extensions that declare versions 8 and 9. Higher
-        // versions may change tag semantics (RFC 8216 Section 6.3.1) and
-        // must fall back instead of being planned.
-        for version in [10_usize, 99] {
+        // Draft Section 8 assigns QUERYPARAM variable substitution to
+        // version 11 and delta daterange skipping to version 10; Grab
+        // supports the former and rejects the latter downstream, so the
+        // supported ceiling is 11. Versions 12+ (REQ- attributes, non-CC
+        // INSTREAM-ID) remain outside the profile.
+        for version in [12_usize, 99] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
             );
@@ -3267,7 +3269,7 @@ video.m3u8
                 "master VERSION:{version} must fall back"
             );
         }
-        for version in [7_usize, 9] {
+        for version in [7_usize, 9, 11] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
             );

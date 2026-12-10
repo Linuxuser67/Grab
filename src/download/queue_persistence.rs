@@ -142,6 +142,7 @@ impl DownloadManager {
         .unwrap_or(false)
     }
 
+    #[cfg(test)]
     pub(super) fn persist_queue_sync(&self) -> bool {
         if self.restore_state.get() != RestoreState::Ready {
             self.restore_dirty.set(true);

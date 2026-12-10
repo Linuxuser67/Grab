@@ -1084,9 +1084,9 @@ fn valid_caption(bytes: &[u8], format: &str) -> bool {
 }
 
 fn valid_vtt(bytes: &[u8]) -> bool {
-    if std::str::from_utf8(bytes).is_err() {
+    let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
-    }
+    };
     let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     let body = body
         .iter()
@@ -1095,7 +1095,61 @@ fn valid_vtt(bytes: &[u8]) -> bool {
     let Some(rest) = body.strip_prefix(b"WEBVTT") else {
         return false;
     };
-    rest.first().is_none_or(u8::is_ascii_whitespace)
+    if !rest.first().is_none_or(u8::is_ascii_whitespace) {
+        return false;
+    }
+    !webvtt_is_image_cue_track(text)
+}
+
+/// Whether a WebVTT track is a storyboard/thumbnail track: cue payloads are
+/// sprite image references (`#xywh=...` fragments) instead of dialogue.
+/// Muxing one renders raw image URLs as captions, so intake skips it and
+/// falls through to the next candidate. A mostly-text track that merely
+/// mentions an image URL stays valid.
+fn webvtt_is_image_cue_track(text: &str) -> bool {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut image_payloads = 0_usize;
+    let mut text_payloads = 0_usize;
+    let mut in_header = true;
+    let mut in_timing_block = false;
+    let mut payload_ahead = false;
+    for line in normalized.lines() {
+        if in_header {
+            if line.trim().is_empty() {
+                in_header = false;
+            }
+            continue;
+        }
+        if line.trim().is_empty() {
+            in_timing_block = false;
+            payload_ahead = false;
+            continue;
+        }
+        if !in_timing_block {
+            // Block header: NOTE/STYLE/REGION blocks carry no cues; a cue
+            // block starts at its timing line (optionally after a cue
+            // identifier line, which payload_ahead distinguishes below).
+            if line.starts_with("NOTE") || line.starts_with("STYLE") || line.starts_with("REGION") {
+                in_timing_block = true;
+                payload_ahead = false;
+                continue;
+            }
+            if line.contains("-->") {
+                in_timing_block = true;
+                payload_ahead = true;
+            }
+            // Otherwise this is a cue identifier; payload follows timing.
+            continue;
+        }
+        if payload_ahead {
+            if line.contains("#xywh=") {
+                image_payloads += 1;
+            } else {
+                text_payloads += 1;
+            }
+        }
+    }
+    image_payloads > 0 && image_payloads > text_payloads
 }
 
 fn valid_srt(bytes: &[u8]) -> bool {
@@ -1325,6 +1379,23 @@ mod tests {
             b"\xef\xbb\xbf  \nWEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n"
         ));
         assert!(valid_vtt(b"WEBVTT"));
+    }
+
+    #[test]
+    fn storyboard_image_cue_vtt_is_not_a_caption_track() {
+        // Players also load storyboard/thumbnail WebVTT whose cue payloads
+        // are sprite URLs (#xywh=...). Muxing that as dialogue captions
+        // renders raw image URLs on screen; it must be skipped so intake
+        // falls through to the real dialogue candidate.
+        let storyboard = b"WEBVTT\n\n00:00:00.000 --> 00:00:25.430\nhttps://img-place.example/thumb0000.jpg#xywh=0,0,200,112\n\n00:00:25.430 --> 00:00:50.860\nhttps://img-place.example/thumb0000.jpg#xywh=200,0,200,112\n";
+        assert!(!valid_vtt(storyboard), "image-cue WebVTT is not dialogue");
+        assert!(!valid_caption(storyboard, "vtt"));
+
+        let dialogue = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello.\n\n00:00:03.000 --> 00:00:04.000\nSee https://img-place.example/x.jpg#xywh=0,0,200,112 for details.\n";
+        assert!(
+            valid_vtt(dialogue),
+            "a mostly-text track stays valid even with an image-cue line"
+        );
     }
 
     #[test]

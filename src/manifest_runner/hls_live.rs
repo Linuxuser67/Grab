@@ -1064,8 +1064,11 @@ async fn poll_live_hls_track(
                 client,
                 transfer.resource_retry_client,
                 track.playlist_url.as_str(),
-                track.blocking_reload(),
-                can_skip_until,
+                crate::manifest_intake::LivePlaylistReload {
+                    blocking_reload: track.blocking_reload(),
+                    target_duration: track.target_duration,
+                    can_skip_until,
+                },
                 &track.inherited_variables,
                 transport_policy,
             ) => result,

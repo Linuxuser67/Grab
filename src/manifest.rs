@@ -6204,6 +6204,46 @@ one.ts
     }
 
     #[test]
+    fn accepts_keyformatversions_lists_containing_version_1() {
+        // RFC 8216 Section 4.3.2.4: KEYFORMATVERSIONS lists every version
+        // the key instance complies with, so a list containing "1" is
+        // usable by an identity version-1 client.
+        for versions in ["1/2", "2/1"] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"{versions}\"\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n"
+            );
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body.as_bytes()).is_ok(),
+                "KEYFORMATVERSIONS={versions} includes supported version 1"
+            );
+        }
+        let unsupported = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"2\"\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n";
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, unsupported.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+    }
+
+    #[test]
+    fn rejects_parallel_key_tags_for_one_segment() {
+        // RFC 8216 permits parallel EXT-X-KEY tags with different KEYFORMATs
+        // for one segment; Grab's single-key model must fall back rather
+        // than silently picking one of them.
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="identity.key",KEYFORMAT="identity"
+#EXT-X-KEY:METHOD=AES-128,URI="vendor.key",KEYFORMAT="com.example.vendor"
+#EXTINF:2,
+a.ts
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+    }
+
+    #[test]
     fn content_steering_requires_fallback_until_pathway_selection_is_implemented() {
         let body = br#"#EXTM3U
 #EXT-X-CONTENT-STEERING:SERVER-URI="steering.json",PATHWAY-ID="cdn-a"

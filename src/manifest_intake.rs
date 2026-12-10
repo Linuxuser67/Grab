@@ -1351,14 +1351,47 @@ async fn fetch_manifest_with_options(
     }
 }
 
-/// Whether a request error is worth retrying (timeout or connection
-/// reset); deterministic failures (DNS, TLS, refused) fall back.
-pub(super) fn manifest_request_error_is_retryable(error: &reqwest::Error) -> bool {
-    error.is_timeout() || has_connection_reset_cause(error)
+/// io kinds that come from transient transport conditions (a dropped or
+/// restarting peer, a routing/DNS hiccup) rather than deterministic
+/// configuration: one retry recovers the common cases.
+fn io_kind_is_transient(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        kind,
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::TimedOut
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::AddrNotAvailable
+    )
 }
 
-/// Only request timeouts and connection resets are worth retrying. DNS guard,
-/// TLS, redirect-policy and other deterministic failures fall back immediately.
+fn has_transient_transport_cause(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(cause) = current {
+        if cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| io_kind_is_transient(error.kind()))
+        {
+            return true;
+        }
+        current = std::error::Error::source(cause);
+    }
+    false
+}
+
+/// Whether a request error is worth retrying: timeouts, DNS hiccups, and
+/// transient transport failures. Deterministic failures (TLS, redirect
+/// policy, malformed requests) still fall back immediately.
+pub(super) fn manifest_request_error_is_retryable(error: &reqwest::Error) -> bool {
+    error.is_timeout() || error.is_dns() || has_transient_transport_cause(error)
+}
+
+/// Only timeouts and transient transport failures are worth retrying. TLS,
+/// redirect-policy and other deterministic failures fall back immediately.
 fn manifest_request_error(context: &str, error: reqwest::Error) -> ManifestIntakeError {
     let timed_out = error.is_timeout();
     let connection_reset = has_connection_reset_cause(&error);

@@ -2494,6 +2494,31 @@ async fn prepare_live_hls_finalization(
         .await?;
     }
 
+    if !destination_parts {
+        // A mid-capture format change may have left a partial destination
+        // part armed on a sibling track; the staged playlist is authoritative.
+        cleanup_manifest_destination_part_if_present(
+            staging,
+            destination,
+            item_id,
+            &video_dir,
+            TrackKind::Video,
+            TrackKind::Video.part_filename(TrackFileFormat::Ts),
+        )
+        .await?;
+        if has_audio {
+            cleanup_manifest_destination_part_if_present(
+                staging,
+                destination,
+                item_id,
+                &audio_dir,
+                TrackKind::Audio,
+                TrackKind::Audio.part_filename(TrackFileFormat::Ts),
+            )
+            .await?;
+        }
+    }
+
     if destination_parts {
         loop {
             match hls_live::complete_saved_live_hls_destination_parts(

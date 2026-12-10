@@ -6432,7 +6432,7 @@ fn packed_audio_demuxer(plan: &HlsPlan) -> &'static str {
             Some("aac") => "aac",
             Some("mp3") => "mp3",
             Some("ac3") => "ac3",
-            Some("ec3") => "eac3",
+            Some("ec3") | Some("eac3") => "eac3",
             _ => return "data",
         };
         if demuxer.is_some_and(|existing| existing != candidate) {
@@ -7157,6 +7157,7 @@ mod tests {
             ("mp3", "mp3"),
             ("ac3", "ac3"),
             ("ec3", "eac3"),
+            ("eac3", "eac3"),
         ] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.{extension}\n#EXT-X-ENDLIST\n"

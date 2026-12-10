@@ -373,7 +373,8 @@ impl From<String> for ManifestRunError {
 impl From<crate::manifest_intake::ManifestIntakeError> for ManifestRunError {
     fn from(error: crate::manifest_intake::ManifestIntakeError) -> Self {
         match error {
-            crate::manifest_intake::ManifestIntakeError::Unsupported(error) => {
+            crate::manifest_intake::ManifestIntakeError::Unsupported(error)
+            | crate::manifest_intake::ManifestIntakeError::HttpStatus(_, error) => {
                 Self::Unsupported(error)
             }
             crate::manifest_intake::ManifestIntakeError::Retryable(error) => Self::Retryable(error),

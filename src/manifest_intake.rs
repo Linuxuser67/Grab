@@ -218,6 +218,9 @@ fn is_cacheable_static_manifest(lookup: &ManifestLookup) -> bool {
 #[derive(Debug)]
 pub(crate) enum ManifestIntakeError {
     Unsupported(String),
+    /// Non-retryable HTTP status with its code, so callers can key off the
+    /// status (e.g. blocking-reload 400 resync) instead of message text.
+    HttpStatus(u16, String),
     Retryable(String),
     Failed(String),
 }
@@ -225,9 +228,10 @@ pub(crate) enum ManifestIntakeError {
 impl std::fmt::Display for ManifestIntakeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::Unsupported(message) | Self::Retryable(message) | Self::Failed(message) => {
-                message
-            }
+            Self::Unsupported(message)
+            | Self::HttpStatus(_, message)
+            | Self::Retryable(message)
+            | Self::Failed(message) => message,
         };
         formatter.write_str(message)
     }
@@ -1474,7 +1478,7 @@ fn manifest_status_error(
     if retryable {
         ManifestIntakeError::Retryable(message)
     } else {
-        ManifestIntakeError::Unsupported(message)
+        ManifestIntakeError::HttpStatus(status.as_u16(), message)
     }
 }
 
@@ -1880,6 +1884,30 @@ video.m3u8
             Duration::from_secs(185),
             "a hostile target duration stays capped"
         );
+    }
+
+    #[test]
+    fn manifest_status_error_carries_the_status_code() {
+        // Poll resync logic keys off a typed 400 (blocking-reload advance
+        // limit), not formatted message text.
+        assert!(matches!(
+            manifest_status_error(
+                reqwest::StatusCode::BAD_REQUEST,
+                ManifestFetchMode::Download
+            ),
+            ManifestIntakeError::HttpStatus(400, _)
+        ));
+        assert!(matches!(
+            manifest_status_error(reqwest::StatusCode::NOT_FOUND, ManifestFetchMode::Download),
+            ManifestIntakeError::HttpStatus(404, _)
+        ));
+        assert!(matches!(
+            manifest_status_error(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                ManifestFetchMode::Download
+            ),
+            ManifestIntakeError::Retryable(_)
+        ));
     }
 
     #[test]
@@ -2381,7 +2409,7 @@ video.m3u8
             assert!(
                 matches!(
                     manifest_status_error(status, ManifestFetchMode::Preview),
-                    ManifestIntakeError::Unsupported(_)
+                    ManifestIntakeError::HttpStatus(_, _)
                 ),
                 "preview HTTP {status} should yield immediately to yt-dlp"
             );
@@ -2409,7 +2437,7 @@ video.m3u8
         ] {
             assert!(matches!(
                 manifest_status_error(status, ManifestFetchMode::Download),
-                ManifestIntakeError::Unsupported(_)
+                ManifestIntakeError::HttpStatus(_, _)
             ));
         }
     }

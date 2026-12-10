@@ -1189,7 +1189,13 @@ impl PlanAcc {
                 }
                 let is_final = context.parent_complete && index + 1 == parts.len();
                 if !part.independent && !is_final && seconds + tolerance < target * 0.85 {
-                    return Err(ManifestError::InvalidDuration);
+                    // Producer rule some encoders bend; the media is still
+                    // usable and closed-parent closure sums guard timing.
+                    tracing::warn!(
+                        duration_secs = seconds,
+                        part_target_secs = target,
+                        "LL-HLS part shorter than 85% of PART-TARGET; keeping the media"
+                    );
                 }
             }
             let url = resolve_hls_media_resource_url(context.base_url, &part.uri)?;

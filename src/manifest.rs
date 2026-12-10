@@ -1836,9 +1836,11 @@ fn validate_hls_closed_caption_groups(
     }
 
     let mut referenced_groups = HashSet::new();
+    let mut saw_none = false;
     for variant in variants {
         match variant.closed_captions.as_ref() {
-            None | Some(m3u8_rs::ClosedCaptionGroupId::None) => {}
+            None => {}
+            Some(m3u8_rs::ClosedCaptionGroupId::None) => saw_none = true,
             Some(m3u8_rs::ClosedCaptionGroupId::GroupId(group))
                 if declared_groups.contains(&group.as_str()) =>
             {
@@ -1846,6 +1848,12 @@ fn validate_hls_closed_caption_groups(
             }
             Some(_) => return Err(ManifestError::UnsupportedPlaylist),
         }
+    }
+
+    // RFC 8216 Section 4.3.4.2: if any variant declares
+    // CLOSED-CAPTIONS=NONE, every variant must declare NONE.
+    if saw_none && !referenced_groups.is_empty() {
+        return Err(ManifestError::UnsupportedPlaylist);
     }
 
     // A caption rendition that is never referenced by a variant would otherwise
@@ -1997,6 +2005,11 @@ pub(crate) fn parse_hls_master_playlist(
         .filter(|variant| !variant.is_i_frame)
         .map(|variant| {
             if variant.uri.is_empty() {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
+            if variant.bandwidth == 0 {
+                // BANDWIDTH is REQUIRED and carries the peak segment bit
+                // rate (RFC 8216 Section 4.3.4.2); zero is not usable.
                 return Err(ManifestError::UnsupportedPlaylist);
             }
             let variant_url = resolve_resource_url(&base_url, &variant.uri)?;

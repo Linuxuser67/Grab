@@ -1448,7 +1448,7 @@ fn manifest_request_error(context: &str, error: reqwest::Error) -> ManifestIntak
     if retryable {
         ManifestIntakeError::Retryable(message)
     } else {
-        ManifestIntakeError::HttpStatus(status.as_u16(), message)
+        ManifestIntakeError::Unsupported(message)
     }
 }
 
@@ -1478,7 +1478,7 @@ fn manifest_status_error(
     if retryable {
         ManifestIntakeError::Retryable(message)
     } else {
-        ManifestIntakeError::Unsupported(message)
+        ManifestIntakeError::HttpStatus(status.as_u16(), message)
     }
 }
 

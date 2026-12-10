@@ -1383,11 +1383,14 @@ fn has_transient_transport_cause(error: &(dyn std::error::Error + 'static)) -> b
     false
 }
 
-/// Whether a request error is worth retrying: timeouts, DNS hiccups, and
-/// transient transport failures. Deterministic failures (TLS, redirect
-/// policy, malformed requests) still fall back immediately.
+/// Whether a request error is worth retrying: timeouts and transient
+/// transport failures (resets, refusals, unreachable networks). DNS
+/// failures stay deterministic here — a permanent NXDOMAIN must fall back
+/// rather than dead-end in a manual retry loop — as do TLS, redirect
+/// policy, and cert failures (handshake resets/timeouts still retry via
+/// the transient walk).
 pub(super) fn manifest_request_error_is_retryable(error: &reqwest::Error) -> bool {
-    error.is_timeout() || error.is_dns() || has_transient_transport_cause(error)
+    error.is_timeout() || has_transient_transport_cause(error)
 }
 
 /// Only timeouts and transient transport failures are worth retrying. TLS,
@@ -2537,12 +2540,14 @@ video.m3u8
     }
 
     #[test]
-    fn manifest_transport_retries_only_timeouts_and_connection_resets() {
+    fn manifest_transport_classifies_reset_and_refused_causes() {
         let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
         let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
         assert!(has_connection_reset_cause(&reset));
         assert!(!has_connection_reset_cause(&refused));
-        assert!(!has_connection_reset_cause(&std::io::Error::other(
+        assert!(has_transient_transport_cause(&reset));
+        assert!(has_transient_transport_cause(&refused));
+        assert!(!has_transient_transport_cause(&std::io::Error::other(
             "DNS resolution was refused by the guarded resolver"
         )));
     }
@@ -2610,7 +2615,10 @@ video.m3u8
 
         let classified = manifest_request_error("Could not retrieve the stream manifest", error);
         let message = classified.to_string();
-        assert!(matches!(classified, ManifestIntakeError::Unsupported(_)));
+        assert!(
+            matches!(classified, ManifestIntakeError::Retryable(_)),
+            "a refused connection is transient and must retry natively"
+        );
         assert!(message.contains("Could not retrieve the stream manifest"));
         assert!(!message.contains("secret-token"));
     }

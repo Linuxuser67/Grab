@@ -5264,8 +5264,8 @@ async fn send_manifest_resource_request_once(
         .await
         .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?
         .map_err(|error| {
-            // Match intake: only timeouts/resets retry; deterministic
-            // transport failures fall back immediately.
+            // Match intake: only timeouts and transient transport failures
+            // retry; deterministic failures fall back immediately.
             let retryable = crate::manifest_intake::manifest_request_error_is_retryable(&error);
             let message = format!("{failure_message}: {}", error.without_url());
             if retryable {

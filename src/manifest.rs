@@ -1438,9 +1438,9 @@ fn standard_live_resource_sequence(filename: &str) -> Option<u64> {
     standard_live_resource_parts(filename)?.0.parse().ok()
 }
 
-/// The staged MAP filename hashes URI+byte range (see `resource_filename`),
-/// so comparing MAP filenames compares both; the range never survives into
-/// the local playlist as a separate field.
+/// The staged MAP filename hashes the stable URL identity plus the byte
+/// range (see `resource_filename`), so comparing MAP filenames compares
+/// both; the range never survives into the local playlist as a field.
 fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
     let media_identity = standard_live_resource_identity(&segment.uri).unwrap_or(&segment.uri);
     let key_identity = segment

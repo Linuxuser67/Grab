@@ -1891,7 +1891,10 @@ video.m3u8
         // Poll resync logic keys off a typed 400 (blocking-reload advance
         // limit), not formatted message text.
         assert!(matches!(
-            manifest_status_error(reqwest::StatusCode::BAD_REQUEST, ManifestFetchMode::Download),
+            manifest_status_error(
+                reqwest::StatusCode::BAD_REQUEST,
+                ManifestFetchMode::Download
+            ),
             ManifestIntakeError::HttpStatus(400, _)
         ));
         assert!(matches!(

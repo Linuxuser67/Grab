@@ -2016,8 +2016,9 @@ pub(crate) fn parse_hls_master_playlist(
             }
             if variant.bandwidth == 0 {
                 // BANDWIDTH is REQUIRED and carries the peak segment bit
-                // rate (RFC 8216 Section 4.3.4.2); zero is not usable.
-                return Err(ManifestError::UnsupportedPlaylist);
+                // rate (RFC 8216 Section 4.3.4.2); zero makes only this
+                // variant unusable, so skip it and keep its siblings.
+                return Ok(vec![]);
             }
             let variant_url = resolve_resource_url(&base_url, &variant.uri)?;
             let (width, height) = variant
@@ -2040,8 +2041,9 @@ pub(crate) fn parse_hls_master_playlist(
                 .is_some_and(|level| !matches!(level, m3u8_rs::HDCPLevel::None))
             {
                 // RFC 8216 Section 4.3.4.2: clients without output copy
-                // protection SHOULD NOT load variants requiring HDCP.
-                return Err(ManifestError::UnsupportedPlaylist);
+                // protection SHOULD NOT load variants requiring HDCP. Skip
+                // this variant alone; unrestricted siblings still plan.
+                return Ok(vec![]);
             }
             let video_range = attribute("VIDEO-RANGE");
             if video_range

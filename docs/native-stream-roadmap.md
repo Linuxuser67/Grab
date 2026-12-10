@@ -94,7 +94,9 @@ Mainstream Apple codec metadata is retained on selected variants: H.264
 (avc1), HEVC (hvc1), AAC-LC (mp4a.40.2), E-AC-3 (ec-3) and AC-3
 (ac-3) identifiers remain available for stream selection and profile
 verification. VIDEO-RANGE accepts the Apple SDR, HLG and PQ values; unknown
-values fall back instead of being silently discarded. Native finalization uses
+values fall back instead of being silently discarded. Variants declaring HDCP-LEVEL other than
+NONE, or a zero BANDWIDTH, are skipped during master planning; the
+master falls back only when no usable variant remains. Native finalization uses
 FFmpeg stream copy and does not transcode unsupported codecs. FFmpeg/ffprobe
 integration fixtures cover AVC/AAC SDR, HEVC/E-AC-3 PQ and AVC/AC-3 fallback
 when the corresponding encoders are present on the test host. This matrix does

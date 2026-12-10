@@ -1198,7 +1198,8 @@ async fn poll_live_hls_track(
                 track.next_poll_at = Some(Instant::now());
                 return Ok(LiveHlsSnapshotOutcome::RetryScheduled);
             }
-            Err(crate::manifest_intake::ManifestIntakeError::Unsupported(error)) => {
+            Err(crate::manifest_intake::ManifestIntakeError::Unsupported(error))
+            | Err(crate::manifest_intake::ManifestIntakeError::HttpStatus(_, error)) => {
                 return preserve_captured_or_fail(
                     track,
                     &track.playlist_url,
@@ -1997,6 +1998,55 @@ mod destination_part_tests {
         assert!(track.next_poll_at.is_some());
         assert_eq!(track.accumulator.segment_count(), 1);
         server.await.expect("playlist error server task");
+    }
+
+    #[tokio::test]
+    async fn blocking_reload_http_404_preserves_captured_media() {
+        // A non-400 HttpStatus from a blocking reload must still take the
+        // preserve path, not fall through to a hard error.
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n",
+        )
+        .expect("initial LL live playlist");
+        let accumulator = committed_part_accumulator(&initial);
+        let (request_url, server, server_address) =
+            spawn_live_playlist_status_server(404, "Not Found").await;
+        let mut track = live_track_from_plan(&initial, accumulator);
+        track.playlist_url = request_url;
+        track.set_blocking_reload(Some((705, Some(3))));
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", server_address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let outcome = poll_live_hls_track(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            BASE_URL,
+            &mut track,
+            &mut abort,
+            &mut guarded_child_hosts,
+            0,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+        )
+        .await
+        .expect("a 404 blocking response must preserve captured media, not hard-fail");
+
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::ContinuityLost);
+        assert_eq!(track.accumulator.segment_count(), 2);
+        server.await.expect("playlist status server task");
     }
 
     #[tokio::test]

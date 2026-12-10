@@ -6431,6 +6431,8 @@ fn packed_audio_demuxer(plan: &HlsPlan) -> &'static str {
         let candidate = match extension.as_deref() {
             Some("aac") => "aac",
             Some("mp3") => "mp3",
+            Some("ac3") => "ac3",
+            Some("ec3") | Some("eac3") => "eac3",
             _ => return "data",
         };
         if demuxer.is_some_and(|existing| existing != candidate) {
@@ -7145,6 +7147,33 @@ async fn run_ffmpeg_with_offsets_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_audio_demuxer_recognizes_ac3_and_eac3_segment_extensions() {
+        // RFC 8216 Section 3.4 packed-audio formats are ADTS AAC, MP3, AC-3,
+        // and E-AC-3; the demuxer hint must not collapse AC-3/E-AC-3 to data.
+        for (extension, expected) in [
+            ("aac", "aac"),
+            ("mp3", "mp3"),
+            ("ac3", "ac3"),
+            ("ec3", "eac3"),
+            ("eac3", "eac3"),
+        ] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.{extension}\n#EXT-X-ENDLIST\n"
+            );
+            let plan = crate::manifest::plan_hls_media_playlist(
+                "https://cdn.example.test/audio.m3u8",
+                body.as_bytes(),
+            )
+            .expect("packed audio playlist should plan");
+            assert_eq!(
+                packed_audio_demuxer(&plan),
+                expected,
+                "extension {extension}"
+            );
+        }
+    }
 
     #[cfg(unix)]
     fn fake_ffmpeg(directory: &Path) -> PathBuf {

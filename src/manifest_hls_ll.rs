@@ -953,6 +953,7 @@ impl LlHlsPlanBuilder {
                     media_sequence,
                     source_target_duration: self.source_target_duration,
                     part_target: self.part_target,
+                    parent_complete: true,
                     map,
                     discontinuity,
                     independent_segments: playlist.independent_segments,
@@ -1001,6 +1002,7 @@ impl LlHlsPlanBuilder {
                 media_sequence,
                 source_target_duration: self.source_target_duration,
                 part_target: self.part_target,
+                parent_complete: false,
                 map,
                 discontinuity: open_segment_discontinuity,
                 independent_segments: playlist.independent_segments,
@@ -1152,6 +1154,7 @@ struct PartContext<'a> {
     media_sequence: u64,
     source_target_duration: u64,
     part_target: Option<Duration>,
+    parent_complete: bool,
     map: Option<LocalMap>,
     discontinuity: bool,
     independent_segments: bool,
@@ -1174,19 +1177,18 @@ impl PlanAcc {
             if let Some(part_target) = context.part_target {
                 // Draft Section 4.4.4.9 bounds part durations by the Part
                 // Target: at most the target, and at least 85% of it
-                // outside the INDEPENDENT/final-part exceptions.
+                // outside the INDEPENDENT/final-part exceptions. The
+                // final-part exception only applies once the parent is
+                // complete; GAP-adjacent parts cannot occur here because
+                // validate_part already rejects GAP parts.
                 let target = part_target.as_secs_f64();
+                let tolerance = PART_DURATION_TOLERANCE.min(target * 0.02);
                 let seconds = duration.as_secs_f64();
-                if seconds > target + PART_DURATION_TOLERANCE {
+                if seconds > target + tolerance {
                     return Err(ManifestError::InvalidDuration);
                 }
-                let is_final = index + 1 == parts.len();
-                let followed_by_gap = parts.get(index + 1).is_some_and(|next| next.gap);
-                if !part.independent
-                    && !is_final
-                    && !followed_by_gap
-                    && seconds + PART_DURATION_TOLERANCE < target * 0.85
-                {
+                let is_final = context.parent_complete && index + 1 == parts.len();
+                if !part.independent && !is_final && seconds + tolerance < target * 0.85 {
                     return Err(ManifestError::InvalidDuration);
                 }
             }
@@ -1887,6 +1889,8 @@ mod tests {
 #EXT-X-PART-INF:PART-TARGET=1.0
 #EXT-X-PART:DURATION=1.0,URI="100.0.m4s",INDEPENDENT=YES
 #EXT-X-PART:DURATION=0.5,URI="100.1.m4s"
+#EXTINF:1.5,
+100.m4s
 "#;
         assert!(
             plan_hls_media_playlist(BASE, valid).is_ok(),

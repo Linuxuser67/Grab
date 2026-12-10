@@ -78,6 +78,21 @@ fn mark_attempt_failed(item: &DownloadItem, error: &str) -> bool {
     true
 }
 
+/// Which per-attempt cleanup a failure path performs before marking the
+/// row failed. The pump failure handlers differ only in these bits (and
+/// in whether the destination may be reused), so they share `fail_attempt`.
+#[derive(Default)]
+struct AttemptFailureCleanup {
+    collection_rows: bool,
+    segment_state: bool,
+    pending_names: bool,
+    server_mtime: bool,
+    clear_validators: bool,
+    invalidate_destination: bool,
+    persist: bool,
+    start_next: bool,
+}
+
 /// Cross-message state threaded through one pump run.
 struct PumpState {
     // Speed baseline: resumes seed `downloaded` with pre-existing bytes, which
@@ -1479,6 +1494,50 @@ impl DownloadManager {
         PumpStep::Stop
     }
 
+    /// Shared terminal-failure tail for the pump handlers: run the
+    /// requested cleanup, mark the row failed (detail before status, via
+    /// `mark_attempt_failed`), notify, and stop the pump.
+    fn fail_attempt(
+        &self,
+        item: &DownloadItem,
+        id: u64,
+        error: &str,
+        st: &mut PumpState,
+        cleanup: AttemptFailureCleanup,
+    ) -> PumpStep {
+        if cleanup.collection_rows && item.is_collection_owner() {
+            self.finish_video_playlist_file_rows(id, DownloadStatus::Failed);
+        }
+        if cleanup.segment_state {
+            self.segment_state.borrow_mut().remove(&id);
+        }
+        if cleanup.pending_names {
+            self.pending_names.borrow_mut().remove(&id);
+        }
+        if cleanup.server_mtime {
+            self.server_mtime.borrow_mut().remove(&id);
+        }
+        if cleanup.clear_validators {
+            item.set_etag(String::new());
+            item.set_last_modified(String::new());
+        }
+        if cleanup.invalidate_destination {
+            self.invalidate_started_destination(id);
+        }
+        if cleanup.persist {
+            self.persist_queue();
+        }
+        if mark_attempt_failed(item, error) {
+            self.torrent_pieces.borrow_mut().remove(&id);
+            self.notify_finished(item, Err(error.to_string()));
+        }
+        if cleanup.start_next {
+            self.start_next();
+        }
+        st.done = true;
+        PumpStep::Stop
+    }
+
     fn pump_failed_destination(
         self: Rc<Self>,
         item: &DownloadItem,
@@ -1487,50 +1546,45 @@ impl DownloadManager {
         st: &mut PumpState,
     ) -> PumpStep {
         let this = self;
-        if item.is_collection_owner() {
-            this.finish_video_playlist_file_rows(id, DownloadStatus::Failed);
-        }
-        // The worker no longer owns this path. Clear every piece
-        // of persisted resume identity before a later retry can
-        // mistake a replacement file for our partial download.
-        this.invalidate_started_destination(id);
-        this.segment_state.borrow_mut().remove(&id);
-        this.pending_names.borrow_mut().remove(&id);
-        this.server_mtime.borrow_mut().remove(&id);
-        item.set_etag(String::new());
-        item.set_last_modified(String::new());
-        this.persist_queue();
-        if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused {
-            let error = problem.message();
-            item.set_detail(error.clone());
-            item.set_status(DownloadStatus::Failed);
-            this.torrent_pieces.borrow_mut().remove(&id);
-            this.notify_finished(item, Err(error));
-        }
-        this.start_next();
-        st.done = true;
-        PumpStep::Stop
+        // The worker no longer owns this path. Clear every piece of
+        // persisted resume identity before a later retry can mistake a
+        // replacement file for our partial download.
+        let error = problem.message();
+        this.fail_attempt(
+            item,
+            id,
+            &error,
+            st,
+            AttemptFailureCleanup {
+                collection_rows: true,
+                segment_state: true,
+                pending_names: true,
+                server_mtime: true,
+                clear_validators: true,
+                invalidate_destination: true,
+                persist: true,
+                start_next: true,
+            },
+        )
     }
 
     fn pump_failed(&self, item: &DownloadItem, id: u64, e: String, st: &mut PumpState) -> PumpStep {
-        let this = self;
-        if item.is_collection_owner() {
-            this.finish_video_playlist_file_rows(id, DownloadStatus::Failed);
-        }
-        // A failed download keeps its URL-derived name.
-        this.pending_names.borrow_mut().remove(&id);
-        this.server_mtime.borrow_mut().remove(&id);
-        // DEST_EXISTS (a foreign file at our path) fails the row:
-        // Parabolic-style, duplicates surface instead of
-        // requeueing under a fresh name.
-        // Set detail BEFORE status inside the helper: the status notify
-        // pops the failure dialog, which reads detail.
-        if mark_attempt_failed(item, &e) {
-            this.torrent_pieces.borrow_mut().remove(&id);
-            this.notify_finished(item, Err(e));
-        }
-        st.done = true;
-        PumpStep::Stop
+        // A failed download keeps its URL-derived name. DEST_EXISTS (a
+        // foreign file at our path) fails the row: Parabolic-style,
+        // duplicates surface instead of requeueing under a fresh name.
+        self.fail_attempt(
+            item,
+            id,
+            &e,
+            st,
+            AttemptFailureCleanup {
+                collection_rows: true,
+                segment_state: true,
+                pending_names: true,
+                server_mtime: true,
+                ..Default::default()
+            },
+        )
     }
 
     fn pump_failed_version(
@@ -1542,31 +1596,26 @@ impl DownloadManager {
         st: &mut PumpState,
     ) -> PumpStep {
         let this = self;
-        // The transfer has already reset the captured inode through
-        // its open descriptor. Never unlink this pathname here: it
-        // may have been replaced after the HTTP response was read.
-        this.segment_state.borrow_mut().remove(&id);
-        this.pending_names.borrow_mut().remove(&id);
-        this.server_mtime.borrow_mut().remove(&id);
-        item.set_etag(String::new());
-        item.set_last_modified(String::new());
-        if !destination_reusable {
-            // The transfer could not prove that the path still names
-            // its captured inode. A later retry must treat any file at
-            // this path as foreign instead of resuming it.
-            this.invalidate_started_destination(id);
-        }
-        this.persist_queue();
-        if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused {
-            // Set detail BEFORE status: the status notify
-            // pops the failure dialog, which reads detail.
-            item.set_detail(error.clone());
-            item.set_status(DownloadStatus::Failed);
-            this.notify_finished(item, Err(error));
-        }
-        this.start_next();
-        st.done = true;
-        PumpStep::Stop
+        // The transfer has already reset the captured inode through its
+        // open descriptor. Never unlink this pathname here: it may have
+        // been replaced after the HTTP response was read. When the
+        // destination cannot be proven reusable, invalidate it so a later
+        // retry treats any file at this path as foreign.
+        this.fail_attempt(
+            item,
+            id,
+            &error,
+            st,
+            AttemptFailureCleanup {
+                segment_state: true,
+                pending_names: true,
+                server_mtime: true,
+                clear_validators: true,
+                invalidate_destination: !destination_reusable,
+                persist: true,
+                start_next: true,
+            },
+        )
     }
 
     async fn pump_segments_init(
@@ -1588,12 +1637,18 @@ impl DownloadManager {
         // filesystems that zero-fill instead of leaving holes.
         if !this.persist_queue_sync() {
             let detail = gettext("Could not persist download queue");
-            item.set_detail(detail.clone());
-            item.set_status(DownloadStatus::Failed);
-            this.torrent_pieces.borrow_mut().remove(&id);
-            this.notify_finished(item, Err(detail));
-            st.done = true;
-            return PumpStep::Stop;
+            return this.fail_attempt(
+                item,
+                id,
+                &detail,
+                st,
+                AttemptFailureCleanup {
+                    segment_state: true,
+                    pending_names: true,
+                    server_mtime: true,
+                    ..Default::default()
+                },
+            );
         }
         drop(this);
         ack.send(()).await.ok();

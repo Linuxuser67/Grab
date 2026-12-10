@@ -101,6 +101,13 @@ pub(crate) enum ManifestError {
     LiveSequenceGap,
 }
 
+/// KEYFORMATVERSIONS lists every version a key instance complies with;
+/// an identity client supports the instance when version 1 is listed
+/// (RFC 8216 Section 4.3.2.4), not only for the exact string "1".
+fn hls_keyformatversions_include_1(versions: &str) -> bool {
+    versions.split('/').any(|version| version == "1")
+}
+
 /// Accept only identity AES-128 session keys; media-playlist keys remain authoritative.
 fn reject_unsupported_hls_session_keys(
     session_keys: &[m3u8_rs::SessionKey],
@@ -502,7 +509,7 @@ impl HlsPlan {
                         || key
                             .keyformatversions
                             .as_deref()
-                            .is_some_and(|versions| versions != "1")
+                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
                     {
                         return false;
                     }
@@ -932,7 +939,7 @@ impl HlsLiveAccumulator {
                         || key
                             .keyformatversions
                             .as_deref()
-                            .is_some_and(|versions| versions != "1")
+                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
                     {
                         return Err(ManifestError::UnsupportedEncryption);
                     }
@@ -2867,7 +2874,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                     || key
                         .keyformatversions
                         .as_deref()
-                        .is_some_and(|versions| versions != "1")
+                        .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
                 {
                     return Err(ManifestError::UnsupportedEncryption);
                 }

@@ -1315,7 +1315,7 @@ fn validate_playlist_tags(
             "#EXT-X-CUE-IN",
             "#EXT-OATCLS-SCTE35",
             "#EXT-X-ASSET:",
-            "#EXT-X-DATERANGE:",
+            "#EXT-X-DATERANGE",
         ]
         .iter()
         .any(|marker| tag.starts_with(marker))
@@ -2440,6 +2440,15 @@ segment.ts
             plan_hls_media_playlist(BASE, daterange.as_bytes()).is_ok(),
             "DATERANGE metadata must be inert in LL-HLS media planning"
         );
+        // Tolerance covers well-formed tags only: duplicate-ID dateranges are
+        // ambiguous metadata the parser flags, and planning stays fail-closed.
+        let ambiguous = format!(
+            "{prefix}#EXT-X-DATERANGE:ID=\"dup\",CLASS=\"com.example.splice\",START-DATE=\"2026-12-03T12:00:00Z\"\n#EXT-X-DATERANGE:ID=\"dup\",CLASS=\"com.example.splice\",START-DATE=\"2026-12-03T12:01:00Z\"\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\"\n"
+        );
+        assert!(
+            plan_hls_media_playlist(BASE, ambiguous.as_bytes()).is_err(),
+            "ambiguous duplicate-ID DATERANGE metadata must stay on fallback"
+        );
         let encrypted = format!(
             "{prefix}#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\"\n"
         );
@@ -2622,6 +2631,27 @@ segment.ts
         assert_eq!(
             accumulator.prepare_update(&parent_plan).err(),
             Some(ManifestError::LiveSequenceGap)
+        );
+    }
+
+    #[test]
+    fn delta_with_recently_removed_dateranges_still_plans() {
+        let delta = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=24.0
+#EXT-X-SKIP:SKIPPED-SEGMENTS=2,RECENTLY-REMOVED-DATERANGES="splice-old"
+#EXTINF:4,
+102.ts
+#EXTINF:4,
+103.ts
+"#;
+        let plan = plan_hls_media_playlist(BASE, delta)
+            .expect("delta playlist should plan despite pruned dateranges")
+            .expect("LL-HLS detected");
+        assert_eq!(
+            plan.low_latency.as_ref().map(|state| state.skipped_segments),
+            Some(Some(2))
         );
     }
 

@@ -67,10 +67,6 @@ pub(crate) enum ManifestError {
     UnsupportedPlaylistFeature(String),
     #[error("unsupported HLS encryption method")]
     UnsupportedEncryption,
-    #[error("unsupported HLS session key method")]
-    UnsupportedSessionKeyMethod,
-    #[error("unsupported HLS session key format")]
-    UnsupportedSessionKeyFormat,
     #[error("unsupported HLS resource url")]
     UnsupportedResourceUrl,
     #[error("HLS byte range has no usable offset")]
@@ -106,26 +102,6 @@ pub(crate) enum ManifestError {
 /// (RFC 8216 Section 4.3.2.4), not only for the exact string "1".
 fn hls_keyformatversions_include_1(versions: &str) -> bool {
     versions.split('/').any(|version| version == "1")
-}
-
-/// Accept only identity AES-128 session keys; media-playlist keys remain authoritative.
-fn reject_unsupported_hls_session_keys(
-    session_keys: &[m3u8_rs::SessionKey],
-) -> Result<(), ManifestError> {
-    for session_key in session_keys {
-        let key = &session_key.0;
-        if key.method != KeyMethod::AES128 {
-            return Err(ManifestError::UnsupportedSessionKeyMethod);
-        }
-        if key
-            .keyformat
-            .as_deref()
-            .is_some_and(|keyformat| keyformat != "identity")
-        {
-            return Err(ManifestError::UnsupportedSessionKeyFormat);
-        }
-    }
-    Ok(())
 }
 
 /// m3u8-rs matches playlist types case-sensitively. Real playlists mix case,
@@ -2028,8 +2004,9 @@ fn reject_unsupported_hls_semantic_tags<'a>(
 /// are trick-play indexes, not independently downloadable video presentations.
 ///
 /// # Errors
-/// Returns an error for malformed playlists, unsupported session-key methods or
-/// formats, or resource URLs that are not HTTPS.
+/// Returns an error for malformed playlists or resource URLs that are not
+/// HTTPS. Session keys are ignored hints (never fetched); encryption is
+/// judged at media-playlist planning.
 pub(crate) fn parse_hls_master_playlist(
     manifest_url: &str,
     body: &[u8],
@@ -2081,8 +2058,9 @@ pub(crate) fn parse_hls_master_playlist(
     reject_unsupported_hls_semantic_tags(master.unknown_tags.iter().map(|tag| tag.tag.as_str()))?;
 
     // Session keys are optional preloading hints, not media-key substitutes.
-    // Never fetch them; the selected media playlist's EXT-X-KEY remains authoritative.
-    reject_unsupported_hls_session_keys(&master.session_key)?;
+    // Never fetch them, whatever their method/keyformat: the selected media
+    // playlist's EXT-X-KEY remains authoritative, and unsupported media
+    // encryption still falls back at media planning where it applies.
 
     // m3u8-rs stores extension attributes on typed playlist entries in
     // `other_attributes`; they are not reported through `unknown_tags`.
@@ -4648,25 +4626,62 @@ one.ts
     }
 
     #[test]
-    fn unsupported_hls_session_key_methods_and_formats_fall_back() {
-        for (session_key_tag, expected_error) in [
-            (
-                "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"keys/media.key\"\n",
-                ManifestError::UnsupportedSessionKeyMethod,
-            ),
-            (
-                "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/media.key\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n",
-                ManifestError::UnsupportedSessionKeyFormat,
-            ),
+    fn unsupported_hls_session_key_methods_and_formats_are_unused_hints() {
+        // Session keys are preloading hints Grab never fetches; an
+        // unsupported method/format in a hint cannot affect capture, only
+        // the selected media playlist's EXT-X-KEY can.
+        for session_key_tag in [
+            "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"keys/media.key\"\n",
+            "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/media.key\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n",
         ] {
             let master = format!(
                 "#EXTM3U\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
             );
-            assert_eq!(
-                parse_hls_master_playlist(BASE_URL, master.as_bytes()).err(),
-                Some(expected_error)
-            );
+            let plan = parse_hls_master_playlist(BASE_URL, master.as_bytes())
+                .expect("unused session-key hints must not reject the master");
+            assert_eq!(plan.variants.len(), 1);
         }
+
+        // The acceptance safety property, composed end to end: the hint's
+        // method/format is irrelevant, the media EXT-X-KEY decides.
+        let hinted_master = br#"#EXTM3U
+#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="keys/media.key"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        assert!(parse_hls_master_playlist(BASE_URL, hinted_master).is_ok());
+
+        let sample_aes_media = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="keys/media.key"
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist("https://cdn.example.test/path/video.m3u8", sample_aes_media)
+                .err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "SAMPLE-AES media encryption still falls back behind a SAMPLE-AES hint"
+        );
+
+        let aes128_media = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-KEY:METHOD=AES-128,URI="keys/media.key",KEYFORMAT="identity"
+#EXTINF:2,
+one.ts
+#EXT-X-ENDLIST
+"#;
+        let media_plan =
+            plan_hls_media_playlist("https://cdn.example.test/path/video.m3u8", aes128_media)
+                .expect("identity AES-128 media key plans behind a SAMPLE-AES hint");
+        assert!(
+            media_plan
+                .resources
+                .iter()
+                .any(|resource| resource.kind == HlsResourceKind::Key),
+            "the media key resource is still fetched and staged"
+        );
     }
 
     #[test]

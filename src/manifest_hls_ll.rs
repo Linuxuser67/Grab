@@ -2650,7 +2650,9 @@ segment.ts
             .expect("delta playlist should plan despite pruned dateranges")
             .expect("LL-HLS detected");
         assert_eq!(
-            plan.low_latency.as_ref().map(|state| state.skipped_segments),
+            plan.low_latency
+                .as_ref()
+                .map(|state| state.skipped_segments),
             Some(Some(2))
         );
     }

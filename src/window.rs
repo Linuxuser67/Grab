@@ -1040,12 +1040,14 @@ fn build_queue_sync(
 
             let mut shown_flags = vec![false; items.len()];
             for (index, item) in items.iter().enumerate() {
-                // Represent an owner with one expandable collection header,
-                // never a second ordinary download row.
+                // Owners are represented by their group header below, but
+                // they are still present: skipping before this insert made
+                // the stale-row cleanup detach the owner row as soon as
+                // its first file child appeared.
+                present.insert(item.id());
                 if item.is_collection_parent() && collection_owner_ids.contains(&item.id()) {
                     continue;
                 }
-                present.insert(item.id());
                 let bucket = effective_bucket(item);
                 let status = effective_status(item);
                 let group_key = item
@@ -1129,6 +1131,17 @@ fn build_queue_sync(
                 let all_members = all_groups.get(&key.0).map(Vec::as_slice).unwrap_or(&[]);
                 group.update(members, all_members, &m);
                 group.row.set_visible(visible_groups.contains(key));
+                // Collapsed children are never materialized and the owner
+                // is skipped above, so the placement loop may never reach
+                // its group-append branch: attach the header here or the
+                // whole collection renders nothing.
+                if visible_groups.contains(key) && group.row.parent().is_none() {
+                    match key.1 {
+                        QueueSection::Done => l_downloaded.append(&group.row),
+                        QueueSection::Queued => l_queued.append(&group.row),
+                        QueueSection::Active => l_active.append(&group.row),
+                    }
+                }
             }
 
             for (key, group) in groups.borrow().iter() {

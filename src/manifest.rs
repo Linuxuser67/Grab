@@ -3947,6 +3947,28 @@ hevc-ac3-hlg.m3u8
     }
 
     #[test]
+    fn rejects_variants_with_hdcp_level_type_0() {
+        // RFC 8216 Section 4.3.4.2: clients without output copy protection
+        // SHOULD NOT load a variant whose HDCP-LEVEL is not NONE.
+        let body = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,HDCP-LEVEL=TYPE-0
+video.m3u8
+"#;
+        assert_eq!(
+            parse_hls_master_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedPlaylist)
+        );
+        let allowed = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,HDCP-LEVEL=NONE
+video.m3u8
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, allowed).is_ok(),
+            "HDCP-LEVEL=NONE explicitly requires no copy protection"
+        );
+    }
+
+    #[test]
     fn unsupported_hls_video_range_falls_back() {
         let body = br#"#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS="avc1.640028,mp4a.40.2",VIDEO-RANGE=UNKNOWN

@@ -957,9 +957,10 @@ impl HlsLiveAccumulator {
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
         for segment in &playlist.segments {
             if segment.byte_range.is_some()
-                || segment.unknown_tags.iter().any(|tag| {
-                    !is_inert_hls_ad_marker(&tag.tag) && tag.tag != "X-GAP"
-                })
+                || segment
+                    .unknown_tags
+                    .iter()
+                    .any(|tag| !is_inert_hls_ad_marker(&tag.tag) && tag.tag != "X-GAP")
                 || segment
                     .map
                     .as_ref()
@@ -1513,11 +1514,7 @@ impl HlsLiveAccumulator {
 fn segment_resource_filenames(segment: &m3u8_rs::MediaSegment) -> Vec<&str> {
     // Retained live gap units carry a staged-name URI but no file: they are
     // journal entries, never resources to fetch, verify, or repair.
-    if segment
-        .unknown_tags
-        .iter()
-        .any(|tag| tag.tag == "X-GAP")
-    {
+    if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
         return Vec::new();
     }
     let mut filenames = Vec::with_capacity(3);

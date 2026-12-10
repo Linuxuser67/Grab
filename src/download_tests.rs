@@ -4490,6 +4490,67 @@ fn pump_fallback_single_io_failure_reports_the_real_error() {
 }
 
 #[test]
+fn fallback_single_without_segment_state_persist_failure_fails_without_ack() {
+    let (_q, _l) = test_locks();
+    // Queue file parent is a regular file: writes fail even as root.
+    let blocker = std::env::temp_dir().join(format!(
+        "grab-q-blocker-fallback-{:?}.json",
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&blocker);
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    // SAFETY: test setup runs before any test thread spawns.
+    unsafe { std::env::set_var("GRAB_QUEUE_FILE", blocker.join("queue.json")) };
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let dest = std::env::temp_dir().join(format!("grab-fallback-nostate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::create_dir_all(&dest).unwrap();
+    let file = dest.join("big.bin");
+    std::fs::write(&file, vec![0xa5; 8192]).unwrap();
+    let id = 921_900 + std::process::id() as u64;
+    let item = DownloadItem::new(
+        id,
+        "https://example.com/big.bin",
+        "big.bin",
+        &dest.to_string_lossy(),
+    );
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+    // Deliberately no segment_state entry: pump_fallback_single takes its
+    // final else branch (remove + persist + ack).
+    let expected = crate::runtime::tokio_rt().block_on(async {
+        crate::download_fetch::DestinationClaim::capture(&file)
+            .await
+            .expect("capture destination claim")
+            .identity()
+            .expect("claim has an inode")
+    });
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    let (ack_tx, mut ack_rx) = tokio::sync::mpsc::channel(1);
+    tx.send(EngineMsg::FallbackSingle {
+        expected,
+        ack: ack_tx,
+    })
+    .expect("send fallback-single");
+    drain_engine(&manager, id);
+
+    assert_eq!(item.status(), DownloadStatus::Failed);
+    assert!(
+        item.detail().contains("Could not persist download queue"),
+        "detail must name the persist failure, got: {}",
+        item.detail()
+    );
+    assert!(
+        ack_rx.try_recv().is_err(),
+        "no ack may be sent when the queue could not be made durable"
+    );
+    let _ = std::fs::remove_file(&blocker);
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
 fn shortens_long_filenames() {
     assert_eq!(shorten_filename("short.mp4"), "short.mp4");
     let long = format!("{}.mp4", "a".repeat(300));

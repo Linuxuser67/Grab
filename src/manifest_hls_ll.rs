@@ -1178,8 +1178,7 @@ impl PlanAcc {
             if part.gap {
                 if !context.allow_gap {
                     return Err(ManifestError::UnsupportedPlaylistFeature(
-                        "#EXT-X-PART GAP in live LL-HLS cannot be reconciled safely"
-                            .to_string(),
+                        "#EXT-X-PART GAP in live LL-HLS cannot be reconciled safely".to_string(),
                     ));
                 }
                 // Omit the gap part: no resource, unit, or local segment,

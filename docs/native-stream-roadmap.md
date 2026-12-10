@@ -125,7 +125,7 @@ Deliberate RFC 8216 deviations in the native path:
   this is a deliberate credential/MITM posture, not an oversight.
 - Under-declared `EXT-X-VERSION` values are tolerated (a playlist declaring
   version 3 but carrying `EXT-X-MAP` is still planned, and the local
-  playlist is rewritten at the computed minimum version). Versions above 9
+  playlist is rewritten at the computed minimum version). Versions above 11
   are rejected by the native planner.
 - An `EXT-X-MAP` `BYTERANGE` without an explicit offset is rejected; the
   implicit-offset definition only covers media segments.
@@ -159,6 +159,16 @@ retained on the first captured unit of each closed or open segment; malformed
 or unanchored date-time tags fall back rather than being dropped. Native LL-HLS
 enforces the draft minimum `PART-HOLD-BACK >= 2 * PART-TARGET` (Apple's
 authoring profile recommends three Part Targets).
+
+Grab does not implement the Appendix C Age-header tune-in algorithm: the
+first plain fetch plus the first blocking successor request reconciles CDN
+staleness without it. Without CAN-BLOCK-RELOAD, LL-HLS polls run at Part
+Target cadence rather than the Section 6.4 target-duration regime.
+Rendition-report attribute omission is not inherited: an omitted LAST-MSN
+disables peer-driven reload for that report instead of being inferred from
+the receiving playlist. LL-HLS delivery runs over HTTP/1.1 (the reqwest
+http2 feature is disabled); the Appendix B HTTP/2 priority profile is not
+required for recording.
 
 This LL-HLS profile remains deliberately bounded. The first captured part must
 be independently decodable (or covered by EXT-X-INDEPENDENT-SEGMENTS).

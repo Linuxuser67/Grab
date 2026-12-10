@@ -1064,8 +1064,11 @@ async fn poll_live_hls_track(
                 client,
                 transfer.resource_retry_client,
                 track.playlist_url.as_str(),
-                track.blocking_reload(),
-                can_skip_until,
+                crate::manifest_intake::LivePlaylistReload {
+                    blocking_reload: track.blocking_reload(),
+                    target_duration: track.target_duration,
+                    can_skip_until,
+                },
                 &track.inherited_variables,
                 transport_policy,
             ) => result,
@@ -1110,6 +1113,19 @@ async fn poll_live_hls_track(
                 return Ok(LiveHlsSnapshotOutcome::RetryScheduled);
             }
             Err(crate::manifest_intake::ManifestIntakeError::Unsupported(error)) => {
+                if track.blocking_reload().is_some() && error.ends_with("HTTP 400") {
+                    // Draft Section 6.2.5.2: the server rejected the blocking
+                    // target as too far ahead of its playlist (Advance Part
+                    // Limit). Drop the target and resync with a plain
+                    // request immediately instead of ending the capture.
+                    tracing::warn!(
+                        playlist = %diagnostic_url(&track.playlist_url),
+                        "blocking HLS reload target rejected; resyncing with a plain request"
+                    );
+                    track.set_blocking_reload(None);
+                    track.next_poll_at = Some(Instant::now());
+                    return Ok(LiveHlsSnapshotOutcome::RetryScheduled);
+                }
                 return preserve_captured_or_fail(
                     track,
                     &track.playlist_url,
@@ -1885,6 +1901,64 @@ mod destination_part_tests {
         assert!(track.next_poll_at.is_some());
         assert_eq!(track.accumulator.segment_count(), 1);
         server.await.expect("playlist error server task");
+    }
+
+    #[tokio::test]
+    async fn blocking_reload_http_400_clears_target_and_resyncs() {
+        // Draft Section 6.2.5.2: servers answer 400 when a blocking target
+        // races past the Advance Part Limit. The client must drop the
+        // target and resync with a plain request instead of ending capture.
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n",
+        )
+        .expect("initial LL live playlist");
+        let accumulator = committed_part_accumulator(&initial);
+        let (request_url, server, server_address) =
+            spawn_live_playlist_status_server(400, "Bad Request").await;
+        let mut track = live_track_from_plan(&initial, accumulator);
+        track.playlist_url = request_url;
+        track.set_blocking_reload(Some((705, Some(3))));
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", server_address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let outcome = poll_live_hls_track(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            BASE_URL,
+            &mut track,
+            &mut abort,
+            &mut guarded_child_hosts,
+            0,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+        )
+        .await
+        .expect("a 400 blocking rejection must resync rather than fail");
+
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::RetryScheduled);
+        assert_eq!(
+            track.blocking_reload(),
+            None,
+            "the rejected blocking target must be cleared"
+        );
+        assert!(
+            track.next_poll_at.is_some_and(|at| at <= Instant::now()),
+            "resync must be scheduled immediately"
+        );
+        server.await.expect("playlist status server task");
     }
 
     #[tokio::test]

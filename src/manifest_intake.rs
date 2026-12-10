@@ -33,6 +33,23 @@ const MANIFEST_RETRY_BASE_DELAY: Duration = Duration::from_millis(250);
 // query-bearing HLS resources may include opaque auth or content-selection
 // parameters. Dynamic presentations are never cached.
 const MANIFEST_PREVIEW_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Cap for blocking-reload request budgets, so a hostile declared target
+/// duration cannot park a poll forever.
+const MAX_BLOCKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(185);
+
+/// Request timeout for one live playlist poll. Blocking reloads may be held
+/// by the server for up to three target durations before a 503 (draft
+/// Section 6.2.5.2), so their budget covers the hold plus a margin.
+pub(crate) fn live_playlist_request_timeout(target_duration: u64, blocking: bool) -> Duration {
+    if !blocking {
+        return MANIFEST_REQUEST_TIMEOUT;
+    }
+    let hold = Duration::from_secs(target_duration.saturating_mul(3))
+        .saturating_add(Duration::from_secs(5));
+    hold.min(MAX_BLOCKING_REQUEST_TIMEOUT)
+        .max(MANIFEST_REQUEST_TIMEOUT)
+}
 const MANIFEST_PREVIEW_CACHE_CAPACITY: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1162,22 +1179,35 @@ pub(crate) async fn lookup_hls_media_with_variables(
 
 /// Poll one live HLS playlist snapshot, allowing one source-header-free
 /// alternate only when the primary response is HTTP 403.
+/// Delivery directives for one live playlist poll: the blocking-reload
+/// target (if advertised), the target duration it is sized against, and
+/// the delta-update skip boundary (if advertised).
+pub(crate) struct LivePlaylistReload {
+    pub(crate) blocking_reload: Option<(u64, Option<u64>)>,
+    pub(crate) target_duration: u64,
+    pub(crate) can_skip_until: Option<Duration>,
+}
+
 pub(crate) async fn lookup_hls_live_media(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
-    blocking_reload: Option<(u64, Option<u64>)>,
-    can_skip_until: Option<Duration>,
+    reload: LivePlaylistReload,
     inherited_variables: &[(String, String)],
     transport_policy: ManifestTransportPolicy,
 ) -> Result<HlsPlan, ManifestIntakeError> {
-    let requested_url = hls_live_reload_url(raw_url, blocking_reload, can_skip_until)?;
+    let requested_url =
+        hls_live_reload_url(raw_url, reload.blocking_reload, reload.can_skip_until)?;
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
+    let mut fetch_options = ManifestFetchOptions::download(transport_policy);
+    if reload.blocking_reload.is_some() {
+        fetch_options.request_timeout = live_playlist_request_timeout(reload.target_duration, true);
+    }
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
         source_header_fallback,
         &requested_url,
-        ManifestFetchOptions::download(transport_policy),
+        fetch_options,
     )
     .await?;
     let playlist_received_at = Instant::now();
@@ -1760,6 +1790,32 @@ video.m3u8
             Some(crate::extension_server::ManifestHint::Hls),
         );
         assert_eq!(effective_manifest_hint(&ordinary, None), None);
+    }
+
+    #[test]
+    fn blocking_reload_requests_get_a_hold_sized_timeout() {
+        // Draft Section 6.2.5.2 lets servers hold a blocking request for
+        // three target durations before answering 503; the client request
+        // timeout must cover that hold instead of aborting it at 20 s.
+        assert_eq!(
+            live_playlist_request_timeout(6, true),
+            Duration::from_secs(23)
+        );
+        assert_eq!(
+            live_playlist_request_timeout(2, true),
+            Duration::from_secs(20),
+            "short holds keep the base manifest timeout"
+        );
+        assert_eq!(
+            live_playlist_request_timeout(6, false),
+            Duration::from_secs(20),
+            "non-blocking polls keep the base manifest timeout"
+        );
+        assert_eq!(
+            live_playlist_request_timeout(u64::MAX, true),
+            Duration::from_secs(185),
+            "a hostile target duration stays capped"
+        );
     }
 
     #[test]

@@ -773,15 +773,6 @@ impl HlsPlan {
         self.local_playlist.segments.len()
     }
 
-    pub(crate) fn has_retained_gap_segment(&self) -> bool {
-        self.local_playlist.as_ref().is_some_and(|playlist| {
-            playlist
-                .segments
-                .iter()
-                .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
-        })
-    }
-
     pub(crate) fn local_playlist_bytes(&self) -> Result<Vec<u8>, ManifestError> {
         let mut output = Vec::new();
         self.local_playlist
@@ -1524,6 +1515,15 @@ impl HlsLiveAccumulator {
             }
         })?;
         Ok(output.into_inner())
+    }
+
+    pub(crate) fn has_retained_gap_segment(&self) -> bool {
+        self.local_playlist.as_ref().is_some_and(|playlist| {
+            playlist
+                .segments
+                .iter()
+                .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
+        })
     }
 
     /// Number of media segments committed to this recording.

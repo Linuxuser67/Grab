@@ -1822,6 +1822,35 @@ mod tests {
     }
 
     #[test]
+    fn unknown_preload_hint_type_does_not_reject_ll_playlist() {
+        // Draft Section 6.3.8: clients MUST ignore EXT-X-PRELOAD-HINT tags
+        // with unrecognized TYPE attributes rather than failing the playlist.
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0
+#EXT-X-PART-INF:PART-TARGET=0.333
+#EXT-X-PART:DURATION=0.333,URI="100.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.333,URI="100.1.m4s"
+#EXTINF:0.666,
+100.m4s
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="100.1.m4s"
+#EXT-X-PRELOAD-HINT:TYPE=SEGMENT,URI="101.m4s"
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("unknown hint type must not reject planning")
+            .expect("LL-HLS playlist is detected");
+        assert!(
+            plan.resources
+                .iter()
+                .all(|resource| !resource.url.path().ends_with("101.m4s")),
+            "the unrecognized hint must not be fetched"
+        );
+    }
+
+    #[test]
     fn plans_parts_and_open_segment_without_fetching_preload_hint_or_parent() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:9

@@ -385,8 +385,9 @@ fn is_native_manifest_candidate(
 /// Inspect only the bounded response body; arbitrary HTML pages never enter
 /// this path because the URL must already have a manifest hint or endpoint.
 fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> {
-    let body = std::str::from_utf8(body).ok()?;
-    let mut body = body.trim_start_matches('\u{feff}').trim_start();
+    let mut body = std::str::from_utf8(body).ok()?;
+    // RFC 8216 Sections 4.1 and 4.3.1.1: EXTM3U MUST be the first line and
+    // playlists MUST NOT contain a BOM, so neither is tolerated here.
     if body.starts_with("#EXTM3U") {
         return Some(crate::media_types::ManifestKind::Hls);
     }
@@ -1791,8 +1792,12 @@ video.m3u8
             "a BOM-prefixed body must not satisfy the HLS hint (RFC 8216 Section 4.1)"
         );
         assert!(
-            manifest_kind_for_response(None, b"  #EXTM3U\n#EXT-X-ENDLIST", Some(ManifestHint::Auto))
-                .is_err(),
+            manifest_kind_for_response(
+                None,
+                b"  #EXTM3U\n#EXT-X-ENDLIST",
+                Some(ManifestHint::Auto)
+            )
+            .is_err(),
             "leading whitespace before EXTM3U must not classify as HLS"
         );
         assert!(manifest_kind_for_response(None, mpd, Some(ManifestHint::Hls)).is_err());

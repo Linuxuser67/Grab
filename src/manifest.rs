@@ -1621,8 +1621,15 @@ fn standard_live_overlap(
     // Segment identities can repeat (looping/slate content). While the
     // incoming MSN is still in the retained range, its staged sequence number
     // disambiguates identical resources and must take precedence over KMP.
+    // Key on the first *retained* incoming segment: when the snapshot leads
+    // with omitted gap segments, snapshot_media_sequence is the first gap
+    // MSN, which no retained segment carries.
+    let incoming_first_sequence = snapshot
+        .first()
+        .and_then(|segment| standard_live_resource_sequence(&segment.uri))
+        .unwrap_or(snapshot_media_sequence);
     if let Some(overlap_start) = retained_segments.iter().position(|segment| {
-        standard_live_resource_sequence(&segment.uri) == Some(snapshot_media_sequence)
+        standard_live_resource_sequence(&segment.uri) == Some(incoming_first_sequence)
     }) {
         let overlap_len = identities.len().min(retained.len() - overlap_start);
         if retained[overlap_start..overlap_start + overlap_len]
@@ -2926,7 +2933,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     let mut pending_discontinuity = false;
     let mut omitted_gap_before = false;
 
-    let gap_removal = hls_gaps::plan_gap_removal(&playlist, is_live)?;
+    let gap_removal = hls_gaps::plan_gap_removal(&playlist)?;
 
     for (index, segment) in playlist.segments.iter_mut().enumerate() {
         let sequence_index = u64::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;

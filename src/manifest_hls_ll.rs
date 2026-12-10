@@ -1225,11 +1225,7 @@ impl PlanAcc {
                     return Err(ManifestError::UnsupportedPlaylist);
                 }
                 let url = resolve_hls_media_resource_url(context.base_url, &part.uri)?;
-                let range = plan_range(
-                    part.byte_range.as_ref(),
-                    &url,
-                    &mut self.previous_range,
-                )?;
+                let range = plan_range(part.byte_range.as_ref(), &url, &mut self.previous_range)?;
                 if context.retain_gap {
                     // Live: retain a journal unit (EXT-X-GAP local segment,
                     // no resource) so unit contiguity survives snapshots

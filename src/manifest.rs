@@ -443,6 +443,15 @@ impl HlsPlan {
         let _validated = HlsLiveAccumulator::from_local_playlist_bytes(body)?;
         let playlist_url = parse_manifest_url(manifest_url)?;
         let mut local_playlist = parse_hls_media_playlist(body)?;
+        // The accumulator journal retains EXT-X-GAP units, but the plan
+        // handed to finalization must not point FFmpeg at phantom files:
+        // strip gap segments here (the journal itself is untouched).
+        local_playlist
+            .segments
+            .retain(|segment| !segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"));
+        if local_playlist.segments.is_empty() {
+            return Err(ManifestError::EmptyPlaylist);
+        }
         local_playlist.end_list = true;
         local_playlist.playlist_type = Some(MediaPlaylistType::Vod);
 
@@ -756,11 +765,21 @@ impl HlsPlan {
                 || line.starts_with("#EXT-X-BYTERANGE:")
                 || line == "#EXT-X-DISCONTINUITY"
                 || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
+                || line == "#EXT-X-GAP"
         })
     }
 
     pub(crate) fn segment_count(&self) -> usize {
         self.local_playlist.segments.len()
+    }
+
+    pub(crate) fn has_retained_gap_segment(&self) -> bool {
+        self.local_playlist.as_ref().is_some_and(|playlist| {
+            playlist
+                .segments
+                .iter()
+                .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
+        })
     }
 
     pub(crate) fn local_playlist_bytes(&self) -> Result<Vec<u8>, ManifestError> {
@@ -956,6 +975,24 @@ impl HlsLiveAccumulator {
         let mut seen_key_resources = HashSet::new();
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
         for segment in &playlist.segments {
+            // Gap journal units are inert markers only: a KEY or attributed
+            // EXT-X-GAP on a retained gap segment is malformed journal data.
+            let is_gap_segment = segment
+                .unknown_tags
+                .iter()
+                .any(|tag| tag.tag == "X-GAP");
+            if is_gap_segment
+                && (segment.key.is_some()
+                    || segment.unknown_tags.iter().any(|tag| {
+                        tag.tag == "X-GAP"
+                            && tag
+                                .rest
+                                .as_deref()
+                                .is_some_and(|rest| !rest.trim().is_empty())
+                    }))
+            {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
             if segment.byte_range.is_some()
                 || segment
                     .unknown_tags
@@ -1811,14 +1848,19 @@ fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
             )
         })
         .unwrap_or_default();
+    let is_gap = segment
+        .unknown_tags
+        .iter()
+        .any(|tag| tag.tag == "X-GAP");
     let identity = format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         segment.uri,
         segment.duration.to_bits(),
         segment.title.as_deref().unwrap_or_default(),
         segment.discontinuity,
         map_uri,
-        key_identity
+        key_identity,
+        is_gap
     );
     if let Some(program_date_time) = segment.program_date_time.as_ref() {
         format!("{identity}|{}", program_date_time.to_rfc3339())

@@ -817,6 +817,12 @@ async fn apply_live_hls_snapshot_step(
     // Delta-skip eligibility and the reload-stall grace are based on durable
     // local state, not on an HTTP response that may not have been committed.
     track.last_successful_playlist_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
+    // A gap arriving after a destination part was armed can no longer be
+    // byte-appended (gap units have no file): retire to staged-playlist
+    // output instead of failing the capture.
+    if track.destination_part.is_some() && track.accumulator.has_retained_gap_segment() {
+        retire_live_destination_part(track).await;
+    }
     if let Some(intent) = append_live_hls_destination_part(track, abort).await? {
         return Ok(LiveHlsApplyOutcome::Snapshot(
             LiveHlsSnapshotOutcome::Stopped(intent),

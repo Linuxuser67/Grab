@@ -80,7 +80,6 @@ This is a deliberately bounded profile, not a claim of support for every HLS
 extension. Genuinely unrecognized tags are ignored as required by RFC 8216
 Section 6.3.1; recognized but unsupported semantic tags and unsupported
 resource-affecting extensions fall back to yt-dlp. This includes
-EXT-X-DATERANGE (whose date-time and SCTE-35 associations are not preserved),
 VIDEO groups with unmatched variant references or more than one URI-less
 member, non-identity or mixed KEYFORMAT encryption contexts (the native key
 model supports identity AES-128 only), and extensions with unmet REQ-prefixed

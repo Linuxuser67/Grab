@@ -1996,7 +1996,7 @@ fn validate_hls_closed_caption_groups(
 fn reject_unsupported_hls_semantic_tags<'a>(
     tags: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), ManifestError> {
-    const UNSUPPORTED_TAGS: &[&str] = &["X-CONTENT-STEERING", "X-DATERANGE", "X-SKIP", "X-PART"];
+    const UNSUPPORTED_TAGS: &[&str] = &["X-CONTENT-STEERING", "X-SKIP", "X-PART"];
 
     for tag in tags {
         if tag == "X-CONTENT-STEERING" {
@@ -2390,8 +2390,8 @@ pub(crate) fn parse_hls_master_playlist(
 /// playlist points FFmpeg at the staged key file; other encryption methods are
 /// deliberately rejected. Ordinary live playlists and the supported LL-HLS
 /// part/blocking-reload path are accepted for incremental capture. Delta updates
-/// are reconstructed against committed state; unsupported encryption, date-range
-/// markers, or incomplete continuity remain on yt-dlp fallback.
+/// are reconstructed against committed state; unsupported encryption or
+/// incomplete continuity remain on yt-dlp fallback.
 ///
 /// # Errors
 /// Returns an error for unsupported playlist features, invalid URLs or ranges,
@@ -2571,9 +2571,9 @@ fn validate_rfc8216_playlist_structure(
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok());
             // Grab supports RFC 8216 version 7 plus draft extensions
-            // through version 11 (QUERYPARAM). Version 10 daterange delta
-            // and version 12+ REQ semantics stay gated by their feature
-            // checks; higher versions may redefine tags (Section 6.3.1).
+            // through version 11 (QUERYPARAM). Version 12+ REQ semantics
+            // stay gated by their feature checks; higher versions may
+            // redefine tags (Section 6.3.1).
             if !matches!(version, Some(1..=11)) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
@@ -2760,19 +2760,6 @@ pub(crate) fn plan_hls_media_playlist(
     plan_hls_media_playlist_with_variables(manifest_url, body, &[])
 }
 
-fn reject_unpreserved_hls_semantic_tags(body: &[u8]) -> Result<(), ManifestError> {
-    for raw_line in body.split(|byte| *byte == b'\n') {
-        let line = raw_line.trim_ascii();
-        let tag = line.split(|byte| *byte == b':').next().unwrap_or(line);
-        if tag == b"#EXT-X-DATERANGE" {
-            return Err(ManifestError::UnsupportedPlaylistFeature(
-                "#EXT-X-DATERANGE".to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Plan a child media playlist with the variable scope of its parent multivariant playlist.
 pub(crate) fn plan_hls_media_playlist_with_variables(
     manifest_url: &str,
@@ -2788,7 +2775,6 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
-    reject_unpreserved_hls_semantic_tags(body)?;
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
         .query_pairs()
@@ -2852,7 +2838,8 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     // X-PART and X-SKIP are handled by the LL-HLS planner before reaching this
     // path. If an incomplete or malformed LL-HLS declaration reaches the
     // standard planner, never discard its partial-media or delta semantics.
-    // DATERANGE metadata also needs timing association that this planner lacks.
+    // EXT-X-DATERANGE is inert metadata here: it never affects which media
+    // is fetched, so (like CUE markers) it is ignored rather than preserved.
     reject_unsupported_hls_semantic_tags(
         playlist
             .unknown_tags
@@ -6809,7 +6796,10 @@ one.ts
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("DATERANGE is inert metadata: the segment must still plan");
         assert_eq!(plan.resources.len(), 1);
-        assert_eq!(plan.resources[0].url.as_str(), "https://cdn.example.test/one.ts");
+        assert_eq!(
+            plan.resources[0].url.as_str(),
+            "https://cdn.example.test/one.ts"
+        );
     }
 
     #[test]

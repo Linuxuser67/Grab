@@ -1106,6 +1106,18 @@ fn valid_vtt(bytes: &[u8]) -> bool {
 /// Muxing one renders raw image URLs as captions, so intake skips it and
 /// falls through to the next candidate. A mostly-text track that merely
 /// mentions an image URL stays valid.
+/// NOTE/STYLE/REGION block headers are the keyword alone or followed by a
+/// space/tab; a cue identifier merely starting with those letters
+/// (`NOTEBOOK`) is not a metadata block and must not swallow its cue.
+fn is_metadata_block_header(line: &str) -> bool {
+    ["NOTE", "STYLE", "REGION"].iter().any(|keyword| {
+        line == *keyword
+            || line
+                .strip_prefix(keyword)
+                .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('\t'))
+    })
+}
+
 fn webvtt_is_image_cue_track(text: &str) -> bool {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut image_payloads = 0_usize;
@@ -1129,7 +1141,7 @@ fn webvtt_is_image_cue_track(text: &str) -> bool {
             // Block header: NOTE/STYLE/REGION blocks carry no cues; a cue
             // block starts at its timing line (optionally after a cue
             // identifier line, which payload_ahead distinguishes below).
-            if line.starts_with("NOTE") || line.starts_with("STYLE") || line.starts_with("REGION") {
+            if is_metadata_block_header(line) {
                 in_timing_block = true;
                 payload_ahead = false;
                 continue;

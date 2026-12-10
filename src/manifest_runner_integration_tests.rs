@@ -6423,10 +6423,11 @@ async fn first_packet_pts_probe_whitelists_file_protocol() {
 }
 
 #[tokio::test]
-async fn resource_request_connect_refused_is_unsupported_not_retryable() {
-    // Deterministic transport failures (refused, DNS, TLS) must fall
-    // back, not retry forever: only timeouts and connection resets are
-    // retryable, matching the intake classifier.
+async fn resource_request_connect_refused_is_retryable_not_unsupported() {
+    // A refused connection is a transient transport failure (e.g. the
+    // server restarting mid-download), so it retries natively like
+    // timeouts and resets do, matching the intake classifier. Genuinely
+    // deterministic failures (DNS, TLS) still fall back immediately.
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("bind then release a loopback port");
@@ -6449,8 +6450,8 @@ async fn resource_request_connect_refused_is_unsupported_not_retryable() {
     )
     .await;
     assert!(
-        matches!(result, Err(ManifestRunError::Unsupported(_))),
-        "a refused connection must classify Unsupported so fallback can run: {result:?}"
+        matches!(result, Err(ManifestRunError::Retryable(_))),
+        "a refused connection must classify Retryable so the native path retries: {result:?}"
     );
 }
 

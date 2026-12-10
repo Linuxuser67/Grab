@@ -1381,14 +1381,50 @@ async fn fetch_manifest_with_options(
     }
 }
 
-/// Whether a request error is worth retrying (timeout or connection
-/// reset); deterministic failures (DNS, TLS, refused) fall back.
-pub(super) fn manifest_request_error_is_retryable(error: &reqwest::Error) -> bool {
-    error.is_timeout() || has_connection_reset_cause(error)
+/// io kinds that come from transient transport conditions (a dropped or
+/// restarting peer, a routing/DNS hiccup) rather than deterministic
+/// configuration: one retry recovers the common cases.
+fn io_kind_is_transient(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        kind,
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::TimedOut
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::AddrNotAvailable
+    )
 }
 
-/// Only request timeouts and connection resets are worth retrying. DNS guard,
-/// TLS, redirect-policy and other deterministic failures fall back immediately.
+fn has_transient_transport_cause(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(cause) = current {
+        if cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| io_kind_is_transient(error.kind()))
+        {
+            return true;
+        }
+        current = std::error::Error::source(cause);
+    }
+    false
+}
+
+/// Whether a request error is worth retrying: timeouts and transient
+/// transport failures (resets, refusals, unreachable networks). DNS
+/// failures stay deterministic here — a permanent NXDOMAIN must fall back
+/// rather than dead-end in a manual retry loop — as do TLS, redirect
+/// policy, and cert failures (handshake resets/timeouts still retry via
+/// the transient walk).
+pub(super) fn manifest_request_error_is_retryable(error: &reqwest::Error) -> bool {
+    error.is_timeout() || has_transient_transport_cause(error)
+}
+
+/// Only timeouts and transient transport failures are worth retrying. TLS,
+/// redirect-policy and other deterministic failures fall back immediately.
 fn manifest_request_error(context: &str, error: reqwest::Error) -> ManifestIntakeError {
     let timed_out = error.is_timeout();
     let connection_reset = has_connection_reset_cause(&error);
@@ -1790,6 +1826,34 @@ video.m3u8
             Some(crate::extension_server::ManifestHint::Hls),
         );
         assert_eq!(effective_manifest_hint(&ordinary, None), None);
+    }
+
+    #[test]
+    fn transient_transport_kinds_are_retryable() {
+        // Brief network drops surface as these io kinds from the transport;
+        // classifying them Unsupported ends the native path (and its
+        // staged progress) where one retry would have recovered.
+        use std::io::ErrorKind;
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+            ErrorKind::TimedOut,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+            ErrorKind::AddrNotAvailable,
+        ] {
+            assert!(io_kind_is_transient(kind), "{kind:?} must retry");
+        }
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::InvalidInput,
+            ErrorKind::InvalidData,
+            ErrorKind::NotFound,
+        ] {
+            assert!(!io_kind_is_transient(kind), "{kind:?} must fall back");
+        }
     }
 
     #[test]
@@ -2537,12 +2601,14 @@ video.m3u8
     }
 
     #[test]
-    fn manifest_transport_retries_only_timeouts_and_connection_resets() {
+    fn manifest_transport_classifies_reset_and_refused_causes() {
         let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
         let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
         assert!(has_connection_reset_cause(&reset));
         assert!(!has_connection_reset_cause(&refused));
-        assert!(!has_connection_reset_cause(&std::io::Error::other(
+        assert!(has_transient_transport_cause(&reset));
+        assert!(has_transient_transport_cause(&refused));
+        assert!(!has_transient_transport_cause(&std::io::Error::other(
             "DNS resolution was refused by the guarded resolver"
         )));
     }
@@ -2610,7 +2676,10 @@ video.m3u8
 
         let classified = manifest_request_error("Could not retrieve the stream manifest", error);
         let message = classified.to_string();
-        assert!(matches!(classified, ManifestIntakeError::Unsupported(_)));
+        assert!(
+            matches!(classified, ManifestIntakeError::Retryable(_)),
+            "a refused connection is transient and must retry natively"
+        );
         assert!(message.contains("Could not retrieve the stream manifest"));
         assert!(!message.contains("secret-token"));
     }

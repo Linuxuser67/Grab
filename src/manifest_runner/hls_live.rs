@@ -2906,6 +2906,76 @@ mod destination_part_tests {
         &staged[&resource.filename]
     }
 
+    #[test]
+    fn live_destination_plan_eligibility_tracks_init_and_shape_changes() {
+        let plan_with = |body: &[u8]| {
+            crate::manifest::plan_hls_media_playlist(BASE_URL, body).expect("plan LL window")
+        };
+        let initial = plan_with(
+            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"100.1.m4s\"\n#EXTINF:2.0,\n100.m4s\n",
+        );
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator.prepare_update(&initial).expect("prepare initial");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial");
+        let track = LiveHlsTrack {
+            playlist_url: initial.playlist_url.clone(),
+            inherited_variables: initial.inherited_variables.clone(),
+            directory: PathBuf::new(),
+            accumulator,
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: initial.source_target_duration,
+            low_latency: initial.low_latency.clone(),
+            destination_part: Some(LiveHlsDestination {
+                staging: PathBuf::new(),
+                destination: PathBuf::new(),
+                item_id: 75,
+                track: TrackKind::Video,
+                format: TrackFileFormat::Mp4,
+                filename: "video-track.mp4",
+            }),
+        };
+        assert!(
+            live_destination_plan_eligible(&track, &initial),
+            "unchanged init stays eligible"
+        );
+
+        let renamed = plan_with(
+            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-b.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"100.1.m4s\"\n#EXTINF:2.0,\n100.m4s\n",
+        );
+        assert!(
+            !live_destination_plan_eligible(&track, &renamed),
+            "an init change loses destination eligibility"
+        );
+
+        let delta_no_map = plan_with(
+            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"100.1.m4s\"\n#EXTINF:2.0,\n100.m4s\n",
+        );
+        assert!(
+            live_destination_plan_eligible(&track, &delta_no_map),
+            "MAP omission carries the committed init forward"
+        );
+
+        let discontinuous = plan_with(
+            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-DISCONTINUITY\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"100.1.m4s\"\n#EXTINF:2.0,\n100.m4s\n",
+        );
+        assert!(
+            !live_destination_plan_eligible(&track, &discontinuous),
+            "a discontinuity loses single-stream destination eligibility"
+        );
+
+        let no_destination = LiveHlsTrack {
+            destination_part: None,
+            ..track
+        };
+        assert!(live_destination_plan_eligible(&no_destination, &renamed));
+    }
+
     #[tokio::test]
     async fn live_ll_fmp4_destination_part_appends_init_then_parts_in_order() {
         // Single-init CMAF live tracks append init+parts to the destination

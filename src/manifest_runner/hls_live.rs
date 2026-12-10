@@ -959,8 +959,7 @@ fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool 
                 .staged_init_filename()
                 .is_none_or(|current| current == init),
             None => {
-                !plan.has_any_segment_map()
-                    && track.accumulator.staged_init_filename().is_some()
+                !plan.has_any_segment_map() && track.accumulator.staged_init_filename().is_some()
             }
         },
         TrackFileFormat::Vtt => false,
@@ -1438,16 +1437,25 @@ pub(super) async fn run_live_hls_tracks(
     ensure_manifest_mux_spaces(staging, destination_dir, retained_bytes)?;
     if use_destination_parts {
         if let Some(intent) = append_live_hls_destination_part(&video, abort).await? {
-            return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), live_capture_output(&video, audio.as_ref())));
+            return Ok(LiveHlsCapture::new(
+                stop_capture_outcome(intent),
+                live_capture_output(&video, audio.as_ref()),
+            ));
         }
         if let Some(audio) = audio.as_ref()
             && let Some(intent) = append_live_hls_destination_part(audio, abort).await?
         {
-            return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), live_capture_output(&video, Some(audio))));
+            return Ok(LiveHlsCapture::new(
+                stop_capture_outcome(intent),
+                live_capture_output(&video, Some(audio)),
+            ));
         }
     }
     if finish_only {
-        return Ok(LiveHlsCapture::new(LiveHlsCaptureOutcome::Finish, live_capture_output(&video, audio.as_ref())));
+        return Ok(LiveHlsCapture::new(
+            LiveHlsCaptureOutcome::Finish,
+            live_capture_output(&video, audio.as_ref()),
+        ));
     }
     let staging_dir = staging;
 
@@ -1486,7 +1494,10 @@ pub(super) async fn run_live_hls_tracks(
         }
         LiveHlsSnapshotOutcome::RetryScheduled => {}
         LiveHlsSnapshotOutcome::Stopped(intent) => {
-            return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), live_capture_output(&video, audio.as_ref())));
+            return Ok(LiveHlsCapture::new(
+                stop_capture_outcome(intent),
+                live_capture_output(&video, audio.as_ref()),
+            ));
         }
         LiveHlsSnapshotOutcome::ReloadStalled => {
             return Ok(LiveHlsCapture::new(
@@ -1539,7 +1550,10 @@ pub(super) async fn run_live_hls_tracks(
             }
             LiveHlsSnapshotOutcome::RetryScheduled => {}
             LiveHlsSnapshotOutcome::Stopped(intent) => {
-                return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), live_capture_output(&video, audio.as_ref())));
+                return Ok(LiveHlsCapture::new(
+                    stop_capture_outcome(intent),
+                    live_capture_output(&video, audio.as_ref()),
+                ));
             }
             LiveHlsSnapshotOutcome::ReloadStalled => {
                 return Ok(LiveHlsCapture::new(
@@ -1618,7 +1632,10 @@ pub(super) async fn run_live_hls_tracks(
                 }
                 LiveHlsSnapshotOutcome::RetryScheduled => {}
                 LiveHlsSnapshotOutcome::Stopped(intent) => {
-                    return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), live_capture_output(&video, audio.as_ref())));
+                    return Ok(LiveHlsCapture::new(
+                        stop_capture_outcome(intent),
+                        live_capture_output(&video, audio.as_ref()),
+                    ));
                 }
                 LiveHlsSnapshotOutcome::ReloadStalled => {
                     return Ok(LiveHlsCapture::new(
@@ -1667,7 +1684,10 @@ pub(super) async fn run_live_hls_tracks(
                 }
                 LiveHlsSnapshotOutcome::RetryScheduled => {}
                 LiveHlsSnapshotOutcome::Stopped(intent) => {
-                    return Ok(LiveHlsCapture::new(stop_capture_outcome(intent), live_capture_output(&video, Some(audio))));
+                    return Ok(LiveHlsCapture::new(
+                        stop_capture_outcome(intent),
+                        live_capture_output(&video, Some(audio)),
+                    ));
                 }
                 LiveHlsSnapshotOutcome::ReloadStalled => {
                     return Ok(LiveHlsCapture::new(
@@ -1690,7 +1710,10 @@ pub(super) async fn run_live_hls_tracks(
         }
     }
 
-    Ok(LiveHlsCapture::new(LiveHlsCaptureOutcome::Ended, live_capture_output(&video, audio.as_ref())))
+    Ok(LiveHlsCapture::new(
+        LiveHlsCaptureOutcome::Ended,
+        live_capture_output(&video, audio.as_ref()),
+    ))
 }
 
 #[cfg(test)]
@@ -2945,7 +2968,9 @@ mod destination_part_tests {
             b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"100.1.m4s\"\n#EXTINF:2.0,\n100.m4s\n",
         );
         let mut accumulator = HlsLiveAccumulator::new();
-        let update = accumulator.prepare_update(&initial).expect("prepare initial");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial");
         accumulator
             .commit_update_with_budget(update, 0, 0)
             .expect("commit initial");

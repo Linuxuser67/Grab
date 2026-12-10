@@ -6801,7 +6801,7 @@ a.ts
     }
 
     #[test]
-    fn content_steering_requires_fallback_until_pathway_selection_is_implemented() {
+    fn content_steering_is_ignored_and_advertised_variants_still_plan() {
         let body = br#"#EXTM3U
 #EXT-X-CONTENT-STEERING:SERVER-URI="steering.json",PATHWAY-ID="cdn-a"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,PATHWAY-ID="cdn-a"
@@ -6809,11 +6809,9 @@ video/a.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=2000000
 video/default.m3u8
 "#;
-        assert!(matches!(
-            parse_hls_master_playlist(BASE_URL, body),
-            Err(ManifestError::UnsupportedPlaylistFeature(feature))
-                if feature == "#EXT-X-CONTENT-STEERING"
-        ));
+        let master = parse_hls_master_playlist(BASE_URL, body)
+            .expect("steering only reprioritizes pathways; advertised variants download directly");
+        assert_eq!(master.variants.len(), 2);
     }
 
     #[test]

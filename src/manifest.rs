@@ -2292,9 +2292,14 @@ fn validate_rfc8216_playlist_structure(
     let mut seen_singletons = HashSet::<&[u8]>::new();
     let mut saw_media_segment = false;
     let mut saw_discontinuity = false;
+    let mut key_tags_since_uri = 0_usize;
 
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
+        if !line.is_empty() && !line.starts_with(b'#') {
+            // URI line: the next segment starts a fresh key-tag group.
+            key_tags_since_uri = 0;
+        }
         if !line.starts_with(b"#EXT") {
             continue;
         }
@@ -2305,6 +2310,16 @@ fn validate_rfc8216_playlist_structure(
             .unwrap_or(line.len());
         let tag = &line[..tag_end];
         let attributes = line.get(tag_end + 1..).unwrap_or_default();
+
+        if playlist_kind == HlsPlaylistKind::Media && tag == b"#EXT-X-KEY" {
+            key_tags_since_uri += 1;
+            if key_tags_since_uri > 1 {
+                // Parallel KEY tags (multiple KEYFORMATs for one segment)
+                // exceed the single-active-key model; fall back instead of
+                // depending on parser last-wins order.
+                return Err(ManifestError::UnsupportedEncryption);
+            }
+        }
 
         let is_master_tag = tag == b"#EXT-X-MEDIA"
             || tag == b"#EXT-X-STREAM-INF"
@@ -6246,6 +6261,20 @@ a.ts
 "#;
         assert_eq!(
             plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+
+        // Reversed order must reject too, not silently keep the identity key.
+        let reversed = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="vendor.key",KEYFORMAT="com.example.vendor"
+#EXT-X-KEY:METHOD=AES-128,URI="identity.key",KEYFORMAT="identity"
+#EXTINF:2,
+a.ts
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, reversed).err(),
             Some(ManifestError::UnsupportedEncryption)
         );
     }

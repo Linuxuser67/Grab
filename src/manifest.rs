@@ -6798,7 +6798,7 @@ one.ts
         assert_eq!(plan.resources.len(), 1);
         assert_eq!(
             plan.resources[0].url.as_str(),
-            "https://cdn.example.test/one.ts"
+            "https://cdn.example.test/path/one.ts"
         );
     }
 

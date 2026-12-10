@@ -3160,6 +3160,39 @@ video.m3u8
     }
 
     #[test]
+    fn rejects_playlist_versions_above_the_supported_ceiling() {
+        // Grab supports RFC 8216 version 7 plus the draft LL-HLS and
+        // variable extensions that declare versions 8 and 9. Higher
+        // versions may change tag semantics (RFC 8216 Section 6.3.1) and
+        // must fall back instead of being planned.
+        for version in [10_usize, 99] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
+            );
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body.as_bytes()).is_err(),
+                "VERSION:{version} must fall back"
+            );
+            let master = format!(
+                "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+            );
+            assert!(
+                parse_hls_master_playlist(BASE_URL, master.as_bytes()).is_err(),
+                "master VERSION:{version} must fall back"
+            );
+        }
+        for version in [7_usize, 9] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
+            );
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body.as_bytes()).is_ok(),
+                "VERSION:{version} remains supported"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_duplicate_independent_segments_tags_in_master_playlists() {
         let body = br#"#EXTM3U
 #EXT-X-INDEPENDENT-SEGMENTS

@@ -126,7 +126,7 @@ Deliberate RFC 8216 deviations in the native path:
 - Under-declared `EXT-X-VERSION` values are tolerated (a playlist declaring
   version 3 but carrying `EXT-X-MAP` is still planned, and the local
   playlist is rewritten at the computed minimum version). Versions above 9
-  are outside the supported profile and fall back.
+  are rejected by the native planner.
 - An `EXT-X-MAP` `BYTERANGE` without an explicit offset is rejected; the
   implicit-offset definition only covers media segments.
 - Live reload scheduling caps the effective target duration at 60 s for
@@ -134,8 +134,8 @@ Deliberate RFC 8216 deviations in the native path:
   RFC 8216 Section 6.3.4's minimum wait. The unchanged-playlist interval
   remains one-half of the (capped) target duration.
 - Packed-audio renditions are outside the supported profile except ADTS
-  AAC/MP3 segments, which FFmpeg demuxes by URL extension. No ID3 PRIV
-  first-sample timestamp handling is implemented.
+  AAC, MP3, AC-3, and E-AC-3 segments, which FFmpeg demuxes by URL
+  extension. No ID3 PRIV first-sample timestamp handling is implemented.
 
 ## Native Low-Latency HLS supported profile
 

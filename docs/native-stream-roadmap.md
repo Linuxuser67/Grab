@@ -87,7 +87,9 @@ attributes. Unknown EXT-X-MEDIA TYPE values are deliberately rejected rather
 than discarded: they can affect rendition-group semantics and must not be
 silently omitted from selection. Complete static VOD/EVENT playlists may omit
 well-formed EXT-X-GAP segments from the local resource plan only when their
-encryption IV semantics remain stable; live/LL-HLS gaps remain on fallback.
+encryption IV semantics remain stable. Live snapshots omit gap segments
+while keeping source-sequence staging names, so sliding windows reconcile
+across gaps; a snapshot whose every segment is a gap still fails planning.
 
 Mainstream Apple codec metadata is retained on selected variants: H.264
 (avc1), HEVC (hvc1), AAC-LC (mp4a.40.2), E-AC-3 (ec-3) and AC-3

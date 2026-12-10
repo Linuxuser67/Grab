@@ -9,15 +9,15 @@ pub(super) struct GapRemovalPlan {
     pub(super) segments: Vec<bool>,
 }
 
-/// Omit explicitly unavailable segments from complete media playlists.
+/// Omit explicitly unavailable segments from the local resource plan.
 ///
-/// A live gap changes the sequence-to-resource history across snapshots, so
-/// live and LL-HLS captures remain on the yt-dlp fallback path. The local
-/// playlist contains only resources Grab actually fetched; it does not invent
-/// a discontinuity because EXT-X-GAP alone does not assert a timestamp reset.
+/// Surviving segments keep source-sequence staging names, so live snapshot
+/// reconciliation stays stable when a window slides across a gap: the gap
+/// MSN simply never appears as a retained resource. The local playlist
+/// contains only resources Grab actually fetched; it does not invent a
+/// discontinuity because EXT-X-GAP alone does not assert a timestamp reset.
 pub(super) fn plan_gap_removal(
     playlist: &MediaPlaylist,
-    is_live: bool,
 ) -> Result<GapRemovalPlan, ManifestError> {
     let mut segments = vec![false; playlist.segments.len()];
     for (index, segment) in playlist.segments.iter().enumerate() {
@@ -34,12 +34,6 @@ pub(super) fn plan_gap_removal(
             return Err(unsupported_gap("duplicate or malformed EXT-X-GAP tag"));
         }
         segments[index] = true;
-    }
-
-    if segments.iter().any(|skip| *skip) && is_live {
-        return Err(unsupported_gap(
-            "live gaps cannot be reconciled safely across playlist snapshots",
-        ));
     }
 
     Ok(GapRemovalPlan { segments })

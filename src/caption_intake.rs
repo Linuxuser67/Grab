@@ -1106,6 +1106,18 @@ fn valid_vtt(bytes: &[u8]) -> bool {
 /// Muxing one renders raw image URLs as captions, so intake skips it and
 /// falls through to the next candidate. A mostly-text track that merely
 /// mentions an image URL stays valid.
+/// NOTE/STYLE/REGION block headers are the keyword alone or followed by a
+/// space/tab; a cue identifier merely starting with those letters
+/// (`NOTEBOOK`) is not a metadata block and must not swallow its cue.
+fn is_metadata_block_header(line: &str) -> bool {
+    ["NOTE", "STYLE", "REGION"].iter().any(|keyword| {
+        line == *keyword
+            || line
+                .strip_prefix(keyword)
+                .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('\t'))
+    })
+}
+
 fn webvtt_is_image_cue_track(text: &str) -> bool {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut image_payloads = 0_usize;
@@ -1129,7 +1141,7 @@ fn webvtt_is_image_cue_track(text: &str) -> bool {
             // Block header: NOTE/STYLE/REGION blocks carry no cues; a cue
             // block starts at its timing line (optionally after a cue
             // identifier line, which payload_ahead distinguishes below).
-            if line.starts_with("NOTE") || line.starts_with("STYLE") || line.starts_with("REGION") {
+            if is_metadata_block_header(line) {
                 in_timing_block = true;
                 payload_ahead = false;
                 continue;
@@ -1396,6 +1408,18 @@ mod tests {
             valid_vtt(dialogue),
             "a mostly-text track stays valid even with an image-cue line"
         );
+    }
+
+    #[test]
+    fn cue_identifiers_starting_with_note_are_not_note_blocks() {
+        // A cue identifier such as NOTEBOOK must not swallow its cue: the
+        // image payloads still belong to an image-cue track.
+        let storyboard = b"WEBVTT\n\nNOTEBOOK\n00:00:00.000 --> 00:00:05.000\nhttps://img-place.example/t.jpg#xywh=0,0,200,112\n\nNOTE2\n00:00:05.000 --> 00:00:10.000\nhttps://img-place.example/t.jpg#xywh=200,0,200,112\n";
+        assert!(
+            webvtt_is_image_cue_track(std::str::from_utf8(storyboard).expect("utf8")),
+            "NOTEBOOK/NOTE2 cue identifiers must not hide image payloads"
+        );
+        assert!(!valid_vtt(storyboard));
     }
 
     #[test]

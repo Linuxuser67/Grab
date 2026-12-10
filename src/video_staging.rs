@@ -1990,17 +1990,26 @@ async fn open_new_private(path: &Path) -> std::io::Result<tokio::fs::File> {
         .await
 }
 
-/// Non-Unix fallback: no permission bits to set, still async + flushed.
+/// Non-Unix fallback: no permission bits to set, but the same exclusive
+/// temp-then-rename shape as Unix (never truncate or follow a symlink at
+/// the target path).
 #[cfg(not(unix))]
 pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         ensure_private_dir(parent)?;
     }
-    let mut file = tokio::fs::File::create(path).await?;
+    let temp = private_temp_path(path);
+    let _ = tokio::fs::remove_file(&temp).await;
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .await?;
     file.write_all(bytes).await?;
     file.flush().await?;
-    Ok(())
+    drop(file);
+    tokio::fs::rename(&temp, path).await
 }
 
 /// Allocated bytes on disk (`None` off-Unix: callers treat that as dense).

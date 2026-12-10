@@ -216,13 +216,61 @@ last.ts
     }
 
     #[test]
-    fn live_playlists_with_gap_markers_fall_back() {
-        let body =
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nfirst.ts\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n";
-        assert!(matches!(
-            plan_hls_media_playlist(BASE_URL, body),
-            Err(ManifestError::UnsupportedPlaylistFeature(_))
-        ));
+    fn live_playlists_omit_gap_segments_with_stable_source_sequences() {
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\n102.ts\n";
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("live playlist with a gap should plan, omitting the gap");
+        assert!(plan.is_live);
+        let segment_urls = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == HlsResourceKind::Segment)
+            .map(|resource| resource.url.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            segment_urls,
+            [
+                "https://cdn.example.test/path/100.ts",
+                "https://cdn.example.test/path/102.ts",
+            ]
+        );
+        let sequences = plan
+            .local_playlist
+            .segments
+            .iter()
+            .map(|segment| {
+                crate::manifest::standard_live_resource_sequence(&segment.uri)
+                    .expect("staged segment keeps its source sequence")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sequences, [100, 102]);
+    }
+
+    #[test]
+    fn live_accumulator_reconciles_windows_around_a_gap_segment() {
+        let first = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\n102.ts\n";
+        let first_plan = plan_hls_media_playlist(BASE_URL, first)
+            .expect("first live snapshot with a gap should plan");
+        let mut accumulator = crate::manifest::HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare first snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit first snapshot");
+
+        let second = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:101\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\n102.ts\n#EXTINF:4,\n103.ts\n";
+        let second_plan = plan_hls_media_playlist(BASE_URL, second)
+            .expect("slid live snapshot with a leading gap should plan");
+        let update = accumulator
+            .prepare_update(&second_plan)
+            .expect("slid snapshot reconciles around the omitted gap");
+        assert_eq!(update.resources.len(), 1, "only the new segment is fetched");
+        assert!(
+            update.resources[0].url.as_str().ends_with("/103.ts"),
+            "the new resource is segment 103: {}",
+            update.resources[0].url
+        );
     }
 
     #[test]

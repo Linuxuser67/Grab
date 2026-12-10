@@ -387,10 +387,18 @@ fn is_native_manifest_candidate(
 fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> {
     let mut body = std::str::from_utf8(body).ok()?;
     // RFC 8216 Sections 4.1 and 4.3.1.1: EXTM3U MUST be the first line and
-    // playlists MUST NOT contain a BOM, so neither is tolerated here.
-    if body.starts_with("#EXTM3U") {
+    // playlists MUST NOT contain a BOM, so neither is tolerated here. The
+    // first-line test mirrors the planner validator exactly.
+    if body
+        .split('\n')
+        .next()
+        .is_some_and(|line| line.trim_end_matches('\r') == "#EXTM3U")
+    {
         return Some(crate::media_types::ManifestKind::Hls);
     }
+
+    // Tolerate a BOM before the DASH XML prolog only; HLS never reaches here.
+    body = body.trim_start_matches('\u{feff}');
 
     // Allow the ordinary XML declaration and comments before the MPD root,
     // but do not classify HTML or arbitrary text containing an MPD fragment.
@@ -2205,6 +2213,18 @@ video.m3u8
             "RFC 8216 forbids a BOM in playlists"
         );
         assert_eq!(sniff_manifest_kind(b"  #EXTM3U\n#EXT-X-ENDLIST"), None);
+        assert_eq!(
+            sniff_manifest_kind(b"#EXTM3Ugarbage\n#EXT-X-ENDLIST"),
+            None,
+            "EXTM3U must be the exact first line, not a prefix"
+        );
+        assert_eq!(
+            sniff_manifest_kind(
+                b"\xef\xbb\xbf<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"/>"
+            ),
+            Some(crate::media_types::ManifestKind::Dash),
+            "a BOM before the DASH prolog remains classifiable"
+        );
         assert_eq!(
             sniff_manifest_kind(
                 br#"<?xml version="1.0" encoding="UTF-8"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#

@@ -392,7 +392,7 @@ fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> 
     if body
         .split('\n')
         .next()
-        .is_some_and(|line| line.trim_end_matches('\r') == "#EXTM3U")
+        .is_some_and(|line| line.trim_ascii_end() == "#EXTM3U")
     {
         return Some(crate::media_types::ManifestKind::Hls);
     }

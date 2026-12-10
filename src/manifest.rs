@@ -2315,7 +2315,9 @@ fn validate_rfc8216_playlist_structure(
     // RFC 8216 Sections 4.1 and 4.3.1.1: playlist files MUST NOT contain
     // a BOM and EXTM3U MUST be the first line of every playlist.
     let first_line = body.split(|byte| *byte == b'\n').next().unwrap_or_default();
-    if first_line.strip_suffix(b"\r").unwrap_or(first_line) != b"#EXTM3U" {
+    // Trailing ASCII whitespace is tolerated, as on every other line;
+    // leading whitespace or a BOM before EXTM3U is not.
+    if first_line.trim_ascii_end() != b"#EXTM3U" {
         return Err(ManifestError::UnsupportedPlaylist);
     }
 

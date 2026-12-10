@@ -4065,6 +4065,37 @@ video.m3u8
     }
 
     #[test]
+    fn closed_captions_none_must_apply_to_every_variant() {
+        // RFC 8216 Section 4.3.4.2: if any EXT-X-STREAM-INF declares
+        // CLOSED-CAPTIONS=NONE, every variant must declare NONE.
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="captions",NAME="English",INSTREAM-ID="CC1"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="captions"
+video/a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,CLOSED-CAPTIONS=NONE
+video/b.m3u8
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, body).is_err(),
+            "mixed CLOSED-CAPTIONS=NONE and group references must fail parsing"
+        );
+    }
+
+    #[test]
+    fn rejects_variants_without_a_positive_bandwidth() {
+        // RFC 8216 Section 4.3.4.2: every EXT-X-STREAM-INF tag MUST include
+        // BANDWIDTH, the peak segment bit rate of the variant.
+        let body = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=0
+video.m3u8
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, body).is_err(),
+            "BANDWIDTH=0 is not a usable peak bit rate"
+        );
+    }
+
+    #[test]
     fn closed_caption_none_does_not_require_a_rendition_group() {
         let body = br#"#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS=NONE

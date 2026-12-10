@@ -876,24 +876,43 @@ impl LlHlsPlanBuilder {
                 self.active_map = Some(map.clone());
             }
             if segment.gap {
-                // A completed presentation can omit a declared gap while retaining
-                // the source sequence and timestamp progression. A live snapshot
-                // needs a persistent gap unit in the recovery journal, which the
-                // current writer cannot represent safely.
-                if !self.end_list || !segment.parts.is_empty() {
+                if !segment.parts.is_empty() {
                     return Err(ManifestError::UnsupportedPlaylistFeature(
                         "#EXT-X-GAP in a live or partial LL-HLS segment cannot be reconciled safely"
                             .to_string(),
                     ));
                 }
-                checked_duration(segment.duration.get(), self.source_target_duration)?;
+                let duration =
+                    checked_duration(segment.duration.get(), self.source_target_duration)?;
                 let url = resolve_hls_media_resource_url(&self.base_url, &segment.uri)?;
-                plan_range(
+                let range = plan_range(
                     segment.byte_range.as_ref(),
                     &url,
                     &mut self.plan.previous_range,
                 )?;
-                self.pending_discontinuity |= segment.discontinuous;
+                if self.end_list {
+                    // Completed presentations omit the gap entirely.
+                    self.pending_discontinuity |= segment.discontinuous;
+                    continue;
+                }
+                // Live snapshots retain the gap as a journal unit: a staged
+                // EXT-X-GAP segment with no fetched resource keeps unit
+                // contiguity (and thus missing-segment detection) intact
+                // across snapshots and restores.
+                let filename = ll_resource_filename(media_sequence, None, &url, range);
+                let discontinuity = segment.discontinuous || self.pending_discontinuity;
+                self.pending_discontinuity = false;
+                self.plan.local_segments.push(LocalSegment {
+                    uri: filename,
+                    duration: media_segment_duration(duration),
+                    discontinuity,
+                    program_date_time,
+                    unknown_tags: vec![gap_journal_tag()],
+                    ..Default::default()
+                });
+                self.plan
+                    .unit_ids
+                    .push(HlsLiveUnitId::Segment(media_sequence));
                 continue;
             }
 
@@ -959,6 +978,7 @@ impl LlHlsPlanBuilder {
                     discontinuity,
                     independent_segments: playlist.independent_segments,
                     allow_gap: self.end_list,
+                    retain_gap: !self.end_list,
                 },
                 &segment.parts,
             )?;
@@ -1009,6 +1029,7 @@ impl LlHlsPlanBuilder {
                 discontinuity: open_segment_discontinuity,
                 independent_segments: playlist.independent_segments,
                 allow_gap: false,
+                retain_gap: !self.end_list,
             },
             &open.parts,
         )?;
@@ -1163,6 +1184,7 @@ struct PartContext<'a> {
     discontinuity: bool,
     independent_segments: bool,
     allow_gap: bool,
+    retain_gap: bool,
 }
 
 impl PlanAcc {
@@ -1176,20 +1198,42 @@ impl PlanAcc {
         for (index, part) in parts.iter().enumerate() {
             let part_index = u32::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
             if part.gap {
-                if !context.allow_gap {
-                    return Err(ManifestError::UnsupportedPlaylistFeature(
-                        "#EXT-X-PART GAP in live LL-HLS cannot be reconciled safely".to_string(),
-                    ));
-                }
-                // Omit the gap part: no resource, unit, or local segment,
-                // but its duration and byte range still advance the source
-                // accounting for sibling parts.
-                checked_duration(part.duration.get(), context.source_target_duration)?;
+                let duration =
+                    checked_duration(part.duration.get(), context.source_target_duration)?;
                 if has_required_unknown_attributes(&part.extra_attrs) {
                     return Err(ManifestError::UnsupportedPlaylist);
                 }
                 let url = resolve_hls_media_resource_url(context.base_url, &part.uri)?;
-                plan_range(part.byte_range.as_ref(), &url, &mut self.previous_range)?;
+                let range = plan_range(
+                    part.byte_range.as_ref(),
+                    &url,
+                    &mut self.previous_range,
+                )?;
+                if context.retain_gap {
+                    // Live: retain a journal unit (EXT-X-GAP local segment,
+                    // no resource) so unit contiguity survives snapshots
+                    // and restore.
+                    let filename =
+                        ll_resource_filename(context.media_sequence, Some(part_index), &url, range);
+                    self.plan.local_segments.push(LocalSegment {
+                        uri: filename,
+                        duration: media_segment_duration(duration),
+                        discontinuity: context.discontinuity && first_kept_part,
+                        unknown_tags: vec![gap_journal_tag()],
+                        ..Default::default()
+                    });
+                    first_kept_part = false;
+                    self.plan.unit_ids.push(HlsLiveUnitId::Part {
+                        media_sequence: context.media_sequence,
+                        part_index,
+                    });
+                } else if !context.allow_gap {
+                    return Err(ManifestError::UnsupportedPlaylistFeature(
+                        "#EXT-X-PART GAP in live LL-HLS cannot be reconciled safely".to_string(),
+                    ));
+                }
+                // Completed presentations omit the gap part entirely; its
+                // duration and byte range still advance source accounting.
                 continue;
             }
             if self.local_segments.is_empty() {
@@ -1366,6 +1410,13 @@ fn validate_start_point(playlist: &LlMediaPlaylist) -> Result<(), ManifestError>
         return Err(ManifestError::UnsupportedPlaylist);
     }
     Ok(())
+}
+
+fn gap_journal_tag() -> m3u8_rs::Tag {
+    m3u8_rs::Tag {
+        tag: "X-GAP".to_string(),
+        rest: None,
+    }
 }
 
 fn validate_part(part: &LlPartSpec) -> Result<(), ManifestError> {

@@ -1166,6 +1166,7 @@ impl PlanAcc {
         context: PartContext<'_>,
         parts: &[LlPartSpec],
     ) -> Result<(), ManifestError> {
+        let mut short_parts = 0_usize;
         for (index, part) in parts.iter().enumerate() {
             let part_index = u32::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
             if self.local_segments.is_empty() {
@@ -1191,11 +1192,8 @@ impl PlanAcc {
                 if !part.independent && !is_final && seconds + tolerance < target * 0.85 {
                     // Producer rule some encoders bend; the media is still
                     // usable and closed-parent closure sums guard timing.
-                    tracing::warn!(
-                        duration_secs = seconds,
-                        part_target_secs = target,
-                        "LL-HLS part shorter than 85% of PART-TARGET; keeping the media"
-                    );
+                    // Counted here, warned once after the loop below.
+                    short_parts += 1;
                 }
             }
             let url = resolve_hls_media_resource_url(context.base_url, &part.uri)?;
@@ -1219,6 +1217,13 @@ impl PlanAcc {
                 media_sequence: context.media_sequence,
                 part_index,
             });
+        }
+        if short_parts > 0 {
+            tracing::warn!(
+                count = short_parts,
+                part_target_secs = context.part_target.map(|target| target.as_secs_f64()),
+                "LL-HLS parts shorter than 85% of PART-TARGET; keeping the media"
+            );
         }
         Ok(())
     }
@@ -1870,9 +1875,15 @@ mod tests {
 #EXT-X-PART:DURATION=0.4,URI="100.0.m4s"
 #EXT-X-PART:DURATION=0.6,URI="100.1.m4s"
 "#;
+        let under_plan = plan_hls_media_playlist(BASE, under)
+            .expect("a short non-final part warns but still plans (encoder leniency)")
+            .expect("LL-HLS playlist is detected");
         assert!(
-            plan_hls_media_playlist(BASE, under).is_ok(),
-            "a short non-final part warns but still plans (encoder leniency)"
+            under_plan
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("100.0.m4s")),
+            "the short part itself must survive into the plan"
         );
         let over = br#"#EXTM3U
 #EXT-X-VERSION:9

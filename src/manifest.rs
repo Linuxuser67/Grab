@@ -2003,14 +2003,9 @@ fn validate_hls_closed_caption_groups(
 fn reject_unsupported_hls_semantic_tags<'a>(
     tags: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), ManifestError> {
-    const UNSUPPORTED_TAGS: &[&str] = &["X-CONTENT-STEERING", "X-SKIP", "X-PART"];
+    const UNSUPPORTED_TAGS: &[&str] = &["X-SKIP", "X-PART"];
 
     for tag in tags {
-        if tag == "X-CONTENT-STEERING" {
-            tracing::warn!(
-                "native HLS cannot preserve Content Steering pathway selection; rejecting the playlist"
-            );
-        }
         if UNSUPPORTED_TAGS.contains(&tag) {
             return Err(ManifestError::UnsupportedPlaylistFeature(format!(
                 "#EXT-{tag}"

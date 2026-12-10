@@ -835,6 +835,7 @@ fn validate_ll_hls_playlist(
 struct LlHlsPlanBuilder {
     base_url: Url,
     source_target_duration: u64,
+    part_target: Option<Duration>,
     end_list: bool,
     first_visible_sequence: u64,
     plan: PlanAcc,
@@ -848,6 +849,7 @@ impl LlHlsPlanBuilder {
         Self {
             base_url: validated.base_url.clone(),
             source_target_duration: validated.source_target_duration,
+            part_target: validated.part_target,
             end_list: validated.end_list,
             first_visible_sequence: validated.first_visible_sequence,
             plan: PlanAcc::default(),
@@ -950,6 +952,8 @@ impl LlHlsPlanBuilder {
                     base_url: &self.base_url,
                     media_sequence,
                     source_target_duration: self.source_target_duration,
+                    part_target: self.part_target,
+                    parent_complete: true,
                     map,
                     discontinuity,
                     independent_segments: playlist.independent_segments,
@@ -997,6 +1001,8 @@ impl LlHlsPlanBuilder {
                 base_url: &self.base_url,
                 media_sequence,
                 source_target_duration: self.source_target_duration,
+                part_target: self.part_target,
+                parent_complete: false,
                 map,
                 discontinuity: open_segment_discontinuity,
                 independent_segments: playlist.independent_segments,
@@ -1147,6 +1153,8 @@ struct PartContext<'a> {
     base_url: &'a Url,
     media_sequence: u64,
     source_target_duration: u64,
+    part_target: Option<Duration>,
+    parent_complete: bool,
     map: Option<LocalMap>,
     discontinuity: bool,
     independent_segments: bool,
@@ -1166,6 +1174,24 @@ impl PlanAcc {
             }
             validate_part(part)?;
             let duration = checked_duration(part.duration.get(), context.source_target_duration)?;
+            if let Some(part_target) = context.part_target {
+                // Draft Section 4.4.4.9 bounds part durations by the Part
+                // Target: at most the target, and at least 85% of it
+                // outside the INDEPENDENT/final-part exceptions. The
+                // final-part exception only applies once the parent is
+                // complete; GAP-adjacent parts cannot occur here because
+                // validate_part already rejects GAP parts.
+                let target = part_target.as_secs_f64();
+                let tolerance = PART_DURATION_TOLERANCE.min(target * 0.02);
+                let seconds = duration.as_secs_f64();
+                if seconds > target + tolerance {
+                    return Err(ManifestError::InvalidDuration);
+                }
+                let is_final = context.parent_complete && index + 1 == parts.len();
+                if !part.independent && !is_final && seconds + tolerance < target * 0.85 {
+                    return Err(ManifestError::InvalidDuration);
+                }
+            }
             let url = resolve_hls_media_resource_url(context.base_url, &part.uri)?;
             let range = plan_range(part.byte_range.as_ref(), &url, &mut self.previous_range)?;
             let filename =
@@ -1818,6 +1844,57 @@ mod tests {
         assert!(
             plan.local_playlist.start.is_none(),
             "the local recording playlist must not retain the source playback hint"
+        );
+    }
+
+    #[test]
+    fn rejects_parts_outside_part_target_duration_bounds() {
+        // Draft Section 4.4.4.9: a part duration MUST NOT exceed the Part
+        // Target, and (outside INDEPENDENT/final-part exceptions) MUST be
+        // at least 85% of it.
+        let under = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0
+#EXT-X-PART-INF:PART-TARGET=1.0
+#EXT-X-PART:DURATION=0.4,URI="100.0.m4s"
+#EXT-X-PART:DURATION=0.6,URI="100.1.m4s"
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE, under).is_err(),
+            "a non-final part below 85% of PART-TARGET must fall back"
+        );
+        let over = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0
+#EXT-X-PART-INF:PART-TARGET=1.0
+#EXT-X-PART:DURATION=1.2,URI="100.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.8,URI="100.1.m4s"
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE, over).is_err(),
+            "a part above PART-TARGET must fall back"
+        );
+        let valid = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0
+#EXT-X-PART-INF:PART-TARGET=1.0
+#EXT-X-PART:DURATION=1.0,URI="100.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="100.1.m4s"
+#EXTINF:1.5,
+100.m4s
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE, valid).is_ok(),
+            "full-size first part plus exempt final part remains supported"
         );
     }
 

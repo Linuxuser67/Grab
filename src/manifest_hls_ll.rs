@@ -876,24 +876,52 @@ impl LlHlsPlanBuilder {
                 self.active_map = Some(map.clone());
             }
             if segment.gap {
-                // A completed presentation can omit a declared gap while retaining
-                // the source sequence and timestamp progression. A live snapshot
-                // needs a persistent gap unit in the recovery journal, which the
-                // current writer cannot represent safely.
-                if !self.end_list || !segment.parts.is_empty() {
+                if !segment.parts.is_empty() {
                     return Err(ManifestError::UnsupportedPlaylistFeature(
                         "#EXT-X-GAP in a live or partial LL-HLS segment cannot be reconciled safely"
                             .to_string(),
                     ));
                 }
-                checked_duration(segment.duration.get(), self.source_target_duration)?;
+                let duration =
+                    checked_duration(segment.duration.get(), self.source_target_duration)?;
                 let url = resolve_hls_media_resource_url(&self.base_url, &segment.uri)?;
-                plan_range(
+                let range = plan_range(
                     segment.byte_range.as_ref(),
                     &url,
                     &mut self.plan.previous_range,
                 )?;
-                self.pending_discontinuity |= segment.discontinuous;
+                if self.end_list {
+                    // Completed presentations omit the gap entirely.
+                    self.pending_discontinuity |= segment.discontinuous;
+                    continue;
+                }
+                // Live snapshots retain the gap as a journal unit: a staged
+                // EXT-X-GAP segment with no fetched resource keeps unit
+                // contiguity (and thus missing-segment detection) intact
+                // across snapshots and restores. It carries the prevailing
+                // MAP like a real segment so its identity is stable when
+                // resolve_live_update_segments reconciles overlaps.
+                let filename = ll_resource_filename(media_sequence, None, &url, range);
+                let map = plan_map(
+                    &self.base_url,
+                    self.active_map.as_ref(),
+                    &mut self.plan.resources,
+                    &mut self.map_filenames,
+                )?;
+                let discontinuity = segment.discontinuous || self.pending_discontinuity;
+                self.pending_discontinuity = false;
+                self.plan.local_segments.push(LocalSegment {
+                    uri: filename,
+                    duration: media_segment_duration(duration),
+                    discontinuity,
+                    map,
+                    program_date_time,
+                    unknown_tags: vec![gap_journal_tag()],
+                    ..Default::default()
+                });
+                self.plan
+                    .unit_ids
+                    .push(HlsLiveUnitId::Segment(media_sequence));
                 continue;
             }
 
@@ -959,6 +987,7 @@ impl LlHlsPlanBuilder {
                     discontinuity,
                     independent_segments: playlist.independent_segments,
                     allow_gap: self.end_list,
+                    retain_gap: !self.end_list,
                 },
                 &segment.parts,
             )?;
@@ -1009,6 +1038,7 @@ impl LlHlsPlanBuilder {
                 discontinuity: open_segment_discontinuity,
                 independent_segments: playlist.independent_segments,
                 allow_gap: false,
+                retain_gap: !self.end_list,
             },
             &open.parts,
         )?;
@@ -1163,6 +1193,7 @@ struct PartContext<'a> {
     discontinuity: bool,
     independent_segments: bool,
     allow_gap: bool,
+    retain_gap: bool,
 }
 
 impl PlanAcc {
@@ -1176,23 +1207,45 @@ impl PlanAcc {
         for (index, part) in parts.iter().enumerate() {
             let part_index = u32::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
             if part.gap {
-                if !context.allow_gap {
-                    return Err(ManifestError::UnsupportedPlaylistFeature(
-                        "#EXT-X-PART GAP in live LL-HLS cannot be reconciled safely".to_string(),
-                    ));
-                }
-                // Omit the gap part: no resource, unit, or local segment,
-                // but its duration and byte range still advance the source
-                // accounting for sibling parts.
-                checked_duration(part.duration.get(), context.source_target_duration)?;
+                let duration =
+                    checked_duration(part.duration.get(), context.source_target_duration)?;
                 if has_required_unknown_attributes(&part.extra_attrs) {
                     return Err(ManifestError::UnsupportedPlaylist);
                 }
                 let url = resolve_hls_media_resource_url(context.base_url, &part.uri)?;
-                plan_range(part.byte_range.as_ref(), &url, &mut self.previous_range)?;
+                let range = plan_range(part.byte_range.as_ref(), &url, &mut self.previous_range)?;
+                if context.retain_gap {
+                    // Live: retain a journal unit (EXT-X-GAP local segment,
+                    // no resource) so unit contiguity survives snapshots
+                    // and restore.
+                    let filename =
+                        ll_resource_filename(context.media_sequence, Some(part_index), &url, range);
+                    self.local_segments.push(LocalSegment {
+                        uri: filename,
+                        duration: media_segment_duration(duration),
+                        discontinuity: context.discontinuity && first_kept_part,
+                        map: context.map.clone(),
+                        unknown_tags: vec![gap_journal_tag()],
+                        ..Default::default()
+                    });
+                    first_kept_part = false;
+                    self.unit_ids.push(HlsLiveUnitId::Part {
+                        media_sequence: context.media_sequence,
+                        part_index,
+                    });
+                } else if !context.allow_gap {
+                    return Err(ManifestError::UnsupportedPlaylistFeature(
+                        "#EXT-X-PART GAP in live LL-HLS cannot be reconciled safely".to_string(),
+                    ));
+                }
+                // Completed presentations omit the gap part entirely; its
+                // duration and byte range still advance source accounting.
                 continue;
             }
-            if self.local_segments.is_empty() {
+            // Retained gap parts before this one already pushed local
+            // segments, so key on the flag itself: the first *captured*
+            // part decides independence.
+            if self.first_part_independent.is_none() {
                 self.first_part_independent =
                     Some(part.independent || context.independent_segments);
             }
@@ -1366,6 +1419,13 @@ fn validate_start_point(playlist: &LlMediaPlaylist) -> Result<(), ManifestError>
         return Err(ManifestError::UnsupportedPlaylist);
     }
     Ok(())
+}
+
+fn gap_journal_tag() -> m3u8_rs::ExtTag {
+    m3u8_rs::ExtTag {
+        tag: "X-GAP".to_string(),
+        rest: None,
+    }
 }
 
 fn validate_part(part: &LlPartSpec) -> Result<(), ManifestError> {
@@ -2340,10 +2400,7 @@ mod tests {
     }
 
     #[test]
-    fn live_ll_hls_parent_gap_still_falls_back() {
-        // Live gap segments break unit contiguity in the recovery journal:
-        // omitted MSNs are not representable in the staged local playlist,
-        // so live LL-HLS gaps remain on fallback (see PR body).
+    fn live_ll_hls_gap_segment_is_retained_as_a_journal_unit() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2
 #EXT-X-MEDIA-SEQUENCE:7
@@ -2357,10 +2414,111 @@ mod tests {
 #EXTINF:1.0,
 9.m4s
 "#;
-        assert!(matches!(
-            plan_hls_media_playlist(BASE, body),
-            Err(ManifestError::UnsupportedPlaylistFeature(_))
-        ));
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("live LL-HLS snapshot with a gap segment should plan")
+            .expect("LL-HLS detected");
+        assert!(plan.is_live);
+        assert_eq!(
+            plan.low_latency
+                .as_ref()
+                .map(|state| state.unit_ids.as_ref()),
+            Some(
+                [
+                    HlsLiveUnitId::Segment(7),
+                    HlsLiveUnitId::Segment(8),
+                    HlsLiveUnitId::Segment(9),
+                ]
+                .as_slice()
+            ),
+            "the gap MSN stays in the unit sequence"
+        );
+        assert_eq!(plan.local_playlist.segments.len(), 3);
+        assert!(
+            plan.local_playlist.segments[1]
+                .unknown_tags
+                .iter()
+                .any(|tag| tag.tag == "X-GAP"),
+            "the staged gap segment carries EXT-X-GAP for restore"
+        );
+        let segment_resources = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == HlsResourceKind::Segment)
+            .count();
+        assert_eq!(segment_resources, 2, "the gap segment is never fetched");
+    }
+
+    #[test]
+    fn live_ll_accumulator_reconciles_and_restores_across_gap_units() {
+        let first = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXTINF:1.0,
+7.m4s
+#EXT-X-GAP
+#EXTINF:1.0,
+8.m4s
+#EXTINF:1.0,
+9.m4s
+"#;
+        let first_plan = plan_hls_media_playlist(BASE, first)
+            .expect("first LL snapshot with a gap")
+            .expect("LL-HLS detected");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare first snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit first snapshot");
+
+        let second = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:8
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-GAP
+#EXTINF:1.0,
+8.m4s
+#EXTINF:1.0,
+9.m4s
+#EXTINF:1.0,
+10.m4s
+"#;
+        let second_plan = plan_hls_media_playlist(BASE, second)
+            .expect("slid LL snapshot with a leading gap")
+            .expect("LL-HLS detected");
+        let update = accumulator
+            .prepare_update(&second_plan)
+            .expect("slid snapshot reconciles across the retained gap unit");
+        // Referenced overlap resources ride along for missing-file repair;
+        // the only newly fetched segment is 10.
+        assert_eq!(update.resources.len(), 2);
+        assert!(
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.as_str().ends_with("/10.m4s"))
+        );
+        assert!(
+            update
+                .resources
+                .iter()
+                .all(|resource| !resource.url.as_str().ends_with("/8.m4s")),
+            "the gap segment is never fetched"
+        );
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit second snapshot");
+
+        let bytes = accumulator
+            .local_playlist_bytes()
+            .expect("serialize journal playlist");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(&bytes)
+            .expect("gap units survive journal restore");
+        assert_eq!(restored.segment_identities.len(), 4);
     }
 
     #[test]
@@ -2398,15 +2556,114 @@ mod tests {
             "gap part resources are never fetched"
         );
 
-        // Live (non-ENDLIST) gap parts still break journal contiguity and
-        // remain rejected, like live gap segments.
+        // Live (non-ENDLIST) gap parts are retained as journal units too,
+        // keeping the unit sequence contiguous for restore.
         let live = format!(
             "{prefix}#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.1.m4s\",GAP=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.2.m4s\"\n#EXTINF:1.5,\n7.m4s\n"
         );
-        assert!(matches!(
-            plan_hls_media_playlist(BASE, live.as_bytes()),
-            Err(ManifestError::UnsupportedPlaylistFeature(_))
-        ));
+        let plan = plan_hls_media_playlist(BASE, live.as_bytes())
+            .expect("live segment with a gap part should plan")
+            .expect("LL-HLS detected");
+        assert_eq!(
+            plan.low_latency
+                .as_ref()
+                .map(|state| state.unit_ids.as_ref()),
+            Some(
+                [
+                    HlsLiveUnitId::Part {
+                        media_sequence: 7,
+                        part_index: 0,
+                    },
+                    HlsLiveUnitId::Part {
+                        media_sequence: 7,
+                        part_index: 1,
+                    },
+                    HlsLiveUnitId::Part {
+                        media_sequence: 7,
+                        part_index: 2,
+                    },
+                ]
+                .as_slice()
+            )
+        );
+        assert!(
+            plan.local_playlist.segments[1]
+                .unknown_tags
+                .iter()
+                .any(|tag| tag.tag == "X-GAP"),
+            "the staged gap part carries EXT-X-GAP for restore"
+        );
+    }
+
+    #[test]
+    fn live_ll_gap_units_keep_map_identity_across_slides_and_map_changes() {
+        let first = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-MAP:URI="init-a.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXTINF:1.0,
+7.m4s
+#EXT-X-GAP
+#EXTINF:1.0,
+8.m4s
+#EXTINF:1.0,
+9.m4s
+"#;
+        let first_plan = plan_hls_media_playlist(BASE, first)
+            .expect("first fMP4 LL snapshot with a gap")
+            .expect("LL-HLS detected");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare first snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit first snapshot");
+
+        let second = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:8
+#EXT-X-MAP:URI="init-a.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-GAP
+#EXTINF:1.0,
+8.m4s
+#EXTINF:1.0,
+9.m4s
+#EXT-X-MAP:URI="init-b.mp4"
+#EXTINF:1.0,
+10.m4s
+"#;
+        let second_plan = plan_hls_media_playlist(BASE, second)
+            .expect("slid fMP4 snapshot with a leading gap and a MAP change")
+            .expect("LL-HLS detected");
+        accumulator
+            .prepare_update(&second_plan)
+            .expect("gap identity stays stable across the slide and MAP change");
+    }
+
+    #[test]
+    fn leading_gap_part_does_not_defeat_first_part_independence() {
+        let prefix = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n";
+        let open = format!(
+            "{prefix}#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\",GAP=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.1.m4s\",INDEPENDENT=YES\n"
+        );
+        let plan = plan_hls_media_playlist(BASE, open.as_bytes())
+            .expect("open segment with a leading gap part should plan")
+            .expect("LL-HLS detected");
+        assert_eq!(
+            plan.low_latency
+                .as_ref()
+                .map(|state| state.first_part_independent),
+            Some(Some(true))
+        );
+        let accumulator = HlsLiveAccumulator::new();
+        accumulator
+            .prepare_update(&plan)
+            .expect("capture may start at the first non-gap part");
     }
 
     #[test]

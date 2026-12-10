@@ -769,8 +769,7 @@ async fn apply_live_hls_snapshot_step(
             // plain segment/part slice.
             let is_init = destination.format == TrackFileFormat::Mp4
                 && resource.kind == HlsResourceKind::InitMap;
-            if !is_init && (resource.kind != HlsResourceKind::Segment || resource.range.is_some())
-            {
+            if !is_init && (resource.kind != HlsResourceKind::Segment || resource.range.is_some()) {
                 if track.accumulator.segment_count() > 0 {
                     return Ok(LiveHlsApplyOutcome::Snapshot(
                         LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
@@ -1043,11 +1042,13 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
 
     let mut video = load_live_hls_track(&video_plan, video_dir).await?;
     if format == TrackFileFormat::Mp4
-        && video.accumulator.fmp4_destination_resource_names().is_none()
+        && video
+            .accumulator
+            .fmp4_destination_resource_names()
+            .is_none()
     {
         return Err(ManifestRunError::Failed(
-            "The saved live HLS recording no longer matches its fMP4 destination part"
-                .to_string(),
+            "The saved live HLS recording no longer matches its fMP4 destination part".to_string(),
         ));
     }
     video.destination_part = Some(LiveHlsDestination {
@@ -1062,13 +1063,9 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
         return Ok(Some(intent));
     }
 
-    if has_audio
-        && let Some(audio_plan) = read_local_live_hls_plan(source_url, audio_dir).await?
-    {
+    if has_audio && let Some(audio_plan) = read_local_live_hls_plan(source_url, audio_dir).await? {
         let audio_format = match format {
-            TrackFileFormat::Ts if audio_plan.is_plain_mpegts_presentation() => {
-                TrackFileFormat::Ts
-            }
+            TrackFileFormat::Ts if audio_plan.is_plain_mpegts_presentation() => TrackFileFormat::Ts,
             TrackFileFormat::Mp4 if audio_plan.single_staged_init_filename().is_some() => {
                 TrackFileFormat::Mp4
             }
@@ -1083,7 +1080,10 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
             let audio_format = audio_format;
             let mut audio = load_live_hls_track(&audio_plan, audio_dir).await?;
             if audio_format == TrackFileFormat::Mp4
-                && audio.accumulator.fmp4_destination_resource_names().is_none()
+                && audio
+                    .accumulator
+                    .fmp4_destination_resource_names()
+                    .is_none()
             {
                 return Err(ManifestRunError::Failed(
                     "The saved live HLS recording no longer matches its fMP4 destination part"
@@ -2866,8 +2866,7 @@ mod destination_part_tests {
             assert!(
                 tokio::fs::symlink_metadata(video_dir.join(resource))
                     .await
-                    .is
-                    .ok(),
+                    .is_ok(),
                 "committed HLS source resources remain in XDG staging"
             );
         }
@@ -3040,7 +3039,6 @@ mod destination_part_tests {
         );
     }
 }
-
 
 #[cfg(test)]
 mod live_hls_outcome_tests {

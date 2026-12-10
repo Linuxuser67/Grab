@@ -1236,11 +1236,11 @@ fn build_queue_sync(
                 .child_by_name("no-results")
                 .and_downcast::<adw::StatusPage>()
             {
-                page.set_description(if q.is_empty() {
+                page.set_description(Some(&if q.is_empty() {
                     gettext("No downloads here yet")
                 } else {
                     gettext("No downloads match your search")
-                });
+                }));
             }
         })
     };

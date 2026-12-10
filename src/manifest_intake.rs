@@ -385,11 +385,20 @@ fn is_native_manifest_candidate(
 /// Inspect only the bounded response body; arbitrary HTML pages never enter
 /// this path because the URL must already have a manifest hint or endpoint.
 fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> {
-    let body = std::str::from_utf8(body).ok()?;
-    let mut body = body.trim_start_matches('\u{feff}').trim_start();
-    if body.starts_with("#EXTM3U") {
+    let mut body = std::str::from_utf8(body).ok()?;
+    // RFC 8216 Sections 4.1 and 4.3.1.1: EXTM3U MUST be the first line and
+    // playlists MUST NOT contain a BOM, so neither is tolerated here. The
+    // first-line test mirrors the planner validator exactly.
+    if body
+        .split('\n')
+        .next()
+        .is_some_and(|line| line.trim_end_matches('\r') == "#EXTM3U")
+    {
         return Some(crate::media_types::ManifestKind::Hls);
     }
+
+    // Tolerate a BOM before the DASH XML prolog only; HLS never reaches here.
+    body = body.trim_start_matches('\u{feff}');
 
     // Allow the ordinary XML declaration and comments before the MPD root,
     // but do not classify HTML or arbitrary text containing an MPD fragment.
@@ -1759,7 +1768,7 @@ video.m3u8
         let hls = crate::media_types::ManifestKind::Hls;
         let dash = crate::media_types::ManifestKind::Dash;
         let mpd = br#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#;
-        let playlist = b"\xef\xbb\xbf #EXTM3U\n#EXT-X-ENDLIST";
+        let playlist = b"#EXTM3U\n#EXT-X-ENDLIST";
 
         assert_eq!(
             manifest_kind_for_response(None, playlist, Some(ManifestHint::Hls))
@@ -1780,6 +1789,24 @@ video.m3u8
             manifest_kind_for_response(None, mpd, Some(ManifestHint::Auto))
                 .expect("auto hint should identify DASH from the body"),
             dash,
+        );
+        assert!(
+            manifest_kind_for_response(
+                None,
+                b"\xef\xbb\xbf#EXTM3U\n#EXT-X-ENDLIST",
+                Some(ManifestHint::Hls),
+            )
+            .is_err(),
+            "a BOM-prefixed body must not satisfy the HLS hint (RFC 8216 Section 4.1)"
+        );
+        assert!(
+            manifest_kind_for_response(
+                None,
+                b"  #EXTM3U\n#EXT-X-ENDLIST",
+                Some(ManifestHint::Auto)
+            )
+            .is_err(),
+            "leading whitespace before EXTM3U must not classify as HLS"
         );
         assert!(manifest_kind_for_response(None, mpd, Some(ManifestHint::Hls)).is_err());
         assert!(manifest_kind_for_response(None, playlist, Some(ManifestHint::Dash)).is_err());
@@ -2181,8 +2208,22 @@ video.m3u8
     #[test]
     fn manifest_body_sniffing_requires_a_manifest_signature() {
         assert_eq!(
-            sniff_manifest_kind(b"\xef\xbb\xbf  #EXTM3U\n#EXT-X-ENDLIST"),
-            Some(crate::media_types::ManifestKind::Hls)
+            sniff_manifest_kind(b"\xef\xbb\xbf#EXTM3U\n#EXT-X-ENDLIST"),
+            None,
+            "RFC 8216 forbids a BOM in playlists"
+        );
+        assert_eq!(sniff_manifest_kind(b"  #EXTM3U\n#EXT-X-ENDLIST"), None);
+        assert_eq!(
+            sniff_manifest_kind(b"#EXTM3Ugarbage\n#EXT-X-ENDLIST"),
+            None,
+            "EXTM3U must be the exact first line, not a prefix"
+        );
+        assert_eq!(
+            sniff_manifest_kind(
+                b"\xef\xbb\xbf<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"/>"
+            ),
+            Some(crate::media_types::ManifestKind::Dash),
+            "a BOM before the DASH prolog remains classifiable"
         );
         assert_eq!(
             sniff_manifest_kind(

@@ -2282,6 +2282,13 @@ fn validate_rfc8216_playlist_structure(
     body: &[u8],
     playlist_kind: HlsPlaylistKind,
 ) -> Result<(), ManifestError> {
+    // RFC 8216 Sections 4.1 and 4.3.1.1: playlist files MUST NOT contain
+    // a BOM and EXTM3U MUST be the first line of every playlist.
+    let first_line = body.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    if first_line.strip_suffix(b"\r").unwrap_or(first_line) != b"#EXTM3U" {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+
     let mut seen_singletons = HashSet::<&[u8]>::new();
     let mut saw_media_segment = false;
     let mut saw_discontinuity = false;
@@ -3115,6 +3122,28 @@ video.m3u8
         assert!(
             plan_hls_media_playlist(BASE_URL, mixed_media).is_err(),
             "a media playlist must not contain master-playlist tags"
+        );
+    }
+
+    #[test]
+    fn rejects_playlists_without_extm3u_first_line_or_with_bom() {
+        // RFC 8216 Sections 4.1 and 4.3.1.1: EXTM3U MUST be the first line
+        // and playlist files MUST NOT contain a BOM.
+        for body in [
+            b"#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            b"\n#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            b"\xef\xbb\xbf#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
+                .as_slice(),
+        ] {
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body).is_err(),
+                "media playlist without a first-line EXTM3U must fail parsing"
+            );
+        }
+        let master = b"#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n";
+        assert!(
+            parse_hls_master_playlist(BASE_URL, master).is_err(),
+            "master playlist without a first-line EXTM3U must fail parsing"
         );
     }
 

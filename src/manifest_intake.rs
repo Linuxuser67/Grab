@@ -1763,6 +1763,32 @@ video.m3u8
     }
 
     #[test]
+    fn blocking_reload_requests_get_a_hold_sized_timeout() {
+        // Draft Section 6.2.5.2 lets servers hold a blocking request for
+        // three target durations before answering 503; the client request
+        // timeout must cover that hold instead of aborting it at 20 s.
+        assert_eq!(
+            live_playlist_request_timeout(6, true),
+            Duration::from_secs(23)
+        );
+        assert_eq!(
+            live_playlist_request_timeout(2, true),
+            Duration::from_secs(20),
+            "short holds keep the base manifest timeout"
+        );
+        assert_eq!(
+            live_playlist_request_timeout(6, false),
+            Duration::from_secs(20),
+            "non-blocking polls keep the base manifest timeout"
+        );
+        assert_eq!(
+            live_playlist_request_timeout(u64::MAX, true),
+            Duration::from_secs(120),
+            "a hostile target duration stays capped"
+        );
+    }
+
+    #[test]
     fn typed_protocol_hints_require_the_matching_manifest_signature() {
         use crate::extension_server::ManifestHint;
         let hls = crate::media_types::ManifestKind::Hls;

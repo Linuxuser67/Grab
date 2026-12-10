@@ -1763,6 +1763,34 @@ video.m3u8
     }
 
     #[test]
+    fn transient_transport_kinds_are_retryable() {
+        // Brief network drops surface as these io kinds from the transport;
+        // classifying them Unsupported ends the native path (and its
+        // staged progress) where one retry would have recovered.
+        use std::io::ErrorKind;
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+            ErrorKind::TimedOut,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+            ErrorKind::AddrNotAvailable,
+        ] {
+            assert!(io_kind_is_transient(kind), "{kind:?} must retry");
+        }
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::InvalidInput,
+            ErrorKind::InvalidData,
+            ErrorKind::NotFound,
+        ] {
+            assert!(!io_kind_is_transient(kind), "{kind:?} must fall back");
+        }
+    }
+
+    #[test]
     fn typed_protocol_hints_require_the_matching_manifest_signature() {
         use crate::extension_server::ManifestHint;
         let hls = crate::media_types::ManifestKind::Hls;

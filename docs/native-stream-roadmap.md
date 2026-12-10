@@ -90,6 +90,9 @@ well-formed EXT-X-GAP segments from the local resource plan only when their
 encryption IV semantics remain stable. Live snapshots omit gap segments
 while keeping source-sequence staging names, so sliding windows reconcile
 across gaps; a snapshot whose every segment is a gap still fails planning.
+Completed LL-HLS playlists omit gap parts while keeping source part
+indexing; live LL-HLS gaps remain on fallback because omitted units cannot
+be represented in the recovery journal yet.
 
 Mainstream Apple codec metadata is retained on selected variants: H.264
 (avc1), HEVC (hvc1), AAC-LC (mp4a.40.2), E-AC-3 (ec-3) and AC-3

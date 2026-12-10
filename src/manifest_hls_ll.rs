@@ -876,11 +876,10 @@ impl LlHlsPlanBuilder {
                 self.active_map = Some(map.clone());
             }
             if segment.gap {
-                // A completed presentation can omit a declared gap while retaining
-                // the source sequence and timestamp progression. A live snapshot
-                // needs a persistent gap unit in the recovery journal, which the
-                // current writer cannot represent safely.
-                if !self.end_list || !segment.parts.is_empty() {
+                // Omit the declared gap. Unit identities carry source MSNs,
+                // so a live snapshot reconciles across the omission without
+                // a persistent gap unit in the recovery journal.
+                if !segment.parts.is_empty() {
                     return Err(ManifestError::UnsupportedPlaylistFeature(
                         "#EXT-X-GAP in a live or partial LL-HLS segment cannot be reconciled safely"
                             .to_string(),
@@ -1169,8 +1168,21 @@ impl PlanAcc {
         parts: &[LlPartSpec],
     ) -> Result<(), ManifestError> {
         let mut short_parts = 0_usize;
+        let mut first_kept_part = true;
         for (index, part) in parts.iter().enumerate() {
             let part_index = u32::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
+            if part.gap {
+                // Omit the gap part: no resource, unit, or local segment,
+                // but its duration and byte range still advance the source
+                // accounting for sibling parts.
+                checked_duration(part.duration.get(), context.source_target_duration)?;
+                if has_required_unknown_attributes(&part.extra_attrs) {
+                    return Err(ManifestError::UnsupportedPlaylist);
+                }
+                let url = resolve_hls_media_resource_url(context.base_url, &part.uri)?;
+                plan_range(part.byte_range.as_ref(), &url, &mut self.previous_range)?;
+                continue;
+            }
             if self.local_segments.is_empty() {
                 self.first_part_independent =
                     Some(part.independent || context.independent_segments);
@@ -1182,8 +1194,7 @@ impl PlanAcc {
                 // Target: at most the target, and at least 85% of it
                 // outside the INDEPENDENT/final-part exceptions. The
                 // final-part exception only applies once the parent is
-                // complete; GAP-adjacent parts cannot occur here because
-                // validate_part already rejects GAP parts.
+                // complete; GAP parts were omitted above.
                 let target = part_target.as_secs_f64();
                 let tolerance = PART_DURATION_TOLERANCE.min(target * 0.02);
                 let seconds = duration.as_secs_f64();
@@ -1211,10 +1222,11 @@ impl PlanAcc {
             self.local_segments.push(LocalSegment {
                 uri: filename,
                 duration: media_segment_duration(duration),
-                discontinuity: context.discontinuity && part_index == 0,
+                discontinuity: context.discontinuity && first_kept_part,
                 map: context.map.clone(),
                 ..Default::default()
             });
+            first_kept_part = false;
             self.unit_ids.push(HlsLiveUnitId::Part {
                 media_sequence: context.media_sequence,
                 part_index,
@@ -1348,11 +1360,7 @@ fn validate_start_point(playlist: &LlMediaPlaylist) -> Result<(), ManifestError>
 }
 
 fn validate_part(part: &LlPartSpec) -> Result<(), ManifestError> {
-    if part.gap {
-        return Err(ManifestError::UnsupportedPlaylistFeature(
-            "#EXT-X-PART GAP resources cannot be fetched".to_string(),
-        ));
-    }
+    // GAP parts are omitted by the caller before validation.
     if has_required_unknown_attributes(&part.extra_attrs) {
         return Err(ManifestError::UnsupportedPlaylist);
     }
@@ -2341,7 +2349,9 @@ mod tests {
         assert!(plan.is_live);
         assert_eq!(plan.local_playlist.segments.len(), 1);
         assert_eq!(
-            plan.low_latency.as_ref().map(|state| state.unit_ids.as_ref()),
+            plan.low_latency
+                .as_ref()
+                .map(|state| state.unit_ids.as_ref()),
             Some([HlsLiveUnitId::Segment(7)].as_slice())
         );
     }
@@ -2405,7 +2415,9 @@ mod tests {
             .expect("complete segment with a gap part should plan")
             .expect("LL-HLS detected");
         assert_eq!(
-            plan.low_latency.as_ref().map(|state| state.unit_ids.as_ref()),
+            plan.low_latency
+                .as_ref()
+                .map(|state| state.unit_ids.as_ref()),
             Some(
                 [
                     HlsLiveUnitId::Part {

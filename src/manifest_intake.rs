@@ -1759,7 +1759,7 @@ video.m3u8
         let hls = crate::media_types::ManifestKind::Hls;
         let dash = crate::media_types::ManifestKind::Dash;
         let mpd = br#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#;
-        let playlist = b"\xef\xbb\xbf #EXTM3U\n#EXT-X-ENDLIST";
+        let playlist = b"#EXTM3U\n#EXT-X-ENDLIST";
 
         assert_eq!(
             manifest_kind_for_response(None, playlist, Some(ManifestHint::Hls))
@@ -1780,6 +1780,20 @@ video.m3u8
             manifest_kind_for_response(None, mpd, Some(ManifestHint::Auto))
                 .expect("auto hint should identify DASH from the body"),
             dash,
+        );
+        assert!(
+            manifest_kind_for_response(
+                None,
+                b"\xef\xbb\xbf#EXTM3U\n#EXT-X-ENDLIST",
+                Some(ManifestHint::Hls),
+            )
+            .is_err(),
+            "a BOM-prefixed body must not satisfy the HLS hint (RFC 8216 Section 4.1)"
+        );
+        assert!(
+            manifest_kind_for_response(None, b"  #EXTM3U\n#EXT-X-ENDLIST", Some(ManifestHint::Auto))
+                .is_err(),
+            "leading whitespace before EXTM3U must not classify as HLS"
         );
         assert!(manifest_kind_for_response(None, mpd, Some(ManifestHint::Hls)).is_err());
         assert!(manifest_kind_for_response(None, playlist, Some(ManifestHint::Dash)).is_err());
@@ -2181,9 +2195,11 @@ video.m3u8
     #[test]
     fn manifest_body_sniffing_requires_a_manifest_signature() {
         assert_eq!(
-            sniff_manifest_kind(b"\xef\xbb\xbf  #EXTM3U\n#EXT-X-ENDLIST"),
-            Some(crate::media_types::ManifestKind::Hls)
+            sniff_manifest_kind(b"\xef\xbb\xbf#EXTM3U\n#EXT-X-ENDLIST"),
+            None,
+            "RFC 8216 forbids a BOM in playlists"
         );
+        assert_eq!(sniff_manifest_kind(b"  #EXTM3U\n#EXT-X-ENDLIST"), None);
         assert_eq!(
             sniff_manifest_kind(
                 br#"<?xml version="1.0" encoding="UTF-8"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#

@@ -3119,6 +3119,27 @@ video.m3u8
     }
 
     #[test]
+    fn rejects_playlists_without_extm3u_first_line_or_with_bom() {
+        // RFC 8216 Sections 4.1 and 4.3.1.1: EXTM3U MUST be the first line
+        // and playlist files MUST NOT contain a BOM.
+        for body in [
+            b"#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            b"\n#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            b"\xef\xbb\xbf#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+        ] {
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body).is_err(),
+                "media playlist without a first-line EXTM3U must fail parsing"
+            );
+        }
+        let master = b"#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n";
+        assert!(
+            parse_hls_master_playlist(BASE_URL, master).is_err(),
+            "master playlist without a first-line EXTM3U must fail parsing"
+        );
+    }
+
+    #[test]
     fn rejects_duplicate_singleton_playlist_tags() {
         let cases = [
             (

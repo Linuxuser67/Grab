@@ -2296,7 +2296,7 @@ fn validate_rfc8216_playlist_structure(
 
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
-        if !line.is_empty() && !line.starts_with(b'#') {
+        if !line.is_empty() && !line.starts_with(b"#") {
             // URI line: the next segment starts a fresh key-tag group.
             key_tags_since_uri = 0;
         }

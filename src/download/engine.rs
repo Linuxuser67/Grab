@@ -1498,7 +1498,7 @@ impl DownloadManager {
     /// requested cleanup, mark the row failed (detail before status, via
     /// `mark_attempt_failed`), notify, and stop the pump.
     fn fail_attempt(
-        &self,
+        self: Rc<Self>,
         item: &DownloadItem,
         id: u64,
         error: &str,
@@ -1568,7 +1568,13 @@ impl DownloadManager {
         )
     }
 
-    fn pump_failed(&self, item: &DownloadItem, id: u64, e: String, st: &mut PumpState) -> PumpStep {
+    fn pump_failed(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        e: String,
+        st: &mut PumpState,
+    ) -> PumpStep {
         // A failed download keeps its URL-derived name. DEST_EXISTS (a
         // foreign file at our path) fails the row: Parabolic-style,
         // duplicates surface instead of requeueing under a fresh name.
@@ -1607,6 +1613,7 @@ impl DownloadManager {
             &error,
             st,
             AttemptFailureCleanup {
+                collection_rows: false,
                 segment_state: true,
                 pending_names: true,
                 server_mtime: true,

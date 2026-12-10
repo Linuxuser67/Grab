@@ -2107,7 +2107,15 @@ impl DownloadManager {
             }
         } else {
             this.segment_state.borrow_mut().remove(&id);
-            this.persist_queue_sync();
+            if !this.persist_queue_sync() {
+                let detail = gettext("Could not persist download queue");
+                item.set_detail(detail.clone());
+                item.set_status(DownloadStatus::Failed);
+                this.torrent_pieces.borrow_mut().remove(&id);
+                this.notify_finished(item, Err(detail));
+                st.done = true;
+                return PumpStep::Stop;
+            }
             drop(this);
             ack.send(Ok(())).await.ok();
         }

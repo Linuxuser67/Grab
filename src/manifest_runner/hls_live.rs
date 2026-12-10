@@ -2767,10 +2767,135 @@ mod destination_part_tests {
             assert!(
                 tokio::fs::symlink_metadata(video_dir.join(resource))
                     .await
-                    .is_ok(),
+                    .is.ok(),
                 "committed HLS source resources remain in XDG staging"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn live_ll_fmp4_destination_part_appends_init_then_parts_in_order() {
+        // Single-init CMAF live tracks append init+parts to the destination
+        // part as they commit, so the destination file grows during capture
+        // exactly like plain MPEG-TS tracks (the Mux LL-HLS shape).
+        let staging = tempfile::tempdir().expect("create live HLS staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir)
+            .await
+            .expect("create live HLS video directory");
+        let destination_dir = tempfile::tempdir().expect("create live HLS destination");
+        let destination = destination_dir.path().join("recording.mp4");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 74, false, false)
+            .expect("persist live HLS destination plan");
+
+        let first_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"100.1.m4s\"\n#EXTINF:2.0,\n100.m4s\n#EXT-X-PART:DURATION=1.0,URI=\"101.0.m4s\",INDEPENDENT=YES\n",
+        )
+        .expect("plan initial LL fMP4 window");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let first_update = accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare first LL window");
+        let (first_bodies, first_bytes) =
+            stage_update_resources(&first_update.resources, &video_dir, 30).await;
+        accumulator
+            .commit_update_with_budget(first_update, first_bytes, 0)
+            .expect("commit first LL window");
+        write_live_playlist(&video_dir, &accumulator)
+            .await
+            .expect("persist first local LL playlist");
+
+        let destination_state = LiveHlsDestination {
+            staging: staging.path().to_path_buf(),
+            destination: destination.clone(),
+            item_id: 74,
+            track: TrackKind::Video,
+            format: TrackFileFormat::Mp4,
+            filename: "video-track.mp4",
+        };
+        let mut track = LiveHlsTrack {
+            playlist_url: first_plan.playlist_url.clone(),
+            inherited_variables: first_plan.inherited_variables.clone(),
+            directory: video_dir.clone(),
+            accumulator,
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: first_plan.source_target_duration,
+            low_latency: first_plan.low_latency.clone(),
+            destination_part: Some(destination_state.clone()),
+        };
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        assert_eq!(
+            append_live_hls_destination_part(&track, &mut abort)
+                .await
+                .expect("append initial LL window"),
+            None
+        );
+
+        let part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            74,
+            TrackKind::Video,
+        )
+        .expect("resolve visible LL destination part");
+        let mut expected = first_bodies.concat();
+        assert_eq!(
+            tokio::fs::read(&part).await.expect("read initial LL part"),
+            expected,
+            "init must precede the committed parts in the destination part"
+        );
+
+        let next_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"100.1.m4s\"\n#EXTINF:2.0,\n100.m4s\n#EXT-X-PART:DURATION=1.0,URI=\"101.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"101.1.m4s\"\n#EXTINF:2.0,\n101.m4s\n",
+        )
+        .expect("plan overlapping LL window");
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("prepare next LL window");
+        let (next_bodies, next_bytes) =
+            stage_update_resources(&next_update.resources, &video_dir, 40).await;
+        track
+            .accumulator
+            .commit_update_with_budget(next_update, next_bytes, 0)
+            .expect("commit next LL window");
+        write_live_playlist(&video_dir, &track.accumulator)
+            .await
+            .expect("persist extended local LL playlist");
+        assert_eq!(
+            append_live_hls_destination_part(&track, &mut abort)
+                .await
+                .expect("append next LL window"),
+            None
+        );
+        expected.extend_from_slice(&next_bodies.concat());
+        assert_eq!(
+            tokio::fs::read(&part).await.expect("read extended LL part"),
+            expected,
+            "the init section must be written once, parts appended in order"
+        );
+
+        let mut resumed = load_live_hls_track(&next_plan, &video_dir)
+            .await
+            .expect("restore saved LL capture");
+        resumed.destination_part = Some(destination_state);
+        assert_eq!(
+            append_live_hls_destination_part(&resumed, &mut abort)
+                .await
+                .expect("resume already committed LL part"),
+            None
+        );
+        assert_eq!(
+            tokio::fs::read(&part).await.expect("read resumed LL part"),
+            expected,
+            "a resumed writer must not duplicate its committed prefix"
+        );
     }
 }
 #[cfg(test)]

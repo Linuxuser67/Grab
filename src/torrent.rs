@@ -2137,13 +2137,12 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             // briefly and fail closed if it never arrives.
             let mut metadata_hostile = None;
             for _ in 0..40 {
-                metadata_hostile =
-                    h.with_metadata(|metadata| {
-                        metadata
-                            .info
-                            .iter_file_details()
-                            .any(|file| is_hostile_entry(&file.filename.to_vec().join("/")))
-                    });
+                metadata_hostile = h.with_metadata(|metadata| {
+                    metadata
+                        .info
+                        .iter_file_details()
+                        .any(|file| is_hostile_entry(&file.filename.to_vec().join("/")))
+                });
                 if metadata_hostile.is_some() {
                     break;
                 }

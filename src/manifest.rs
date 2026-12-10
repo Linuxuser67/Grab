@@ -2329,7 +2329,9 @@ fn validate_rfc8216_playlist_structure(
     // RFC 8216 Sections 4.1 and 4.3.1.1: playlist files MUST NOT contain
     // a BOM and EXTM3U MUST be the first line of every playlist.
     let first_line = body.split(|byte| *byte == b'\n').next().unwrap_or_default();
-    if first_line.strip_suffix(b"\r").unwrap_or(first_line) != b"#EXTM3U" {
+    // Trailing ASCII whitespace is tolerated, as on every other line;
+    // leading whitespace or a BOM before EXTM3U is not.
+    if first_line.trim_ascii_end() != b"#EXTM3U" {
         return Err(ManifestError::UnsupportedPlaylist);
     }
 
@@ -3203,6 +3205,7 @@ video.m3u8
         // and playlist files MUST NOT contain a BOM.
         for body in [
             b"#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            b" #EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
             b"\n#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
             b"\xef\xbb\xbf#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
                 .as_slice(),
@@ -3217,6 +3220,22 @@ video.m3u8
             parse_hls_master_playlist(BASE_URL, master).is_err(),
             "master playlist without a first-line EXTM3U must fail parsing"
         );
+    }
+
+    #[test]
+    fn accepts_extm3u_first_line_with_trailing_whitespace() {
+        // Trailing ASCII whitespace after EXTM3U is tolerated (as on every
+        // other playlist line); leading whitespace and BOM stay rejected
+        // by rejects_playlists_without_extm3u_first_line_or_with_bom.
+        for body in [
+            b"#EXTM3U \n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+            b"#EXTM3U\t\r\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n".as_slice(),
+        ] {
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body).is_ok(),
+                "trailing whitespace after EXTM3U must be tolerated"
+            );
+        }
     }
 
     #[test]

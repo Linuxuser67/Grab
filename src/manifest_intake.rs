@@ -409,7 +409,7 @@ fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> 
     if body
         .split('\n')
         .next()
-        .is_some_and(|line| line.trim_end_matches('\r') == "#EXTM3U")
+        .is_some_and(|line| line.trim_ascii_end() == "#EXTM3U")
     {
         return Some(crate::media_types::ManifestKind::Hls);
     }
@@ -2273,6 +2273,11 @@ video.m3u8
             sniff_manifest_kind(b"#EXTM3Ugarbage\n#EXT-X-ENDLIST"),
             None,
             "EXTM3U must be the exact first line, not a prefix"
+        );
+        assert_eq!(
+            sniff_manifest_kind(b"#EXTM3U \n#EXT-X-ENDLIST"),
+            Some(crate::media_types::ManifestKind::Hls),
+            "trailing whitespace after EXTM3U is tolerated"
         );
         assert_eq!(
             sniff_manifest_kind(

@@ -2501,7 +2501,7 @@ async fn prepare_live_hls_finalization(
             staging,
             destination,
             item_id,
-            &video_dir,
+            video_dir,
             TrackKind::Video,
             TrackKind::Video.part_filename(TrackFileFormat::Ts),
         )
@@ -2511,7 +2511,7 @@ async fn prepare_live_hls_finalization(
                 staging,
                 destination,
                 item_id,
-                &audio_dir,
+                audio_dir,
                 TrackKind::Audio,
                 TrackKind::Audio.part_filename(TrackFileFormat::Ts),
             )

@@ -4068,17 +4068,29 @@ hevc-ac3-hlg.m3u8
     }
 
     #[test]
-    fn rejects_variants_with_hdcp_level_type_0() {
+    fn skips_variants_with_hdcp_level_type_0() {
         // RFC 8216 Section 4.3.4.2: clients without output copy protection
-        // SHOULD NOT load a variant whose HDCP-LEVEL is not NONE.
+        // SHOULD NOT load a variant whose HDCP-LEVEL is not NONE. That
+        // excludes the variant, not the whole master playlist.
         let body = br#"#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,HDCP-LEVEL=TYPE-0
 video.m3u8
 "#;
         assert_eq!(
             parse_hls_master_playlist(BASE_URL, body).err(),
-            Some(ManifestError::UnsupportedPlaylist)
+            Some(ManifestError::NoVideoVariants),
+            "a master with only HDCP-restricted variants has nothing to play"
         );
+        let mixed = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,HDCP-LEVEL=TYPE-1
+video/uhd.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/hd.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, mixed)
+            .expect("unrestricted variants must survive an HDCP sibling");
+        assert_eq!(master.variants.len(), 1);
+        assert_eq!(master.variants[0].bandwidth, 1_000_000);
         let allowed = br#"#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,HDCP-LEVEL=NONE
 video.m3u8
@@ -4225,17 +4237,28 @@ video/b.m3u8
     }
 
     #[test]
-    fn rejects_variants_without_a_positive_bandwidth() {
-        // RFC 8216 Section 4.3.4.2: every EXT-X-STREAM-INF tag MUST include
-        // BANDWIDTH, the peak segment bit rate of the variant.
+    fn skips_variants_without_a_positive_bandwidth() {
+        // BANDWIDTH is REQUIRED (peak segment bit rate, RFC 8216 Section
+        // 4.3.4.2); a zero value makes that one variant unusable, not the
+        // whole master.
         let body = br#"#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=0
 video.m3u8
 "#;
-        assert!(
-            parse_hls_master_playlist(BASE_URL, body).is_err(),
-            "BANDWIDTH=0 is not a usable peak bit rate"
+        assert_eq!(
+            parse_hls_master_playlist(BASE_URL, body).err(),
+            Some(ManifestError::NoVideoVariants)
         );
+        let mixed = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=0
+video/broken.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/ok.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, mixed)
+            .expect("a usable variant must survive a BANDWIDTH=0 sibling");
+        assert_eq!(master.variants.len(), 1);
+        assert_eq!(master.variants[0].bandwidth, 1_000_000);
     }
 
     #[test]

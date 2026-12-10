@@ -271,6 +271,7 @@ pub(super) async fn load_live_hls_track(
     Ok(LiveHlsTrack {
         playlist_url: plan.playlist_url.clone(),
         inherited_variables: plan.inherited_variables.clone(),
+        independent_segments: plan.independent_segments,
         directory: directory.to_path_buf(),
         accumulator,
         snapshot_at: playlist_received_at,
@@ -1185,6 +1186,7 @@ async fn poll_live_hls_track(
                     can_skip_until,
                 },
                 &track.inherited_variables,
+                track.independent_segments,
                 transport_policy,
             ) => result,
         };
@@ -2610,6 +2612,7 @@ mod destination_part_tests {
         LiveHlsTrack {
             playlist_url: plan.playlist_url.clone(),
             inherited_variables: plan.inherited_variables.clone(),
+            independent_segments: plan.independent_segments,
             directory: PathBuf::new(),
             accumulator,
             snapshot_at: Instant::now(),
@@ -2897,6 +2900,7 @@ mod destination_part_tests {
         let mut track = LiveHlsTrack {
             playlist_url: first_plan.playlist_url.clone(),
             inherited_variables: first_plan.inherited_variables.clone(),
+            independent_segments: first_plan.independent_segments,
             directory: video_dir.clone(),
             accumulator,
             snapshot_at: Instant::now(),
@@ -3057,6 +3061,7 @@ mod destination_part_tests {
         let track = LiveHlsTrack {
             playlist_url: initial.playlist_url.clone(),
             inherited_variables: initial.inherited_variables.clone(),
+            independent_segments: initial.independent_segments,
             directory: PathBuf::new(),
             accumulator,
             snapshot_at: Instant::now(),
@@ -3127,6 +3132,7 @@ mod destination_part_tests {
             LiveHlsTrack {
                 playlist_url: initial.playlist_url.clone(),
                 inherited_variables: initial.inherited_variables.clone(),
+                independent_segments: initial.independent_segments,
                 directory: PathBuf::new(),
                 accumulator,
                 snapshot_at: Instant::now(),
@@ -3214,6 +3220,7 @@ mod destination_part_tests {
         let mut track = LiveHlsTrack {
             playlist_url: first_plan.playlist_url.clone(),
             inherited_variables: first_plan.inherited_variables.clone(),
+            independent_segments: first_plan.independent_segments,
             directory: video_dir.clone(),
             accumulator,
             snapshot_at: Instant::now(),

@@ -360,6 +360,9 @@ pub(crate) struct HlsMasterPlan {
     pub(crate) subtitle_renditions: Box<[HlsSubtitleRendition]>,
     /// Variables defined by this multivariant playlist for explicit child IMPORT.
     pub(crate) inherited_variables: Box<[(String, String)]>,
+    /// Master-level EXT-X-INDEPENDENT-SEGMENTS (RFC 8216bis Section 4.4.2.1:
+    /// in a multivariant playlist it applies to every media playlist).
+    pub(crate) independent_segments: bool,
 }
 
 /// Validated low-latency metadata for an HLS media playlist.
@@ -399,6 +402,9 @@ pub(crate) struct HlsPlan {
     pub(crate) low_latency: Option<HlsLowLatencyPlan>,
     /// Parent multivariant variables available to subsequent live playlist reloads.
     pub(crate) inherited_variables: Box<[(String, String)]>,
+    /// Master-level EXT-X-INDEPENDENT-SEGMENTS inherited from the parent
+    /// multivariant playlist, when declared there.
+    pub(crate) independent_segments: bool,
     local_playlist: MediaPlaylist,
 }
 
@@ -450,6 +456,7 @@ impl HlsPlan {
             playlist_received_at: None,
             low_latency: None,
             inherited_variables: Vec::new().into_boxed_slice(),
+            independent_segments: false,
             local_playlist,
         })
     }
@@ -2374,11 +2381,18 @@ pub(crate) fn parse_hls_master_playlist(
         return Err(ManifestError::InvalidAudioGroup);
     }
 
+    // Structure validation already rejects duplicates, so a plain tag scan
+    // is authoritative for the master-level declaration.
+    let independent_segments = std::str::from_utf8(expanded).is_ok_and(|text| {
+        text.lines()
+            .any(|line| line.trim() == "#EXT-X-INDEPENDENT-SEGMENTS")
+    });
     Ok(HlsMasterPlan {
         variants: variants.into_boxed_slice(),
         audio_renditions: audio_renditions.into_boxed_slice(),
         subtitle_renditions: subtitle_renditions.into_boxed_slice(),
         inherited_variables,
+        independent_segments,
     })
 }
 
@@ -2757,7 +2771,7 @@ pub(crate) fn plan_hls_media_playlist(
     manifest_url: &str,
     body: &[u8],
 ) -> Result<HlsPlan, ManifestError> {
-    plan_hls_media_playlist_with_variables(manifest_url, body, &[])
+    plan_hls_media_playlist_with_variables(manifest_url, body, &[], false)
 }
 
 /// Plan a child media playlist with the variable scope of its parent multivariant playlist.
@@ -2765,6 +2779,7 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     manifest_url: &str,
     body: &[u8],
     inherited_variables: &[(String, String)],
+    master_independent_segments: bool,
 ) -> Result<HlsPlan, ManifestError> {
     if body.len() > MAX_MANIFEST_BYTES {
         return Err(ManifestError::Parse(
@@ -2784,11 +2799,21 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     }
     if let Some(mut plan) = hls_ll::plan_hls_media_playlist(manifest_url, body)? {
         plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
+        plan.independent_segments = master_independent_segments;
+        if master_independent_segments && let Some(low_latency) = plan.low_latency.as_mut() {
+            // Master-level independence makes the first part independently
+            // decodable even when neither the part nor the child playlist
+            // declares it.
+            if low_latency.first_part_independent.is_some() {
+                low_latency.first_part_independent = Some(true);
+            }
+        }
         return Ok(plan);
     }
     let playlist = parse_hls_media_playlist(body)?;
     let mut plan = build_hls_plan(base_url, playlist)?;
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
+    plan.independent_segments = master_independent_segments;
     Ok(plan)
 }
 
@@ -3180,6 +3205,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         playlist_received_at: None,
         low_latency: None,
         inherited_variables: Vec::new().into_boxed_slice(),
+        independent_segments: false,
         local_playlist: playlist,
     })
 }
@@ -3471,6 +3497,29 @@ video.m3u8
             parse_hls_master_playlist(BASE_URL, body).is_err(),
             "EXT-X-INDEPENDENT-SEGMENTS must occur at most once in either playlist kind"
         );
+    }
+
+    #[test]
+    fn master_independent_segments_tag_is_retained_for_child_planning() {
+        let with_tag = br#"#EXTM3U
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, with_tag)
+            .expect("master declaring independent segments should parse");
+        assert!(
+            master.independent_segments,
+            "the master-level declaration must survive master planning"
+        );
+
+        let without_tag = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, without_tag)
+            .expect("master without the declaration should parse");
+        assert!(!master.independent_segments);
     }
 
     #[test]

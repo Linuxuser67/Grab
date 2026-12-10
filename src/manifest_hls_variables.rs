@@ -691,6 +691,7 @@ video.m3u8
             "https://cdn.example.test/child/index.m3u8",
             child,
             &inherited,
+            false,
         )
         .expect("child playlist should plan with inherited variables");
         assert_eq!(
@@ -786,8 +787,9 @@ video.m3u8
 #EXT-X-DEFINE:IMPORT="root"
 #EXT-X-PART:DURATION=0.5,URI="{$root}/7.0.ts",INDEPENDENT=YES
 "#;
-        let plan = crate::manifest::plan_hls_media_playlist_with_variables(BASE, body, &inherited)
-            .expect("LL-HLS child playlist should resolve its imported URI");
+        let plan =
+            crate::manifest::plan_hls_media_playlist_with_variables(BASE, body, &inherited, false)
+                .expect("LL-HLS child playlist should resolve its imported URI");
         assert!(plan.is_live);
         assert_eq!(
             plan.resources[0].url.as_str(),
@@ -800,6 +802,41 @@ video.m3u8
                 .map(|low_latency| low_latency.unit_ids.len()),
             Some(1),
             "the part remains represented as a live unit after expansion"
+        );
+    }
+
+    #[test]
+    fn master_independent_segments_marks_first_ll_part_independent() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="7.0.m4s"
+"#;
+        let inherited_plan =
+            crate::manifest::plan_hls_media_playlist_with_variables(BASE, body, &[], true)
+                .expect("LL-HLS child of an independent-segments master should plan");
+        assert_eq!(
+            inherited_plan
+                .low_latency
+                .as_ref()
+                .map(|low_latency| low_latency.first_part_independent),
+            Some(Some(true)),
+            "master-level EXT-X-INDEPENDENT-SEGMENTS applies to every media playlist"
+        );
+
+        let plain_plan =
+            crate::manifest::plan_hls_media_playlist_with_variables(BASE, body, &[], false)
+                .expect("LL-HLS child without the declaration should plan");
+        assert_eq!(
+            plain_plan
+                .low_latency
+                .as_ref()
+                .map(|low_latency| low_latency.first_part_independent),
+            Some(Some(false)),
+            "without any declaration the first part stays dependent"
         );
     }
 

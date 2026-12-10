@@ -26,6 +26,7 @@ pub(crate) struct HlsMasterDownloadPlan {
     pub(crate) subtitle_language: Option<String>,
     pub(crate) subtitle_metadata: Option<ManifestSubtitleMetadata>,
     pub(crate) inherited_variables: Box<[(String, String)]>,
+    pub(crate) independent_segments: bool,
 }
 
 #[derive(Debug)]
@@ -634,6 +635,7 @@ pub(crate) fn download_plan(
                         .and_then(|rendition| rendition.language.clone()),
                     subtitle_metadata,
                     inherited_variables: master.inherited_variables.clone(),
+                    independent_segments: master.independent_segments,
                 },
             )))
         }

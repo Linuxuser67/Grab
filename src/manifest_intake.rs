@@ -1160,6 +1160,7 @@ pub(crate) async fn lookup_hls_media_with_variables(
     source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
     inherited_variables: &[(String, String)],
+    independent_segments: bool,
 ) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
@@ -1174,6 +1175,7 @@ pub(crate) async fn lookup_hls_media_with_variables(
         final_url.as_str(),
         &body,
         inherited_variables,
+        independent_segments,
     )
     .map_err(|error| ManifestIntakeError::Unsupported(error.to_string()))?;
     plan.requested_playlist_url = requested_url;
@@ -1198,6 +1200,7 @@ pub(crate) async fn lookup_hls_live_media(
     raw_url: &str,
     reload: LivePlaylistReload,
     inherited_variables: &[(String, String)],
+    independent_segments: bool,
     transport_policy: ManifestTransportPolicy,
 ) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url =
@@ -1225,6 +1228,7 @@ pub(crate) async fn lookup_hls_live_media(
         final_url.as_str(),
         &body,
         inherited_variables,
+        independent_segments,
     )
     .map_err(|error| ManifestIntakeError::Unsupported(error.to_string()))?;
     plan.requested_playlist_url = authorization_url;

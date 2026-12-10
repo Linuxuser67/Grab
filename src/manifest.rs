@@ -67,10 +67,6 @@ pub(crate) enum ManifestError {
     UnsupportedPlaylistFeature(String),
     #[error("unsupported HLS encryption method")]
     UnsupportedEncryption,
-    #[error("unsupported HLS session key method")]
-    UnsupportedSessionKeyMethod,
-    #[error("unsupported HLS session key format")]
-    UnsupportedSessionKeyFormat,
     #[error("unsupported HLS resource url")]
     UnsupportedResourceUrl,
     #[error("HLS byte range has no usable offset")]
@@ -109,25 +105,6 @@ fn hls_keyformatversions_include_1(versions: &str) -> bool {
 }
 
 /// Accept only identity AES-128 session keys; media-playlist keys remain authoritative.
-fn reject_unsupported_hls_session_keys(
-    session_keys: &[m3u8_rs::SessionKey],
-) -> Result<(), ManifestError> {
-    for session_key in session_keys {
-        let key = &session_key.0;
-        if key.method != KeyMethod::AES128 {
-            return Err(ManifestError::UnsupportedSessionKeyMethod);
-        }
-        if key
-            .keyformat
-            .as_deref()
-            .is_some_and(|keyformat| keyformat != "identity")
-        {
-            return Err(ManifestError::UnsupportedSessionKeyFormat);
-        }
-    }
-    Ok(())
-}
-
 /// m3u8-rs matches playlist types case-sensitively. Real playlists mix case,
 /// and some emit `LIVE`, which RFC 8216 leaves to ENDLIST semantics.
 fn normalize_hls_playlist_type(playlist_type: MediaPlaylistType) -> Option<MediaPlaylistType> {
@@ -2081,8 +2058,9 @@ pub(crate) fn parse_hls_master_playlist(
     reject_unsupported_hls_semantic_tags(master.unknown_tags.iter().map(|tag| tag.tag.as_str()))?;
 
     // Session keys are optional preloading hints, not media-key substitutes.
-    // Never fetch them; the selected media playlist's EXT-X-KEY remains authoritative.
-    reject_unsupported_hls_session_keys(&master.session_key)?;
+    // Never fetch them, whatever their method/keyformat: the selected media
+    // playlist's EXT-X-KEY remains authoritative, and unsupported media
+    // encryption still falls back at media planning where it applies.
 
     // m3u8-rs stores extension attributes on typed playlist entries in
     // `other_attributes`; they are not reported through `unknown_tags`.

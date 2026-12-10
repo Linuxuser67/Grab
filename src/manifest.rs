@@ -6508,9 +6508,14 @@ a.ts
 a.ts
 #EXT-X-ENDLIST
 "#;
+        let plan = plan_hls_media_playlist(BASE_URL, sequential)
+            .expect("NONE followed by an identity key must plan");
         assert!(
-            plan_hls_media_playlist(BASE_URL, sequential).is_ok(),
-            "NONE followed by an identity key must plan with the identity key"
+            plan.resources.iter().any(|resource| {
+                resource.kind == HlsResourceKind::Key
+                    && resource.url.path().ends_with("identity.key")
+            }),
+            "the identity key (last wins) must be the planned key resource"
         );
         let same_format = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4
@@ -6520,9 +6525,14 @@ a.ts
 a.ts
 #EXT-X-ENDLIST
 "#;
+        let plan = plan_hls_media_playlist(BASE_URL, same_format)
+            .expect("repeated identity keys before one segment must plan");
         assert!(
-            plan_hls_media_playlist(BASE_URL, same_format).is_ok(),
-            "repeated identity keys before one segment keep last-wins"
+            plan.resources.iter().any(|resource| {
+                resource.kind == HlsResourceKind::Key
+                    && resource.url.path().ends_with("second.key")
+            }),
+            "the second identity key (last wins) must be planned"
         );
 
         // Reversed order must reject too, not silently keep the identity key.

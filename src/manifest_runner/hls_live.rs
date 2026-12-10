@@ -1110,6 +1110,15 @@ async fn poll_live_hls_track(
                 return Ok(LiveHlsSnapshotOutcome::RetryScheduled);
             }
             Err(crate::manifest_intake::ManifestIntakeError::Unsupported(error)) => {
+                if track.blocking_reload().is_some() && error.contains("HTTP 400") {
+                    // Draft Section 6.2.5.2: the server rejected the blocking
+                    // target as too far ahead of its playlist (Advance Part
+                    // Limit). Drop the target and resync with a plain
+                    // request immediately instead of ending the capture.
+                    track.set_blocking_reload(None);
+                    track.next_poll_at = Some(Instant::now());
+                    return Ok(LiveHlsSnapshotOutcome::RetryScheduled);
+                }
                 return preserve_captured_or_fail(
                     track,
                     &track.playlist_url,

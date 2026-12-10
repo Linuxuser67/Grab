@@ -218,6 +218,9 @@ fn is_cacheable_static_manifest(lookup: &ManifestLookup) -> bool {
 #[derive(Debug)]
 pub(crate) enum ManifestIntakeError {
     Unsupported(String),
+    /// Non-retryable HTTP status with its code, so callers can key off the
+    /// status (e.g. blocking-reload 400 resync) instead of message text.
+    HttpStatus(u16, String),
     Retryable(String),
     Failed(String),
 }
@@ -225,9 +228,10 @@ pub(crate) enum ManifestIntakeError {
 impl std::fmt::Display for ManifestIntakeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::Unsupported(message) | Self::Retryable(message) | Self::Failed(message) => {
-                message
-            }
+            Self::Unsupported(message)
+            | Self::HttpStatus(_, message)
+            | Self::Retryable(message)
+            | Self::Failed(message) => message,
         };
         formatter.write_str(message)
     }
@@ -1444,7 +1448,7 @@ fn manifest_request_error(context: &str, error: reqwest::Error) -> ManifestIntak
     if retryable {
         ManifestIntakeError::Retryable(message)
     } else {
-        ManifestIntakeError::Unsupported(message)
+        ManifestIntakeError::HttpStatus(status.as_u16(), message)
     }
 }
 

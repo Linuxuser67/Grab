@@ -1843,9 +1843,11 @@ fn validate_hls_closed_caption_groups(
     }
 
     let mut referenced_groups = HashSet::new();
+    let mut saw_none = false;
     for variant in variants {
         match variant.closed_captions.as_ref() {
-            None | Some(m3u8_rs::ClosedCaptionGroupId::None) => {}
+            None => {}
+            Some(m3u8_rs::ClosedCaptionGroupId::None) => saw_none = true,
             Some(m3u8_rs::ClosedCaptionGroupId::GroupId(group))
                 if declared_groups.contains(&group.as_str()) =>
             {
@@ -1853,6 +1855,12 @@ fn validate_hls_closed_caption_groups(
             }
             Some(_) => return Err(ManifestError::UnsupportedPlaylist),
         }
+    }
+
+    // RFC 8216 Section 4.3.4.2: if any variant declares
+    // CLOSED-CAPTIONS=NONE, every variant must declare NONE.
+    if saw_none && !referenced_groups.is_empty() {
+        return Err(ManifestError::UnsupportedPlaylist);
     }
 
     // A caption rendition that is never referenced by a variant would otherwise
@@ -2004,6 +2012,11 @@ pub(crate) fn parse_hls_master_playlist(
         .filter(|variant| !variant.is_i_frame)
         .map(|variant| {
             if variant.uri.is_empty() {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
+            if variant.bandwidth == 0 {
+                // BANDWIDTH is REQUIRED and carries the peak segment bit
+                // rate (RFC 8216 Section 4.3.4.2); zero is not usable.
                 return Err(ManifestError::UnsupportedPlaylist);
             }
             let variant_url = resolve_resource_url(&base_url, &variant.uri)?;
@@ -4189,6 +4202,37 @@ video.m3u8
         assert_eq!(
             master.variants[0].url.as_str(),
             "https://cdn.example.test/path/video.m3u8"
+        );
+    }
+
+    #[test]
+    fn closed_captions_none_must_apply_to_every_variant() {
+        // RFC 8216 Section 4.3.4.2: if any EXT-X-STREAM-INF declares
+        // CLOSED-CAPTIONS=NONE, every variant must declare NONE.
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="captions",NAME="English",INSTREAM-ID="CC1"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="captions"
+video/a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,CLOSED-CAPTIONS=NONE
+video/b.m3u8
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, body).is_err(),
+            "mixed CLOSED-CAPTIONS=NONE and group references must fail parsing"
+        );
+    }
+
+    #[test]
+    fn rejects_variants_without_a_positive_bandwidth() {
+        // RFC 8216 Section 4.3.4.2: every EXT-X-STREAM-INF tag MUST include
+        // BANDWIDTH, the peak segment bit rate of the variant.
+        let body = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=0
+video.m3u8
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, body).is_err(),
+            "BANDWIDTH=0 is not a usable peak bit rate"
         );
     }
 

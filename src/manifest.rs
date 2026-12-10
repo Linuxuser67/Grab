@@ -5142,7 +5142,7 @@ segment.ts
     }
 
     #[test]
-    fn live_accumulator_ignores_window_relative_map_and_program_date_time_changes() {
+    fn live_accumulator_rejects_map_uri_changes_but_ignores_program_date_time_changes() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(
             BASE_URL,
@@ -5156,14 +5156,31 @@ segment.ts
             .commit_update_with_budget(update, 0, 0)
             .expect("commit initial snapshot");
 
-        let renumbered = plan_hls_media_playlist(
+        // RFC 8216 Section 6.3.4: after a reload the client SHOULD verify
+        // each segment still has the same URI (and byte range) as before
+        // and halt if it does not. A renamed MAP URI under the same segment
+        // URI is exactly that server inconsistency.
+        let renamed_map = plan_hls_media_playlist(
             BASE_URL,
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"renamed-init-a.mp4\"\n#EXT-X-PROGRAM-DATE-TIME:2026-12-05T08:25:00Z\n#EXTINF:4,\nsame.m4s\n#EXTINF:4,\nnext.m4s\n#EXTINF:4,\nnew.m4s\n",
         )
-        .expect("renumbered fMP4 live snapshot");
+        .expect("renamed-map fMP4 live snapshot");
+        assert_eq!(
+            accumulator.prepare_update(&renamed_map).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a MAP URI change under a retained segment must halt reconciliation"
+        );
+
+        // PDT is presentation metadata, not resource identity: a changed
+        // PDT spelling for the same resources must not break overlap.
+        let pdt_only = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXT-X-PROGRAM-DATE-TIME:2026-12-05T08:25:00Z\n#EXTINF:4,\nsame.m4s\n#EXTINF:4,\nnext.m4s\n#EXTINF:4,\nnew.m4s\n",
+        )
+        .expect("PDT-changed fMP4 live snapshot");
         let update = accumulator
-            .prepare_update(&renumbered)
-            .expect("map spelling and window-relative PDT must not break media overlap");
+            .prepare_update(&pdt_only)
+            .expect("PDT spelling must not break media overlap");
         assert_eq!(update.new_segments.len(), 1);
         assert!(
             update

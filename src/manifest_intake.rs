@@ -2406,7 +2406,7 @@ video.m3u8
             assert!(
                 matches!(
                     manifest_status_error(status, ManifestFetchMode::Preview),
-                    ManifestIntakeError::Unsupported(_)
+                    ManifestIntakeError::HttpStatus(_, _)
                 ),
                 "preview HTTP {status} should yield immediately to yt-dlp"
             );
@@ -2434,7 +2434,7 @@ video.m3u8
         ] {
             assert!(matches!(
                 manifest_status_error(status, ManifestFetchMode::Download),
-                ManifestIntakeError::Unsupported(_)
+                ManifestIntakeError::HttpStatus(_, _)
             ));
         }
     }

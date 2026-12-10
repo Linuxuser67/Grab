@@ -6798,7 +6798,7 @@ video/default.m3u8
     }
 
     #[test]
-    fn daterange_metadata_requires_fallback_until_its_timing_is_preserved() {
+    fn daterange_metadata_is_ignored_without_affecting_media_planning() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2
 #EXT-X-DATERANGE:ID="splice-1",CLASS="com.example.splice",START-DATE="2026-12-03T12:00:00Z"
@@ -6806,11 +6806,10 @@ video/default.m3u8
 one.ts
 #EXT-X-ENDLIST
 "#;
-        assert!(matches!(
-            plan_hls_media_playlist(BASE_URL, body),
-            Err(ManifestError::UnsupportedPlaylistFeature(feature))
-                if feature == "#EXT-X-DATERANGE"
-        ));
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("DATERANGE is inert metadata: the segment must still plan");
+        assert_eq!(plan.resources.len(), 1);
+        assert_eq!(plan.resources[0].url.as_str(), "https://cdn.example.test/one.ts");
     }
 
     #[test]

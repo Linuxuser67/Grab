@@ -2428,6 +2428,13 @@ segment.ts
             plan_hls_media_playlist(BASE, ad.as_bytes()).is_ok(),
             "ad-insertion cue markers must be inert in LL-HLS media planning"
         );
+        let daterange = format!(
+            "{prefix}#EXT-X-DATERANGE:ID=\"splice-1\",CLASS=\"com.example.splice\",START-DATE=\"2026-12-03T12:00:00Z\"\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\"\n"
+        );
+        assert!(
+            plan_hls_media_playlist(BASE, daterange.as_bytes()).is_ok(),
+            "DATERANGE metadata must be inert in LL-HLS media planning"
+        );
         let encrypted = format!(
             "{prefix}#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\"\n"
         );

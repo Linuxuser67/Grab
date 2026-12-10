@@ -336,7 +336,7 @@ pub fn build_window(
         &parts,
         &search_toggle,
     );
-    let sync = coalesce_queue_sync(Rc::clone(&raw_sync));
+    let (sync, flush_sync) = coalesce_queue_sync(Rc::clone(&raw_sync));
 
     {
         let sync = Rc::clone(&sync);
@@ -352,6 +352,7 @@ pub fn build_window(
         // is reparented synchronously below, so deferring the list rebuild
         // to idle would flash the previous tab's rows for a frame.
         let sync = Rc::clone(&raw_sync);
+        let flush_sync = Rc::clone(&flush_sync);
         let status_sel = Rc::clone(&parts.status_sel);
         let scroll = parts.scroll.clone();
         let all_page = parts.all_page.clone();
@@ -373,7 +374,12 @@ pub fn build_window(
                     parent.remove(&scroll);
                 }
                 page.append(&scroll);
-                sync();
+                // Flush any pending coalesced sync instead of rebuilding
+                // twice (now + at idle): the pending flag is cleared by
+                // the flush, so the idle callback becomes a no-op.
+                if !flush_sync() {
+                    sync();
+                }
             });
     }
 
@@ -883,19 +889,37 @@ fn build_queue_stack(
 
 /// Coalesce bursty sync requests (per-keystroke search text, per-tick
 /// progress callbacks) into at most one run per main-context idle turn.
-fn coalesce_queue_sync(sync: Rc<dyn Fn()>) -> Rc<dyn Fn()> {
+type QueueSync = Rc<dyn Fn()>;
+type QueueSyncFlush = Rc<dyn Fn() -> bool>;
+
+fn coalesce_queue_sync(sync: Rc<dyn Fn()>) -> (QueueSync, QueueSyncFlush) {
     let scheduled = Rc::new(Cell::new(false));
-    Rc::new(move || {
-        if scheduled.replace(true) {
-            return;
-        }
-        let sync = Rc::clone(&sync);
+    let run = {
         let scheduled = Rc::clone(&scheduled);
-        glib::idle_add_local_once(move || {
-            scheduled.set(false);
-            sync();
-        });
-    })
+        let sync = Rc::clone(&sync);
+        Rc::new(move || {
+            if scheduled.replace(false) {
+                sync();
+                true
+            } else {
+                false
+            }
+        }) as Rc<dyn Fn() -> bool>
+    };
+    let coalesced = {
+        let scheduled = Rc::clone(&scheduled);
+        let run = Rc::clone(&run);
+        Rc::new(move || {
+            if scheduled.replace(true) {
+                return;
+            }
+            let run = Rc::clone(&run);
+            glib::idle_add_local_once(move || {
+                run();
+            });
+        }) as Rc<dyn Fn()>
+    };
+    (coalesced, run)
 }
 
 fn build_queue_sync(

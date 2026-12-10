@@ -542,25 +542,11 @@ async fn apply_live_hls_snapshot_step(
         // Format changed mid-capture (new init, discontinuity, ranges):
         // drop destination appending and keep recording - finalization
         // muxes the staged local playlist instead of a truncated part.
-        let destination = track
-            .destination_part
-            .take()
-            .expect("ineligibility implies a configured destination");
         tracing::warn!(
             playlist = %diagnostic_url(&plan.playlist_url),
-            track = ?destination.track,
             "live HLS format changed; continuing via staged playlist"
         );
-        crate::manifest_writer::cleanup_destination_part(
-            &destination.staging,
-            &track.directory,
-            &destination.destination,
-            destination.item_id,
-            destination.track,
-            destination.filename,
-        )
-        .await
-        .map_err(ManifestRunError::Failed)?;
+        retire_live_destination_part(track).await;
     }
     let playlist_url = plan.playlist_url.clone();
     let update = match track.accumulator.prepare_update(plan) {
@@ -966,6 +952,33 @@ fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool 
     }
 }
 
+/// Retire one track's destination part after capture-wide eligibility
+/// loss: clean its files and disarm, so finalization falls back to the
+/// staged playlist. Cleanup failure warns and continues - the staged
+/// playlist remains authoritative either way.
+async fn retire_live_destination_part(track: &mut LiveHlsTrack) {
+    let Some(destination) = track.destination_part.take() else {
+        return;
+    };
+    if let Err(error) = crate::manifest_writer::cleanup_destination_part(
+        &destination.staging,
+        &track.directory,
+        &destination.destination,
+        destination.item_id,
+        destination.track,
+        destination.filename,
+    )
+    .await
+    {
+        tracing::warn!(
+            playlist = %diagnostic_url(&track.playlist_url),
+            track = ?destination.track,
+            error = %error,
+            "could not clean destination part; continuing via staged playlist"
+        );
+    }
+}
+
 fn live_hls_track_uses_plain_mpegts_resource_plan(track: &LiveHlsTrack) -> bool {
     // This selects only the byte-concatenation optimization. FFmpeg validates
     // the assembled transport stream when the complete track is finalized.
@@ -1229,7 +1242,8 @@ async fn poll_live_hls_track(
                 track.next_poll_at = Some(Instant::now());
                 return Ok(LiveHlsSnapshotOutcome::RetryScheduled);
             }
-            Err(crate::manifest_intake::ManifestIntakeError::Unsupported(error)) => {
+            Err(crate::manifest_intake::ManifestIntakeError::Unsupported(error))
+            | Err(crate::manifest_intake::ManifestIntakeError::HttpStatus(_, error)) => {
                 return preserve_captured_or_fail(
                     track,
                     &track.playlist_url,
@@ -1581,6 +1595,21 @@ pub(super) async fn run_live_hls_tracks(
     }
 
     while !video.ended || audio.as_ref().is_some_and(|track| !track.ended) {
+        // Destination parts are all-or-nothing across tracks: if either
+        // track lost eligibility, retire the still-armed sibling too (it
+        // would otherwise keep appending a part finalization must discard).
+        if video.destination_part.is_none()
+            && let Some(audio_track) = audio.as_mut()
+        {
+            retire_live_destination_part(audio_track).await;
+        }
+        if audio
+            .as_ref()
+            .is_some_and(|track| track.destination_part.is_none())
+            && video.destination_part.is_some()
+        {
+            retire_live_destination_part(&mut video).await;
+        }
         let next_poll = [
             (!video.ended).then_some(video.next_poll_at).flatten(),
             audio
@@ -2050,6 +2079,55 @@ mod destination_part_tests {
         assert!(track.next_poll_at.is_some());
         assert_eq!(track.accumulator.segment_count(), 1);
         server.await.expect("playlist error server task");
+    }
+
+    #[tokio::test]
+    async fn blocking_reload_http_404_preserves_captured_media() {
+        // A non-400 HttpStatus from a blocking reload must still take the
+        // preserve path, not fall through to a hard error.
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n",
+        )
+        .expect("initial LL live playlist");
+        let accumulator = committed_part_accumulator(&initial);
+        let (request_url, server, server_address) =
+            spawn_live_playlist_status_server(404, "Not Found").await;
+        let mut track = live_track_from_plan(&initial, accumulator);
+        track.playlist_url = request_url;
+        track.set_blocking_reload(Some((705, Some(3))));
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", server_address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let outcome = poll_live_hls_track(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            BASE_URL,
+            &mut track,
+            &mut abort,
+            &mut guarded_child_hosts,
+            0,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+        )
+        .await
+        .expect("a 404 blocking response must preserve captured media, not hard-fail");
+
+        assert_eq!(outcome, LiveHlsSnapshotOutcome::ContinuityLost);
+        assert_eq!(track.accumulator.segment_count(), 2);
+        server.await.expect("playlist status server task");
     }
 
     #[tokio::test]
@@ -3031,6 +3109,63 @@ mod destination_part_tests {
             ..track
         };
         assert!(live_destination_plan_eligible(&no_destination, &renamed));
+    }
+
+    #[test]
+    fn live_capture_output_requires_both_tracks_armed() {
+        let initial = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"100.1.m4s\"\n#EXTINF:2.0,\n100.m4s\n",
+        )
+        .expect("plan LL window");
+        let make_track = |armed: bool| {
+            let mut accumulator = HlsLiveAccumulator::new();
+            let update = accumulator.prepare_update(&initial).expect("prepare");
+            accumulator
+                .commit_update_with_budget(update, 0, 0)
+                .expect("commit");
+            LiveHlsTrack {
+                playlist_url: initial.playlist_url.clone(),
+                inherited_variables: initial.inherited_variables.clone(),
+                directory: PathBuf::new(),
+                accumulator,
+                snapshot_at: Instant::now(),
+                last_successful_playlist_at: Instant::now(),
+                last_full_resource_verification: Instant::now(),
+                ended: false,
+                next_poll_at: None,
+                target_duration: initial.source_target_duration,
+                low_latency: initial.low_latency.clone(),
+                destination_part: armed.then_some(LiveHlsDestination {
+                    staging: PathBuf::new(),
+                    destination: PathBuf::new(),
+                    item_id: 76,
+                    track: TrackKind::Video,
+                    format: TrackFileFormat::Mp4,
+                    filename: "video-track.mp4",
+                }),
+            }
+        };
+        let armed = make_track(true);
+        let plain = make_track(false);
+        assert_eq!(
+            live_capture_output(&armed, Some(&make_track(true))),
+            LiveHlsOutput::DestinationParts
+        );
+        assert_eq!(
+            live_capture_output(&armed, Some(&plain)),
+            LiveHlsOutput::LocalPlaylist,
+            "one disarmed track selects the staged playlist for both"
+        );
+        assert_eq!(
+            live_capture_output(&plain, Some(&armed)),
+            LiveHlsOutput::LocalPlaylist
+        );
+        assert_eq!(
+            live_capture_output(&armed, None),
+            LiveHlsOutput::DestinationParts,
+            "video-only captures keep destination parts"
+        );
     }
 
     #[tokio::test]

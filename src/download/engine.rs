@@ -1585,7 +1585,10 @@ impl DownloadManager {
             st,
             AttemptFailureCleanup {
                 collection_rows: true,
-                segment_state: true,
+                // Segment bitmap intentionally survives a generic failure:
+                // an in-session retry resumes from it (validators and
+                // destination identity are untouched on this path).
+                segment_state: false,
                 pending_names: true,
                 server_mtime: true,
                 ..Default::default()

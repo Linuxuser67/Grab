@@ -1211,7 +1211,7 @@ impl PlanAcc {
                     // and restore.
                     let filename =
                         ll_resource_filename(context.media_sequence, Some(part_index), &url, range);
-                    self.plan.local_segments.push(LocalSegment {
+                    self.local_segments.push(LocalSegment {
                         uri: filename,
                         duration: media_segment_duration(duration),
                         discontinuity: context.discontinuity && first_kept_part,
@@ -1219,7 +1219,7 @@ impl PlanAcc {
                         ..Default::default()
                     });
                     first_kept_part = false;
-                    self.plan.unit_ids.push(HlsLiveUnitId::Part {
+                    self.unit_ids.push(HlsLiveUnitId::Part {
                         media_sequence: context.media_sequence,
                         part_index,
                     });
@@ -1408,8 +1408,8 @@ fn validate_start_point(playlist: &LlMediaPlaylist) -> Result<(), ManifestError>
     Ok(())
 }
 
-fn gap_journal_tag() -> m3u8_rs::Tag {
-    m3u8_rs::Tag {
+fn gap_journal_tag() -> m3u8_rs::ExtTag {
+    m3u8_rs::ExtTag {
         tag: "X-GAP".to_string(),
         rest: None,
     }

@@ -2395,10 +2395,11 @@ fn validate_rfc8216_playlist_structure(
             let version = std::str::from_utf8(attributes.trim_ascii())
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok());
-            // Grab supports RFC 8216 version 7 and the draft extensions
-            // declaring versions 8 and 9. Higher versions may redefine
-            // tag semantics, so they must fall back (Section 6.3.1).
-            if !matches!(version, Some(1..=9)) {
+            // Grab supports RFC 8216 version 7 plus draft extensions
+            // through version 11 (QUERYPARAM). Version 10 daterange delta
+            // and version 12+ REQ semantics stay gated by their feature
+            // checks; higher versions may redefine tags (Section 6.3.1).
+            if !matches!(version, Some(1..=11)) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
         }

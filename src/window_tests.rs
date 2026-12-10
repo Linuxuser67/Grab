@@ -358,6 +358,75 @@ fn queue_row_resynced_after_picker_returns_to_form() {
     window.destroy();
 }
 
+/// A collection (gallery/playlist) whose first file child has appeared must
+/// render its group header: the owner row is represented by the header and
+/// collapsed children are not materialized, so if the header is never
+/// appended the whole collection is invisible while downloading.
+/// Run under Xvfb with the UI-test command in ci.yml.
+#[test]
+#[ignore = "needs a display; run under Xvfb (see ci.yml)"]
+fn collection_group_header_renders_with_collapsed_children() {
+    // SAFETY: UI tests run serially; no other thread reads these variables
+    // while this process-global setup runs.
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+    }
+    gtk4::init().expect("gtk::init (run under Xvfb)");
+
+    let app = libadwaita::Application::builder()
+        .application_id("io.github.linuxuser67.Grab.UiTest")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk4::gio::Cancellable>)
+        .expect("register UI test application before building its window");
+    let settings = crate::settings::AppSettings::new();
+    let manager = crate::download::DownloadManager::new(
+        gtk4::gio::ListStore::new::<crate::download::DownloadItem>(),
+        settings.clone(),
+    );
+    let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
+    let (window, _, add_card) =
+        crate::window::build_window(&app, manager.clone(), settings, toasts);
+    window.present();
+    drain_gtk_events();
+
+    // Hide the queue behind a picker page, seed owner + first file child,
+    // then return so the flush sync runs (same trigger as the resync test).
+    let nav = add_card.navigation();
+    let picker_child = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let picker_page = libadwaita::NavigationPage::builder()
+        .tag("gallery-picker")
+        .title("Gallery")
+        .child(&picker_child)
+        .build();
+    nav.push(&picker_page);
+    drain_gtk_events();
+
+    let owner =
+        crate::download::DownloadItem::new(1, "https://example.com/gallery", "Gallery", "/tmp");
+    owner.set_is_gallery(true);
+    owner.set_is_collection_owner(true);
+    owner.set_group(crate::download_store::DownloadGroup::try_new(1, "Gallery"));
+    owner.set_status(crate::download_store::DownloadStatus::Downloading);
+    manager.store().append(&owner);
+
+    let child =
+        crate::download::DownloadItem::new(2, "https://example.com/f1.mp4", "f1.mp4", "/tmp");
+    child.set_is_collection_child(true);
+    child.set_group(crate::download_store::DownloadGroup::try_new(1, "Gallery"));
+    child.set_status(crate::download_store::DownloadStatus::Downloading);
+    manager.store().append(&child);
+
+    assert!(nav.pop());
+    drain_gtk_events();
+    assert!(
+        count_queue_rows(window.upcast_ref()) >= 1,
+        "the collection group header must render even with collapsed children"
+    );
+    window.destroy();
+}
+
 /// Regression: the row rename action captured its own row strongly, so the
 /// row (widgets, popover, controllers) was never released. Restoring the strong
 /// capture makes the `upgrade()` below return `Some`. ci.yml runs it in its own

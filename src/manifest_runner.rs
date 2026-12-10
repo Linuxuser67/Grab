@@ -2476,7 +2476,9 @@ async fn prepare_live_hls_finalization(
             // The user discarded the recording: remove any destination
             // parts a mid-capture format change left armed. Gated on the
             // original audio plan, not `has_audio` (already mutated above).
-            cleanup_manifest_destination_part_if_present(
+            // Cleanup failure warns and continues - the discard outcome
+            // must not turn into an error the user has to interpret.
+            if let Err(error) = cleanup_manifest_destination_part_if_present(
                 staging,
                 destination,
                 item_id,
@@ -2484,9 +2486,12 @@ async fn prepare_live_hls_finalization(
                 TrackKind::Video,
                 TrackKind::Video.part_filename(TrackFileFormat::Ts),
             )
-            .await?;
-            if audio.is_some() {
-                cleanup_manifest_destination_part_if_present(
+            .await
+            {
+                tracing::warn!(error = %error, "could not clean discarded video destination part");
+            }
+            if audio.is_some()
+                && let Err(error) = cleanup_manifest_destination_part_if_present(
                     staging,
                     destination,
                     item_id,
@@ -2494,7 +2499,9 @@ async fn prepare_live_hls_finalization(
                     TrackKind::Audio,
                     TrackKind::Audio.part_filename(TrackFileFormat::Ts),
                 )
-                .await?;
+                .await
+            {
+                tracing::warn!(error = %error, "could not clean discarded audio destination part");
             }
             return Ok(LiveCapturePreparation::Stopped(ManifestOutcome::Aborted));
         }

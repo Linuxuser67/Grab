@@ -328,14 +328,15 @@ pub fn build_window(
         });
     }
 
-    let sync = coalesce_queue_sync(build_queue_sync(
+    let raw_sync = build_queue_sync(
         &manager,
         &toasts,
         &add_btn,
         &content_stack,
         &parts,
         &search_toggle,
-    ));
+    );
+    let sync = coalesce_queue_sync(Rc::clone(&raw_sync));
 
     {
         let sync = Rc::clone(&sync);
@@ -347,7 +348,10 @@ pub fn build_window(
     }
 
     {
-        let sync = Rc::clone(&sync);
+        // Tab switches rebuild immediately (uncoalesced): the scroll view
+        // is reparented synchronously below, so deferring the list rebuild
+        // to idle would flash the previous tab's rows for a frame.
+        let sync = Rc::clone(&raw_sync);
         let status_sel = Rc::clone(&parts.status_sel);
         let scroll = parts.scroll.clone();
         let all_page = parts.all_page.clone();
@@ -1228,6 +1232,16 @@ fn build_queue_sync(
                 n_queued,
                 n_downloaded,
             ));
+            if let Some(page) = s
+                .child_by_name("no-results")
+                .and_downcast::<adw::StatusPage>()
+            {
+                page.set_description(Some(&if q.is_empty() {
+                    gettext("No downloads here yet")
+                } else {
+                    gettext("No downloads match your search")
+                }));
+            }
         })
     };
     *sync_self.borrow_mut() = Some(Rc::downgrade(&sync));

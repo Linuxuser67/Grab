@@ -3132,7 +3132,7 @@ mod destination_part_tests {
             LiveHlsTrack {
                 playlist_url: initial.playlist_url.clone(),
                 inherited_variables: initial.inherited_variables.clone(),
-            independent_segments: initial.independent_segments,
+                independent_segments: initial.independent_segments,
                 directory: PathBuf::new(),
                 accumulator,
                 snapshot_at: Instant::now(),

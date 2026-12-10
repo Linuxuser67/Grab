@@ -630,6 +630,7 @@ video.m3u8
             "https://cdn.example.test/child/index.m3u8",
             child,
             &inherited,
+            false,
         )
         .expect("child playlist should plan with inherited variables");
         assert_eq!(
@@ -725,7 +726,8 @@ video.m3u8
 #EXT-X-DEFINE:IMPORT="root"
 #EXT-X-PART:DURATION=0.5,URI="{$root}/7.0.ts",INDEPENDENT=YES
 "#;
-        let plan = crate::manifest::plan_hls_media_playlist_with_variables(BASE, body, &inherited)
+        let plan =
+            crate::manifest::plan_hls_media_playlist_with_variables(BASE, body, &inherited, false)
             .expect("LL-HLS child playlist should resolve its imported URI");
         assert!(plan.is_live);
         assert_eq!(

@@ -697,6 +697,7 @@ struct LiveHlsTrack {
     /// Effective post-redirect playlist URL used for resource resolution and polling.
     playlist_url: Url,
     inherited_variables: Box<[(String, String)]>,
+    independent_segments: bool,
     directory: PathBuf,
     accumulator: HlsLiveAccumulator,
     snapshot_at: Instant,
@@ -4580,6 +4581,7 @@ async fn resolve_tracks_with_fallback(
                 subtitle_language,
                 subtitle_metadata,
                 inherited_variables,
+                independent_segments,
             } = *plan;
             guard_manifest_child_url(&source.url, &video_url, guarded_child_hosts)?;
             if let Some(audio_url) = audio_url.as_ref() {
@@ -4590,6 +4592,7 @@ async fn resolve_tracks_with_fallback(
                 source_header_fallback,
                 video_url.as_str(),
                 &inherited_variables,
+                independent_segments,
             )
             .await?;
             guard_hls_resources(&source.url, &video, guarded_child_hosts)?;
@@ -4600,6 +4603,7 @@ async fn resolve_tracks_with_fallback(
                         source_header_fallback,
                         url.as_str(),
                         &inherited_variables,
+                        independent_segments,
                     )
                     .await?;
                     guard_hls_resources(&source.url, &plan, guarded_child_hosts)?;
@@ -4628,6 +4632,7 @@ async fn resolve_tracks_with_fallback(
                         source_header_fallback,
                         url.as_str(),
                         &inherited_variables,
+                        independent_segments,
                     )
                     .await?;
                     if hls_subtitle::supports_incremental_vod(&plan) {

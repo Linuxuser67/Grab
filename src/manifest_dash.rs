@@ -2438,6 +2438,9 @@ fn dynamic_segment_times(
                 0
             };
             let entry_first_number = number;
+            number = entry_first_number
+                .checked_add(first_in_window)
+                .ok_or(DashError::InvalidSegment)?;
             let mut offset = first_in_window;
             while offset < in_window_end {
                 let time = start

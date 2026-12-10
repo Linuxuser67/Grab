@@ -160,6 +160,16 @@ or unanchored date-time tags fall back rather than being dropped. Native LL-HLS
 enforces the draft minimum `PART-HOLD-BACK >= 2 * PART-TARGET` (Apple's
 authoring profile recommends three Part Targets).
 
+Grab does not implement the Appendix C Age-header tune-in algorithm: the
+first plain fetch plus the first blocking successor request reconciles CDN
+staleness without it. Without CAN-BLOCK-RELOAD, LL-HLS polls run at Part
+Target cadence rather than the Section 6.4 target-duration regime.
+Rendition-report attribute omission is not inherited: an omitted LAST-MSN
+disables peer-driven reload for that report instead of being inferred from
+the receiving playlist. LL-HLS delivery runs over HTTP/1.1 (the reqwest
+http2 feature is disabled); the Appendix B HTTP/2 priority profile is not
+required for recording.
+
 This LL-HLS profile remains deliberately bounded. The first captured part must
 be independently decodable (or covered by EXT-X-INDEPENDENT-SEGMENTS).
 CMAF part capture without a known EXT-X-MAP, unsupported encryption

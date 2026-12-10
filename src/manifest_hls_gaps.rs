@@ -16,9 +16,7 @@ pub(super) struct GapRemovalPlan {
 /// MSN simply never appears as a retained resource. The local playlist
 /// contains only resources Grab actually fetched; it does not invent a
 /// discontinuity because EXT-X-GAP alone does not assert a timestamp reset.
-pub(super) fn plan_gap_removal(
-    playlist: &MediaPlaylist,
-) -> Result<GapRemovalPlan, ManifestError> {
+pub(super) fn plan_gap_removal(playlist: &MediaPlaylist) -> Result<GapRemovalPlan, ManifestError> {
     let mut segments = vec![false; playlist.segments.len()];
     for (index, segment) in playlist.segments.iter().enumerate() {
         let mut gap_tags = segment.unknown_tags.iter().filter(|tag| tag.tag == "X-GAP");

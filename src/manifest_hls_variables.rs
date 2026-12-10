@@ -765,6 +765,10 @@ video.m3u8
             Some(Some(true)),
             "master-level EXT-X-INDEPENDENT-SEGMENTS applies to every media playlist"
         );
+        assert!(
+            inherited_plan.independent_segments,
+            "the inherited declaration is stored on the plan for live reloads"
+        );
 
         let plain_plan =
             crate::manifest::plan_hls_media_playlist_with_variables(BASE, body, &[], false)
@@ -777,6 +781,7 @@ video.m3u8
             Some(Some(false)),
             "without any declaration the first part stays dependent"
         );
+        assert!(!plain_plan.independent_segments);
     }
 
     #[test]

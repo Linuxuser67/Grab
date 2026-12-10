@@ -2384,8 +2384,11 @@ pub(crate) fn parse_hls_master_playlist(
     // Structure validation already rejects duplicates, so a plain tag scan
     // is authoritative for the master-level declaration.
     let independent_segments = std::str::from_utf8(expanded).is_ok_and(|text| {
-        text.lines()
-            .any(|line| line.trim() == "#EXT-X-INDEPENDENT-SEGMENTS")
+        text.lines().any(|line| {
+            let line = line.trim();
+            line == "#EXT-X-INDEPENDENT-SEGMENTS"
+                || line.starts_with("#EXT-X-INDEPENDENT-SEGMENTS:")
+        })
     });
     Ok(HlsMasterPlan {
         variants: variants.into_boxed_slice(),
@@ -2818,7 +2821,11 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
             // Master-level independence makes the first part independently
             // decodable even when neither the part nor the child playlist
             // declares it.
-            if low_latency.first_part_independent.is_some() {
+            let leading_part = matches!(
+                low_latency.unit_ids.first(),
+                Some(hls_ll::HlsLiveUnitId::Part { .. })
+            );
+            if low_latency.first_part_independent.is_some() || leading_part {
                 low_latency.first_part_independent = Some(true);
             }
         }

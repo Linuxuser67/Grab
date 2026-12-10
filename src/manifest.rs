@@ -5390,6 +5390,35 @@ segment.ts
     }
 
     #[test]
+    fn live_accumulator_rejects_map_byte_range_changes() {
+        // The staged MAP filename hashes URI+range, so a byte-range change
+        // under the same MAP URI must halt reconciliation like a rename.
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:4,\nsame.m4s\n#EXTINF:4,\nnext.m4s\n",
+        )
+        .expect("initial ranged-map live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+
+        let reranged = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"200@0\"\n#EXTINF:4,\nsame.m4s\n#EXTINF:4,\nnext.m4s\n#EXTINF:4,\nnew.m4s\n",
+        )
+        .expect("reranged-map live snapshot");
+        assert_eq!(
+            accumulator.prepare_update(&reranged).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a MAP byte-range change under a retained segment must halt"
+        );
+    }
+
+    #[test]
     fn live_accumulator_restores_identity_tracking_before_a_sequence_renumber() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

@@ -121,6 +121,7 @@ fn has_hex_segment(fragment: &str) -> bool {
 }
 
 fn is_hex_prefix(value: &str) -> bool {
+    let value = value.trim_start();
     value.starts_with("0x") || value.starts_with("0X")
 }
 
@@ -139,7 +140,25 @@ fn substitute_hex_segments(
             .split_once('=')
             .is_some_and(|(_, value)| is_hex_prefix(value));
         if is_hex_value {
-            output.push_str(&substitute(chunk, variables)?);
+            let substituted = substitute(chunk, variables)?;
+            // The substituted text lands unquoted: a variable (including a
+            // QUERYPARAM value) must not smuggle in new attributes or
+            // non-hex digits via commas.
+            let hex = substituted
+                .split_once('=')
+                .map(|(_, value)| value.trim_start())
+                .and_then(|value| {
+                    value
+                        .strip_prefix("0x")
+                        .or_else(|| value.strip_prefix("0X"))
+                })
+                .unwrap_or_default();
+            if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(unsupported(
+                    "HLS variable expands to a non-hexadecimal-sequence value",
+                ));
+            }
+            output.push_str(&substituted);
         } else {
             output.push_str(chunk);
         }
@@ -604,6 +623,36 @@ segment.ts
             expand_media_playlist(BASE, body),
             Err(ManifestError::UnsupportedPlaylistFeature(_))
         ));
+    }
+
+    #[test]
+    fn hex_variable_values_must_expand_to_plain_hex_digits() {
+        let uppercase = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-DEFINE:NAME="iv",VALUE="abcd"
+#EXT-X-KEY:METHOD=AES-128,URI="keys/key.bin",IV=0X{$iv}
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
+        let expanded = expand_media_playlist(BASE, uppercase)
+            .expect("uppercase 0X hex references expand")
+            .expect("definition is present");
+        let text = String::from_utf8(expanded).expect("expanded playlist is UTF-8");
+        assert!(text.contains("IV=0Xabcd"), "{text}");
+
+        for value in ["nothex!", "00,KEYFORMAT=evil"] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DEFINE:NAME=\"iv\",VALUE=\"{value}\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/key.bin\",IV=0x{{$iv}}\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n"
+            );
+            assert!(
+                matches!(
+                    expand_media_playlist(BASE, body.as_bytes()),
+                    Err(ManifestError::UnsupportedPlaylistFeature(_))
+                ),
+                "non-hex expansion {value:?} must fail closed"
+            );
+        }
     }
 
     #[test]

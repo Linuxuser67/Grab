@@ -2013,6 +2013,16 @@ pub(crate) fn parse_hls_master_playlist(
             };
             let stable_variant_id =
                 attribute("STABLE-VARIANT-ID").filter(|value| !value.is_empty());
+            // HDCP-LEVEL is consumed by m3u8-rs into the typed
+            // `hdcp_level` field; it never reaches `other_attributes`.
+            if variant
+                .hdcp_level
+                .is_some_and(|level| !matches!(level, m3u8_rs::HDCPLevel::None))
+            {
+                // RFC 8216 Section 4.3.4.2: clients without output copy
+                // protection SHOULD NOT load variants requiring HDCP.
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
             let video_range = attribute("VIDEO-RANGE");
             if video_range
                 .as_deref()
@@ -4018,6 +4028,28 @@ hevc-ac3-hlg.m3u8
         assert_eq!(master.variants[2].video_range.as_deref(), Some("HLG"));
         assert_eq!(master.audio_renditions[0].channels.as_deref(), Some("2"));
         assert_eq!(master.audio_renditions[1].channels.as_deref(), Some("6"));
+    }
+
+    #[test]
+    fn rejects_variants_with_hdcp_level_type_0() {
+        // RFC 8216 Section 4.3.4.2: clients without output copy protection
+        // SHOULD NOT load a variant whose HDCP-LEVEL is not NONE.
+        let body = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,HDCP-LEVEL=TYPE-0
+video.m3u8
+"#;
+        assert_eq!(
+            parse_hls_master_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedPlaylist)
+        );
+        let allowed = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,HDCP-LEVEL=NONE
+video.m3u8
+"#;
+        assert!(
+            parse_hls_master_playlist(BASE_URL, allowed).is_ok(),
+            "HDCP-LEVEL=NONE explicitly requires no copy protection"
+        );
     }
 
     #[test]

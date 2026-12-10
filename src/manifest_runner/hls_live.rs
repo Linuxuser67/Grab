@@ -3115,7 +3115,7 @@ mod destination_part_tests {
     fn live_capture_output_requires_both_tracks_armed() {
         let initial = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXTINF:2.0,\n100.m4s\n",
+            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\"100.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\"100.1.m4s\"\n#EXTINF:2.0,\n100.m4s\n",
         )
         .expect("plan LL window");
         let make_track = |armed: bool| {

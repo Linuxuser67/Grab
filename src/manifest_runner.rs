@@ -2473,6 +2473,29 @@ async fn prepare_live_hls_finalization(
             *abort = receiver;
         }
         LiveHlsCaptureOutcome::Discard => {
+            // The user discarded the recording: remove any destination
+            // parts a mid-capture format change left armed. Gated on the
+            // original audio plan, not `has_audio` (already mutated above).
+            cleanup_manifest_destination_part_if_present(
+                staging,
+                destination,
+                item_id,
+                video_dir,
+                TrackKind::Video,
+                TrackKind::Video.part_filename(TrackFileFormat::Ts),
+            )
+            .await?;
+            if audio.is_some() {
+                cleanup_manifest_destination_part_if_present(
+                    staging,
+                    destination,
+                    item_id,
+                    audio_dir,
+                    TrackKind::Audio,
+                    TrackKind::Audio.part_filename(TrackFileFormat::Ts),
+                )
+                .await?;
+            }
             return Ok(LiveCapturePreparation::Stopped(ManifestOutcome::Aborted));
         }
     }
@@ -2507,7 +2530,7 @@ async fn prepare_live_hls_finalization(
             TrackKind::Video.part_filename(TrackFileFormat::Ts),
         )
         .await?;
-        if has_audio {
+        if audio.is_some() {
             cleanup_manifest_destination_part_if_present(
                 staging,
                 destination,

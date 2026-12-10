@@ -2137,7 +2137,7 @@ pub(crate) fn parse_hls_master_playlist(
         }
     }
 
-    let variants = master
+    let mut variants = master
         .variants
         .into_iter()
         .filter(|variant| !variant.is_i_frame)

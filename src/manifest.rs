@@ -5191,6 +5191,31 @@ segment.ts
                 .iter()
                 .any(|resource| resource.url.path().ends_with("/new.m4s"))
         );
+
+        // Signature rotation on the MAP URI strips to the same staged
+        // filename (rotating parameters are not identity), so it reconciles.
+        let rotated = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init-a.mp4?sig=new&expires=999999\"\n#EXTINF:4,\nsame.m4s\n#EXTINF:4,\nnext.m4s\n#EXTINF:4,\nnew.m4s\n",
+        )
+        .expect("signing-rotated fMP4 live snapshot");
+        let update = accumulator
+            .prepare_update(&rotated)
+            .expect("MAP signature rotation must reconcile");
+        assert_eq!(update.new_segments.len(), 1);
+
+        // The restore path reconstructs the same MAP identities.
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize committed capture"),
+        )
+        .expect("restore committed capture");
+        assert_eq!(
+            restored.prepare_update(&renamed_map).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "restored accumulator must reject MAP URI changes"
+        );
     }
 
     #[test]

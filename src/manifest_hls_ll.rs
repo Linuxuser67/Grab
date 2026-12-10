@@ -705,9 +705,10 @@ fn validate_ll_hls_playlist(
         .skip
         .as_ref()
         .map_or(0, |skip| skip.skipped_segments);
+    // RECENTLY-REMOVED-DATERANGES only prunes the client's daterange set;
+    // Grab tracks no dateranges, so it cannot affect segment reconstruction.
     if let Some(skip) = playlist.skip.as_ref()
         && (low_latency_can_skip_until(playlist).is_none()
-            || !skip.recently_removed_daterange_ids.is_empty()
             || has_required_unknown_attributes(&skip.extra_attrs))
     {
         return Err(ManifestError::UnsupportedPlaylistFeature(
@@ -1302,15 +1303,18 @@ fn validate_playlist_tags(
             validate_program_date_time_tag(tag)?;
             continue;
         }
-        // Ad-insertion markers are inert metadata in native planning. Keep
-        // DATERANGE/interstitial tags on fallback because their timing semantics
-        // are not mapped to exact media units.
+        // Ad-insertion markers and DATERANGE are inert metadata in native
+        // planning: none of them selects media resources, so they are
+        // ignored rather than preserved. Interstitial *assets* referenced
+        // from dateranges stay out of scope - recording the primary asset
+        // is the correct download semantics.
         if [
             "#EXT-X-CUE-OUT",
             "#EXT-X-CUE-OUT-CONT",
             "#EXT-X-CUE-IN",
             "#EXT-OATCLS-SCTE35",
             "#EXT-X-ASSET:",
+            "#EXT-X-DATERANGE:",
         ]
         .iter()
         .any(|marker| tag.starts_with(marker))
@@ -2427,6 +2431,13 @@ segment.ts
         assert!(
             plan_hls_media_playlist(BASE, ad.as_bytes()).is_ok(),
             "ad-insertion cue markers must be inert in LL-HLS media planning"
+        );
+        let daterange = format!(
+            "{prefix}#EXT-X-DATERANGE:ID=\"splice-1\",CLASS=\"com.example.splice\",START-DATE=\"2026-12-03T12:00:00Z\"\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\"\n"
+        );
+        assert!(
+            plan_hls_media_playlist(BASE, daterange.as_bytes()).is_ok(),
+            "DATERANGE metadata must be inert in LL-HLS media planning"
         );
         let encrypted = format!(
             "{prefix}#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\"\n"

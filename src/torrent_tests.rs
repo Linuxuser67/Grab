@@ -1376,9 +1376,9 @@ fn piece_map_preserves_empty_selection_and_rejects_invalid_ranges() {
 #[test]
 fn piece_projection_sends_only_on_change() {
     // First projection always sends; identical re-polls do not.
-    assert!(piece_projection_is_new(&None, &[true, false]));
+    assert!(piece_projection_is_new(None, &[true, false]));
     let sent = Some(vec![true, false]);
-    assert!(!piece_projection_is_new(&sent, &[true, false]));
-    assert!(piece_projection_is_new(&sent, &[true, true]));
-    assert!(piece_projection_is_new(&sent, &[true]));
+    assert!(!piece_projection_is_new(sent.as_deref(), &[true, false]));
+    assert!(piece_projection_is_new(sent.as_deref(), &[true, true]));
+    assert!(piece_projection_is_new(sent.as_deref(), &[true]));
 }

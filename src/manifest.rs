@@ -2013,8 +2013,12 @@ pub(crate) fn parse_hls_master_playlist(
             };
             let stable_variant_id =
                 attribute("STABLE-VARIANT-ID").filter(|value| !value.is_empty());
-            let hdcp_level = attribute("HDCP-LEVEL");
-            if hdcp_level.as_deref().is_some_and(|level| level != "NONE") {
+            // HDCP-LEVEL is consumed by m3u8-rs into the typed
+            // `hdcp_level` field; it never reaches `other_attributes`.
+            if variant
+                .hdcp_level
+                .is_some_and(|level| !matches!(level, m3u8_rs::HDCPLevel::None))
+            {
                 // RFC 8216 Section 4.3.4.2: clients without output copy
                 // protection SHOULD NOT load variants requiring HDCP.
                 return Err(ManifestError::UnsupportedPlaylist);

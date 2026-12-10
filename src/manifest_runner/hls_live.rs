@@ -1065,6 +1065,7 @@ async fn poll_live_hls_track(
                 transfer.resource_retry_client,
                 track.playlist_url.as_str(),
                 track.blocking_reload(),
+                track.target_duration,
                 can_skip_until,
                 &track.inherited_variables,
                 transport_policy,

@@ -33,6 +33,23 @@ const MANIFEST_RETRY_BASE_DELAY: Duration = Duration::from_millis(250);
 // query-bearing HLS resources may include opaque auth or content-selection
 // parameters. Dynamic presentations are never cached.
 const MANIFEST_PREVIEW_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Cap for blocking-reload request budgets, so a hostile declared target
+/// duration cannot park a poll forever.
+const MAX_BLOCKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Request timeout for one live playlist poll. Blocking reloads may be held
+/// by the server for up to three target durations before a 503 (draft
+/// Section 6.2.5.2), so their budget covers the hold plus a margin.
+pub(crate) fn live_playlist_request_timeout(target_duration: u64, blocking: bool) -> Duration {
+    if !blocking {
+        return MANIFEST_REQUEST_TIMEOUT;
+    }
+    let hold = Duration::from_secs(target_duration.saturating_mul(3))
+        .saturating_add(Duration::from_secs(5));
+    hold.min(MAX_BLOCKING_REQUEST_TIMEOUT)
+        .max(MANIFEST_REQUEST_TIMEOUT)
+}
 const MANIFEST_PREVIEW_CACHE_CAPACITY: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1167,17 +1184,23 @@ pub(crate) async fn lookup_hls_live_media(
     source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
     blocking_reload: Option<(u64, Option<u64>)>,
+    target_duration: u64,
     can_skip_until: Option<Duration>,
     inherited_variables: &[(String, String)],
     transport_policy: ManifestTransportPolicy,
 ) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url = hls_live_reload_url(raw_url, blocking_reload, can_skip_until)?;
     let authorization_url = strip_hls_blocking_reload_query(&requested_url);
+    let mut fetch_options = ManifestFetchOptions::download(transport_policy);
+    if blocking_reload.is_some() {
+        fetch_options.request_timeout =
+            live_playlist_request_timeout(target_duration, true);
+    }
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
         source_header_fallback,
         &requested_url,
-        ManifestFetchOptions::download(transport_policy),
+        fetch_options,
     )
     .await?;
     let playlist_received_at = Instant::now();

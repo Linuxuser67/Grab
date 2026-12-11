@@ -383,13 +383,12 @@ fn torrent_net_plan_socks_all_udp_trackers_means_none() {
 }
 
 #[test]
-fn torrent_net_plan_http_proxy_stays_direct() {
+fn torrent_net_plan_http_proxy_fails_closed() {
     let http = manual_proxy("http");
-    let plan = plan_torrent_net(true, true, 6881, true, None, http.as_ref());
-    assert!(plan.dht);
-    assert_eq!(plan.listen_port, 6881);
-    assert!(plan.upnp);
-    assert_eq!(plan.socks_proxy, None);
+    assert!(
+        plan_torrent_net(true, true, 6881, true, None, http.as_ref()).is_err(),
+        "an HTTP(S) proxy cannot carry torrent peers; refusing beats leaking the real IP"
+    );
 }
 
 #[test]

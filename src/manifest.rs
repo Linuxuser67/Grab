@@ -2047,6 +2047,12 @@ pub(crate) fn parse_hls_master_playlist(
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
     let expanded = expanded_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(expanded, HlsPlaylistKind::Master)?;
+    // Some CDNs quote enumerated YES/NO values (FORCED="NO"); m3u8-rs'
+    // strict bool parser rejects the whole EXT-X-MEDIA line then, and
+    // Grab's autoselect cross-check would reject the master. Unquote
+    // those enumerated values before the typed parse and the scan.
+    let unquoted = unquote_hls_enumerated_yes_no(expanded);
+    let expanded = unquoted.as_deref().unwrap_or(expanded);
     let autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
     let playlist =
         m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
@@ -2495,6 +2501,44 @@ fn hls_attribute_list_has_duplicate_names(attributes: &[u8]) -> bool {
 
 /// Validate RFC 8216 playlist-kind separation, singleton tags and tag ordering
 /// before m3u8-rs folds the raw tag stream into typed structures.
+/// Unquote enumerated YES/NO attribute values (`FORCED="NO"` ->
+/// `FORCED=NO`) for the attribute names whose bool parsing is strict in
+/// m3u8-rs. Quoted enumerated values carry no distinct meaning.
+fn unquote_hls_enumerated_yes_no(body: &[u8]) -> Option<Vec<u8>> {
+    const PATTERNS: &[(&[u8], &[u8])] = &[
+        (b"FORCED=\"YES\"", b"FORCED=YES"),
+        (b"FORCED=\"NO\"", b"FORCED=NO"),
+        (b"DEFAULT=\"YES\"", b"DEFAULT=YES"),
+        (b"DEFAULT=\"NO\"", b"DEFAULT=NO"),
+        (b"AUTOSELECT=\"YES\"", b"AUTOSELECT=YES"),
+        (b"AUTOSELECT=\"NO\"", b"AUTOSELECT=NO"),
+    ];
+    if !PATTERNS
+        .iter()
+        .any(|(quoted, _)| body.windows(quoted.len()).any(|window| window == *quoted))
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len());
+    let mut index = 0;
+    while index < body.len() {
+        let mut matched = false;
+        for (quoted, plain) in PATTERNS {
+            if body[index..].starts_with(quoted) {
+                out.extend_from_slice(plain);
+                index += quoted.len();
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            out.push(body[index]);
+            index += 1;
+        }
+    }
+    Some(out)
+}
+
 fn validate_rfc8216_playlist_structure(
     body: &[u8],
     playlist_kind: HlsPlaylistKind,

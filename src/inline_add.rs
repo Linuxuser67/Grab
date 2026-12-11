@@ -5959,6 +5959,45 @@ mod tests {
     use super::*;
 
     #[test]
+fn torrent_picker_display_order_is_natural_by_display_path() {
+    // Torrent metadata order is the creator's filesystem enumeration and
+    // is routinely scrambled (01..10 arriving as 07, 02, 10, ...). The
+    // picker displays in natural path order while selection indices map
+    // back to metadata positions for the only-files filter.
+    let entry = |display_path: &str| crate::torrent::TorrentFileEntry {
+        raw_path: display_path.to_string(),
+        display_path: display_path.to_string(),
+    };
+    let entries = vec![
+        entry("show/07.mkv"),
+        entry("show/10.mkv"),
+        entry("show/02.mkv"),
+        entry("show/01.mkv"),
+        entry("show/2-trailer.mkv"),
+        entry("show/01.mkv"),
+    ];
+    let order = torrent_display_order(&entries);
+    let shown: Vec<&str> = order
+        .iter()
+        .map(|&i| entries[i].display_path.as_str())
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "show/01.mkv",
+            "show/01.mkv",
+            "show/02.mkv",
+            "show/2-trailer.mkv",
+            "show/07.mkv",
+            "show/10.mkv",
+        ]
+    );
+    // Selecting the first shown row must map back to a 01 entry's index.
+    assert!(matches!(entries[order[0]].display_path.as_str(), "show/01.mkv"));
+    assert_eq!(order[0], 3, "first 01 is the later duplicate metadata entry");
+}
+
+#[test]
     fn mime_identified_manifest_preview_is_reused_only_for_the_same_url() {
         let opaque = "https://cdn.example.test/api/playback?id=opaque";
 

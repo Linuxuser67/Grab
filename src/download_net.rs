@@ -652,7 +652,7 @@ pub(crate) fn is_private_ip(ip: IpAddr) -> bool {
 /// (v4/v6) and `localhost`/`.local`/`.internal` names only. No DNS is
 /// consulted here: a public name resolving to a private address is caught at
 /// connect time by [`GuardedResolver`] instead (see [`require_public_resolution`]).
-pub(crate) fn is_local_or_private_host(host: &str) -> bool {
+fn normalized_redirect_host(host: &str) -> String {
     let mut h = host
         .trim_matches(|c| c == '[' || c == ']')
         .trim_end_matches('.')
@@ -661,6 +661,11 @@ pub(crate) fn is_local_or_private_host(host: &str) -> bool {
     if let Some((addr, _zone)) = h.split_once('%') {
         h = addr.to_string();
     }
+    h
+}
+
+pub(crate) fn is_local_or_private_host(host: &str) -> bool {
+    let h = normalized_redirect_host(host);
     if h == "localhost"
         || h.ends_with(".localhost")
         || h.ends_with(".local")
@@ -672,6 +677,25 @@ pub(crate) fn is_local_or_private_host(host: &str) -> bool {
         Ok(ip) => is_private_ip(ip),
         // A dotless name ("router", "nas") resolves through the local search domain or hosts file, never the public DNS.
         Err(_) => !h.is_empty() && !h.contains('.') && !h.contains(':'),
+    }
+}
+
+/// Whether a hostname targets this computer itself: localhost names,
+/// 127/8, ::1, and IPv4-mapped/embedded loopback forms. LAN-private
+/// hosts are not loopback: a LAN server may not bounce a download here.
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let h = normalized_redirect_host(host);
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    match h.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => a.is_loopback(),
+        Ok(IpAddr::V6(a)) => {
+            a.is_loopback()
+                || a.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+                || embedded_v4(a).is_some_and(|v4| v4.is_loopback())
+        }
+        Err(_) => false,
     }
 }
 
@@ -1199,7 +1223,22 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
             .last()
             .and_then(|u| u.host_str())
             .is_some_and(is_local_or_private_host);
-        if attempt.previous().len() > 5 || downgrade || (to_private && !from_private) {
+        // Loopback is not LAN-private: only a loopback origin may bounce
+        // a download to loopback, never a LAN server (or public host).
+        let to_loopback = attempt
+            .url()
+            .host_str()
+            .is_some_and(is_loopback_host);
+        let from_loopback = attempt
+            .previous()
+            .last()
+            .and_then(|u| u.host_str())
+            .is_some_and(is_loopback_host);
+        if attempt.previous().len() > 5
+            || downgrade
+            || (to_private && !from_private)
+            || (to_loopback && !from_loopback)
+        {
             attempt.stop()
         } else {
             // A hop to a different host was chosen by the server, not the

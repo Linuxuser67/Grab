@@ -1274,17 +1274,27 @@ fn build_queue_sync(
                 .and_downcast::<adw::StatusPage>()
             {
                 // Title follows the description: an empty bucket with no
-                // search is not a failed search. Set only on change: sync
-                // runs on an idle coalesce, but setting properties wakes
-                // layout listeners every keystroke otherwise.
+                // search is not a failed search. Keep each gettext call on
+                // a literal so xgettext extracts it, and compare against
+                // the translated current values so the change-guard works
+                // in every locale. Set only on change: sync runs on an
+                // idle coalesce, but setting properties wakes layout
+                // listeners every keystroke otherwise.
                 let (title, description) = if q.is_empty() {
-                    ("No Downloads", "No downloads here yet")
+                    (gettext("No Downloads"), gettext("No downloads here yet"))
                 } else {
-                    ("No Results", "No downloads match your search")
+                    (
+                        gettext("No Results"),
+                        gettext("No downloads match your search"),
+                    )
                 };
-                if &*page.title() != title {
-                    page.set_title(&gettext(title));
-                    page.set_description(Some(&gettext(description)));
+                if &*page.title() != title.as_str()
+                    || page
+                        .description()
+                        .is_some_and(|current| &*current != description.as_str())
+                {
+                    page.set_title(&title);
+                    page.set_description(Some(&description));
                 }
             }
         })

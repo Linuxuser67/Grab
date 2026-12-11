@@ -10606,11 +10606,23 @@ fn persist_task_loop_delivers_final_value_before_close() {
 fn exceeds_declared_total_caps_the_write_loop() {
     use crate::download_fetch::exceeds_declared_total;
     assert!(!exceeds_declared_total(0, 10, Some(100)));
-    assert!(!exceeds_declared_total(90, 10, Some(100)), "exactly at the total is allowed");
-    assert!(exceeds_declared_total(90, 11, Some(100)), "one byte past the total aborts");
+    assert!(
+        !exceeds_declared_total(90, 10, Some(100)),
+        "exactly at the total is allowed"
+    );
+    assert!(
+        exceeds_declared_total(90, 11, Some(100)),
+        "one byte past the total aborts"
+    );
     assert!(exceeds_declared_total(101, 1, Some(100)));
-    assert!(!exceeds_declared_total(0, usize::MAX, None), "unknown total is unbounded here");
-    assert!(exceeds_declared_total(u64::MAX - 1, 10, Some(u64::MAX)), "no overflow wrap");
+    assert!(
+        !exceeds_declared_total(0, usize::MAX, None),
+        "unknown total is unbounded here"
+    );
+    assert!(
+        exceeds_declared_total(u64::MAX - 1, 10, Some(u64::MAX)),
+        "no overflow wrap"
+    );
 }
 
 #[test]

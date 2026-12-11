@@ -504,6 +504,17 @@ fn test_port(offset: u16) -> u16 {
 }
 
 #[test]
+fn persisted_id_claims_reject_zero_and_max() {
+    let manager =
+        DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    manager.next_id.set(7);
+    assert_eq!(manager.claim_id_in(Some(u64::MAX), &[]), 7, "u64::MAX is never adopted");
+    assert_eq!(manager.claim_id_in(Some(0), &[]), 8, "id 0 is invalid and never adopted");
+    assert_eq!(manager.claim_id_in(Some(9), &[]), 9);
+    assert_eq!(manager.next_id.get(), 10);
+}
+
+#[test]
 fn legacy_restore_id_allocation_skips_prelisted_staging_names() {
     let settings = test_settings();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
@@ -10662,6 +10673,47 @@ fn gallery_job_fixture() -> crate::gallery_argv::GalleryJob {
         range: None,
         file_rows: Vec::new(),
     }
+}
+
+#[test]
+fn gallery_file_row_creation_stops_at_the_row_cap() {
+    let (_queue, _main) = test_locks();
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let root = tempfile::tempdir().expect("gallery root");
+    let output_dir = root.path().join("Gallery");
+    std::fs::create_dir_all(&output_dir).expect("gallery output directory");
+    let id = 970_000 + std::process::id() as u64;
+    let mut job = gallery_job_fixture();
+    job.item_id = id;
+    job.dest_dir = output_dir.clone();
+    job.file_rows = (0..crate::gallery_argv::MAX_GALLERY_FILE_ROWS)
+        .map(|i| crate::gallery_argv::GalleryFileState {
+            path: output_dir.join(format!("f{i}.jpg")).to_string_lossy().into_owned(),
+            status: DownloadStatus::Done,
+            progress: 1.0,
+        })
+        .collect();
+
+    let owner =
+        DownloadItem::new(id, "https://example.com/gallery", "Gallery", &root.path().to_string_lossy());
+    owner.set_is_gallery(true);
+    owner.set_group(crate::download_store::DownloadGroup::try_new(id, "Gallery"));
+    manager.gallery_jobs.borrow_mut().insert(id, job);
+    manager.store.append(&owner);
+
+    let path = output_dir.join("overflow.jpg").to_string_lossy().into_owned();
+    manager.upsert_gallery_file_row(&owner, &path, DownloadStatus::Downloading, 0.5, "50%");
+
+    let jobs = manager.gallery_jobs.borrow();
+    assert_eq!(
+        jobs.get(&id).expect("gallery job").file_rows.len(),
+        crate::gallery_argv::MAX_GALLERY_FILE_ROWS,
+        "no state is retained past the cap"
+    );
+    assert!(
+        manager.items().find(|item| item.filename() == "overflow.jpg").is_none(),
+        "no child row is created past the cap"
+    );
 }
 
 #[test]

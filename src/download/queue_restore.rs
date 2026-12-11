@@ -970,6 +970,66 @@ mod referrer_restore_tests {
     }
 
     #[test]
+    fn gallery_restore_truncates_oversized_rows_and_selections() {
+        let rows: Vec<GalleryFileState> = (0..(crate::gallery_argv::MAX_GALLERY_FILE_ROWS + 5))
+            .map(|i| GalleryFileState {
+                path: format!("/tmp/grab-cap/Gallery/f{i}.jpg"),
+                status: crate::download_store::DownloadStatus::Done,
+                progress: 1.0,
+            })
+            .collect();
+        let gallery = GalleryJob {
+            item_id: 7,
+            page_url: "https://gallery.example.test/".to_string(),
+            referer: None,
+            title: "Gallery".to_string(),
+            file_count: Some(50_000),
+            dest_dir: std::path::PathBuf::from("/tmp/grab-cap/Gallery"),
+            filter: GalleryFilter::All,
+            cookies_browser: "none".to_string(),
+            speed_limit: None,
+            range: None,
+            file_rows: rows,
+        };
+        let mut item: StoredItem = serde_json::from_value(serde_json::json!({
+            "id": 7,
+            "url": "https://gallery.example.test/",
+            "dest_dir": "/tmp/grab-cap",
+            "filename": "Gallery",
+            "status": "queued",
+            "gallery": serde_json::to_value(gallery).expect("serialize gallery job")
+        }))
+        .expect("deserialize stored gallery row");
+        item.selected_files = Some(
+            (0..20_000)
+                .map(|i| format!("f{i}.jpg"))
+                .collect(),
+        );
+        item.caption_sidecars = (0..5_000)
+            .map(|i| format!("/tmp/grab-cap/c{i}.vtt"))
+            .collect();
+
+        let restored = DownloadManager::validate_stored_item(item)
+            .expect("oversized gallery row restores truncated");
+        assert_eq!(
+            restored
+                .gallery_job
+                .expect("gallery job")
+                .file_rows
+                .len(),
+            crate::gallery_argv::MAX_GALLERY_FILE_ROWS
+        );
+        assert_eq!(
+            restored.item.selected_files.expect("selections").len(),
+            crate::gallery_argv::MAX_STORED_SELECTED_FILES
+        );
+        assert_eq!(
+            restored.item.caption_sidecars.len(),
+            crate::gallery_argv::MAX_STORED_CAPTION_SIDECARS
+        );
+    }
+
+    #[test]
     fn restore_sanitizes_row_and_gallery_referers_from_legacy_queue_data() {
         let gallery = GalleryJob {
             item_id: 7,

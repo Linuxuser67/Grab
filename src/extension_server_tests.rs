@@ -1680,7 +1680,7 @@ async fn pending_confirmation_cap_rejects_a_dialog_flood() {
     assert_eq!(status(&task.await.unwrap()), "200");
 }
 
-#[test]
+#[tokio::test]
 async fn unauthenticated_confirmation_flood_is_rate_limited() {
     // Any local process can POST unauthenticated /add requests; each one
     // that reaches the confirmation dialog is a nuisance prompt. Cap the

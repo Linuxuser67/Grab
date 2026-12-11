@@ -2756,6 +2756,44 @@ mod tests {
     }
 
     #[test]
+    fn all_gap_parts_segment_carries_its_discontinuity_forward() {
+        // A completed segment whose parts are all GAP pushes no local
+        // segment; its discontinuity must carry to the next kept segment
+        // instead of being cleared before append_parts.
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="7.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="7.1.m4s"
+#EXTINF:1.0,
+7.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-PART:DURATION=0.5,URI="8.0.m4s",GAP=YES
+#EXT-X-PART:DURATION=0.5,URI="8.1.m4s",GAP=YES
+#EXTINF:1.0,
+8.m4s
+#EXTINF:1.0,
+9.m4s
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("completed playlist with an all-gap segment")
+            .expect("LL-HLS detected");
+        assert_eq!(plan.local_playlist.segments.len(), 3);
+        assert!(
+            !plan.local_playlist.segments[0].discontinuity,
+            "first kept segment has no discontinuity"
+        );
+        assert!(
+            plan.local_playlist.segments[2].discontinuity,
+            "the discontinuity before the all-gap segment lands on the next kept segment"
+        );
+    }
+
+    #[test]
     fn complete_encrypted_segments_are_delegated_to_the_standard_planner() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

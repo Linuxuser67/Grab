@@ -207,7 +207,10 @@ mod live_status_detection_tests {
     #[test]
     fn does_not_treat_upcoming_or_ended_streams_as_live() {
         assert!(!yt_dlp_reports_currently_live(None, Some("is_upcoming")));
-        assert!(!yt_dlp_reports_currently_live(Some(false), Some("was_live")));
+        assert!(!yt_dlp_reports_currently_live(
+            Some(false),
+            Some("was_live")
+        ));
         assert!(!yt_dlp_reports_currently_live(None, Some("post_live")));
         assert!(!yt_dlp_reports_currently_live(None, Some("not_live")));
         assert!(!yt_dlp_reports_currently_live(None, None));

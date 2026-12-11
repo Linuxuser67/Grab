@@ -1266,12 +1266,10 @@ pub(crate) fn http_client_for_with_dns_overrides_for_test(
     Ok((client, dns_override_hits))
 }
 
-/// Current Unix UID. libc marks getuid unsafe despite its async-signal-safe semantics;
-/// centralize that FFI boundary for filesystem ownership checks.
+/// Current Unix UID (filesystem ownership checks).
 #[cfg(unix)]
 pub(crate) fn current_uid() -> libc::uid_t {
-    // SAFETY: getuid has no pointer arguments and is async-signal-safe.
-    unsafe { libc::getuid() }
+    rustix::process::getuid().as_raw()
 }
 
 #[cfg(not(unix))]

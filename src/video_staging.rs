@@ -3511,6 +3511,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn clean_staging_files_removes_thumbnail_sidecars_of_owned_staging_name() {
+        // --embed-thumbnail downloads a thumbnail beside the part file;
+        // a cancelled/failed attempt leaves it behind unless cleanup
+        // derives it from the manifest-recorded staging name.
+        let dir = unique_dir("clean-thumb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = 8_000_014u64;
+        let name = format!("v.{id}.mp4");
+        for file in [
+            format!("v.{id}.webp"),
+            format!("v.{id}.png"),
+            format!("v.{id}.jpg.part"),
+            format!("other.{id}.webp"),
+            "keep.txt".to_string(),
+        ] {
+            std::fs::write(dir.join(&file), b"scratch").unwrap();
+        }
+        let manifest = test_manifest(&name, Some(dir.clone()));
+        std::fs::write(
+            manifest_path(&dir, id),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        clean_staging_files(&dir, id);
+
+        for gone in [
+            format!("v.{id}.webp"),
+            format!("v.{id}.png"),
+            format!("v.{id}.jpg.part"),
+        ] {
+            assert!(!dir.join(&gone).exists(), "{gone} must be swept");
+        }
+        assert!(
+            dir.join(format!("other.{id}.webp")).exists(),
+            "thumbnail-shaped files of other stems stay"
+        );
+        assert!(dir.join("keep.txt").exists(), "user files stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Discarding a row removes its state manifest and both probe temps,
     /// including the old dest-dir names from pre-migration versions.
     #[test]

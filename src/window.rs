@@ -1283,7 +1283,10 @@ fn build_queue_sync(
                 let (title, description) = if q.is_empty() {
                     (gettext("No Downloads"), gettext("No downloads here yet"))
                 } else {
-                    (gettext("No Results"), gettext("No downloads match your search"))
+                    (
+                        gettext("No Results"),
+                        gettext("No downloads match your search"),
+                    )
                 };
                 if &*page.title() != title.as_str()
                     || page

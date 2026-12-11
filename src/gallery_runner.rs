@@ -319,7 +319,8 @@ pub async fn run_gallery_download_with_proxy(
         let stderr_tail = diagnostic_lines.join("\n");
         // Log a redacted tail (gallery-dl failure lines embed media URLs with
         // signed query tokens; the journal gets no query strings). The
-        // user-facing message keeps the full tail (the dialog scrolls).
+        // returned error is redacted too: the engine persists it to the
+        // queue store and logs it, so the full tail must not leave here.
         tracing::warn!(stderr = %redact_query_tokens(&stderr_tail), "gallery-dl stderr tail");
         // Partial success: files were downloaded/skipped before the failure.
         // Return Ok with the exit code so the row shows Done with a warning.
@@ -345,8 +346,9 @@ pub async fn run_gallery_download_with_proxy(
             _ => "gallery-dl failed",
         };
         return Err(GalleryError::runtime(format!(
-            "{msg} (exit {}):\n{stderr_tail}",
-            code.unwrap_or(-1)
+            "{msg} (exit {}):\n{}",
+            code.unwrap_or(-1),
+            crate::backend_debug::redact_query_tokens(&stderr_tail)
         )));
     }
 

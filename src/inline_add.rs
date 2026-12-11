@@ -4280,7 +4280,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             append_native_fallback_reason(&msg, native_fallback_reason.as_deref());
                         tracing::warn!(
                             host = %crate::video_probe::page_host(&url),
-                            error = %msg,
+                            error = %crate::backend_debug::redact_query_tokens(&msg),
                             "video preview failed"
                         );
                         show_video_error(&step_b, &msg);
@@ -5883,7 +5883,10 @@ fn make_gallery_picker_opener(
                     }
                 },
                 Ok(Err(e)) => {
-                    tracing::warn!("gallery picker: enumeration failed: {e:?}");
+                    tracing::warn!(
+                        "gallery picker: enumeration failed: {}",
+                        crate::backend_debug::redact_query_tokens(&format!("{e:?}"))
+                    );
                     match page {
                         // Partial list: keep it selectable, surface the
                         // failure under the entries.
@@ -5897,7 +5900,10 @@ fn make_gallery_picker_opener(
                 Err(e) => {
                     // Aborted or panicked: the abort path returns above
                     // via the generation guard, so this is a real failure.
-                    tracing::warn!("gallery picker: enumeration task failed: {e:?}");
+                    tracing::warn!(
+                        "gallery picker: enumeration task failed: {}",
+                        crate::backend_debug::redact_query_tokens(&format!("{e:?}"))
+                    );
                     match page {
                         Some(page) => page.show_error(&gettext("Could not list files")),
                         None => {

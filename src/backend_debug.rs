@@ -97,15 +97,52 @@ pub(crate) fn redact_query_tokens(text: &str) -> String {
             i += 1;
         }
         let token = &text[start..i];
-        match token.find("://").and_then(|_| token.find(['?', '#'])) {
-            Some(cut) => {
-                out.push_str(&token[..cut]);
-                out.push_str("(...)");
+        match token.find("://") {
+            Some(scheme_end) => {
+                // URL-shaped token: strip userinfo, redact token-like path
+                // segments, and cut the query/fragment as before.
+                let after_scheme = &token[scheme_end + 3..];
+                let (authority, path) = match after_scheme.find('/') {
+                    Some(slash) => (&after_scheme[..slash], &after_scheme[slash..]),
+                    None => (after_scheme, ""),
+                };
+                let host = match authority.rfind('@') {
+                    Some(at) => &authority[at + 1..],
+                    None => authority,
+                };
+                let path_cut = path.find(['?', '#']).unwrap_or(path.len());
+                out.push_str(&token[..scheme_end + 3]);
+                out.push_str(host);
+                out.push_str(&redact_token_path_segments(&path[..path_cut]));
+                if path_cut < path.len() {
+                    out.push_str("(...)");
+                }
             }
             None => out.push_str(token),
         }
     }
     out
+}
+
+/// Replace token-like path segments (long, alphanumeric/-/_, mixing
+/// letters and digits) with "(...)". Ordinary file names pass through.
+fn redact_token_path_segments(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            let token_like = segment.len() >= 20
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                && segment.bytes().any(|b| b.is_ascii_digit())
+                && segment.bytes().any(|b| b.is_ascii_alphabetic());
+            if token_like {
+                "(...)".to_string()
+            } else {
+                segment.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Echo one already-split backend stderr line to the terminal. Cheap no-op

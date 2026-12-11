@@ -1201,10 +1201,12 @@ impl PlanAcc {
             let duration = checked_duration(part.duration.get(), context.source_target_duration)?;
             if let Some(part_target) = context.part_target {
                 // Draft Section 4.4.4.9 bounds part durations by the Part
-                // Target: at most the target, and at least 85% of it
-                // outside the INDEPENDENT/final-part exceptions. The
-                // final-part exception only applies once the parent is
-                // complete; GAP parts were omitted above.
+                // Target (no longer than the target; at least 85% of it
+                // outside the INDEPENDENT/final-part exceptions). Both
+                // bounds are producer rules Grab warns on instead of
+                // rejecting (see the counting below). The final-part
+                // exception only applies once the parent is complete;
+                // GAP parts were omitted above.
                 let target = part_target.as_secs_f64();
                 let tolerance = PART_DURATION_TOLERANCE.min(target * 0.02);
                 let seconds = duration.as_secs_f64();
@@ -1894,7 +1896,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_parts_outside_part_target_duration_bounds() {
+    fn warns_but_keeps_parts_outside_part_target_duration_bounds() {
         // Draft Section 4.4.4.9 bounds part durations by the Part Target
         // (at most the target, at least 85% of it outside exceptions).
         // Real encoders bend both bounds (rounding at sub-second targets

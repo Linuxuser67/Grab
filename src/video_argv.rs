@@ -65,6 +65,8 @@ pub struct VideoJob {
     pub remux_video: Option<String>,
     /// Write chapter markers into the finished file; live rows never take it.
     pub embed_chapters: bool,
+    /// Embed the video thumbnail as cover art; live rows never take it.
+    pub embed_thumbnail: bool,
     /// Proxy resolved at spawn time (`None` = direct).
     pub proxy: Option<crate::net_types::ResolvedProxy>,
     /// Raw `--dump-single-json` from the probe (single videos only).
@@ -247,6 +249,9 @@ fn push_vod_postprocessing_args(args: &mut Vec<String>, job: &VideoJob) {
         args.push("--no-embed-chapters".to_string());
     }
 
+    if job.embed_thumbnail {
+        args.push("--embed-thumbnail".to_string());
+    }
     if let Some(format) = job.remux_video.as_deref() {
         args.push("--remux-video".to_string());
         args.push(format.to_string());
@@ -1291,6 +1296,7 @@ mod attempt_subtitle_language_tests {
             sponsorblock_mark: false,
             remux_video: None,
             embed_chapters: false,
+            embed_thumbnail: false,
             proxy: None,
             info_json: None,
         }
@@ -1502,6 +1508,7 @@ mod live_capture_start_tests {
             sponsorblock_mark: false,
             remux_video: None,
             embed_chapters: false,
+            embed_thumbnail: false,
             proxy: None,
             info_json: None,
         }
@@ -1570,6 +1577,7 @@ mod playlist_info_json_argv_tests {
             sponsorblock_mark: false,
             remux_video: None,
             embed_chapters: false,
+            embed_thumbnail: false,
             proxy: None,
             info_json: None,
         };
@@ -1677,6 +1685,7 @@ mod vod_postprocessing_switch_tests {
             sponsorblock_mark: false,
             remux_video: None,
             embed_chapters: false,
+            embed_thumbnail: false,
             proxy: None,
             info_json: None,
         }
@@ -1738,6 +1747,7 @@ mod vod_postprocessing_switch_tests {
         job.embed_subs = true;
         job.sponsorblock_remove = true;
         job.embed_chapters = true;
+        job.embed_thumbnail = true;
 
         for args in vod_args(&job) {
             assert!(has_flag(&args, "--embed-subs"));
@@ -1746,6 +1756,13 @@ mod vod_postprocessing_switch_tests {
             assert!(!has_flag(&args, "--sponsorblock-mark"));
             assert!(has_flag(&args, "--embed-chapters"));
             assert!(!has_flag(&args, "--no-embed-chapters"));
+            assert!(has_flag(&args, "--embed-thumbnail"));
+        }
+
+        let mut job = video_job();
+        job.embed_thumbnail = false;
+        for args in vod_args(&job) {
+            assert!(!has_flag(&args, "--embed-thumbnail"));
         }
     }
 

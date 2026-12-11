@@ -1858,7 +1858,11 @@ pub(crate) fn exceeds_declared_total(
     chunk_len: usize,
     total: Option<u64>,
 ) -> bool {
-    total.is_some_and(|t| downloaded.saturating_add(chunk_len as u64) > t)
+    total.is_some_and(|t| {
+        downloaded
+            .checked_add(chunk_len as u64)
+            .map_or(true, |end| end > t)
+    })
 }
 
 /// Free bytes on the destination filesystem, when the platform reports it.

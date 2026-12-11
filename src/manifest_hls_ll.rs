@@ -1882,11 +1882,12 @@ mod tests {
 
     #[test]
     fn rejects_parts_outside_part_target_duration_bounds() {
-        // Draft Section 4.4.4.9: a part duration MUST NOT exceed the Part
-        // Target (hard failure), and (outside INDEPENDENT/final-part
-        // exceptions) MUST be at least 85% of it. The lower bound is a
-        // producer rule real encoders occasionally bend; Grab warns and
-        // keeps the media instead of losing the native path.
+        // Draft Section 4.4.4.9 bounds part durations by the Part Target
+        // (at most the target, at least 85% of it outside exceptions).
+        // Real encoders bend both bounds (rounding at sub-second targets
+        // is milliseconds); Grab warns and keeps the media instead of
+        // losing the native path, with closed-parent closure sums still
+        // guarding timing.
         let under = br#"#EXTM3U
 #EXT-X-VERSION:9
 #EXT-X-TARGETDURATION:2
@@ -1917,9 +1918,15 @@ mod tests {
 #EXT-X-PART:DURATION=1.2,URI="100.0.m4s",INDEPENDENT=YES
 #EXT-X-PART:DURATION=0.8,URI="100.1.m4s"
 "#;
+        let over_plan = plan_hls_media_playlist(BASE, over)
+            .expect("an over-target part warns but still plans (encoder leniency, symmetric with short parts)")
+            .expect("LL-HLS playlist is detected");
         assert!(
-            plan_hls_media_playlist(BASE, over).is_err(),
-            "a part above PART-TARGET must fall back"
+            over_plan
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("100.0.m4s")),
+            "the over-target part itself must survive into the plan"
         );
         let valid = br#"#EXTM3U
 #EXT-X-VERSION:9

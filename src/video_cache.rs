@@ -92,7 +92,7 @@ pub(crate) async fn store_video(key: &str, video: &Video) {
 }
 
 fn is_cacheable_video(video: &Video) -> bool {
-    !crate::video_types::yt_dlp_reports_currently_live(video.is_live, &video.live_status)
+    !crate::video_types::yt_dlp_reports_currently_live(video.is_live, video.live_status.as_deref())
         && crate::video_types::has_fetchable_media(video)
 }
 

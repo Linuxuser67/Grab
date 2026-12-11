@@ -2449,10 +2449,10 @@ fn sparse_x_com_json_parses_to_video() {
     });
     sanitize_video_json(&mut v);
     let video: Video = serde_json::from_value(v).expect("sparse page parses");
-    assert_eq!(video.live_status, "");
+    assert_eq!(video.live_status, None);
     assert_eq!(video.age_limit, 0);
     assert_eq!(video.duration, Some(7));
-    assert!(!video.playable_in_embed);
+    assert_eq!(video.playable_in_embed, None);
     assert!(video.thumbnails.is_empty());
     assert!(video.chapters.is_empty());
     assert_eq!(video.formats.len(), 2);

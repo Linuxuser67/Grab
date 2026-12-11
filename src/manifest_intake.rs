@@ -1499,12 +1499,49 @@ async fn send_manifest_request_once(
         .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))
 }
 
-async fn fetch_manifest_once_with_options(
+/// mmcdn (Chaturbate) edge root playlists are single-use: fetching
+/// `llhls.m3u8?token=...` once creates the `?session=` every variant uses,
+/// and any later root fetch is rejected with 403 `session_duplicated`.
+/// A browser handoff therefore arrives already consumed. The token API
+/// mints a fresh token for the same room; `(room_slug, api_url)` carries
+/// that retry so preview and download each fetch a root they own.
+const MMCDN_TOKEN_API_URL: &str = "https://chaturbate.com/get_edge_hls_url_ajax/";
+
+/// Room slug from an mmcdn origin root URL
+/// (`/v1/edge/streams/origin.<room>.<stream-id>/llhls.m3u8`), else None.
+fn mmcdn_room_slug(url: &Url) -> Option<&str> {
+    let host = url.host_str()?;
+    let suffix = ".live.mmcdn.com";
+    if !host.ends_with(suffix) || host.len() <= suffix.len() {
+        return None;
+    }
+    mmcdn_path_room(url.path())
+}
+
+/// Room slug from an mmcdn origin path, else None.
+fn mmcdn_path_room(path: &str) -> Option<&str> {
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    if segments.next()? != "v1"
+        || segments.next()? != "edge"
+        || segments.next()? != "streams"
+    {
+        return None;
+    }
+    let origin = segments.next()?;
+    if segments.next()? != "llhls.m3u8" || segments.next().is_some() {
+        return None;
+    }
+    let (room, stream_id) = origin.strip_prefix("origin.")?.rsplit_once('.')?;
+    (!room.is_empty() && !stream_id.is_empty()).then_some(room)
+}
+
+async fn send_manifest_request_once_with_remint(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     requested_url: &Url,
     options: ManifestFetchOptions,
-) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
+    _remint: Option<(&str, &str)>,
+) -> Result<reqwest::Response, ManifestIntakeError> {
     let response =
         send_manifest_request_once(client, requested_url, options.request_timeout).await?;
     let response = if response.status() == reqwest::StatusCode::FORBIDDEN {
@@ -1522,6 +1559,24 @@ async fn fetch_manifest_once_with_options(
     } else {
         response
     };
+    Ok(response)
+}
+
+async fn fetch_manifest_once_with_options(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
+    requested_url: &Url,
+    options: ManifestFetchOptions,
+) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
+    let remint = mmcdn_room_slug(requested_url).map(|room| (room, MMCDN_TOKEN_API_URL));
+    let response = send_manifest_request_once_with_remint(
+        client,
+        source_header_fallback,
+        requested_url,
+        options,
+        remint,
+    )
+    .await?;
     let status = response.status();
     if !status.is_success() {
         return Err(manifest_status_error(status, options.mode));
@@ -2499,6 +2554,179 @@ video.m3u8
         assert!(
             !server.await.expect("manifest fixture task"),
             "a download-time transient status must return after one request"
+        );
+    }
+
+    #[test]
+    fn mmcdn_room_slug_extracts_room_from_origin_root_only() {
+        let origin = Url::parse(
+            "https://edge2-sof.live.mmcdn.com/v1/edge/streams/origin.cute_fox_girl.01M9JCY54N72RF88RMGDRJ9KRJ/llhls.m3u8?token=x",
+        )
+        .expect("origin root URL");
+        assert_eq!(mmcdn_room_slug(&origin), Some("cute_fox_girl"));
+        for rejected in [
+            "https://edge2-sof.live.mmcdn.com/v1/edge/streams/origin.cute_fox_girl.01M9JCY54N72RF88RMGDRJ9KRJ/chunklist_0_video_1_llhls.m3u8?session=x",
+            "https://edge2-sof.live.mmcdn.com/hls/llhls.m3u8?token=x",
+            "https://edge2-sof.live.mmcdn.com/v1/edge/streams/origin.cute_fox_girl/llhls.m3u8?token=x",
+            "https://live.mmcdn.com.attacker.example/v1/edge/streams/origin.cute_fox_girl.01M9JCY54N72RF88RMGDRJ9KRJ/llhls.m3u8?token=x",
+            "https://mmcdn.com/v1/edge/streams/origin.cute_fox_girl.01M9JCY54N72RF88RMGDRJ9KRJ/llhls.m3u8?token=x",
+        ] {
+            let url = Url::parse(rejected).expect("rejected fixture URL");
+            assert_eq!(mmcdn_room_slug(&url), None, "{rejected} must not remint");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn manifest_request_remints_mmcdn_token_after_session_denied() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            loop {
+                let count = socket.read(&mut chunk).await.expect("read HTTP request");
+                assert_ne!(count, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..count]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some(had_body) = text.find("\r\n\r\n") {
+                    let content_length = text.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    });
+                    let total = match content_length {
+                        Some(len) => had_body + 4 + len,
+                        None => had_body + 4,
+                    };
+                    if request.len() >= total {
+                        return String::from_utf8(request).expect("HTTP request is UTF-8");
+                    }
+                }
+                assert!(request.len() <= 16 * 1024, "request stays bounded");
+            }
+        }
+
+        const HLS_BODY: &str =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
+        const ROOM_PATH: &str =
+            "/v1/edge/streams/origin.testroom.01M9JCY54N72RF88RMGDRJ9KRJ/llhls.m3u8";
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind mmcdn remint fixture");
+        let port = listener.local_addr().expect("fixture address").port();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            let Ok(Ok((mut first, _))) =
+                tokio::time::timeout(Duration::from_secs(3), listener.accept()).await
+            else {
+                return requests;
+            };
+            requests.push(read_request(&mut first).await);
+            let denied = b"w3: session_duplicated";
+            let head = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                denied.len()
+            );
+            first
+                .write_all(head.as_bytes())
+                .await
+                .expect("deny consumed root");
+            let _ = first.write_all(denied).await;
+            drop(first);
+
+            let Ok(Ok((mut mint, _))) =
+                tokio::time::timeout(Duration::from_secs(3), listener.accept()).await
+            else {
+                return requests;
+            };
+            requests.push(read_request(&mut mint).await);
+            let minted = format!(
+                "http://127.0.0.1:{port}{ROOM_PATH}?token=fresh"
+            );
+            let body = format!(
+                "{{\"url\":\"{minted}\",\"room_status\":\"public\",\"success\":\"True\"}}"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            mint.write_all(response.as_bytes())
+                .await
+                .expect("serve minted token");
+            drop(mint);
+
+            let Ok(Ok((mut retry, _))) =
+                tokio::time::timeout(Duration::from_secs(3), listener.accept()).await
+            else {
+                return requests;
+            };
+            requests.push(read_request(&mut retry).await);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                HLS_BODY.len(),
+                HLS_BODY
+            );
+            retry
+                .write_all(response.as_bytes())
+                .await
+                .expect("serve reminted root");
+            requests
+        });
+
+        let stale = Url::parse(&format!("http://127.0.0.1:{port}{ROOM_PATH}?token=stale"))
+            .expect("fixture root URL");
+        let api_url = format!("http://127.0.0.1:{port}/get_edge_hls_url_ajax/");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build fixture client");
+        let response = send_manifest_request_once_with_remint(
+            &client,
+            None,
+            &stale,
+            ManifestFetchOptions::download(ManifestTransportPolicy::HttpFixture),
+            Some(("testroom", api_url.as_str())),
+        )
+        .await
+        .expect("remint helper returns a response");
+        let requests = server.await.expect("mmcdn remint fixture task");
+
+        assert!(
+            response.status().is_success(),
+            "consumed mmcdn root must recover via a freshly minted token, got {}",
+            response.status()
+        );
+        assert_eq!(requests.len(), 3, "root, token mint, reminted root");
+        assert!(
+            requests[0].contains("token=stale"),
+            "first request uses the consumed token"
+        );
+        assert!(
+            requests[1].starts_with("POST /get_edge_hls_url_ajax/"),
+            "second request mints a token: {}",
+            requests[1].lines().next().unwrap_or_default()
+        );
+        assert!(
+            requests[1].contains("room_slug=testroom"),
+            "mint posts the room slug"
+        );
+        assert!(
+            requests[1]
+                .to_lowercase()
+                .contains("x-requested-with: xmlhttprequest"),
+            "mint mimics the page XHR"
+        );
+        assert!(
+            requests[1].contains("Chrome/"),
+            "mint sends a browser User-Agent (non-browser UAs are denied)"
+        );
+        assert!(
+            requests[2].contains("token=fresh"),
+            "third request uses the minted token"
         );
     }
 

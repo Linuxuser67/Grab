@@ -2612,11 +2612,11 @@ fn hls_attribute_list_has_duplicate_names(attributes: &[u8]) -> bool {
     false
 }
 
-/// Validate RFC 8216 playlist-kind separation, singleton tags and tag ordering
-/// before m3u8-rs folds the raw tag stream into typed structures.
 /// Unquote enumerated YES/NO attribute values (`FORCED="NO"` ->
 /// `FORCED=NO`) for the attribute names whose bool parsing is strict in
-/// m3u8-rs. Quoted enumerated values carry no distinct meaning.
+/// m3u8-rs. Quoted enumerated values carry no distinct meaning. Restricted
+/// to `#EXT-X-MEDIA:` lines at attribute boundaries (after the tag colon
+/// or a comma) so URI lines and unrelated attributes are never rewritten.
 fn unquote_hls_enumerated_yes_no(body: &[u8]) -> Option<Vec<u8>> {
     const PATTERNS: &[(&[u8], &[u8])] = &[
         (b"FORCED=\"YES\"", b"FORCED=YES"),
@@ -2626,32 +2626,38 @@ fn unquote_hls_enumerated_yes_no(body: &[u8]) -> Option<Vec<u8>> {
         (b"AUTOSELECT=\"YES\"", b"AUTOSELECT=YES"),
         (b"AUTOSELECT=\"NO\"", b"AUTOSELECT=NO"),
     ];
-    if !PATTERNS
-        .iter()
-        .any(|(quoted, _)| body.windows(quoted.len()).any(|window| window == *quoted))
-    {
-        return None;
-    }
     let mut out = Vec::with_capacity(body.len());
-    let mut index = 0;
-    while index < body.len() {
-        let mut matched = false;
-        for (quoted, plain) in PATTERNS {
-            if body[index..].starts_with(quoted) {
-                out.extend_from_slice(plain);
-                index += quoted.len();
-                matched = true;
-                break;
+    let mut changed = false;
+    for line in body.split_inclusive(|byte| *byte == b'\n') {
+        if !line.trim_ascii_start().starts_with(b"#EXT-X-MEDIA:") {
+            out.extend_from_slice(line);
+            continue;
+        }
+        let mut index = 0;
+        while index < line.len() {
+            let mut matched = false;
+            if index > 0 && matches!(line[index - 1], b':' | b',') {
+                for (quoted, plain) in PATTERNS {
+                    if line[index..].starts_with(quoted) {
+                        out.extend_from_slice(plain);
+                        index += quoted.len();
+                        matched = true;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if !matched {
+                out.push(line[index]);
+                index += 1;
             }
         }
-        if !matched {
-            out.push(body[index]);
-            index += 1;
-        }
     }
-    Some(out)
+    changed.then_some(out)
 }
 
+/// Validate RFC 8216 playlist-kind separation, singleton tags and tag ordering
+/// before m3u8-rs folds the raw tag stream into typed structures.
 fn validate_rfc8216_playlist_structure(
     body: &[u8],
     playlist_kind: HlsPlaylistKind,
@@ -4838,6 +4844,23 @@ one.ts
                 .iter()
                 .any(|resource| resource.kind == HlsResourceKind::Key),
             "the media key resource is still fetched and staged"
+        );
+    }
+
+    #[test]
+    fn unquote_yes_no_only_touches_ext_x_media_lines() {
+        // Byte-wise replacement must not rewrite URI lines or unrelated
+        // attributes that merely contain the pattern as a substring.
+        let body = b"#EXTM3U\n#EXT-X-MEDIA:URI=\"subs/index.m3u8\",TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",FORCED=\"NO\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nFORCED=\"NO\".m3u8\n";
+        let out = unquote_hls_enumerated_yes_no(body).expect("media line changes");
+        let text = std::str::from_utf8(&out).expect("utf8");
+        assert!(
+            text.contains("FORCED=NO"),
+            "media-line enumerated value is unquoted: {text}"
+        );
+        assert!(
+            text.contains("FORCED=\"NO\".m3u8"),
+            "URI line keeps its bytes verbatim: {text}"
         );
     }
 

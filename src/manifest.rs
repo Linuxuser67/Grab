@@ -978,7 +978,8 @@ impl HlsLiveAccumulator {
             // EXT-X-GAP on a retained gap segment is malformed journal data.
             let is_gap_segment = segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP");
             if is_gap_segment
-                && (!is_safe_staged_resource_name(&segment.uri) || segment.key.is_some()
+                && (!is_safe_staged_resource_name(&segment.uri)
+                    || segment.key.is_some()
                     || segment.unknown_tags.iter().any(|tag| {
                         tag.tag == "X-GAP"
                             && tag

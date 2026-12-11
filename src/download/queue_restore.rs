@@ -980,8 +980,8 @@ mod referrer_restore_tests {
 
     #[test]
     fn gallery_restore_truncates_oversized_rows_and_selections() {
-        let rows: Vec<crate::gallery_argv::GalleryFileState> =
-            (0..(crate::gallery_argv::MAX_GALLERY_FILE_ROWS + 5))
+        let rows: Vec<crate::gallery_argv::GalleryFileState> = (0
+            ..(crate::gallery_argv::MAX_GALLERY_FILE_ROWS + 5))
             .map(|i| crate::gallery_argv::GalleryFileState {
                 path: format!("/tmp/grab-cap/Gallery/f{i}.jpg"),
                 status: crate::download_store::DownloadStatus::Done,

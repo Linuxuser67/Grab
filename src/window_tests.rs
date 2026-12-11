@@ -358,6 +358,77 @@ fn queue_row_resynced_after_picker_returns_to_form() {
     window.destroy();
 }
 
+/// The no-results page must retitle with its description: an empty bucket
+/// with no search is not a search failure.
+/// Run under Xvfb with the UI-test command in ci.yml.
+#[test]
+#[ignore = "needs a display; run under Xvfb (see ci.yml)"]
+fn empty_bucket_retitles_no_results_page() {
+    // SAFETY: UI tests run serially; no other thread reads these variables
+    // while this process-global setup runs.
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+    }
+    gtk4::init().expect("gtk::init (run under Xvfb)");
+
+    let app = libadwaita::Application::builder()
+        .application_id("io.github.linuxuser67.Grab.UiTest")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk4::gio::Cancellable>)
+        .expect("register UI test application before building its window");
+    let settings = crate::settings::AppSettings::new();
+    let manager = crate::download::DownloadManager::new(
+        gtk4::gio::ListStore::new::<crate::download::DownloadItem>(),
+        settings.clone(),
+    );
+    let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
+    let (window, _, add_card) =
+        crate::window::build_window(&app, manager.clone(), settings, toasts);
+    window.present();
+    drain_gtk_events();
+
+    fn find_status_page_title(widget: &gtk4::Widget) -> Option<String> {
+        if let Some(page) = widget.downcast_ref::<libadwaita::StatusPage>() {
+            return Some(page.title().to_string());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(title) = find_status_page_title(&current) {
+                return Some(title);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+
+    // Seed one active item behind a picker page, then return so the flush
+    // sync runs with an empty search query.
+    let nav = add_card.navigation();
+    let picker_child = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let picker_page = libadwaita::NavigationPage::builder()
+        .tag("gallery-picker")
+        .title("Gallery")
+        .child(&picker_child)
+        .build();
+    nav.push(&picker_page);
+    drain_gtk_events();
+    let item =
+        crate::download::DownloadItem::new(1, "https://example.com/file", "file.bin", "/tmp");
+    item.set_status(crate::download_store::DownloadStatus::Downloading);
+    manager.store().append(&item);
+    assert!(nav.pop());
+    drain_gtk_events();
+
+    assert_eq!(
+        find_status_page_title(window.upcast_ref()).as_deref(),
+        Some("No Downloads"),
+        "empty-bucket title must match the no-downloads-yet description"
+    );
+    window.destroy();
+}
+
 /// A collection (gallery/playlist) whose first file child has appeared must
 /// render its group header: the owner row is represented by the header and
 /// collapsed children are not materialized, so if the header is never

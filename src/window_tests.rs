@@ -389,8 +389,14 @@ fn empty_bucket_retitles_no_results_page() {
     window.present();
     drain_gtk_events();
 
+    // The stack also holds the separate "empty" status page; select the
+    // no-results page by its description, which the sync rewrites.
     fn find_status_page_title(widget: &gtk4::Widget) -> Option<String> {
-        if let Some(page) = widget.downcast_ref::<libadwaita::StatusPage>() {
+        if let Some(page) = widget.downcast_ref::<libadwaita::StatusPage>()
+            && page
+                .description()
+                .is_some_and(|description| description == "No downloads here yet")
+        {
             return Some(page.title().to_string());
         }
         let mut child = widget.first_child();

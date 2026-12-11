@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.9~beta.2" type="development" date="2026-12-11">
+      <description>
+        <ul>
+          <li>Window: gallery and playlist collections render their group header again instead of vanishing from the queue while downloading.</li>
+          <li>HLS LL: fix a panic on completed segments whose parts are all GAP with a program-date-time, and shift the timestamp past omitted leading gap parts.</li>
+          <li>HLS: only de-duplicate master variants on content-steering masters, preserving redundant-stream failover pairs and closed-caption variants elsewhere.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.9~beta.1" type="development" date="2026-12-10">
       <description>
         <ul>

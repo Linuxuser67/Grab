@@ -1809,6 +1809,35 @@ mod tests {
     }
 
     #[test]
+    fn loopback_hosts_classify_separately_from_lan_private() {
+        for h in [
+            "127.0.0.1",
+            "127.5.0.9",
+            "::1",
+            "[::1]",
+            "localhost",
+            "dev.localhost",
+            "::ffff:127.0.0.1",
+            "::ffff:7f00:1",
+            "::7f00:1",
+            "64:ff9b::7f00:1",
+        ] {
+            assert!(is_loopback_host(h), "loopback: {h}");
+        }
+        for h in [
+            "192.168.1.5",
+            "10.0.0.8",
+            "8.8.8.8",
+            "::ffff:808:808",
+            "2001:4860:4860::8888",
+            "[fe80::1]",
+            "nas.local",
+        ] {
+            assert!(!is_loopback_host(h), "not loopback: {h}");
+        }
+    }
+
+    #[test]
     fn local_or_private_host_classification() {
         // Loopback and private v4.
         for h in [

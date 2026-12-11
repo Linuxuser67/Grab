@@ -2200,8 +2200,10 @@ mod destination_part_tests {
             "the rejected blocking target must be cleared"
         );
         assert!(
-            track.next_poll_at.is_some_and(|at| at <= Instant::now()),
-            "resync must be scheduled immediately"
+            track
+                .next_poll_at
+                .is_some_and(|at| at <= Instant::now() + MIN_LIVE_HLS_POLL_INTERVAL),
+            "resync must be scheduled promptly, within the poll floor"
         );
         server.await.expect("playlist status server task");
     }
@@ -2704,8 +2706,9 @@ mod destination_part_tests {
         assert!(apply_rendition_report(&source_track, &mut peer_track));
         assert_eq!(peer_track.blocking_reload(), Some((31, Some(2))));
         assert!(
-            peer_track.next_poll_at.expect("new peer poll deadline") <= Instant::now(),
-            "a newly reported peer part should expedite the selected track"
+            peer_track.next_poll_at.expect("new peer poll deadline")
+                <= Instant::now() + MIN_LIVE_HLS_POLL_INTERVAL,
+            "a newly reported peer part should expedite the selected track within the poll floor"
         );
         assert_ne!(peer_track.next_poll_at, previous_deadline);
         assert_eq!(

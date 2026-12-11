@@ -1832,6 +1832,44 @@ fn manifest_ownership_of(m: &VideoManifest) -> Option<ManifestOwnership> {
 /// entries are considered).
 fn owned_file_names(dest_dir: &Path, ownership: &ManifestOwnership) -> Vec<String> {
     let mut names = ownership.exact.clone();
+    // Thumbnail sidecars from --embed-thumbnail derive from the recorded
+    // staging names (same stem, image extension, optional .part): a
+    // cancelled/failed attempt leaves them beside the part file, and the
+    // unified prefix sweep does not cover split rows' exact-only records.
+    let thumbnail_stems: Vec<String> = ownership
+        .exact
+        .iter()
+        .filter(|name| !name.ends_with(".part") && !name.ends_with(".ytdl"))
+        .filter_map(|name| name.rsplit_once('.').map(|(stem, _)| stem.to_string()))
+        .collect();
+    if !thumbnail_stems.is_empty()
+        && let Ok(entries) = std::fs::read_dir(dest_dir)
+    {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let base = name
+                .strip_suffix(".part")
+                .or_else(|| name.strip_suffix(".ytdl"))
+                .unwrap_or(&name);
+            let is_thumbnail = thumbnail_stems.iter().any(|stem| {
+                ["webp", "jpg", "jpeg", "png"].iter().any(|ext| {
+                    base.strip_prefix(stem.as_str())
+                        .is_some_and(|rest| rest == format!(".{ext}"))
+                })
+            });
+            if is_thumbnail && !names.iter().any(|n| n == &name) {
+                names.push(name);
+            }
+        }
+    }
     if let (Some(prefix), Ok(entries)) = (&ownership.prefix, std::fs::read_dir(dest_dir)) {
         for entry in entries.filter_map(|e| e.ok()) {
             // Only regular files; never follow symlinks out of the dir.

@@ -60,6 +60,13 @@ impl DownloadManager {
             .referer
             .as_deref()
             .and_then(crate::referrer::origin_only);
+        // Bound restored list payloads before any row construction: a
+        // tampered queue file must not amplify into per-entry rows.
+        if let Some(selected) = item.selected_files.as_mut() {
+            selected.truncate(crate::gallery_argv::MAX_STORED_SELECTED_FILES);
+        }
+        item.caption_sidecars
+            .truncate(crate::gallery_argv::MAX_STORED_CAPTION_SIDECARS);
         // The recorded engine folder is only trusted when it sits directly inside the row's own dest.
         let output_dir = item.output_dir.clone().filter(|dir| {
             let folder = std::path::PathBuf::from(dir);
@@ -165,6 +172,8 @@ impl DownloadManager {
                     if job.dest_dir != folder {
                         job.dest_dir = folder;
                     }
+                    job.file_rows
+                        .truncate(crate::gallery_argv::MAX_GALLERY_FILE_ROWS);
                     Some(job)
                 }
                 Err(e) => {
@@ -1000,11 +1009,7 @@ mod referrer_restore_tests {
             "gallery": serde_json::to_value(gallery).expect("serialize gallery job")
         }))
         .expect("deserialize stored gallery row");
-        item.selected_files = Some(
-            (0..20_000)
-                .map(|i| format!("f{i}.jpg"))
-                .collect(),
-        );
+        item.selected_files = Some((0..20_000).map(|i| format!("f{i}.jpg")).collect());
         item.caption_sidecars = (0..5_000)
             .map(|i| format!("/tmp/grab-cap/c{i}.vtt"))
             .collect();
@@ -1012,11 +1017,7 @@ mod referrer_restore_tests {
         let restored = DownloadManager::validate_stored_item(item)
             .expect("oversized gallery row restores truncated");
         assert_eq!(
-            restored
-                .gallery_job
-                .expect("gallery job")
-                .file_rows
-                .len(),
+            restored.gallery_job.expect("gallery job").file_rows.len(),
             crate::gallery_argv::MAX_GALLERY_FILE_ROWS
         );
         assert_eq!(

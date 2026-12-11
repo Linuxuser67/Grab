@@ -293,6 +293,13 @@ pub struct GalleryFileState {
 
 /// Inputs for one gallery-dl process and its expandable collection UI.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// Upper bound on gallery file rows retained per collection, applied at
+/// queue restore (truncation) and live append (creation stop).
+pub(crate) const MAX_GALLERY_FILE_ROWS: usize = 10_000;
+/// Bounds for restored selection/caption lists, mirroring the row cap.
+pub(crate) const MAX_STORED_SELECTED_FILES: usize = 10_000;
+pub(crate) const MAX_STORED_CAPTION_SIDECARS: usize = 1_000;
+
 pub struct GalleryJob {
     /// Manager id; skipped on serialize (restore assigns a fresh id via claim_id).
     #[serde(skip, default)]

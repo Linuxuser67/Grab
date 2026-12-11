@@ -1699,13 +1699,20 @@ async fn unauthenticated_confirmation_flood_is_rate_limited() {
             let host = host.clone();
             async move { request_to(srv.port, "POST", "/add", &[("Host", &host), JSON], BODY).await }
         });
-        let handoff = srv.rx.recv().await.expect("handoff within rate limit");
+        let handoff = tokio::time::timeout(Duration::from_secs(10), srv.rx.recv())
+            .await
+            .expect("handoff within rate limit must arrive promptly")
+            .expect("handoff within rate limit");
         handoff
             .decision
             .expect("unauthenticated handoff carries a decision")
             .send(HandoffOutcome::Queued)
             .unwrap();
-        assert_eq!(status(&task.await.unwrap()), "200");
+        let response = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("rate-limited handoff response must arrive promptly")
+            .unwrap();
+        assert_eq!(status(&response), "200");
     }
     let flooded = request(srv.port, &[("Host", &host), JSON], BODY).await;
     assert_eq!(

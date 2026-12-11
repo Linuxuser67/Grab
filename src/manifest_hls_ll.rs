@@ -991,6 +991,11 @@ impl LlHlsPlanBuilder {
                 },
                 &segment.parts,
             )?;
+            if self.plan.local_segments.len() == first_part_position {
+                // All-gap completed segment pushed nothing: carry its
+                // discontinuity forward like the whole-segment-gap branch.
+                self.pending_discontinuity |= discontinuity;
+            }
             if let Some(program_date_time) = program_date_time
                 && let Some(slot) = self.plan.local_segments.get_mut(first_part_position)
             {

@@ -2802,7 +2802,7 @@ mod tests {
     fn finalize_strip_prefers_newer_gap_pdt_and_carries_discontinuity() {
         let fp = |msn: u64| format!("segment-ll-{msn:020}-full-{}.bin", "0".repeat(32));
         let body = format!(
-            "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:1.0,\n{}\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:01Z\n#EXTINF:2.0,\n#EXT-X-GAP\n{}\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:02Z\n#EXTINF:0.5,\n#EXT-X-GAP\n{}\n#EXTINF:1.0,\n{}\n#EXT-X-ENDLIST\n",
+            "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:1.0,\n{}\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:01Z\n#EXTINF:2.0,\n#EXT-X-GAP\n{}\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:02Z\n#EXTINF:0.5,\n#EXT-X-GAP\n{}\n#EXTINF:1.0,\n{}\n#EXT-X-ENDLIST\n",
             fp(7),
             fp(8),
             fp(9),
@@ -2852,7 +2852,7 @@ mod tests {
 
     #[test]
     fn journal_restore_rejects_gap_unit_with_unsafe_staged_name() {
-        let body = "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:1.0,\n../evil.bin\n#EXT-X-GAP\n#EXTINF:1.0,\nsegment-ll-00000000000000008-full-00000000000000000000000000000000.bin\n#EXT-X-ENDLIST\n";
+        let body = "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:1.0,\nsegment-ll-00000000000000007-full-00000000000000000000000000000000.bin\n#EXT-X-GAP\n#EXTINF:1.0,\n../evil.bin\n#EXT-X-ENDLIST\n";
         assert!(
             crate::manifest::HlsLiveAccumulator::from_local_playlist_bytes(body.as_bytes())
                 .is_err(),

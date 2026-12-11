@@ -585,6 +585,24 @@ mod tests {
     }
 
     #[test]
+    fn oversized_availability_time_offset_is_not_retained() {
+        let huge = "1".repeat(128);
+        let body = format!(
+            "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"><Period><SegmentList availabilityTimeOffset=\"{huge}\"/><AdaptationSet><Representation id=\"a\"/><Representation id=\"b\"/></AdaptationSet></Period></MPD>"
+        );
+        let metadata = representation_metadata(body.as_bytes(), 2)
+            .expect("metadata still parses without the oversized offset");
+        assert_eq!(
+            metadata.periods[0][0][0].segment_list_availability_time_offset,
+            None
+        );
+        assert_eq!(
+            metadata.periods[0][0][1].segment_list_availability_time_offset,
+            None
+        );
+    }
+
+    #[test]
     fn detects_nonzero_segment_list_presentation_time_offsets() {
         let nonzero = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList presentationTimeOffset="9000"/></AdaptationSet></Period></MPD>"#;
         assert_eq!(

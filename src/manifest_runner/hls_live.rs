@@ -2826,6 +2826,26 @@ mod destination_part_tests {
     }
 
     #[test]
+    fn part_poll_delay_floors_server_declared_part_targets() {
+        assert_eq!(
+            live_hls_part_poll_delay(Duration::from_millis(1)),
+            MIN_LIVE_HLS_POLL_INTERVAL
+        );
+        assert_eq!(
+            live_hls_part_poll_delay(Duration::ZERO),
+            MIN_LIVE_HLS_POLL_INTERVAL
+        );
+        assert_eq!(
+            live_hls_part_poll_delay(Duration::from_millis(500)),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            live_hls_part_poll_delay(Duration::from_secs(3600)),
+            MAX_LIVE_HLS_POLL_INTERVAL
+        );
+    }
+
+    #[test]
     fn a_huge_declared_target_duration_is_capped_for_scheduling_and_stalls() {
         const HUGE_TARGET_DURATION: u64 = u64::MAX;
 

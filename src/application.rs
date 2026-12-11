@@ -1534,6 +1534,29 @@ mod tests {
     }
 
     #[test]
+    fn system_handler_opens_take_the_untrusted_confirmation_path() {
+        // handle_open_files routes magnet/http(s) opens through
+        // dispatch_handoff with via_grab=true, so the policy below is
+        // what a browser-launched magnet: link now faces.
+        let magnet =
+            "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3".parse::<url::Url>().unwrap();
+        assert!(
+            handoff_should_confirm(true, None, &magnet, false),
+            "a magnet open confirms while auto-add is off"
+        );
+        let direct = "https://example.com/file.zip".parse::<url::Url>().unwrap();
+        assert!(
+            handoff_should_confirm(true, None, &direct, false),
+            "a direct-file open confirms while auto-add is off"
+        );
+        let private = "http://192.168.1.1/file.zip".parse::<url::Url>().unwrap();
+        assert!(
+            handoff_should_confirm(true, None, &private, true),
+            "a private open confirms even with auto-add on"
+        );
+    }
+
+    #[test]
     fn auto_add_still_requires_confirmation_for_private_direct_handoffs() {
         let (settings, queue_file) = auto_add_test_settings(true, "private");
         let manager = DownloadManager::new(

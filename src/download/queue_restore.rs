@@ -980,8 +980,9 @@ mod referrer_restore_tests {
 
     #[test]
     fn gallery_restore_truncates_oversized_rows_and_selections() {
-        let rows: Vec<GalleryFileState> = (0..(crate::gallery_argv::MAX_GALLERY_FILE_ROWS + 5))
-            .map(|i| GalleryFileState {
+        let rows: Vec<crate::gallery_argv::GalleryFileState> =
+            (0..(crate::gallery_argv::MAX_GALLERY_FILE_ROWS + 5))
+            .map(|i| crate::gallery_argv::GalleryFileState {
                 path: format!("/tmp/grab-cap/Gallery/f{i}.jpg"),
                 status: crate::download_store::DownloadStatus::Done,
                 progress: 1.0,
@@ -1009,7 +1010,7 @@ mod referrer_restore_tests {
             "gallery": serde_json::to_value(gallery).expect("serialize gallery job")
         }))
         .expect("deserialize stored gallery row");
-        item.selected_files = Some((0..20_000).map(|i| format!("f{i}.jpg")).collect());
+        item.selected_files = Some((0..20_000).collect());
         item.caption_sidecars = (0..5_000)
             .map(|i| format!("/tmp/grab-cap/c{i}.vtt"))
             .collect();

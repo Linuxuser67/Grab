@@ -1832,6 +1832,44 @@ fn manifest_ownership_of(m: &VideoManifest) -> Option<ManifestOwnership> {
 /// entries are considered).
 fn owned_file_names(dest_dir: &Path, ownership: &ManifestOwnership) -> Vec<String> {
     let mut names = ownership.exact.clone();
+    // Thumbnail sidecars from --embed-thumbnail derive from the recorded
+    // staging names (same stem, image extension, optional .part): a
+    // cancelled/failed attempt leaves them beside the part file, and the
+    // unified prefix sweep does not cover split rows' exact-only records.
+    let thumbnail_stems: Vec<String> = ownership
+        .exact
+        .iter()
+        .filter(|name| !name.ends_with(".part") && !name.ends_with(".ytdl"))
+        .filter_map(|name| name.rsplit_once('.').map(|(stem, _)| stem.to_string()))
+        .collect();
+    if !thumbnail_stems.is_empty()
+        && let Ok(entries) = std::fs::read_dir(dest_dir)
+    {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let base = name
+                .strip_suffix(".part")
+                .or_else(|| name.strip_suffix(".ytdl"))
+                .unwrap_or(&name);
+            let is_thumbnail = thumbnail_stems.iter().any(|stem| {
+                ["webp", "jpg", "jpeg", "png"].iter().any(|ext| {
+                    base.strip_prefix(stem.as_str())
+                        .is_some_and(|rest| rest == format!(".{ext}"))
+                })
+            });
+            if is_thumbnail && !names.iter().any(|n| n == &name) {
+                names.push(name);
+            }
+        }
+    }
     if let (Some(prefix), Ok(entries)) = (&ownership.prefix, std::fs::read_dir(dest_dir)) {
         for entry in entries.filter_map(|e| e.ok()) {
             // Only regular files; never follow symlinks out of the dir.
@@ -3509,6 +3547,48 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dest_dir);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clean_staging_files_removes_thumbnail_sidecars_of_owned_staging_name() {
+        // --embed-thumbnail downloads a thumbnail beside the part file;
+        // a cancelled/failed attempt leaves it behind unless cleanup
+        // derives it from the manifest-recorded staging name.
+        let dir = unique_dir("clean-thumb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = 8_000_014u64;
+        let name = format!("v.{id}.mp4");
+        for file in [
+            format!("v.{id}.webp"),
+            format!("v.{id}.png"),
+            format!("v.{id}.jpg.part"),
+            format!("other.{id}.webp"),
+            "keep.txt".to_string(),
+        ] {
+            std::fs::write(dir.join(&file), b"scratch").unwrap();
+        }
+        let manifest = test_manifest(&name, Some(dir.clone()));
+        std::fs::write(
+            manifest_path(&dir, id),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        clean_staging_files(&dir, id);
+
+        for gone in [
+            format!("v.{id}.webp"),
+            format!("v.{id}.png"),
+            format!("v.{id}.jpg.part"),
+        ] {
+            assert!(!dir.join(&gone).exists(), "{gone} must be swept");
+        }
+        assert!(
+            dir.join(format!("other.{id}.webp")).exists(),
+            "thumbnail-shaped files of other stems stay"
+        );
+        assert!(dir.join("keep.txt").exists(), "user files stay");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Discarding a row removes its state manifest and both probe temps,

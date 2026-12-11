@@ -1738,6 +1738,7 @@ mod vod_postprocessing_switch_tests {
         job.embed_subs = true;
         job.sponsorblock_remove = true;
         job.embed_chapters = true;
+        job.embed_thumbnail = true;
 
         for args in vod_args(&job) {
             assert!(has_flag(&args, "--embed-subs"));
@@ -1746,6 +1747,13 @@ mod vod_postprocessing_switch_tests {
             assert!(!has_flag(&args, "--sponsorblock-mark"));
             assert!(has_flag(&args, "--embed-chapters"));
             assert!(!has_flag(&args, "--no-embed-chapters"));
+            assert!(has_flag(&args, "--embed-thumbnail"));
+        }
+
+        let mut job = video_job();
+        job.embed_thumbnail = false;
+        for args in vod_args(&job) {
+            assert!(!has_flag(&args, "--embed-thumbnail"));
         }
     }
 

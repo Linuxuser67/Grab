@@ -1716,8 +1716,9 @@ pub(super) fn prepare_live_update(
     // segment (a real preceding segment makes this part's independence
     // irrelevant to capture startup).
     if accumulator.local_playlist.is_none()
-        && let Some(part_position) =
-            ids.iter().position(|id| matches!(id, HlsLiveUnitId::Part { .. }))
+        && let Some(part_position) = ids
+            .iter()
+            .position(|id| matches!(id, HlsLiveUnitId::Part { .. }))
         && snapshot.local_playlist.segments[..part_position]
             .iter()
             .all(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))

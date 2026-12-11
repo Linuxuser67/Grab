@@ -437,10 +437,14 @@ impl HlsPlan {
                         .unwrap_or_default();
                     pending_pdt = Some(match pending_pdt {
                         Some(existing) => existing
-                            .checked_add_signed(chrono::TimeDelta::from_std(shift).unwrap_or_default())
+                            .checked_add_signed(
+                                chrono::TimeDelta::from_std(shift).unwrap_or_default(),
+                            )
                             .unwrap_or(existing),
                         None => pdt
-                            .checked_add_signed(chrono::TimeDelta::from_std(shift).unwrap_or_default())
+                            .checked_add_signed(
+                                chrono::TimeDelta::from_std(shift).unwrap_or_default(),
+                            )
                             .unwrap_or(pdt),
                     });
                 } else if let Some(existing) = pending_pdt {
@@ -448,7 +452,9 @@ impl HlsPlan {
                         .unwrap_or_default();
                     pending_pdt = Some(
                         existing
-                            .checked_add_signed(chrono::TimeDelta::from_std(shift).unwrap_or_default())
+                            .checked_add_signed(
+                                chrono::TimeDelta::from_std(shift).unwrap_or_default(),
+                            )
                             .unwrap_or(existing),
                     );
                 }

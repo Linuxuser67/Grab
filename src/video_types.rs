@@ -181,8 +181,11 @@ pub struct VideoInfo {
 /// extractors populate `live_status` without setting `is_live`; matching only
 /// the boolean can route a live HLS stream through the VOD download path.
 /// Do not classify upcoming or previously-live videos as currently live.
-pub(crate) fn yt_dlp_reports_currently_live(is_live: Option<bool>, live_status: &str) -> bool {
-    is_live == Some(true) || live_status == "is_live"
+pub(crate) fn yt_dlp_reports_currently_live(
+    is_live: Option<bool>,
+    live_status: Option<&str>,
+) -> bool {
+    is_live == Some(true) || live_status == Some("is_live")
 }
 
 #[cfg(test)]
@@ -191,23 +194,26 @@ mod live_status_detection_tests {
 
     #[test]
     fn detects_live_status_when_boolean_is_missing_or_false() {
-        assert!(yt_dlp_reports_currently_live(None, "is_live"));
-        assert!(yt_dlp_reports_currently_live(Some(false), "is_live"));
+        assert!(yt_dlp_reports_currently_live(None, Some("is_live")));
+        assert!(yt_dlp_reports_currently_live(Some(false), Some("is_live")));
     }
 
     #[test]
     fn boolean_live_marker_still_takes_precedence_as_positive_evidence() {
-        assert!(yt_dlp_reports_currently_live(Some(true), ""));
-        assert!(yt_dlp_reports_currently_live(Some(true), "not_live"));
+        assert!(yt_dlp_reports_currently_live(Some(true), None));
+        assert!(yt_dlp_reports_currently_live(Some(true), Some("not_live")));
     }
 
     #[test]
     fn does_not_treat_upcoming_or_ended_streams_as_live() {
-        assert!(!yt_dlp_reports_currently_live(None, "is_upcoming"));
-        assert!(!yt_dlp_reports_currently_live(Some(false), "was_live"));
-        assert!(!yt_dlp_reports_currently_live(None, "post_live"));
-        assert!(!yt_dlp_reports_currently_live(None, "not_live"));
-        assert!(!yt_dlp_reports_currently_live(None, ""));
+        assert!(!yt_dlp_reports_currently_live(None, Some("is_upcoming")));
+        assert!(!yt_dlp_reports_currently_live(
+            Some(false),
+            Some("was_live")
+        ));
+        assert!(!yt_dlp_reports_currently_live(None, Some("post_live")));
+        assert!(!yt_dlp_reports_currently_live(None, Some("not_live")));
+        assert!(!yt_dlp_reports_currently_live(None, None));
     }
 }
 
@@ -223,7 +229,7 @@ impl VideoInfo {
             title: v.title.clone().into_boxed_str(),
             page_url: page_url.into_boxed_str(),
             formats: video_format_options(v, newest_first),
-            is_live: yt_dlp_reports_currently_live(v.is_live, &v.live_status),
+            is_live: yt_dlp_reports_currently_live(v.is_live, v.live_status.as_deref()),
             fetchable: has_fetchable_media(v),
         }
     }

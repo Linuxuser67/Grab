@@ -7054,6 +7054,26 @@ video/b.m3u8
     }
 
     #[test]
+    fn steering_without_pathway_id_still_collapses_pathway_duplicates() {
+        // PATHWAY-ID is OPTIONAL (default "."); a steering master that
+        // only carries SERVER-URI is still a steering master.
+        let body = br#"#EXTM3U
+#EXT-X-CONTENT-STEERING:SERVER-URI="steering.json"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/b.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, body)
+            .expect("SERVER-URI-only steering master should parse");
+        assert_eq!(
+            master.variants.len(),
+            1,
+            "pathway duplicates collapse under a SERVER-URI-only steering tag"
+        );
+    }
+
+    #[test]
     fn content_steering_is_ignored_and_advertised_variants_still_plan() {
         let body = br#"#EXTM3U
 #EXT-X-CONTENT-STEERING:SERVER-URI="steering.json",PATHWAY-ID="cdn-a"

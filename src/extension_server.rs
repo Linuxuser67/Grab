@@ -105,6 +105,17 @@ const OVERLOAD_RESPONSE: &[u8] =
 /// alone does not bound dialogs: the GTK thread drains it into one dialog per
 /// request. Kept well below the queue so a flood cannot bury the user.
 const MAX_PENDING_CONFIRMATIONS: usize = 8;
+/// Sustained-rate cap for *unauthenticated* confirmation prompts: the
+/// pending cap bounds concurrency, but a local flood process could
+/// re-prompt forever as dialogs time out. Authenticated (paired)
+/// handoffs bypass this; the extension's own clicks are far below it.
+const MAX_UNAUTH_CONFIRMATIONS_PER_WINDOW: usize = 4;
+const UNAUTH_CONFIRM_WINDOW: Duration = Duration::from_secs(60);
+
+struct UnauthConfirmWindow {
+    started: Instant,
+    count: usize,
+}
 /// Optional browser-supplied subtitle tracks paired with a handoff URL.
 const MAX_CAPTIONS: usize = 4;
 const MAX_CAPTION_URL_BYTES: usize = 2048;
@@ -1807,6 +1818,25 @@ struct AppState {
     pairing: Option<Arc<Pairing>>,
     confirm_wait: Duration,
     confirm_slots: Arc<Semaphore>,
+    unauth_confirm_window: Arc<std::sync::Mutex<UnauthConfirmWindow>>,
+}
+
+impl AppState {
+    fn try_reserve_unauth_confirmation(&self, now: Instant) -> bool {
+        let mut window = self
+            .unauth_confirm_window
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if now.duration_since(window.started) >= UNAUTH_CONFIRM_WINDOW {
+            window.started = now;
+            window.count = 0;
+        }
+        if window.count >= MAX_UNAUTH_CONFIRMATIONS_PER_WINDOW {
+            return false;
+        }
+        window.count += 1;
+        true
+    }
 }
 
 /// Start the extension integration server. `tx` carries handoffs to the GTK
@@ -1924,6 +1954,10 @@ async fn serve_listener_with_cap_and_timeouts(
         pairing,
         confirm_wait,
         confirm_slots: Arc::new(Semaphore::new(confirm_cap)),
+        unauth_confirm_window: Arc::new(std::sync::Mutex::new(UnauthConfirmWindow {
+            started: Instant::now(),
+            count: 0,
+        })),
     };
     let app = router(state, port);
     loop {
@@ -2431,6 +2465,9 @@ async fn handle_add(
     // arbitrary software start downloads. The confirm dialog is the
     // authorization for callers without a pairing.
     let wait = q.get("confirm").is_some_and(|v| v == "1") || !authenticated;
+    if !authenticated && !st.try_reserve_unauth_confirmation(request_instant) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     // The GTK thread drains the handoff queue into dialogs, so the queue
     // depth alone does not bound how many can be open. Refuse excess
     // confirmations instead of letting them pile up on the user.

@@ -1145,6 +1145,21 @@ fn media_page(
         )
         .build();
     video_post_group.add(&embed_chapters);
+    let embed_thumbnail = adw::SwitchRow::builder()
+        .title(gettext("Embed thumbnail"))
+        .subtitle(gettext("Use the video thumbnail as cover art"))
+        .build();
+    embed_thumbnail.set_tooltip_text(Some(&gettext(
+        "Players that show cover art display the video thumbnail",
+    )));
+    settings
+        .bind(
+            crate::settings::key::EMBED_THUMBNAIL,
+            &embed_thumbnail,
+            "active",
+        )
+        .build();
+    video_post_group.add(&embed_thumbnail);
     // ComboRow holds an index, GSettings a string: sync both ways by hand
     // (same pattern as the subtitle language row).
     let remux_labels = crate::video::remux_video_labels();

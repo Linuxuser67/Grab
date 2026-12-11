@@ -192,6 +192,11 @@
       <summary>Embed chapters</summary>
       <description>Write chapter markers into the finished file on new downloads.</description>
     </key>
+    <key name="embed-thumbnail" type="b">
+      <default>false</default>
+      <summary>Embed thumbnail</summary>
+      <description>Embed the video thumbnail as cover art in the finished file on new downloads.</description>
+    </key>
     <key name="live-from-start" type="b">
       <default>false</default>
       <summary>Live from start</summary>

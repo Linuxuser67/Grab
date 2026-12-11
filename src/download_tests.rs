@@ -8112,6 +8112,7 @@ fn proxy_argv_precedes_end_of_options() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: Some(proxy),
         info_json: None,
     };

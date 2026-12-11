@@ -40,6 +40,7 @@ pub mod key {
     pub const SPONSORBLOCK_MARK: &str = "sponsorblock-mark";
     pub const REMUX_VIDEO: &str = "remux-video";
     pub const EMBED_CHAPTERS: &str = "embed-chapters";
+    pub const EMBED_THUMBNAIL: &str = "embed-thumbnail";
     pub const LIVE_FROM_START: &str = "live-from-start";
     pub const WINDOW_WIDTH: &str = "window-width";
     pub const WINDOW_HEIGHT: &str = "window-height";
@@ -183,6 +184,10 @@ impl AppSettings {
     /// Write chapters into the file; opt-in, live rows never take it.
     pub fn embed_chapters(&self) -> bool {
         self.0.boolean(key::EMBED_CHAPTERS)
+    }
+    /// Embed the video thumbnail as cover art; opt-in, live rows never take it.
+    pub fn embed_thumbnail(&self) -> bool {
+        self.0.boolean(key::EMBED_THUMBNAIL)
     }
     /// Record live from start; opt-in, live rows only.
     pub fn live_from_start(&self) -> bool {

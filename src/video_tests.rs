@@ -1049,6 +1049,7 @@ fn resume_attempt_labels_reresolve_as_resuming() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     };
@@ -1103,6 +1104,7 @@ fn pipeline_reports_missing_tools() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     };
@@ -3619,6 +3621,7 @@ fn direct_test_job() -> VideoJob {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     }
@@ -3866,6 +3869,7 @@ fn live_test_job() -> VideoJob {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     }
@@ -6610,6 +6614,7 @@ fn vod_hls_pins_planner_variant_id() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     };
@@ -6684,6 +6689,7 @@ fn vod_hls_refuses_existing_dest() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     };
@@ -9513,6 +9519,7 @@ fn hls_collects_sidecar_beside_finished_file() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     };

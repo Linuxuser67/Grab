@@ -734,6 +734,7 @@ fn subtitle_probe_drain_times_out_when_pipe_stays_open() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     };
@@ -794,6 +795,7 @@ fn subtitle_probe_rejects_oversized_json_output() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     };
@@ -1050,6 +1052,7 @@ fn staging_claim_skips_existing_base_file() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     };
@@ -1646,6 +1649,7 @@ fn postprocessing_flags_do_not_displace_cached_info_json_from_the_option_prefix(
         sponsorblock_mark: true,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: None,
     };
@@ -1723,6 +1727,7 @@ fn cached_probe_subtitle_maps_skip_a_second_ytdlp_resolution() {
         sponsorblock_mark: false,
         remux_video: None,
         embed_chapters: false,
+        embed_thumbnail: false,
         proxy: None,
         info_json: Some(serde_json::json!({
             "subtitles": {"en": []},

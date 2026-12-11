@@ -2388,6 +2388,7 @@ impl DownloadManager {
                 crate::video_prefs::remux_video_active(&self.settings.remux_video())
             },
             embed_chapters: self.settings.embed_chapters(),
+            embed_thumbnail: self.settings.embed_thumbnail(),
             proxy,
             // Take the probe's raw info JSON if cached (single videos only).
             // Lets the download use --load-info-json instead of re-extracting.
@@ -2502,6 +2503,7 @@ impl DownloadManager {
                 crate::video_prefs::remux_video_active(&self.settings.remux_video())
             },
             embed_chapters: self.settings.embed_chapters(),
+            embed_thumbnail: self.settings.embed_thumbnail(),
             proxy,
             info_json: None,
         };

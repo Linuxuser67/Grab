@@ -1276,10 +1276,10 @@ fn build_queue_sync(
                 // Title follows the description: an empty bucket with no
                 // search is not a failed search.
                 if q.is_empty() {
-                    page.set_title(Some(&gettext("No Downloads")));
+                    page.set_title(&gettext("No Downloads"));
                     page.set_description(Some(&gettext("No downloads here yet")));
                 } else {
-                    page.set_title(Some(&gettext("No Results")));
+                    page.set_title(&gettext("No Results"));
                     page.set_description(Some(&gettext("No downloads match your search")));
                 }
             }

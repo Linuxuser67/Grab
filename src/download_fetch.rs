@@ -1861,7 +1861,7 @@ pub(crate) fn exceeds_declared_total(
     total.is_some_and(|t| {
         downloaded
             .checked_add(chunk_len as u64)
-            .map_or(true, |end| end > t)
+            .is_none_or(|end| end > t)
     })
 }
 

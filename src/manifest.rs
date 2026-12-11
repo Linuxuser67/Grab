@@ -419,6 +419,66 @@ impl HlsPlan {
         let _validated = HlsLiveAccumulator::from_local_playlist_bytes(body)?;
         let playlist_url = parse_manifest_url(manifest_url)?;
         let mut local_playlist = parse_hls_media_playlist(body)?;
+        // The accumulator journal retains EXT-X-GAP units, but the plan
+        // handed to finalization must not point FFmpeg at phantom files:
+        // strip gap segments here (the journal itself is untouched),
+        // carrying their discontinuity and PDT (shifted past the gap)
+        // onto the next kept segment, mirroring the completed-omit path.
+        let mut retained_segments = Vec::with_capacity(local_playlist.segments.len());
+        let mut pending_discontinuity = false;
+        let mut pending_pdt: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+        for mut segment in std::mem::take(&mut local_playlist.segments) {
+            if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
+                if segment.discontinuity {
+                    pending_discontinuity = true;
+                }
+                if let Some(pdt) = segment.program_date_time.take() {
+                    let shift = std::time::Duration::try_from_secs_f64(f64::from(
+                        segment.duration.max(0.0),
+                    ))
+                    .unwrap_or_default();
+                    pending_pdt = Some(match pending_pdt {
+                        Some(existing) => existing
+                            .checked_add_signed(
+                                chrono::TimeDelta::from_std(shift).unwrap_or_default(),
+                            )
+                            .unwrap_or(existing),
+                        None => pdt
+                            .checked_add_signed(
+                                chrono::TimeDelta::from_std(shift).unwrap_or_default(),
+                            )
+                            .unwrap_or(pdt),
+                    });
+                } else if let Some(existing) = pending_pdt {
+                    let shift = std::time::Duration::try_from_secs_f64(f64::from(
+                        segment.duration.max(0.0),
+                    ))
+                    .unwrap_or_default();
+                    pending_pdt = Some(
+                        existing
+                            .checked_add_signed(
+                                chrono::TimeDelta::from_std(shift).unwrap_or_default(),
+                            )
+                            .unwrap_or(existing),
+                    );
+                }
+                continue;
+            }
+            if pending_discontinuity {
+                segment.discontinuity = true;
+                pending_discontinuity = false;
+            }
+            if segment.program_date_time.is_none() {
+                segment.program_date_time = pending_pdt.take();
+            } else {
+                pending_pdt = None;
+            }
+            retained_segments.push(segment);
+        }
+        local_playlist.segments = retained_segments;
+        if local_playlist.segments.is_empty() {
+            return Err(ManifestError::EmptyPlaylist);
+        }
         local_playlist.end_list = true;
         local_playlist.playlist_type = Some(MediaPlaylistType::Vod);
 
@@ -717,6 +777,7 @@ impl HlsPlan {
                 || line.starts_with("#EXT-X-BYTERANGE:")
                 || line == "#EXT-X-DISCONTINUITY"
                 || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
+                || line == "#EXT-X-GAP"
         })
     }
 
@@ -837,6 +898,7 @@ pub(crate) struct HlsLiveAccumulator {
     local_playlist: Option<MediaPlaylist>,
     target_duration: Option<u64>,
     segment_identities: Vec<String>,
+    has_retained_gap: bool,
     low_latency: Option<HlsLiveAccumulatorLowLatency>,
     seen_resources: HashSet<String>,
     seen_key_resources: HashSet<String>,
@@ -917,11 +979,26 @@ impl HlsLiveAccumulator {
         let mut seen_key_resources = HashSet::new();
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
         for segment in &playlist.segments {
+            // Gap journal units are inert markers only: a KEY or attributed
+            // EXT-X-GAP on a retained gap segment is malformed journal data.
+            let is_gap_segment = segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP");
+            if is_gap_segment
+                && (segment.key.is_some()
+                    || segment.unknown_tags.iter().any(|tag| {
+                        tag.tag == "X-GAP"
+                            && tag
+                                .rest
+                                .as_deref()
+                                .is_some_and(|rest| !rest.trim().is_empty())
+                    }))
+            {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
             if segment.byte_range.is_some()
                 || segment
                     .unknown_tags
                     .iter()
-                    .any(|tag| !is_inert_hls_ad_marker(&tag.tag))
+                    .any(|tag| !is_inert_hls_ad_marker(&tag.tag) && tag.tag != "X-GAP")
                 || segment
                     .map
                     .as_ref()
@@ -1014,10 +1091,15 @@ impl HlsLiveAccumulator {
                 .max(minimum_hls_playlist_version(&playlist)),
         );
 
+        let has_retained_gap = playlist
+            .segments
+            .iter()
+            .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"));
         Ok(Self {
             local_playlist: Some(playlist),
             target_duration: Some(target_duration),
             segment_identities,
+            has_retained_gap,
             low_latency,
             seen_resources,
             seen_key_resources,
@@ -1249,6 +1331,16 @@ impl HlsLiveAccumulator {
                     .map(hls_standard_live_segment_identity),
             );
         }
+        if !self.has_retained_gap
+            && self.local_playlist.as_ref().is_some_and(|playlist| {
+                playlist
+                    .segments
+                    .iter()
+                    .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
+            })
+        {
+            self.has_retained_gap = true;
+        }
         if let HlsLiveUpdateKind::LowLatency { new_unit_ids } = update.kind {
             let state = self
                 .low_latency
@@ -1316,6 +1408,7 @@ impl HlsLiveAccumulator {
                 || line.starts_with("#EXT-X-BYTERANGE:")
                 || line == "#EXT-X-DISCONTINUITY"
                 || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
+                || line == "#EXT-X-GAP"
         }) {
             return None;
         }
@@ -1440,6 +1533,10 @@ impl HlsLiveAccumulator {
         Ok(output.into_inner())
     }
 
+    pub(crate) fn has_retained_gap_segment(&self) -> bool {
+        self.has_retained_gap
+    }
+
     /// Number of media segments committed to this recording.
     #[must_use]
     pub(crate) fn segment_count(&self) -> usize {
@@ -1483,6 +1580,11 @@ fn fmp4_segment_init_uri(segment: &m3u8_rs::MediaSegment) -> Option<&str> {
 }
 
 fn segment_resource_filenames(segment: &m3u8_rs::MediaSegment) -> Vec<&str> {
+    // Retained live gap units carry a staged-name URI but no file: they are
+    // journal entries, never resources to fetch, verify, or repair.
+    if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
+        return Vec::new();
+    }
     let mut filenames = Vec::with_capacity(3);
     filenames.push(segment.uri.as_str());
     if let Some(map) = segment.map.as_ref() {
@@ -1777,14 +1879,16 @@ fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
             )
         })
         .unwrap_or_default();
+    let is_gap = segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP");
     let identity = format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         segment.uri,
         segment.duration.to_bits(),
         segment.title.as_deref().unwrap_or_default(),
         segment.discontinuity,
         map_uri,
-        key_identity
+        key_identity,
+        is_gap
     );
     if let Some(program_date_time) = segment.program_date_time.as_ref() {
         format!("{identity}|{}", program_date_time.to_rfc3339())

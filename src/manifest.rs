@@ -4685,6 +4685,24 @@ one.ts
     }
 
     #[test]
+    fn quoted_yes_no_enumerated_attributes_still_parse() {
+        // Some CDNs quote enumerated YES/NO attributes (FORCED="NO"),
+        // which m3u8-rs' strict bool parser rejects, silently dropping
+        // the rendition and failing Grab's autoselect count check.
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:URI="subs/index.m3u8",TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="en",NAME="English",DEFAULT="NO",AUTOSELECT="NO",FORCED="NO"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,SUBTITLES="subs"
+video.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, body)
+            .expect("quoted YES/NO enumerated attributes should still parse");
+        assert_eq!(master.subtitle_renditions.len(), 1);
+        assert!(!master.subtitle_renditions[0].is_forced);
+        assert!(!master.subtitle_renditions[0].is_default);
+        assert!(!master.subtitle_renditions[0].is_autoselect);
+    }
+
+    #[test]
     fn alternate_video_renditions_become_independent_video_choices() {
         let body = br#"#EXTM3U
 #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="angles",NAME="Main",STABLE-RENDITION-ID="main"

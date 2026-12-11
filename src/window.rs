@@ -1273,11 +1273,19 @@ fn build_queue_sync(
                 .child_by_name("no-results")
                 .and_downcast::<adw::StatusPage>()
             {
-                page.set_description(Some(&if q.is_empty() {
-                    gettext("No downloads here yet")
+                // Title follows the description: an empty bucket with no
+                // search is not a failed search. Set only on change: sync
+                // runs on an idle coalesce, but setting properties wakes
+                // layout listeners every keystroke otherwise.
+                let (title, description) = if q.is_empty() {
+                    ("No Downloads", "No downloads here yet")
                 } else {
-                    gettext("No downloads match your search")
-                }));
+                    ("No Results", "No downloads match your search")
+                };
+                if &*page.title() != title {
+                    page.set_title(&gettext(title));
+                    page.set_description(Some(&gettext(description)));
+                }
             }
         })
     };

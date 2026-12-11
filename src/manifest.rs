@@ -4842,6 +4842,23 @@ one.ts
     }
 
     #[test]
+    fn unquote_yes_no_only_touches_ext_x_media_lines() {
+        // Byte-wise replacement must not rewrite URI lines or unrelated
+        // attributes that merely contain the pattern as a substring.
+        let body = b"#EXTM3U\n#EXT-X-MEDIA:URI=\"subs/index.m3u8\",TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",FORCED=\"NO\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nFORCED=\"NO\".m3u8\n";
+        let out = unquote_hls_enumerated_yes_no(body).expect("media line changes");
+        let text = std::str::from_utf8(&out).expect("utf8");
+        assert!(
+            text.contains("FORCED=NO"),
+            "media-line enumerated value is unquoted: {text}"
+        );
+        assert!(
+            text.contains("FORCED=\"NO\".m3u8"),
+            "URI line keeps its bytes verbatim: {text}"
+        );
+    }
+
+    #[test]
     fn quoted_yes_no_enumerated_attributes_still_parse() {
         // Some CDNs quote enumerated YES/NO attributes (FORCED="NO"),
         // which m3u8-rs' strict bool parser rejects, silently dropping

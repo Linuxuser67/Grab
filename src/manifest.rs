@@ -2260,10 +2260,16 @@ pub(crate) fn parse_hls_master_playlist(
     // steering tag actually being present: without it, identical-attribute
     // variants are redundant-stream failover pairs (and may differ by
     // closed-caption group, which the key cannot see) and must be kept.
-    let has_content_steering = master
-        .unknown_tags
-        .iter()
-        .any(|tag| tag.tag == "X-CONTENT-STEERING");
+    // A bare or attribute-less steering tag is malformed markup, not a
+    // steering master: require the SERVER-URI/PATHWAY-ID attributes the
+    // spec mandates before pathway collapsing applies.
+    let has_content_steering = master.unknown_tags.iter().any(|tag| {
+        tag.tag == "X-CONTENT-STEERING"
+            && tag
+                .rest
+                .as_deref()
+                .is_some_and(|rest| rest.contains("SERVER-URI=") && rest.contains("PATHWAY-ID="))
+    });
     let mut seen_variants = HashSet::new();
     if has_content_steering {
         variants.retain(|variant| {

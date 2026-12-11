@@ -1225,10 +1225,7 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
             .is_some_and(is_local_or_private_host);
         // Loopback is not LAN-private: only a loopback origin may bounce
         // a download to loopback, never a LAN server (or public host).
-        let to_loopback = attempt
-            .url()
-            .host_str()
-            .is_some_and(is_loopback_host);
+        let to_loopback = attempt.url().host_str().is_some_and(is_loopback_host);
         let from_loopback = attempt
             .previous()
             .last()

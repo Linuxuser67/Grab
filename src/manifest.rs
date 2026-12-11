@@ -6849,6 +6849,36 @@ a.ts
     }
 
     #[test]
+    fn redundant_variant_pairs_without_steering_are_kept_for_failover() {
+        // Same presentation attributes, different URIs, no steering tag:
+        // RFC 8216 redundant-stream pairs must not collapse to one URI.
+        let body = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/b.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, body)
+            .expect("redundant-pair master should parse");
+        assert_eq!(master.variants.len(), 2);
+    }
+
+    #[test]
+    fn variants_differing_only_by_closed_caption_group_are_kept() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc-en",NAME="English",INSTREAM-ID="CC1"
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc-es",NAME="Spanish",INSTREAM-ID="CC3"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="cc-en"
+video/a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="cc-es"
+video/b.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, body)
+            .expect("CC-differing variants should parse");
+        assert_eq!(master.variants.len(), 2);
+    }
+
+    #[test]
     fn content_steering_is_ignored_and_advertised_variants_still_plan() {
         let body = br#"#EXTM3U
 #EXT-X-CONTENT-STEERING:SERVER-URI="steering.json",PATHWAY-ID="cdn-a"

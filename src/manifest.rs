@@ -436,18 +436,14 @@ impl HlsPlan {
                         segment.duration.max(0.0),
                     ))
                     .unwrap_or_default();
-                    pending_pdt = Some(match pending_pdt {
-                        Some(existing) => existing
-                            .checked_add_signed(
-                                chrono::TimeDelta::from_std(shift).unwrap_or_default(),
-                            )
-                            .unwrap_or(existing),
-                        None => pdt
-                            .checked_add_signed(
-                                chrono::TimeDelta::from_std(shift).unwrap_or_default(),
-                            )
-                            .unwrap_or(pdt),
-                    });
+                    // A newer gap's own PDT supersedes an older pending
+                    // one: it marks that gap's actual start.
+                    pending_pdt = Some(
+                        pdt.checked_add_signed(
+                            chrono::TimeDelta::from_std(shift).unwrap_or_default(),
+                        )
+                        .unwrap_or(pdt),
+                    );
                 } else if let Some(existing) = pending_pdt {
                     let shift = std::time::Duration::try_from_secs_f64(f64::from(
                         segment.duration.max(0.0),
@@ -982,7 +978,7 @@ impl HlsLiveAccumulator {
             // EXT-X-GAP on a retained gap segment is malformed journal data.
             let is_gap_segment = segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP");
             if is_gap_segment
-                && (segment.key.is_some()
+                && (!is_safe_staged_resource_name(&segment.uri) || segment.key.is_some()
                     || segment.unknown_tags.iter().any(|tag| {
                         tag.tag == "X-GAP"
                             && tag
@@ -1330,15 +1326,17 @@ impl HlsLiveAccumulator {
                     .map(hls_standard_live_segment_identity),
             );
         }
-        if !self.has_retained_gap
-            && self.local_playlist.as_ref().is_some_and(|playlist| {
-                playlist
-                    .segments
-                    .iter()
-                    .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
-            })
-        {
-            self.has_retained_gap = true;
+        if !self.has_retained_gap {
+            self.has_retained_gap = update
+                .new_segments
+                .iter()
+                .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
+                || update.initial_playlist.as_ref().is_some_and(|playlist| {
+                    playlist
+                        .segments
+                        .iter()
+                        .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
+                });
         }
         if let HlsLiveUpdateKind::LowLatency { new_unit_ids } = update.kind {
             let state = self
@@ -1560,6 +1558,11 @@ impl HlsLiveAccumulator {
 /// the segment's staged init URI when the segment is clear, contiguous,
 /// positively timed, and mapped by a whole-file EXT-X-MAP.
 fn fmp4_segment_init_uri(segment: &m3u8_rs::MediaSegment) -> Option<&str> {
+    // Retained live gap units are journal entries, never playable media:
+    // reject explicitly instead of relying on downstream count mismatches.
+    if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
+        return None;
+    }
     if segment.discontinuity
         || segment.byte_range.is_some()
         || !segment.duration.is_finite()

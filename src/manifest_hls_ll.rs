@@ -2831,6 +2831,7 @@ mod tests {
             map: Some(m3u8_rs::Map {
                 uri: "init.mp4".into(),
                 byte_range: None,
+                ..Default::default()
             }),
             ..Default::default()
         };

@@ -286,6 +286,10 @@ pub(super) async fn load_live_hls_track(
 }
 
 const MAX_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// Floor for every server-influenced reload delay (part target, rendition
+/// reports, blocking-reload fast paths): a hostile or broken origin must
+/// not be able to schedule a no-delay polling loop.
+const MIN_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u32 = 3;
 const MIN_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(30);
 const MAX_LIVE_HLS_LOW_LATENCY_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
@@ -310,6 +314,12 @@ fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
 
 fn live_hls_low_latency_reload_stall_window(target_duration: u64) -> Duration {
     live_hls_reload_stall_window(target_duration).min(MAX_LIVE_HLS_LOW_LATENCY_RELOAD_STALL_WINDOW)
+}
+
+fn live_hls_part_poll_delay(part_target: Duration) -> Duration {
+    part_target
+        .min(MAX_LIVE_HLS_POLL_INTERVAL)
+        .max(MIN_LIVE_HLS_POLL_INTERVAL)
 }
 
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
@@ -603,13 +613,13 @@ async fn apply_live_hls_snapshot_step(
         .is_some()
         && changed
     {
-        Duration::ZERO
+        MIN_LIVE_HLS_POLL_INTERVAL
     } else if let Some(part_target) = plan
         .low_latency
         .as_ref()
         .and_then(|state| state.part_target)
     {
-        part_target.min(MAX_LIVE_HLS_POLL_INTERVAL)
+        live_hls_part_poll_delay(part_target)
     } else {
         live_hls_poll_interval(plan.source_target_duration, changed)
     };
@@ -911,7 +921,7 @@ fn apply_rendition_report(source: &LiveHlsTrack, peer: &mut LiveHlsTrack) -> boo
     if peer.blocking_reload().is_some() {
         peer.set_blocking_reload(Some(target));
     }
-    peer.next_poll_at = Some(Instant::now());
+    peer.next_poll_at = Some(Instant::now() + MIN_LIVE_HLS_POLL_INTERVAL);
     true
 }
 
@@ -1221,7 +1231,7 @@ async fn poll_live_hls_track(
 
                 let delay = track.part_target().map_or_else(
                     || live_hls_poll_interval(track.target_duration, false),
-                    |part_target| part_target.min(MAX_LIVE_HLS_POLL_INTERVAL),
+                    live_hls_part_poll_delay,
                 );
                 let Some(next_poll_at) = now.checked_add(delay) else {
                     return Ok(LiveHlsSnapshotOutcome::ContinuityLost);
@@ -1247,7 +1257,7 @@ async fn poll_live_hls_track(
                     "blocking HLS reload target rejected; resyncing with a plain request"
                 );
                 track.set_blocking_reload(None);
-                track.next_poll_at = Some(Instant::now());
+                track.next_poll_at = Some(Instant::now() + MIN_LIVE_HLS_POLL_INTERVAL);
                 return Ok(LiveHlsSnapshotOutcome::RetryScheduled);
             }
             Err(crate::manifest_intake::ManifestIntakeError::Unsupported(error))

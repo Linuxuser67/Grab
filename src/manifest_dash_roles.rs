@@ -284,12 +284,14 @@ fn segment_list_attributes(start: &BytesStart<'_>) -> Option<SegmentListAttribut
                 }
             }
             "availabilityTimeOffset" => {
-                attributes.availability_time_offset = Some(
-                    attribute
-                        .normalized_value(XmlVersion::Implicit1_0)
-                        .ok()?
-                        .into_owned(),
-                );
+                let normalized = attribute.normalized_value(XmlVersion::Implicit1_0).ok()?;
+                // A numeric offset needs a few dozen bytes at most; anything
+                // longer is dropped entirely instead of being cloned into
+                // every representation (amplification bound).
+                if normalized.len() > 64 {
+                    return None;
+                }
+                attributes.availability_time_offset = Some(normalized.into_owned());
             }
             "startNumber" => {
                 let value = attribute.normalized_value(XmlVersion::Implicit1_0).ok()?;

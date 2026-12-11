@@ -2799,6 +2799,68 @@ mod tests {
     }
 
     #[test]
+    fn finalize_strip_prefers_newer_gap_pdt_and_carries_discontinuity() {
+        let fp = |msn: u64| format!("segment-ll-{msn:020}-full-{}.bin", "0".repeat(32));
+        let body = format!(
+            "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:1.0,\n{}\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:01Z\n#EXTINF:2.0,\n#EXT-X-GAP\n{}\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:02Z\n#EXTINF:0.5,\n#EXT-X-GAP\n{}\n#EXTINF:1.0,\n{}\n#EXT-X-ENDLIST\n",
+            fp(7),
+            fp(8),
+            fp(9),
+            fp(10)
+        );
+        let plan = crate::manifest::HlsPlan::from_local_capture(
+            "https://cdn.example.test/live/index.m3u8",
+            body.as_bytes(),
+        )
+        .expect("journal with gap units parses for finalize");
+        assert_eq!(plan.local_playlist.segments.len(), 2, "gap units stripped");
+        let kept = &plan.local_playlist.segments[1];
+        assert!(kept.discontinuity, "discontinuity carried past the gaps");
+        let pdt = kept.program_date_time.as_ref().expect("PDT carried");
+        assert!(
+            pdt.to_rfc3339().contains("T00:00:02.500"),
+            "newer gap PDT preferred and shifted by its own duration: {pdt}"
+        );
+    }
+
+    #[test]
+    fn fmp4_init_uri_helper_rejects_gap_segments_explicitly() {
+        let mut segment = m3u8_rs::MediaSegment {
+            uri: "segment-ll-00000000000000008-full-00000000000000000000000000000000.bin".into(),
+            duration: 1.0,
+            map: Some(m3u8_rs::Map {
+                uri: "init.mp4".into(),
+                byte_range: None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::manifest::fmp4_segment_init_uri(&segment),
+            Some("init.mp4")
+        );
+        segment.unknown_tags = vec![m3u8_rs::ExtTag {
+            tag: "X-GAP".to_string(),
+            rest: None,
+        }];
+        assert_eq!(
+            crate::manifest::fmp4_segment_init_uri(&segment),
+            None,
+            "gap units are never single-init eligible, by explicit guard"
+        );
+    }
+
+    #[test]
+    fn journal_restore_rejects_gap_unit_with_unsafe_staged_name() {
+        let body = "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:1.0,\nsegment-ll-00000000000000007-full-00000000000000000000000000000000.bin\n#EXT-X-GAP\n#EXTINF:1.0,\n../evil.bin\n#EXT-X-ENDLIST\n";
+        assert!(
+            crate::manifest::HlsLiveAccumulator::from_local_playlist_bytes(body.as_bytes())
+                .is_err(),
+            "a retained gap unit with an unsafe staged name must fail restore"
+        );
+    }
+
+    #[test]
     fn complete_encrypted_segments_are_delegated_to_the_standard_planner() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

@@ -948,7 +948,7 @@ impl LlHlsPlanBuilder {
                 return Err(ManifestError::LivePartDurationMismatch);
             }
             let first_part_position = self.plan.local_segments.len();
-            self.plan.append_parts(
+            let omitted_leading = self.plan.append_parts(
                 PartContext {
                     base_url: &self.base_url,
                     media_sequence,
@@ -962,9 +962,18 @@ impl LlHlsPlanBuilder {
                 },
                 &segment.parts,
             )?;
-            if let Some(program_date_time) = program_date_time {
-                self.plan.local_segments[first_part_position].program_date_time =
-                    Some(program_date_time);
+            if let Some(program_date_time) = program_date_time
+                && let Some(slot) = self.plan.local_segments.get_mut(first_part_position)
+            {
+                // All-gap parts push nothing: guard instead of indexing.
+                // Shift past omitted leading gap parts so the PDT marks
+                // the first kept part's actual start.
+                let shifted = program_date_time
+                    .checked_add_signed(
+                        chrono::TimeDelta::from_std(omitted_leading).unwrap_or_default(),
+                    )
+                    .unwrap_or(program_date_time);
+                slot.program_date_time = Some(shifted);
             }
         }
         Ok(())
@@ -998,7 +1007,7 @@ impl LlHlsPlanBuilder {
             .map(output_program_date_time)
             .transpose()?;
         let first_part_position = self.plan.local_segments.len();
-        self.plan.append_parts(
+        let omitted_leading = self.plan.append_parts(
             PartContext {
                 base_url: &self.base_url,
                 media_sequence,
@@ -1012,9 +1021,15 @@ impl LlHlsPlanBuilder {
             },
             &open.parts,
         )?;
-        if let Some(program_date_time) = open_date_time {
-            self.plan.local_segments[first_part_position].program_date_time =
-                Some(program_date_time);
+        if let Some(program_date_time) = open_date_time
+            && let Some(slot) = self.plan.local_segments.get_mut(first_part_position)
+        {
+            let shifted = program_date_time
+                .checked_add_signed(
+                    chrono::TimeDelta::from_std(omitted_leading).unwrap_or_default(),
+                )
+                .unwrap_or(program_date_time);
+            slot.program_date_time = Some(shifted);
         }
         Ok(())
     }
@@ -1166,13 +1181,17 @@ struct PartContext<'a> {
 }
 
 impl PlanAcc {
+    /// Append parts and return the total duration of GAP parts omitted
+    /// before the first kept part, so callers can shift the segment PDT
+    /// (which marks the first part's start) onto the first kept part.
     fn append_parts(
         &mut self,
         context: PartContext<'_>,
         parts: &[LlPartSpec],
-    ) -> Result<(), ManifestError> {
+    ) -> Result<Duration, ManifestError> {
         let mut short_parts = 0_usize;
         let mut first_kept_part = true;
+        let mut omitted_leading = Duration::ZERO;
         for (index, part) in parts.iter().enumerate() {
             let part_index = u32::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
             if part.gap {
@@ -1184,7 +1203,13 @@ impl PlanAcc {
                 // Omit the gap part: no resource, unit, or local segment,
                 // but its duration and byte range still advance the source
                 // accounting for sibling parts.
-                checked_duration(part.duration.get(), context.source_target_duration)?;
+                let gap_duration =
+                    checked_duration(part.duration.get(), context.source_target_duration)?;
+                if first_kept_part {
+                    omitted_leading = omitted_leading
+                        .checked_add(gap_duration)
+                        .ok_or(ManifestError::DurationOverflow)?;
+                }
                 if has_required_unknown_attributes(&part.extra_attrs) {
                     return Err(ManifestError::UnsupportedPlaylist);
                 }
@@ -1248,7 +1273,7 @@ impl PlanAcc {
                 "LL-HLS parts shorter than 85% of PART-TARGET; keeping the media"
             );
         }
-        Ok(())
+        Ok(omitted_leading)
     }
 }
 
@@ -2407,6 +2432,37 @@ mod tests {
             plan_hls_media_playlist(BASE, live.as_bytes()),
             Err(ManifestError::UnsupportedPlaylistFeature(_))
         ));
+    }
+
+    #[test]
+    fn all_gap_parts_with_program_date_time_do_not_panic() {
+        // Every part of the only segment is a GAP part, so append_parts
+        // pushes nothing and the PDT assignment must not index past the end.
+        let body = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\",GAP=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.1.m4s\",GAP=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.2.m4s\",GAP=YES\n#EXTINF:1.5,\n7.m4s\n#EXT-X-ENDLIST\n";
+        let result = plan_hls_media_playlist(BASE, body.as_bytes());
+        assert!(
+            matches!(result, Err(ManifestError::UnsupportedPlaylist)),
+            "an all-gap completed playlist has no segments to plan: {result:?}"
+        );
+    }
+
+    #[test]
+    fn leading_gap_part_shifts_program_date_time_to_first_kept_part() {
+        let prefix = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n";
+        let body = format!(
+            "{prefix}#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\",GAP=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.1.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.2.m4s\"\n#EXTINF:1.5,\n7.m4s\n#EXT-X-ENDLIST\n"
+        );
+        let plan = plan_hls_media_playlist(BASE, body.as_bytes())
+            .expect("completed segment with a leading gap part should plan")
+            .expect("LL-HLS detected");
+        let pdt = plan.local_playlist.segments[0]
+            .program_date_time
+            .as_ref()
+            .expect("first kept part carries the PDT");
+        assert!(
+            pdt.to_rfc3339().contains("T00:00:00.500"),
+            "PDT shifts past the omitted leading gap part: {pdt}"
+        );
     }
 
     #[test]

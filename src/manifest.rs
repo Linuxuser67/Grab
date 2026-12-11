@@ -2365,14 +2365,14 @@ pub(crate) fn parse_hls_master_playlist(
     // variants are redundant-stream failover pairs (and may differ by
     // closed-caption group, which the key cannot see) and must be kept.
     // A bare or attribute-less steering tag is malformed markup, not a
-    // steering master: require the SERVER-URI/PATHWAY-ID attributes the
-    // spec mandates before pathway collapsing applies.
+    // steering master: require the spec-mandated SERVER-URI attribute
+    // (PATHWAY-ID is optional, default ".") at an attribute boundary
+    // before pathway collapsing applies.
     let has_content_steering = master.unknown_tags.iter().any(|tag| {
         tag.tag == "X-CONTENT-STEERING"
-            && tag
-                .rest
-                .as_deref()
-                .is_some_and(|rest| rest.contains("SERVER-URI=") && rest.contains("PATHWAY-ID="))
+            && tag.rest.as_deref().is_some_and(|rest| {
+                rest.starts_with("SERVER-URI=") || rest.contains(",SERVER-URI=")
+            })
     });
     let mut seen_variants = HashSet::new();
     if has_content_steering {
@@ -7051,6 +7051,26 @@ video/b.m3u8
         let master =
             parse_hls_master_playlist(BASE_URL, body).expect("CC-differing variants should parse");
         assert_eq!(master.variants.len(), 2);
+    }
+
+    #[test]
+    fn steering_without_pathway_id_still_collapses_pathway_duplicates() {
+        // PATHWAY-ID is OPTIONAL (default "."); a steering master that
+        // only carries SERVER-URI is still a steering master.
+        let body = br#"#EXTM3U
+#EXT-X-CONTENT-STEERING:SERVER-URI="steering.json"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/b.m3u8
+"#;
+        let master = parse_hls_master_playlist(BASE_URL, body)
+            .expect("SERVER-URI-only steering master should parse");
+        assert_eq!(
+            master.variants.len(),
+            1,
+            "pathway duplicates collapse under a SERVER-URI-only steering tag"
+        );
     }
 
     #[test]

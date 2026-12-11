@@ -1206,7 +1206,9 @@ impl PlanAcc {
                 let gap_duration =
                     checked_duration(part.duration.get(), context.source_target_duration)?;
                 if first_kept_part {
-                    omitted_leading += gap_duration;
+                    omitted_leading = omitted_leading
+                        .checked_add(gap_duration)
+                        .ok_or(ManifestError::DurationOverflow)?;
                 }
                 if has_required_unknown_attributes(&part.extra_attrs) {
                     return Err(ManifestError::UnsupportedPlaylist);

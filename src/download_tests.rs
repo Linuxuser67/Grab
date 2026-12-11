@@ -2879,6 +2879,30 @@ fn torrent_urls() {
     assert!(crate::torrent::archive_path_for_url(&pseudo).is_none());
 }
 
+fn single_torrent_bytes_named(name: &str) -> Vec<u8> {
+    format!(
+        "d8:announce12:http://t.co/4:infod6:lengthi1e4:name{}:{}12:piece lengthi16384e6:pieces20:{}ee",
+        name.len(),
+        name,
+        "A".repeat(20)
+    )
+    .into_bytes()
+}
+
+#[test]
+fn torrent_file_list_rejects_hostile_single_file_name() {
+    for hostile in ["../../evil", "/abs/evil", "..", "a/../../evil", "a//b"] {
+        assert!(
+            crate::torrent::torrent_file_list(&single_torrent_bytes_named(hostile)).is_err(),
+            "{hostile} must be rejected"
+        );
+    }
+    let (name, entries) =
+        crate::torrent::torrent_file_list(&single_torrent_bytes_named("movie.mkv")).unwrap();
+    assert_eq!(name, "movie.mkv");
+    assert!(entries.is_empty(), "benign single-file torrents keep the empty entry list");
+}
+
 #[test]
 fn torrent_file_list_parses() {
     let (name, entries) = crate::torrent::torrent_file_list(&single_torrent_bytes()).unwrap();

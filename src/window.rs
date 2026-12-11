@@ -1040,14 +1040,15 @@ fn build_queue_sync(
 
             let mut shown_flags = vec![false; items.len()];
             for (index, item) in items.iter().enumerate() {
-                // Owners are represented by their group header below, but
-                // they are still present: skipping before this insert made
-                // the stale-row cleanup detach the owner row as soon as
-                // its first file child appeared.
-                present.insert(item.id());
+                // Owners are represented by their group header, which the
+                // group-build loop below attaches in this same sync.
+                // Skip owners before the `present` insert so stale cleanup
+                // detaches the owner row materialized before its first
+                // child appeared instead of leaving it beside the header.
                 if item.is_collection_parent() && collection_owner_ids.contains(&item.id()) {
                     continue;
                 }
+                present.insert(item.id());
                 let bucket = effective_bucket(item);
                 let status = effective_status(item);
                 let group_key = item

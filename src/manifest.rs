@@ -2256,24 +2256,39 @@ pub(crate) fn parse_hls_master_playlist(
     // Content-steering masters may advertise the same presentation on
     // several pathways. Grab does not fetch the steering manifest, so
     // collapse variants that differ only by pathway/host, keeping the
-    // first advertised URI for each distinct presentation.
-    let mut seen_variants = HashSet::new();
-    variants.retain(|variant| {
-        seen_variants.insert((
-            variant.bandwidth,
-            variant.average_bandwidth,
-            variant.width,
-            variant.height,
-            variant.codecs.clone(),
-            variant.video_range.clone(),
-            variant.frame_rate.map(f64::to_bits),
-            variant.audio_group.clone(),
-            variant.subtitles_group.clone(),
-            variant.video_rendition_group.clone(),
-            variant.video_rendition_name.clone(),
-            variant.stable_variant_id.clone(),
-        ))
+    // first advertised URI for each distinct presentation. Gate on the
+    // steering tag actually being present: without it, identical-attribute
+    // variants are redundant-stream failover pairs (and may differ by
+    // closed-caption group, which the key cannot see) and must be kept.
+    // A bare or attribute-less steering tag is malformed markup, not a
+    // steering master: require the SERVER-URI/PATHWAY-ID attributes the
+    // spec mandates before pathway collapsing applies.
+    let has_content_steering = master.unknown_tags.iter().any(|tag| {
+        tag.tag == "X-CONTENT-STEERING"
+            && tag
+                .rest
+                .as_deref()
+                .is_some_and(|rest| rest.contains("SERVER-URI=") && rest.contains("PATHWAY-ID="))
     });
+    let mut seen_variants = HashSet::new();
+    if has_content_steering {
+        variants.retain(|variant| {
+            seen_variants.insert((
+                variant.bandwidth,
+                variant.average_bandwidth,
+                variant.width,
+                variant.height,
+                variant.codecs.clone(),
+                variant.video_range.clone(),
+                variant.frame_rate.map(f64::to_bits),
+                variant.audio_group.clone(),
+                variant.subtitles_group.clone(),
+                variant.video_rendition_group.clone(),
+                variant.video_rendition_name.clone(),
+                variant.stable_variant_id.clone(),
+            ))
+        });
+    }
 
     if variants.is_empty() {
         return Err(ManifestError::NoVideoVariants);
@@ -6846,6 +6861,36 @@ a.ts
             plan_hls_media_playlist(BASE_URL, reversed).err(),
             Some(ManifestError::UnsupportedEncryption)
         );
+    }
+
+    #[test]
+    fn redundant_variant_pairs_without_steering_are_kept_for_failover() {
+        // Same presentation attributes, different URIs, no steering tag:
+        // RFC 8216 redundant-stream pairs must not collapse to one URI.
+        let body = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+video/b.m3u8
+"#;
+        let master =
+            parse_hls_master_playlist(BASE_URL, body).expect("redundant-pair master should parse");
+        assert_eq!(master.variants.len(), 2);
+    }
+
+    #[test]
+    fn variants_differing_only_by_closed_caption_group_are_kept() {
+        let body = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc-en",NAME="English",INSTREAM-ID="CC1"
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc-es",NAME="Spanish",INSTREAM-ID="CC3"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="cc-en"
+video/a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="cc-es"
+video/b.m3u8
+"#;
+        let master =
+            parse_hls_master_playlist(BASE_URL, body).expect("CC-differing variants should parse");
+        assert_eq!(master.variants.len(), 2);
     }
 
     #[test]

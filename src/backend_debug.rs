@@ -163,6 +163,22 @@ mod tests {
     }
 
     #[test]
+    fn command_url_redaction_strips_userinfo_and_token_path_segments() {
+        assert_eq!(
+            redact_query_tokens("https://user:pass@media.example/file?token=secret"),
+            "https://media.example/file(...)"
+        );
+        assert_eq!(
+            redact_query_tokens("https://media.example/a1b2c3d4e5f6a7b8c9d0e1f2/file.m3u8?sig=x"),
+            "https://media.example/(...)/file.m3u8(...)"
+        );
+        assert_eq!(
+            redact_query_tokens("https://media.example/master.m3u8 plain-token"),
+            "https://media.example/master.m3u8 plain-token"
+        );
+    }
+
+    #[test]
     fn parse_flag_table() {
         // Unset, empty, "0", and "false" keep backend debug off.
         assert!(!parse_flag(None));

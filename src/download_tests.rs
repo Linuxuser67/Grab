@@ -2900,7 +2900,10 @@ fn torrent_file_list_rejects_hostile_single_file_name() {
     let (name, entries) =
         crate::torrent::torrent_file_list(&single_torrent_bytes_named("movie.mkv")).unwrap();
     assert_eq!(name, "movie.mkv");
-    assert!(entries.is_empty(), "benign single-file torrents keep the empty entry list");
+    assert!(
+        entries.is_empty(),
+        "benign single-file torrents keep the empty entry list"
+    );
 }
 
 #[test]

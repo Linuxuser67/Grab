@@ -2573,6 +2573,61 @@ mod tests {
         std::fs::write(path, serde_json::to_string(manifest).unwrap()).unwrap();
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn ensure_private_dir_tightens_loose_existing_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = unique_dir("private-dir-mode");
+        let dir = root.join("loose");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "a pre-existing loose dir is tightened to owner-only");
+        // Foreign-owned dirs cannot be simulated portably; the uid check
+        // mirrors the caption/DASH-merge siblings.
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn manifest_ownership_rejects_empty_staging_prefix() {
+        let mut manifest = test_manifest("video.1.mp4", None);
+        manifest.staging_name = None;
+        manifest.staging_prefix = Some(String::new());
+        assert!(manifest_ownership_of(&manifest).is_none(), "empty prefix owns nothing");
+        manifest.staging_prefix = Some(".".to_string());
+        assert!(manifest_ownership_of(&manifest).is_none(), "dot prefix owns nothing");
+        manifest.staging_prefix = Some("video.1.".to_string());
+        assert!(
+            manifest_ownership_of(&manifest).is_some(),
+            "a real prefix still establishes ownership"
+        );
+    }
+
+    #[test]
+    fn read_manifest_rejects_manifest_recorded_for_another_destination() {
+        let root = unique_dir("manifest-dest-mismatch");
+        let dest = root.join("a");
+        let other = root.join("b");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+
+        let foreign = test_manifest("video.1.mp4", Some(other.clone()));
+        write_state_manifest(&dest, 41, &foreign);
+        assert!(
+            read_manifest(&dest, 41).is_none(),
+            "a manifest recorded for another destination must not be adopted"
+        );
+
+        let own = test_manifest("video.1.mp4", Some(dest.clone()));
+        write_state_manifest(&dest, 42, &own);
+        assert!(
+            read_manifest(&dest, 42).is_some(),
+            "a manifest recorded for this destination still loads"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Regression: info-JSON temp files must be owner-only (0600), even
     /// when a wider-mode file from a crashed run is already in place.
     #[tokio::test]

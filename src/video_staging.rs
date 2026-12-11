@@ -278,10 +278,7 @@ fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
                     ));
                 }
                 if meta.permissions().mode() & 0o777 != 0o700 {
-                    std::fs::set_permissions(
-                        dir,
-                        std::fs::Permissions::from_mode(0o700),
-                    )?;
+                    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
                 }
             }
             Ok(())

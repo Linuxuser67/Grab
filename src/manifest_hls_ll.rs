@@ -2410,6 +2410,37 @@ mod tests {
     }
 
     #[test]
+    fn all_gap_parts_with_program_date_time_do_not_panic() {
+        // Every part of the only segment is a GAP part, so append_parts
+        // pushes nothing and the PDT assignment must not index past the end.
+        let body = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\",GAP=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.1.m4s\",GAP=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.2.m4s\",GAP=YES\n#EXTINF:1.5,\n7.m4s\n#EXT-X-ENDLIST\n";
+        let result = plan_hls_media_playlist(BASE, body.as_bytes());
+        assert!(
+            matches!(result, Err(ManifestError::UnsupportedPlaylist)),
+            "an all-gap completed playlist has no segments to plan: {result:?}"
+        );
+    }
+
+    #[test]
+    fn leading_gap_part_shifts_program_date_time_to_first_kept_part() {
+        let prefix = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n";
+        let body = format!(
+            "{prefix}#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\",GAP=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.1.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=0.5,URI=\"7.2.m4s\"\n#EXTINF:1.5,\n7.m4s\n#EXT-X-ENDLIST\n"
+        );
+        let plan = plan_hls_media_playlist(BASE, body.as_bytes())
+            .expect("completed segment with a leading gap part should plan")
+            .expect("LL-HLS detected");
+        let pdt = plan.local_playlist.segments[0]
+            .program_date_time
+            .as_ref()
+            .expect("first kept part carries the PDT");
+        assert!(
+            pdt.to_rfc3339().contains("T00:00:00.500"),
+            "PDT shifts past the omitted leading gap part: {pdt}"
+        );
+    }
+
+    #[test]
     fn complete_encrypted_segments_are_delegated_to_the_standard_planner() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

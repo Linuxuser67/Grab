@@ -264,7 +264,28 @@ fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
         }
     }
     match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.file_type().is_dir() => Ok(()),
+        Ok(meta) if meta.file_type().is_dir() => {
+            // A pre-existing dir must be ours and owner-only, mirroring the
+            // caption workspace and DASH-merge root checks: refuse foreign
+            // ownership, tighten loose modes created by older versions.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+                if meta.uid() != crate::download_net::current_uid() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "bookkeeping directory is not owned by the current user",
+                    ));
+                }
+                if meta.permissions().mode() & 0o777 != 0o700 {
+                    std::fs::set_permissions(
+                        dir,
+                        std::fs::Permissions::from_mode(0o700),
+                    )?;
+                }
+            }
+            Ok(())
+        }
         _ => Err(std::io::Error::other(
             "bookkeeping directory is not a real directory",
         )),
@@ -1820,7 +1841,12 @@ fn manifest_ownership_of(m: &VideoManifest) -> Option<ManifestOwnership> {
         exact.push(format!("{base}.part"));
         exact.push(format!("{base}.ytdl"));
     }
-    let prefix = m.staging_prefix.clone();
+    // An empty or dot prefix would make the ownership sweep treat every
+    // (dot)file in the destination as owned: it establishes nothing.
+    let prefix = m
+        .staging_prefix
+        .clone()
+        .filter(|p| !p.is_empty() && p != ".");
     if exact.is_empty() && prefix.is_none() {
         return None;
     }
@@ -1948,7 +1974,21 @@ fn remove_owned_files(dest_dir: &Path, ownership: &ManifestOwnership) {
 /// the destination dir by older versions are not read: the startup sweep
 /// removes them (and their probe JSONs) by name.
 pub(crate) fn read_manifest(dest_dir: &Path, item_id: u64) -> Option<VideoManifest> {
-    read_manifest_file(&manifest_path(dest_dir, item_id))
+    let manifest = read_manifest_file(&manifest_path(dest_dir, item_id))?;
+    // The filename carries only a hash of the destination: a colliding
+    // destination must not adopt this manifest. Older manifests without a
+    // recorded dest_dir keep loading (their filename hash is the binding).
+    match &manifest.dest_dir {
+        Some(recorded) if !same_destination(recorded, dest_dir) => None,
+        _ => Some(manifest),
+    }
+}
+
+fn same_destination(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
 }
 
 /// Parse one manifest file. Corrupt or unreadable sidecars read as absent.
@@ -2583,7 +2623,10 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         ensure_private_dir(&dir).unwrap();
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700, "a pre-existing loose dir is tightened to owner-only");
+        assert_eq!(
+            mode, 0o700,
+            "a pre-existing loose dir is tightened to owner-only"
+        );
         // Foreign-owned dirs cannot be simulated portably; the uid check
         // mirrors the caption/DASH-merge siblings.
         let _ = std::fs::remove_dir_all(&root);
@@ -2594,9 +2637,15 @@ mod tests {
         let mut manifest = test_manifest("video.1.mp4", None);
         manifest.staging_name = None;
         manifest.staging_prefix = Some(String::new());
-        assert!(manifest_ownership_of(&manifest).is_none(), "empty prefix owns nothing");
+        assert!(
+            manifest_ownership_of(&manifest).is_none(),
+            "empty prefix owns nothing"
+        );
         manifest.staging_prefix = Some(".".to_string());
-        assert!(manifest_ownership_of(&manifest).is_none(), "dot prefix owns nothing");
+        assert!(
+            manifest_ownership_of(&manifest).is_none(),
+            "dot prefix owns nothing"
+        );
         manifest.staging_prefix = Some("video.1.".to_string());
         assert!(
             manifest_ownership_of(&manifest).is_some(),

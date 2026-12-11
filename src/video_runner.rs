@@ -2831,6 +2831,12 @@ fn prepare_live_staging(
     if let Some(old) = read_manifest(staging, item_id)
         && let Some(old_name) = old.staging_name.as_deref()
         && old_name != staging_name
+        // Manifest-controlled name: only a single path component may be
+        // joined and deleted, never a traversal out of staging.
+        && std::path::Path::new(old_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            == Some(old_name)
     {
         let old_part = staging.join(format!("{old_name}.part"));
         let _ = std::fs::remove_file(old_part);

@@ -2116,6 +2116,10 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     // A kept payload (cancel/eviction/removal) or an explicit retry after an
     // existing-files conflict owns the data on disk: allow reopening it.
     let resume_existing = take_resume_hint(&hash_hex);
+    // Under SOCKS5 the engine must not announce to embedded trackers
+    // (their UDP path bypasses the tunnel); preference trackers are
+    // already filtered to HTTP(S) by the net plan.
+    let disable_trackers = socks_proxy.is_some();
     let session = match ensure_session(SessionConfig {
         dht,
         peer_limit,
@@ -2194,10 +2198,6 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     }
     // Cloned before opts takes ownership (see the filter-match arm below).
     let want_files = only_files.clone();
-    // Under SOCKS5 the engine must not announce to embedded trackers
-    // (their UDP path bypasses the tunnel); preference trackers are
-    // already filtered to HTTP(S) by the net plan.
-    let disable_trackers = socks_proxy.is_some();
     // Resume when the session already owns the data, or when the row's retry
     // asked to reuse files from an earlier attempt.
     let session_owns = session.get(TorrentIdOrHash::Hash(hash_id)).is_some();

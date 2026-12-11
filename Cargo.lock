@@ -373,9 +373,9 @@ dependencies = [
 
 [[package]]
 name = "broadcast-hls"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f938bb70e7a2b775721cb0b0cb2cee51f7ffed956b256c4bcd6f7e4a2126d2d8"
+checksum = "dde31e9a535ab777ca5acc5408172aedd72caad6c0715fda588a4d33e46571d3"
 dependencies = [
  "broadcast-common",
  "broadcast-core",
@@ -1409,6 +1409,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64",
+ "broadcast-core",
  "broadcast-hls",
  "chrono",
  "dash-mpd-core",

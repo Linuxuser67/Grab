@@ -1681,6 +1681,41 @@ async fn pending_confirmation_cap_rejects_a_dialog_flood() {
 }
 
 #[test]
+async fn unauthenticated_confirmation_flood_is_rate_limited() {
+    // Any local process can POST unauthenticated /add requests; each one
+    // that reaches the confirmation dialog is a nuisance prompt. Cap the
+    // sustained unauthenticated confirmation rate (the pending-dialog cap
+    // alone lets a flood re-prompt forever as dialogs time out).
+    let mut srv = start_with_cap(
+        16,
+        test_pairing(),
+        Duration::from_secs(5),
+        MAX_PENDING_CONFIRMATIONS,
+    )
+    .await;
+    let host = format!("127.0.0.1:{}", srv.port);
+    for _ in 0..MAX_UNAUTH_CONFIRMATIONS_PER_WINDOW {
+        let task = tokio::spawn({
+            let host = host.clone();
+            async move { request_to(srv.port, "POST", "/add", &[("Host", &host), JSON], BODY).await }
+        });
+        let handoff = srv.rx.recv().await.expect("handoff within rate limit");
+        handoff
+            .decision
+            .expect("unauthenticated handoff carries a decision")
+            .send(HandoffOutcome::Queued)
+            .unwrap();
+        assert_eq!(status(&task.await.unwrap()), "200");
+    }
+    let flooded = request(srv.port, &[("Host", &host), JSON], BODY).await;
+    assert_eq!(
+        status(&flooded),
+        "429",
+        "excess unauthenticated confirmations must be refused without a dialog: {flooded}"
+    );
+}
+
+#[test]
 fn accepted_suppression_survives_cancellation_drop() {
     let _g = exclusive_blocking();
     clear_handoff_cookies();

@@ -1711,9 +1711,20 @@ pub(super) fn prepare_live_update(
     if ids.len() != snapshot.local_playlist.segments.len() || !validate_live_unit_ids(ids) {
         return Err(ManifestError::LiveUnitIdentityInvalid);
     }
+    // Capture may start mid-segment only at a retained gap prefix: find
+    // the first Part unit and require every preceding unit to be a gap
+    // segment (a real preceding segment makes this part's independence
+    // irrelevant to capture startup).
     if accumulator.local_playlist.is_none()
-        && let Some(HlsLiveUnitId::Part { part_index, .. }) = ids.first()
-        && (*part_index != 0 || low_latency.first_part_independent != Some(true))
+        && let Some(part_position) =
+            ids.iter().position(|id| matches!(id, HlsLiveUnitId::Part { .. }))
+        && snapshot.local_playlist.segments[..part_position]
+            .iter()
+            .all(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
+        && (match ids[part_position] {
+            HlsLiveUnitId::Part { part_index, .. } => part_index != 0,
+            _ => false,
+        } || low_latency.first_part_independent != Some(true))
     {
         return Err(ManifestError::UnsupportedPlaylistFeature(
             "the first captured LL-HLS part must be part zero and independently decodable"

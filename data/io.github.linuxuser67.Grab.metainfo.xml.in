@@ -58,6 +58,20 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.9" date="2026-12-11">
+      <description>
+        <ul>
+          <li>Manifests: harden HLS parsing to RFC 8216 (first-line EXTM3U, version ceiling, KEYFORMAT lists, HDCP-restricted variant skipping, closed-caption group consistency) and complete LL-HLS blocking reloads, part-target bounds, and preload-hint tolerance.</li>
+          <li>Live recording: keep recording via the staged playlist when the destination format changes mid-capture, write fMP4 destination parts during LL-HLS capture, support EXT-X-GAP segments in live windows, omit gap parts in completed LL-HLS playlists, retain gap units in the recovery journal, and carry discontinuities and timestamps past gap segments at finalize.</li>
+          <li>Tolerance: stop rejecting playlists for inert metadata (EXT-X-DATERANGE, EXT-X-CONTENT-STEERING including SERVER-URI-only masters, session-key hints), substitute variables in hex-sequence values, limit YES/NO unquoting to rendition attributes, and inherit master EXT-X-INDEPENDENT-SEGMENTS in LL child planning.</li>
+          <li>Downloads: persist segment bitmaps before acking (including the single-stream fallback gate) without blocking the UI thread, classify retries by typed HTTP status and transient transport errors, keep optional subtitle failures from failing the download, and sweep embed-thumbnail sidecars with row cleanup.</li>
+          <li>Video: embed thumbnails as cover art (opt-in), and reject storyboard image-cue WebVTT so preview sprite URLs are never muxed as dialogue.</li>
+          <li>Torrent: reject hostile entry paths at intake, fail closed when restored-torrent metadata is unavailable and evict hostile torrents from the session.</li>
+          <li>Window and preferences: render collection group headers again, keep the no-results page strings extractable and compare translated values, dialog search with accessible validation errors, and coalesced queue syncs.</li>
+          <li>Dependencies: update broadcast-hls to 0.11 and refresh the lockfile within existing constraints.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.9~beta.1" type="development" date="2026-12-10">
       <description>
         <ul>

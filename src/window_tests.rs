@@ -504,6 +504,92 @@ fn collection_group_header_renders_with_collapsed_children() {
     window.destroy();
 }
 
+/// A gallery owner row materialized before its first file child appears
+/// must be replaced by the group header once children exist, not linger
+/// beside it in the Active section. Run under Xvfb (see ci.yml).
+#[test]
+#[ignore = "needs a display; run under Xvfb (see ci.yml)"]
+fn gallery_owner_row_detaches_when_first_child_appears() {
+    // SAFETY: UI tests run serially; no other thread reads these variables
+    // while this process-global setup runs.
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+    }
+    gtk4::init().expect("gtk::init (run under Xvfb)");
+
+    let app = libadwaita::Application::builder()
+        .application_id("io.github.linuxuser67.Grab.UiTest")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk4::gio::Cancellable>)
+        .expect("register UI test application before building its window");
+    let settings = crate::settings::AppSettings::new();
+    let manager = crate::download::DownloadManager::new(
+        gtk4::gio::ListStore::new::<crate::download::DownloadItem>(),
+        settings.clone(),
+    );
+    let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
+    let (window, _, add_card) =
+        crate::window::build_window(&app, manager.clone(), settings, toasts);
+    window.present();
+    drain_gtk_events();
+
+    // Phase 1: owner alone (gallery still downloading, no files yet) renders
+    // its flat owner row.
+    let nav = add_card.navigation();
+    let picker_child = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let picker_page = libadwaita::NavigationPage::builder()
+        .tag("gallery-picker")
+        .title("Gallery")
+        .child(&picker_child)
+        .build();
+    nav.push(&picker_page);
+    drain_gtk_events();
+
+    let owner =
+        crate::download::DownloadItem::new(1, "https://example.com/gallery", "Gallery", "/tmp");
+    owner.set_is_gallery(true);
+    owner.set_is_collection_owner(true);
+    owner.set_group(crate::download_store::DownloadGroup::try_new(1, "Gallery"));
+    owner.set_status(crate::download_store::DownloadStatus::Downloading);
+    manager.store().append(&owner);
+
+    assert!(nav.pop());
+    drain_gtk_events();
+    assert_eq!(
+        count_queue_rows(window.upcast_ref()),
+        1,
+        "the lone gallery owner renders one flat row before any child appears"
+    );
+
+    // Phase 2: first file child appears; the header replaces the owner row.
+    let picker_child = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let picker_page = libadwaita::NavigationPage::builder()
+        .tag("gallery-picker")
+        .title("Gallery")
+        .child(&picker_child)
+        .build();
+    nav.push(&picker_page);
+    drain_gtk_events();
+
+    let child =
+        crate::download::DownloadItem::new(2, "https://example.com/f1.mp4", "f1.mp4", "/tmp");
+    child.set_is_collection_child(true);
+    child.set_group(crate::download_store::DownloadGroup::try_new(1, "Gallery"));
+    child.set_status(crate::download_store::DownloadStatus::Downloading);
+    manager.store().append(&child);
+
+    assert!(nav.pop());
+    drain_gtk_events();
+    assert_eq!(
+        count_queue_rows(window.upcast_ref()),
+        1,
+        "only the group header may remain once the first child appears"
+    );
+    window.destroy();
+}
+
 /// Regression: the row rename action captured its own row strongly, so the
 /// row (widgets, popover, controllers) was never released. Restoring the strong
 /// capture makes the `upgrade()` below return `Some`. ci.yml runs it in its own

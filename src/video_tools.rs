@@ -804,7 +804,7 @@ fn kill_probe_group(pid: u32) {
         && let Some(group) = rustix::process::Pid::from_raw(pid_i32)
     {
         // ESRCH (child raced exit) is harmless and deliberately ignored.
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::Kill);
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     }
     #[cfg(not(unix))]
     let _ = pid;

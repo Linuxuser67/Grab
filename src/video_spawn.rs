@@ -706,7 +706,7 @@ fn signal_group(pid: libc::pid_t) {
     // Unconditional: the group outlives its leader (ffmpeg grandchildren), and the pid-reuse race needs churn no desktop hits.
     // ESRCH (raced exit) is harmless and deliberately ignored.
     if let Some(group) = rustix::process::Pid::from_raw(pid) {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::Kill);
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     }
 }
 

@@ -2256,9 +2256,17 @@ pub(crate) fn parse_hls_master_playlist(
     // Content-steering masters may advertise the same presentation on
     // several pathways. Grab does not fetch the steering manifest, so
     // collapse variants that differ only by pathway/host, keeping the
-    // first advertised URI for each distinct presentation.
+    // first advertised URI for each distinct presentation. Gate on the
+    // steering tag actually being present: without it, identical-attribute
+    // variants are redundant-stream failover pairs (and may differ by
+    // closed-caption group, which the key cannot see) and must be kept.
+    let has_content_steering = master
+        .unknown_tags
+        .iter()
+        .any(|tag| tag.tag == "X-CONTENT-STEERING");
     let mut seen_variants = HashSet::new();
-    variants.retain(|variant| {
+    if has_content_steering {
+        variants.retain(|variant| {
         seen_variants.insert((
             variant.bandwidth,
             variant.average_bandwidth,
@@ -2272,8 +2280,9 @@ pub(crate) fn parse_hls_master_playlist(
             variant.video_rendition_group.clone(),
             variant.video_rendition_name.clone(),
             variant.stable_variant_id.clone(),
-        ))
-    });
+            ))
+        });
+    }
 
     if variants.is_empty() {
         return Err(ManifestError::NoVideoVariants);
@@ -6858,8 +6867,8 @@ video/a.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=1000000
 video/b.m3u8
 "#;
-        let master = parse_hls_master_playlist(BASE_URL, body)
-            .expect("redundant-pair master should parse");
+        let master =
+            parse_hls_master_playlist(BASE_URL, body).expect("redundant-pair master should parse");
         assert_eq!(master.variants.len(), 2);
     }
 
@@ -6873,8 +6882,8 @@ video/a.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS="cc-es"
 video/b.m3u8
 "#;
-        let master = parse_hls_master_playlist(BASE_URL, body)
-            .expect("CC-differing variants should parse");
+        let master =
+            parse_hls_master_playlist(BASE_URL, body).expect("CC-differing variants should parse");
         assert_eq!(master.variants.len(), 2);
     }
 

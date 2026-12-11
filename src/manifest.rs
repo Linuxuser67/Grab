@@ -622,22 +622,7 @@ impl HlsPlan {
     pub(crate) fn single_staged_init_filename(&self) -> Option<&str> {
         let mut init: Option<&str> = None;
         for segment in &self.local_playlist.segments {
-            if segment.discontinuity
-                || segment.byte_range.is_some()
-                || !segment.duration.is_finite()
-                || segment.duration <= 0.0
-                || segment
-                    .key
-                    .as_ref()
-                    .is_some_and(|key| key.method != KeyMethod::None)
-            {
-                return None;
-            }
-            let map = segment.map.as_ref()?;
-            if map.byte_range.is_some() {
-                return None;
-            }
-            let map_uri = map.uri.as_str();
+            let map_uri = fmp4_segment_init_uri(segment)?;
             match init {
                 None => init = Some(map_uri),
                 Some(existing) if existing != map_uri => return None,
@@ -1390,23 +1375,10 @@ impl HlsLiveAccumulator {
         let mut init: Option<&str> = None;
         let mut names = Vec::with_capacity(playlist.segments.len());
         for segment in &playlist.segments {
-            if segment.discontinuity
-                || segment.byte_range.is_some()
-                || segment
-                    .key
-                    .as_ref()
-                    .is_some_and(|key| key.method != KeyMethod::None)
-                || !segment.duration.is_finite()
-                || segment.duration <= 0.0
-                || !is_safe_staged_resource_name(&segment.uri)
-            {
+            if !is_safe_staged_resource_name(&segment.uri) {
                 return None;
             }
-            let map = segment.map.as_ref()?;
-            if map.byte_range.is_some() {
-                return None;
-            }
-            let map_uri = map.uri.as_str();
+            let map_uri = fmp4_segment_init_uri(segment)?;
             match init {
                 None => init = Some(map_uri),
                 Some(existing) if existing != map_uri => return None,
@@ -1485,6 +1457,29 @@ impl HlsLiveAccumulator {
     pub(crate) fn is_ll_capture(&self) -> bool {
         self.low_latency.is_some()
     }
+}
+
+/// The single-init fMP4 eligibility predicate shared by
+/// `single_staged_init_filename` and `fmp4_destination_resource_names`:
+/// the segment's staged init URI when the segment is clear, contiguous,
+/// positively timed, and mapped by a whole-file EXT-X-MAP.
+fn fmp4_segment_init_uri(segment: &m3u8_rs::MediaSegment) -> Option<&str> {
+    if segment.discontinuity
+        || segment.byte_range.is_some()
+        || !segment.duration.is_finite()
+        || segment.duration <= 0.0
+        || segment
+            .key
+            .as_ref()
+            .is_some_and(|key| key.method != KeyMethod::None)
+    {
+        return None;
+    }
+    let map = segment.map.as_ref()?;
+    if map.byte_range.is_some() {
+        return None;
+    }
+    Some(map.uri.as_str())
 }
 
 fn segment_resource_filenames(segment: &m3u8_rs::MediaSegment) -> Vec<&str> {

@@ -1172,6 +1172,7 @@ impl PlanAcc {
         parts: &[LlPartSpec],
     ) -> Result<(), ManifestError> {
         let mut short_parts = 0_usize;
+        let mut long_parts = 0_usize;
         let mut first_kept_part = true;
         for (index, part) in parts.iter().enumerate() {
             let part_index = u32::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
@@ -1208,7 +1209,12 @@ impl PlanAcc {
                 let tolerance = PART_DURATION_TOLERANCE.min(target * 0.02);
                 let seconds = duration.as_secs_f64();
                 if seconds > target + tolerance {
-                    return Err(ManifestError::InvalidDuration);
+                    // Symmetric with the short-part leniency below: an
+                    // over-target part is a producer-rule bend (encoder
+                    // rounding at sub-second targets is milliseconds), not
+                    // broken media. Warn once after the loop; closed-parent
+                    // closure sums still guard timing.
+                    long_parts += 1;
                 }
                 let is_final = context.parent_complete && index + 1 == parts.len();
                 if !part.independent && !is_final && seconds + tolerance < target * 0.85 {
@@ -1240,6 +1246,13 @@ impl PlanAcc {
                 media_sequence: context.media_sequence,
                 part_index,
             });
+        }
+        if long_parts > 0 {
+            tracing::warn!(
+                count = long_parts,
+                part_target_secs = context.part_target.map(|target| target.as_secs_f64()),
+                "LL-HLS parts longer than PART-TARGET; keeping the media"
+            );
         }
         if short_parts > 0 {
             tracing::warn!(

@@ -991,6 +991,11 @@ impl LlHlsPlanBuilder {
                 },
                 &segment.parts,
             )?;
+            if self.plan.local_segments.len() == first_part_position {
+                // All-gap completed segment pushed nothing: carry its
+                // discontinuity forward like the whole-segment-gap branch.
+                self.pending_discontinuity |= discontinuity;
+            }
             if let Some(program_date_time) = program_date_time
                 && let Some(slot) = self.plan.local_segments.get_mut(first_part_position)
             {
@@ -2753,6 +2758,44 @@ mod tests {
         accumulator
             .prepare_update(&plan)
             .expect("capture may start at the first non-gap part");
+    }
+
+    #[test]
+    fn all_gap_parts_segment_carries_its_discontinuity_forward() {
+        // A completed segment whose parts are all GAP pushes no local
+        // segment; its discontinuity must carry to the next kept segment
+        // instead of being cleared before append_parts.
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="7.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="7.1.m4s"
+#EXTINF:1.0,
+7.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-PART:DURATION=0.5,URI="8.0.m4s",GAP=YES
+#EXT-X-PART:DURATION=0.5,URI="8.1.m4s",GAP=YES
+#EXTINF:1.0,
+8.m4s
+#EXTINF:1.0,
+9.m4s
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("completed playlist with an all-gap segment")
+            .expect("LL-HLS detected");
+        assert_eq!(plan.local_playlist.segments.len(), 3);
+        assert!(
+            !plan.local_playlist.segments[0].discontinuity,
+            "first kept segment has no discontinuity"
+        );
+        assert!(
+            plan.local_playlist.segments[2].discontinuity,
+            "the discontinuity before the all-gap segment lands on the next kept segment"
+        );
     }
 
     #[test]

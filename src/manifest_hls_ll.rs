@@ -1190,6 +1190,7 @@ impl PlanAcc {
         parts: &[LlPartSpec],
     ) -> Result<Duration, ManifestError> {
         let mut short_parts = 0_usize;
+        let mut long_parts = 0_usize;
         let mut first_kept_part = true;
         let mut omitted_leading = Duration::ZERO;
         for (index, part) in parts.iter().enumerate() {
@@ -1225,15 +1226,22 @@ impl PlanAcc {
             let duration = checked_duration(part.duration.get(), context.source_target_duration)?;
             if let Some(part_target) = context.part_target {
                 // Draft Section 4.4.4.9 bounds part durations by the Part
-                // Target: at most the target, and at least 85% of it
-                // outside the INDEPENDENT/final-part exceptions. The
-                // final-part exception only applies once the parent is
-                // complete; GAP parts were omitted above.
+                // Target (no longer than the target; at least 85% of it
+                // outside the INDEPENDENT/final-part exceptions). Both
+                // bounds are producer rules Grab warns on instead of
+                // rejecting (see the counting below). The final-part
+                // exception only applies once the parent is complete;
+                // GAP parts were omitted above.
                 let target = part_target.as_secs_f64();
                 let tolerance = PART_DURATION_TOLERANCE.min(target * 0.02);
                 let seconds = duration.as_secs_f64();
                 if seconds > target + tolerance {
-                    return Err(ManifestError::InvalidDuration);
+                    // Symmetric with the short-part leniency below: an
+                    // over-target part is a producer-rule bend (encoder
+                    // rounding at sub-second targets is milliseconds), not
+                    // broken media. Warn once after the loop; closed-parent
+                    // closure sums still guard timing.
+                    long_parts += 1;
                 }
                 let is_final = context.parent_complete && index + 1 == parts.len();
                 if !part.independent && !is_final && seconds + tolerance < target * 0.85 {
@@ -1265,6 +1273,13 @@ impl PlanAcc {
                 media_sequence: context.media_sequence,
                 part_index,
             });
+        }
+        if long_parts > 0 {
+            tracing::warn!(
+                count = long_parts,
+                part_target_secs = context.part_target.map(|target| target.as_secs_f64()),
+                "LL-HLS parts longer than PART-TARGET; keeping the media"
+            );
         }
         if short_parts > 0 {
             tracing::warn!(
@@ -1906,12 +1921,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_parts_outside_part_target_duration_bounds() {
-        // Draft Section 4.4.4.9: a part duration MUST NOT exceed the Part
-        // Target (hard failure), and (outside INDEPENDENT/final-part
-        // exceptions) MUST be at least 85% of it. The lower bound is a
-        // producer rule real encoders occasionally bend; Grab warns and
-        // keeps the media instead of losing the native path.
+    fn warns_but_keeps_parts_outside_part_target_duration_bounds() {
+        // Draft Section 4.4.4.9 bounds part durations by the Part Target
+        // (at most the target, at least 85% of it outside exceptions).
+        // Real encoders bend both bounds (rounding at sub-second targets
+        // is milliseconds); Grab warns and keeps the media instead of
+        // losing the native path, with closed-parent closure sums still
+        // guarding timing.
         let under = br#"#EXTM3U
 #EXT-X-VERSION:9
 #EXT-X-TARGETDURATION:2
@@ -1942,9 +1958,15 @@ mod tests {
 #EXT-X-PART:DURATION=1.2,URI="100.0.m4s",INDEPENDENT=YES
 #EXT-X-PART:DURATION=0.8,URI="100.1.m4s"
 "#;
+        let over_plan = plan_hls_media_playlist(BASE, over)
+            .expect("an over-target part warns but still plans (encoder leniency, symmetric with short parts)")
+            .expect("LL-HLS playlist is detected");
         assert!(
-            plan_hls_media_playlist(BASE, over).is_err(),
-            "a part above PART-TARGET must fall back"
+            over_plan
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("100.0.m4s")),
+            "the over-target part itself must survive into the plan"
         );
         let valid = br#"#EXTM3U
 #EXT-X-VERSION:9

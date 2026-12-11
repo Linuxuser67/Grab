@@ -433,8 +433,10 @@ impl HlsPlan {
                     pending_discontinuity = true;
                 }
                 if let Some(pdt) = segment.program_date_time.take() {
-                    let shift = std::time::Duration::try_from_secs_f64(f64::from(segment.duration.max(0.0)))
-                        .unwrap_or_default();
+                    let shift = std::time::Duration::try_from_secs_f64(f64::from(
+                        segment.duration.max(0.0),
+                    ))
+                    .unwrap_or_default();
                     pending_pdt = Some(match pending_pdt {
                         Some(existing) => existing
                             .checked_add_signed(
@@ -448,8 +450,10 @@ impl HlsPlan {
                             .unwrap_or(pdt),
                     });
                 } else if let Some(existing) = pending_pdt {
-                    let shift = std::time::Duration::try_from_secs_f64(f64::from(segment.duration.max(0.0)))
-                        .unwrap_or_default();
+                    let shift = std::time::Duration::try_from_secs_f64(f64::from(
+                        segment.duration.max(0.0),
+                    ))
+                    .unwrap_or_default();
                     pending_pdt = Some(
                         existing
                             .checked_add_signed(

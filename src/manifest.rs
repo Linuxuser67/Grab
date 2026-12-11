@@ -2267,19 +2267,19 @@ pub(crate) fn parse_hls_master_playlist(
     let mut seen_variants = HashSet::new();
     if has_content_steering {
         variants.retain(|variant| {
-        seen_variants.insert((
-            variant.bandwidth,
-            variant.average_bandwidth,
-            variant.width,
-            variant.height,
-            variant.codecs.clone(),
-            variant.video_range.clone(),
-            variant.frame_rate.map(f64::to_bits),
-            variant.audio_group.clone(),
-            variant.subtitles_group.clone(),
-            variant.video_rendition_group.clone(),
-            variant.video_rendition_name.clone(),
-            variant.stable_variant_id.clone(),
+            seen_variants.insert((
+                variant.bandwidth,
+                variant.average_bandwidth,
+                variant.width,
+                variant.height,
+                variant.codecs.clone(),
+                variant.video_range.clone(),
+                variant.frame_rate.map(f64::to_bits),
+                variant.audio_group.clone(),
+                variant.subtitles_group.clone(),
+                variant.video_rendition_group.clone(),
+                variant.video_rendition_name.clone(),
+                variant.stable_variant_id.clone(),
             ))
         });
     }

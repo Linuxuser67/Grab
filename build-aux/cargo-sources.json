@@ -457,14 +457,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/broadcast-hls/broadcast-hls-0.10.0.crate",
-        "sha256": "f938bb70e7a2b775721cb0b0cb2cee51f7ffed956b256c4bcd6f7e4a2126d2d8",
-        "dest": "cargo/broadcast-hls-0.10.0"
+        "url": "https://static.crates.io/crates/broadcast-hls/broadcast-hls-0.11.0.crate",
+        "sha256": "dde31e9a535ab777ca5acc5408172aedd72caad6c0715fda588a4d33e46571d3",
+        "dest": "cargo/broadcast-hls-0.11.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"f938bb70e7a2b775721cb0b0cb2cee51f7ffed956b256c4bcd6f7e4a2126d2d8\", \"files\": {}}",
-        "dest": "cargo/broadcast-hls-0.10.0",
+        "contents": "{\"package\": \"dde31e9a535ab777ca5acc5408172aedd72caad6c0715fda588a4d33e46571d3\", \"files\": {}}",
+        "dest": "cargo/broadcast-hls-0.11.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {

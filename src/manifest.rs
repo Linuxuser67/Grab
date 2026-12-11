@@ -15,13 +15,12 @@ use url::Url;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 /// Shared limits for every HLS syntax parse performed by broadcast-hls.
 pub(crate) const BROADCAST_HLS_PARSE_LIMITS: broadcast_hls::limits::Limits =
-    broadcast_hls::limits::Limits {
-        max_playlist_bytes: MAX_MANIFEST_BYTES,
-        max_segments: crate::manifest_types::MAX_MANIFEST_SEGMENTS,
+    broadcast_hls::limits::Limits::for_profile(broadcast_core::Profile::Embedded)
+        .with_max_playlist_bytes(MAX_MANIFEST_BYTES)
+        .with_max_segments(crate::manifest_types::MAX_MANIFEST_SEGMENTS)
         // This parser reads playlist text, not the referenced media bodies.
         // Resource-body limits are enforced by the transfer layer.
-        max_segment_bytes: usize::MAX,
-    };
+        .with_max_segment_bytes(usize::MAX);
 /// Maximum video variants retained from an HLS master.
 pub(crate) const MAX_HLS_MASTER_VARIANTS: usize = 4_096;
 /// Maximum combined audio, subtitle, and closed-caption renditions retained from an HLS master.

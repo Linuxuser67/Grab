@@ -1318,7 +1318,8 @@ impl DownloadManager {
             upnp,
             None,
             proxy.as_ref(),
-        );
+        )
+        .map_err(|error| error.to_string())?;
         Ok((
             magnet,
             crate::torrent::SessionConfig {

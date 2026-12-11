@@ -1295,16 +1295,23 @@ pub(crate) fn plan_torrent_net(
     upnp: bool,
     trackers: Option<Vec<String>>,
     proxy: Option<&crate::net_types::ResolvedProxy>,
-) -> TorrentNetPlan {
+) -> Result<TorrentNetPlan, TorrentError> {
     let Some(url) = proxy.and_then(|p| p.torrent_socks_url()) else {
-        return TorrentNetPlan {
+        // A configured proxy with no SOCKS form cannot carry peers:
+        // refuse instead of silently going direct and leaking the real IP.
+        if proxy.is_some() {
+            return Err(TorrentError::InvalidTorrent(gettext(
+                "Torrents require a SOCKS5 proxy; the configured proxy cannot carry peer connections",
+            )));
+        }
+        return Ok(TorrentNetPlan {
             dht,
             lsd,
             listen_port,
             upnp,
             trackers,
             socks_proxy: None,
-        };
+        });
     };
     let trackers = trackers
         .map(|ts| {
@@ -1313,14 +1320,14 @@ pub(crate) fn plan_torrent_net(
                 .collect::<Vec<_>>()
         })
         .filter(|ts| !ts.is_empty());
-    TorrentNetPlan {
+    Ok(TorrentNetPlan {
         dht: false,
         lsd: false,
         listen_port: 0,
         upnp: false,
         trackers,
         socks_proxy: Some(url),
-    }
+    })
 }
 
 /// Creation-scoped session inputs (bundled to stay under clippy's too-many-arguments lint).
@@ -2187,6 +2194,10 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     }
     // Cloned before opts takes ownership (see the filter-match arm below).
     let want_files = only_files.clone();
+    // Under SOCKS5 the engine must not announce to embedded trackers
+    // (their UDP path bypasses the tunnel); preference trackers are
+    // already filtered to HTTP(S) by the net plan.
+    let disable_trackers = socks_proxy.is_some();
     // Resume when the session already owns the data, or when the row's retry
     // asked to reuse files from an earlier attempt.
     let session_owns = session.get(TorrentIdOrHash::Hash(hash_id)).is_some();
@@ -2202,6 +2213,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         peer_limit,
         // Extra trackers from preferences (same live-at-add rule).
         trackers,
+        disable_trackers,
         // Multi-file selection chosen at intake (no live setter exists).
         only_files,
         ..Default::default()

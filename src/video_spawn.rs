@@ -704,9 +704,9 @@ pub(crate) fn drain_stderr_to_tail(
 /// Signal a process group, ignoring whether it still exists.
 fn signal_group(pid: libc::pid_t) {
     // Unconditional: the group outlives its leader (ffmpeg grandchildren), and the pid-reuse race needs churn no desktop hits.
-    // SAFETY: constant signal number; ESRCH (raced exit) is harmless.
-    unsafe {
-        libc::killpg(pid, libc::SIGKILL);
+    // ESRCH (raced exit) is harmless and deliberately ignored.
+    if let Some(group) = rustix::process::Pid::from_raw(pid) {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     }
 }
 

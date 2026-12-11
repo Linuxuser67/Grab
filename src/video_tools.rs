@@ -800,11 +800,11 @@ impl Drop for ProbeProcessGroup {
 
 fn kill_probe_group(pid: u32) {
     #[cfg(unix)]
-    if pid != 0 {
-        // SAFETY: constant signal; ESRCH is harmless if the child raced exit.
-        unsafe {
-            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
-        }
+    if let Ok(pid_i32) = i32::try_from(pid)
+        && let Some(group) = rustix::process::Pid::from_raw(pid_i32)
+    {
+        // ESRCH (child raced exit) is harmless and deliberately ignored.
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     }
     #[cfg(not(unix))]
     let _ = pid;

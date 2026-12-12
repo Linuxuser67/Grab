@@ -1731,6 +1731,11 @@ struct SeedConfig {
 /// instead of holding its concurrency slot forever.
 const TORRENT_INITIALIZING_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// Bound for `add_torrent` resolving magnet metadata (mirrors the listing
+/// path's 60s): a magnet re-resolves inside the add even when its metadata
+/// is cached, and a peerless one must not hold its slot in that await.
+const TORRENT_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn torrent_initializing_stalled(
     last_progress_at: std::time::Instant,
     now: std::time::Instant,
@@ -1823,9 +1828,16 @@ async fn poll_loop(
             }
             last_progress_bytes = last_progress_bytes.max(stats.progress_bytes);
             if torrent_initializing_stalled(last_progress_at, std::time::Instant::now()) {
-                let _ = tx.send(EngineMsg::Failed(gettext(
-                    "Torrent stalled: no metadata or peers arrived",
-                )));
+                // Pause before failing: an unpaused torrent stays live in
+                // the session (hash-checking/downloading) behind a Failed
+                // row, since eviction only acts on finished torrents.
+                let _ = session.pause(&handle).await;
+                let message = if metadata_seen {
+                    gettext("Torrent stalled: no progress while checking completed pieces")
+                } else {
+                    gettext("Torrent stalled: no metadata or peers arrived")
+                };
+                let _ = tx.send(EngineMsg::Failed(message));
                 break;
             }
         }
@@ -2305,41 +2317,48 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         Adder::Magnet(magnet) => AddTorrent::from_url(magnet),
         Adder::File(bytes) => AddTorrent::from_bytes(bytes),
     };
-    let handle = match session.add_torrent(add, Some(opts)).await {
-        // The session outlives our registry: only adopt a stale handle
-        // on a file-filter match, else fail fast (delete the owner first).
-        Ok(AddTorrentResponse::AlreadyManaged(_, handle)) if handle.only_files() != want_files => {
-            ACTIVE.lock().await.remove(&id);
-            fail(gettext("Torrent is already in the queue"));
-            return;
-        }
-        Ok(resp) => resp.into_handle(),
-        Err(e) => {
-            // Outer contexts hide the storage error, so match the whole chain.
-            if add_conflict_error(&format!("{e:#}")) {
-                let first_conflict = {
-                    let mut active = ACTIVE.lock().await;
-                    active.get_mut(&id).is_some_and(|a| {
-                        // Flip once: a second conflict means resume did not help.
-                        !std::mem::replace(&mut a.resume_once, true)
-                    })
-                };
-                if first_conflict {
-                    mark_resume_hint(&hash_hex);
-                    fail(gettext(
-                        "Existing files found. Retry to resume, or remove them to start over.",
-                    ));
+    let handle =
+        match tokio::time::timeout(TORRENT_ADD_TIMEOUT, session.add_torrent(add, Some(opts))).await
+        {
+            Ok(Ok(AddTorrentResponse::AlreadyManaged(_, handle)))
+                if handle.only_files() != want_files =>
+            {
+                ACTIVE.lock().await.remove(&id);
+                fail(gettext("Torrent is already in the queue"));
+                return;
+            }
+            Ok(Ok(resp)) => resp.into_handle(),
+            Err(_elapsed) => {
+                ACTIVE.lock().await.remove(&id);
+                fail(gettext("Timed out while resolving torrent metadata"));
+                return;
+            }
+            Ok(Err(e)) => {
+                // Outer contexts hide the storage error, so match the whole chain.
+                if add_conflict_error(&format!("{e:#}")) {
+                    let first_conflict = {
+                        let mut active = ACTIVE.lock().await;
+                        active.get_mut(&id).is_some_and(|a| {
+                            // Flip once: a second conflict means resume did not help.
+                            !std::mem::replace(&mut a.resume_once, true)
+                        })
+                    };
+                    if first_conflict {
+                        mark_resume_hint(&hash_hex);
+                        fail(gettext(
+                            "Existing files found. Retry to resume, or remove them to start over.",
+                        ));
+                    } else {
+                        ACTIVE.lock().await.remove(&id);
+                        fail(format!("Cannot add torrent: {e}"));
+                    }
                 } else {
                     ACTIVE.lock().await.remove(&id);
                     fail(format!("Cannot add torrent: {e}"));
                 }
-            } else {
-                ACTIVE.lock().await.remove(&id);
-                fail(format!("Cannot add torrent: {e}"));
+                return;
             }
-            return;
-        }
-    };
+        };
     let Some(handle) = handle else {
         ACTIVE.lock().await.remove(&id);
         fail(gettext("Torrent produced no files"));

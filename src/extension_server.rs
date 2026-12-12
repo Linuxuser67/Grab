@@ -1501,9 +1501,7 @@ fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
             })
             .or_else(|| store.by_key.contains_key(&key).then(|| key.clone()))
     };
-    let Some(resolved_key) = resolved_key else {
-        return None;
-    };
+    let resolved_key = resolved_key?;
     store.order.retain(|candidate| candidate != &resolved_key);
     let path = store.by_key.remove(&resolved_key).map(|entry| entry.path);
     prune_suppression(&mut store, &host);

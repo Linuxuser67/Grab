@@ -794,12 +794,9 @@ printf '.example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tstale\n' > "$out"
         let export_bin = bin.clone();
         let jar = crate::runtime::tokio_rt()
             .block_on(async move {
-                let task = tokio::spawn(jar_for_browser(
-                    "firefox",
-                    &export_bin,
-                    "https://example.com/v",
-                    None,
-                ));
+                let task = tokio::spawn(async move {
+                    jar_for_browser("firefox", &export_bin, "https://example.com/v", None).await
+                });
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 // A concurrent attempt exported after a browser logout and
                 // cached its fresher snapshot while this export still ran.

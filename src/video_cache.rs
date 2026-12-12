@@ -1362,7 +1362,7 @@ mod tests {
     }
 
     #[test]
-    fn playlist_cache_key_allows_a_browser_profile_and_a_staged_handoff_jar() {
+    fn playlist_cache_key_refuses_a_browser_profile_but_allows_a_staged_handoff_jar() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let binary = fake_binary(directory.path());
         let url = "https://example.test/playlist?list=1";
@@ -1384,7 +1384,7 @@ mod tests {
             None,
             "profile-scoped video metadata must stay out of the cache"
         );
-        assert!(
+        assert_eq!(
             playlist_cache_key(
                 url,
                 &binary,
@@ -1393,9 +1393,9 @@ mod tests {
                 None,
                 &profile_args,
                 None
-            )
-            .is_some(),
-            "a playlist listing has no signed URLs and may be cached per profile"
+            ),
+            None,
+            "a bare browser profile cannot bind playlist cache entries to cookie contents"
         );
         let handoff_jar = directory.path().join("handoff.jar");
         std::fs::write(&handoff_jar, "# Netscape HTTP Cookie File\n").expect("write cookie jar");

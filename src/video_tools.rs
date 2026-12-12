@@ -385,11 +385,7 @@ fn secure_lib_dir(dir: &Path) -> bool {
             return false;
         }
         if metadata.permissions().mode() & 0o022 != 0
-            && std::fs::set_permissions(
-                candidate,
-                std::fs::Permissions::from_mode(0o700),
-            )
-            .is_err()
+            && std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).is_err()
         {
             return false;
         }

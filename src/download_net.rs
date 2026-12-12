@@ -754,19 +754,28 @@ impl PublicResolutionSet {
         parent_url: &str,
         child_url: &str,
     ) -> Result<(), CollectionHostError> {
-        let Some(parent_host) = url::Url::parse(parent_url)
+        let parent_host = url::Url::parse(parent_url)
             .ok()
-            .and_then(|url| url.host_str().map(str::to_string))
-        else {
+            .and_then(|url| url.host_str().map(str::to_string));
+        // Loopback is not LAN-private: a server-supplied child URL may only
+        // point at this machine when the parent the user opened is itself
+        // loopback. This applies to ordinary (non-handoff) parents too,
+        // whose children otherwise skip every destination check below.
+        let child_host = url::Url::parse(child_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string));
+        if !parent_host.as_deref().is_some_and(is_loopback_host)
+            && child_host.as_deref().is_some_and(is_loopback_host)
+        {
+            return Err(CollectionHostError::UnsafeDestination);
+        }
+        let Some(parent_host) = parent_host else {
             return Ok(());
         };
         if !is_untrusted_handoff_host(&parent_host) {
             return Ok(());
         }
-        let Some(child_host) = url::Url::parse(child_url)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_string))
-        else {
+        let Some(child_host) = child_host else {
             return Err(CollectionHostError::UnsafeDestination);
         };
         let key = host_key(&child_host);
@@ -1780,6 +1789,40 @@ mod tests {
         drop(children);
         assert!(!is_untrusted_handoff_host("cdn.example"));
         *lock_recover(cache) = previous;
+    }
+
+    #[test]
+    fn ordinary_manifest_child_loopback_is_refused_unless_parent_is_loopback() {
+        let mut children = PublicResolutionSet::default();
+        assert_eq!(
+            children.inherit(
+                "https://ordinary.example/list.m3u8",
+                "http://127.0.0.1:9/segment.ts",
+            ),
+            Err(CollectionHostError::UnsafeDestination)
+        );
+        assert_eq!(
+            children.inherit(
+                "https://ordinary.example/list.m3u8",
+                "http://localhost/segment.ts",
+            ),
+            Err(CollectionHostError::UnsafeDestination)
+        );
+        // LAN-private children of an ordinary parent stay allowed: only
+        // loopback (this machine) is special.
+        children
+            .inherit(
+                "https://ordinary.example/list.m3u8",
+                "http://192.168.1.5/segment.ts",
+            )
+            .expect("LAN child of an ordinary parent is allowed");
+        // A loopback parent the user opened may list loopback children.
+        children
+            .inherit(
+                "http://127.0.0.1:8080/list.m3u8",
+                "http://127.0.0.1:8080/segment.ts",
+            )
+            .expect("loopback child of a loopback parent is allowed");
     }
 
     #[test]

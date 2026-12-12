@@ -3303,16 +3303,26 @@ async fn too_many_captions_are_rejected() {
     let _g = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
-    let body = body_with_captions(serde_json::json!([
-        caption(),
-        caption(),
-        caption(),
-        caption(),
-        caption(),
-    ]));
+    let captions: Vec<serde_json::Value> = (0..=MAX_CAPTIONS).map(|_| caption()).collect();
+    let body = body_with_captions(serde_json::json!(captions));
     let r = signed_add(srv.port, &host, &body).await;
     assert_eq!(status(&r), "400", "{r}");
     assert!(srv.rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn captions_at_the_cap_are_accepted() {
+    // Multi-language player tracklists run to ~30 tracks; the cap must fit
+    // a full list so preference ordering has the user's language available.
+    let _g = exclusive().await;
+    let mut srv = start(4).await;
+    let host = format!("127.0.0.1:{}", srv.port);
+    let captions: Vec<serde_json::Value> = (0..32).map(|_| caption()).collect();
+    let body = body_with_captions(serde_json::json!(captions));
+    let r = signed_add(srv.port, &host, &body).await;
+    assert_eq!(status(&r), "200", "{r}");
+    let handoff = srv.rx.recv().await.expect("media handoff");
+    assert_eq!(handoff.captions.len(), 32);
 }
 
 #[tokio::test]

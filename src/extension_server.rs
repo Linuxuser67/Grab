@@ -106,7 +106,11 @@ const OVERLOAD_RESPONSE: &[u8] =
 /// request. Kept well below the queue so a flood cannot bury the user.
 const MAX_PENDING_CONFIRMATIONS: usize = 8;
 /// Optional browser-supplied subtitle tracks paired with a handoff URL.
-const MAX_CAPTIONS: usize = 4;
+/// Sized for full multi-language player tracklists (~30 tracks on JW-style
+/// players): preference ordering can only select the user's language if
+/// the candidate set actually contains it. Staging still stops at the
+/// first usable track, so the common case fetches one caption.
+const MAX_CAPTIONS: usize = 32;
 const MAX_CAPTION_URL_BYTES: usize = 2048;
 const MAX_CAPTION_HEADERS: usize = 16;
 const MAX_CAPTION_HEADER_BYTES: usize = 8192;

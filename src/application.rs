@@ -333,6 +333,11 @@ async fn enqueue_direct_handoff(
     referer: Option<&str>,
     captions: Vec<crate::extension_server::Caption>,
 ) -> Result<(), String> {
+    // A direct (non-picker) add implies the full torrent: revoke any stale
+    // picker selection staged for this URL by an earlier, removed row.
+    if crate::torrent::is_torrent(uri.as_str()) {
+        crate::torrent::drop_selection(uri.as_str());
+    }
     manager
         .enqueue_async_batched(uri.as_str(), None, None, referer)
         .await
@@ -1392,6 +1397,38 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn direct_handoff_drops_stale_torrent_selection() {
+        let (settings, _queue_file) = auto_add_test_settings(true, "direct-selection");
+        // One slot only (0 is outside the key's range): the enqueue returns
+        // after row creation; any spawned intake is dropped with the runtime.
+        settings.set_int("max-concurrent", 1).unwrap();
+        let manager = DownloadManager::new(
+            gio::ListStore::new::<crate::download_row::DownloadItem>(),
+            settings,
+        );
+        let url = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        crate::torrent::stage_selection(url, vec![1]);
+        let uri = url::Url::parse(url).expect("valid magnet URL");
+
+        // The selection drop happens before intake; magnet metadata listing
+        // can block far longer than this assertion needs, so bound the wait
+        // and assert on the selection state either way.
+        let _ = crate::runtime::tokio_rt().block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                enqueue_direct_handoff(&manager, &uri, None, Vec::new()),
+            )
+            .await
+        });
+        assert_eq!(
+            crate::torrent::get_selection(url),
+            None,
+            "a non-picker add must revoke the stale staged selection"
+        );
+        crate::torrent::drop_selection(url);
     }
 
     #[test]

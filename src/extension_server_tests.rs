@@ -2232,6 +2232,36 @@ async fn wrong_or_unverifiable_token_falls_back_to_confirmation() {
 }
 
 #[test]
+fn validated_captions_stamp_the_generation_captured_before_rotation() {
+    let dir = std::env::temp_dir().join(format!("grab-caption-gen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("extension-pairing");
+    let pairing = Pairing::load_or_create(&path).unwrap();
+    // handle_add captures the generation at entry, before verification;
+    // a rotation landing between capture and validation must leave the
+    // tracks stamped with the pre-rotation value so publish revokes them.
+    let captured = pairing_generation();
+    pairing.regenerate(&path).unwrap();
+    assert_ne!(pairing_generation(), captured);
+
+    let raw = vec![serde_json::json!({
+        "url": "https://subs.example.test/en.vtt",
+        "headers": [],
+        "language": "en",
+        "format": "vtt",
+    })];
+    let captions = validated_captions(raw, captured).expect("valid captions");
+    assert_eq!(captions.len(), 1);
+    assert_eq!(captions[0].pairing_generation, captured);
+    assert!(
+        !inspection_generation_current(captions[0].pairing_generation),
+        "pre-rotation captions are stale after rotation"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn regenerate_bumps_pairing_generation() {
     let dir = std::env::temp_dir().join(format!("grab-pairing-gen-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

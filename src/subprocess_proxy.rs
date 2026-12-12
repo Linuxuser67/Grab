@@ -99,6 +99,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const ADDRESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PROXY_CONNECTIONS: usize = 64;
+/// Bound on queueing for a main connection permit after authentication:
+/// waiting tasks hold buffers, so exhaustion fails fast instead of queueing.
+const PROXY_PERMIT_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 static PROXY_CONNECTIONS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_PROXY_CONNECTIONS)));
 /// Pre-auth stage bound: idle unauthenticated connections hold only these
@@ -485,15 +488,16 @@ async fn serve_connection(
     // held for the proxied exchange. Idle unauthenticated connections never
     // reach this line, so they cannot exhaust the main budget.
     drop(preauth_permit);
-    let _permit = match Arc::clone(&PROXY_CONNECTIONS).acquire_owned().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "guarded extractor proxy is shutting down",
-            ));
-        }
-    };
+    let _permit =
+        match tokio::time::timeout(PROXY_PERMIT_WAIT_TIMEOUT, Arc::clone(&PROXY_CONNECTIONS).acquire_owned())
+            .await
+        {
+            Ok(Ok(permit)) => permit,
+            _ => {
+                reply_status(&mut client, 503, "Service Unavailable").await;
+                return Ok(());
+            }
+        };
     let text = String::from_utf8_lossy(&header);
     let mut lines = text.split("\r\n");
     let Some(request_line) = lines.next() else {

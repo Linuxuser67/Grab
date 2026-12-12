@@ -1923,7 +1923,11 @@ enum ValidatorMatch {
     Absent,
 }
 
-fn validator_match(session: &str, etag: Option<&str>, last_modified: Option<&str>) -> ValidatorMatch {
+fn validator_match(
+    session: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> ValidatorMatch {
     if session.is_empty() {
         return ValidatorMatch::Unchanged;
     }

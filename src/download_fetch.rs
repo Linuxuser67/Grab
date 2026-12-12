@@ -2299,7 +2299,7 @@ const PIECE_TRIES: u32 = 3;
 mod destination_ownership_tests {
     use super::{
         AttemptFail, DestinationClaim, DestinationProblem, FetchCtx, FileIdentity,
-        PrefixTruncation, PrefixTruncationError, attempt_once, ensure_sized,
+        PrefixTruncation, PrefixTruncationError, attempt_once, ensure_sized, finish_download,
         reset_changed_destination, single_loop, truncate_open_file_to_zero, truncate_to_prefix,
         truncate_to_prefix_owned, wait_for_fallback_ack,
     };
@@ -2485,7 +2485,7 @@ mod destination_ownership_tests {
             pairing_generation: crate::extension_server::pairing_generation() + 1,
         }];
 
-        FetchCtx::finish_download(&context, 4).await;
+        finish_download(&context, 4).await;
 
         let message = rx.recv().await.expect("finished message");
         assert!(

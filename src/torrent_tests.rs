@@ -317,6 +317,19 @@ fn torrent_session_proxy_changes_require_restart() {
 }
 
 #[test]
+fn initializing_stall_requires_a_full_window_without_progress() {
+    let start = std::time::Instant::now();
+    assert!(!torrent_initializing_stalled(
+        start,
+        start + TORRENT_INITIALIZING_STALL_TIMEOUT
+    ));
+    assert!(torrent_initializing_stalled(
+        start,
+        start + TORRENT_INITIALIZING_STALL_TIMEOUT + std::time::Duration::from_secs(1)
+    ));
+}
+
+#[test]
 fn torrent_net_plan_direct_passthrough() {
     let trackers = Some(vec![
         "udp://tracker.example:80".to_string(),

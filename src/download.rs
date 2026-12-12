@@ -1124,13 +1124,18 @@ impl DownloadManager {
     /// Claim a stored id only if this session has not already assigned it.
     fn claim_persisted_id(&self, stored: Option<u64>) -> Option<u64> {
         let id = stored?;
+        // Id 0 is the invalid/epoch default and u64::MAX would wrap the
+        // allocator back to 0: neither is ever adopted.
+        if id == 0 || id == u64::MAX {
+            return None;
+        }
         // A hand-edited/duplicated queue must never share one staging identity.
         if self.find(id).is_some() || self.epoch.borrow().contains_key(&id) {
             return None;
         }
         // Keep the allocator ahead of every adopted id so a new row never reuses its number.
         if id >= self.next_id.get() {
-            self.next_id.set(id + 1);
+            self.next_id.set(id.saturating_add(1));
         }
         Some(id)
     }
@@ -2638,6 +2643,20 @@ impl DownloadManager {
             .get(&owner_id)
             .and_then(|index| index.state_indices.get(path))
             .copied();
+
+        // Past the cap, keep counting on the owner row (the caller owns
+        // progress) but retain no new state or child row.
+        if existing_state_index.is_none()
+            && self
+                .gallery_jobs
+                .borrow()
+                .get(&owner_id)
+                .is_some_and(|job| {
+                    job.file_rows.len() >= crate::gallery_argv::MAX_GALLERY_FILE_ROWS
+                })
+        {
+            return;
+        }
 
         // Keep the child projection in the single persisted GalleryJob. Its
         // row itself is transient and is omitted from StoredQueue.

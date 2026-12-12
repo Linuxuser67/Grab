@@ -60,6 +60,13 @@ impl DownloadManager {
             .referer
             .as_deref()
             .and_then(crate::referrer::origin_only);
+        // Bound restored list payloads before any row construction: a
+        // tampered queue file must not amplify into per-entry rows.
+        if let Some(selected) = item.selected_files.as_mut() {
+            selected.truncate(crate::gallery_argv::MAX_STORED_SELECTED_FILES);
+        }
+        item.caption_sidecars
+            .truncate(crate::gallery_argv::MAX_STORED_CAPTION_SIDECARS);
         // The recorded engine folder is only trusted when it sits directly inside the row's own dest.
         let output_dir = item.output_dir.clone().filter(|dir| {
             let folder = std::path::PathBuf::from(dir);
@@ -165,6 +172,8 @@ impl DownloadManager {
                     if job.dest_dir != folder {
                         job.dest_dir = folder;
                     }
+                    job.file_rows
+                        .truncate(crate::gallery_argv::MAX_GALLERY_FILE_ROWS);
                     Some(job)
                 }
                 Err(e) => {
@@ -967,6 +976,59 @@ mod referrer_restore_tests {
             Some(crate::media_types::VideoSource::Manifest { ref source })
                 if source.authenticated_manifest_hint
         ));
+    }
+
+    #[test]
+    fn gallery_restore_truncates_oversized_rows_and_selections() {
+        let rows: Vec<crate::gallery_argv::GalleryFileState> = (0
+            ..(crate::gallery_argv::MAX_GALLERY_FILE_ROWS + 5))
+            .map(|i| crate::gallery_argv::GalleryFileState {
+                path: format!("/tmp/grab-cap/Gallery/f{i}.jpg"),
+                status: crate::download_store::DownloadStatus::Done,
+                progress: 1.0,
+            })
+            .collect();
+        let gallery = GalleryJob {
+            item_id: 7,
+            page_url: "https://gallery.example.test/".to_string(),
+            referer: None,
+            title: "Gallery".to_string(),
+            file_count: Some(50_000),
+            dest_dir: std::path::PathBuf::from("/tmp/grab-cap/Gallery"),
+            filter: GalleryFilter::All,
+            cookies_browser: "none".to_string(),
+            speed_limit: None,
+            range: None,
+            file_rows: rows,
+        };
+        let mut item: StoredItem = serde_json::from_value(serde_json::json!({
+            "id": 7,
+            "url": "https://gallery.example.test/",
+            "dest_dir": "/tmp/grab-cap",
+            "filename": "Gallery",
+            "status": "queued",
+            "gallery": serde_json::to_value(gallery).expect("serialize gallery job")
+        }))
+        .expect("deserialize stored gallery row");
+        item.selected_files = Some((0..20_000).collect());
+        item.caption_sidecars = (0..5_000)
+            .map(|i| format!("/tmp/grab-cap/c{i}.vtt"))
+            .collect();
+
+        let restored = DownloadManager::validate_stored_item(item)
+            .expect("oversized gallery row restores truncated");
+        assert_eq!(
+            restored.gallery_job.expect("gallery job").file_rows.len(),
+            crate::gallery_argv::MAX_GALLERY_FILE_ROWS
+        );
+        assert_eq!(
+            restored.item.selected_files.expect("selections").len(),
+            crate::gallery_argv::MAX_STORED_SELECTED_FILES
+        );
+        assert_eq!(
+            restored.item.caption_sidecars.len(),
+            crate::gallery_argv::MAX_STORED_CAPTION_SIDECARS
+        );
     }
 
     #[test]

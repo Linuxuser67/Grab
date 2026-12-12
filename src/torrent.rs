@@ -1686,6 +1686,16 @@ struct SeedConfig {
     accounting: SeedAccounting,
 }
 
+/// No-progress window while a torrent is still initializing (metadata
+/// not yet arrived, or no peers): a dead magnet must fail the attempt
+/// instead of holding its concurrency slot forever.
+const TORRENT_INITIALIZING_STALL_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(600);
+
+fn torrent_initializing_stalled(last_progress_at: std::time::Instant, now: std::time::Instant) -> bool {
+    now.saturating_duration_since(last_progress_at) > TORRENT_INITIALIZING_STALL_TIMEOUT
+}
+
 /// Poll one managed torrent into the pump. Returns true when the download finished.
 async fn poll_loop(
     session: Arc<Session>,
@@ -1711,6 +1721,9 @@ async fn poll_loop(
     // Per-piece haves borrow the session only, polled on the same 500ms tick (a failed poll just skips a frame).
     let api = Api::new(session.clone(), None);
     let mut last_phase: Option<String> = None;
+    let mut last_progress_at = std::time::Instant::now();
+    let mut last_progress_bytes = 0u64;
+    let mut metadata_seen = false;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let stats = handle.stats();
@@ -1752,6 +1765,26 @@ async fn poll_loop(
                 {
                     break;
                 }
+            }
+        }
+        // Initializing stall bound: fail instead of holding the slot
+        // forever when metadata/peers never arrive. Progress (bytes or
+        // first metadata) restarts the window.
+        if matches!(stats.state, TorrentStatsState::Initializing { .. }) {
+            if stats.progress_bytes > last_progress_bytes
+                || (piece_selection.is_some() && !metadata_seen)
+            {
+                last_progress_at = std::time::Instant::now();
+            }
+            if piece_selection.is_some() {
+                metadata_seen = true;
+            }
+            last_progress_bytes = last_progress_bytes.max(stats.progress_bytes);
+            if torrent_initializing_stalled(last_progress_at, std::time::Instant::now()) {
+                let _ = tx.send(EngineMsg::Failed(gettext(
+                    "Torrent stalled: no metadata or peers arrived",
+                )));
+                break;
             }
         }
         // Report init phase on change only: metadata fetch vs peer discovery.

@@ -1731,10 +1731,13 @@ struct SeedConfig {
 /// instead of holding its concurrency slot forever.
 const TORRENT_INITIALIZING_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Bound for `add_torrent` resolving magnet metadata (mirrors the listing
-/// path's 60s): a magnet re-resolves inside the add even when its metadata
-/// is cached, and a peerless one must not hold its slot in that await.
-const TORRENT_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Bound for `add_torrent` resolving magnet metadata: a magnet re-resolves
+/// inside the add even when its metadata is cached, and a peerless one must
+/// not hold its slot in that await forever. Longer than the listing path's
+/// 60s preview bound because this resolution includes DHT bootstrap on
+/// slow swarms, and a retry restarts it from scratch; still well under the
+/// initializing-stall bound it sits beside.
+const TORRENT_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 fn torrent_initializing_stalled(
     last_progress_at: std::time::Instant,

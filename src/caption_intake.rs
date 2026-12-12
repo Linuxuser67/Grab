@@ -101,16 +101,15 @@ pub(crate) async fn stage_handoff_captions(
             return Vec::new();
         }
     };
-    let staged =
-        stage_with_client_and_referer(
-            &client,
-            &accepted,
-            staging_dir,
-            source_referer,
-            deadline,
-            preferred_language,
-        )
-            .await;
+    let staged = stage_with_client_and_referer(
+        &client,
+        &accepted,
+        staging_dir,
+        source_referer,
+        deadline,
+        preferred_language,
+    )
+    .await;
     drop(leases);
     staged
 }
@@ -1648,7 +1647,10 @@ mod tests {
         assert_eq!(staged.len(), 1);
         assert_eq!(staged[0].language, "de", "no preference keeps sniff order");
         let seen = server.await.expect("fixture server");
-        assert!(seen[0].contains("/de.vtt"), "first candidate fetched first: {seen:?}");
+        assert!(
+            seen[0].contains("/de.vtt"),
+            "first candidate fetched first: {seen:?}"
+        );
     }
 
     #[tokio::test]

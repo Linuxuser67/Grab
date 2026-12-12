@@ -468,7 +468,9 @@ fn should_auto_add_lookup(auto_add_enabled: bool, url: &str) -> bool {
     }
     url::Url::parse(url).is_ok_and(|parsed| {
         matches!(parsed.scheme(), "http" | "https")
-            && parsed.host_str().is_some_and(|host| host.contains('.'))
+            && parsed.host_str().is_some_and(|host| {
+                host.contains('.') && crate::download_net::is_public_destination_host(host)
+            })
     })
 }
 
@@ -6606,6 +6608,24 @@ mod tests {
         assert!(!should_auto_add_lookup(false, url));
         assert!(should_auto_add_lookup(true, url));
         assert!(!should_auto_add_lookup(true, "https://localhost/"));
+        // Clipboard auto-add must not probe non-public hosts: those stay
+        // on the explicit-submit path.
+        for private in [
+            "http://127.0.0.1:8080/clip.mp4",
+            "http://192.168.1.20/file.zip",
+            "http://169.254.169.254/latest/meta-data",
+            "https://foo.localhost/x",
+            "http://[::1]/x",
+        ] {
+            assert!(
+                !should_auto_add_lookup(true, private),
+                "no auto-add lookup for private destination: {private}"
+            );
+        }
+        assert!(should_auto_add_lookup(
+            true,
+            "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"
+        ));
         assert_eq!(
             AUTO_ADD_LOOKUP_DEBOUNCE,
             std::time::Duration::from_millis(800)

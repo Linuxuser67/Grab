@@ -433,6 +433,13 @@ impl DownloadManager {
     /// Remove one row without publishing an intermediate queue state. Bulk
     /// collection removal calls this for every member, then persists once.
     pub(super) fn remove_inner(self: &Rc<Self>, id: u64) {
+        // Selections are URL-keyed and peeked at spawn: a removed row must
+        // not bequeath its picker subset to a later add of the same URL.
+        if let Some(item) = self.find(id)
+            && crate::torrent::is_torrent(&item.url())
+        {
+            crate::torrent::drop_selection(&item.url());
+        }
         let _ = self.cancel_inner(id, true, Stop::Discard);
         if self
             .find(id)

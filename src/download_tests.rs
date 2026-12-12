@@ -2964,10 +2964,7 @@ fn removing_a_row_drops_its_staged_torrent_selection() {
         .join("grab-remove-selection")
         .to_string_lossy()
         .into_owned();
-    let manager = DownloadManager::new(
-        gio::ListStore::new::<DownloadItem>(),
-        test_settings(),
-    );
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
     let url = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
     let id = manager
         .restore_existing(&stored_row(url, &dest, "x.bin", DownloadStatus::Paused))

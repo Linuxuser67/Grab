@@ -6677,7 +6677,11 @@ async fn create_hls_probe_snapshot(input: &Path) -> Result<PathBuf, ManifestRunE
 
 /// Probe only the first video packet from the staged input. Growing HLS
 /// playlists are copied to a finite snapshot so FFprobe never waits for reloads.
-async fn probe_first_video_pts(ffmpeg: &Path, input: &Path) -> Result<f64, ManifestRunError> {
+async fn probe_first_video_pts(
+    ffmpeg: &Path,
+    input: &Path,
+    demuxer: Option<&'static str>,
+) -> Result<f64, ManifestRunError> {
     let probe_snapshot = if is_hls_playlist_input(input) {
         Some(create_hls_probe_snapshot(input).await?)
     } else {
@@ -6690,12 +6694,11 @@ async fn probe_first_video_pts(ffmpeg: &Path, input: &Path) -> Result<f64, Manif
         if is_hls_playlist_input(probe_input) {
             add_hls_staging_options(&mut command);
         } else {
-            command.args([
-                "-protocol_whitelist",
-                "file",
-                "-f",
-                local_mux_input_demuxer(probe_input),
-            ]);
+            // Prefer the caller's plumbed demuxer: destination-part inputs
+            // carry no container extension, so deriving from the name
+            // would pin the raw `data` demuxer and read no packets.
+            let pinned = demuxer.unwrap_or_else(|| local_mux_input_demuxer(probe_input));
+            command.args(["-protocol_whitelist", "file", "-f", pinned]);
         }
         command.kill_on_drop(true);
         let output = tokio::time::timeout(
@@ -6984,7 +6987,8 @@ async fn run_ffmpeg_with_offsets_timeout(
     }
 
     let preserved_video_start_pts = if options.timestamp_policy == InputTimestampPolicy::Preserve {
-        let first_video_pts = probe_first_video_pts(ffmpeg, video_input.path).await?;
+        let first_video_pts =
+            probe_first_video_pts(ffmpeg, video_input.path, video_input.demuxer).await?;
         let video_input_offset = video_input
             .timestamp_offset
             .unwrap_or("0")
@@ -7509,7 +7513,7 @@ printf '11.400000000\n'
             .expect("make fake ffprobe executable");
 
         assert_eq!(
-            probe_first_video_pts(&ffmpeg, &playlist)
+            probe_first_video_pts(&ffmpeg, &playlist, None)
                 .await
                 .expect("ffprobe should read the finite playlist snapshot"),
             11.4

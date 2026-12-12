@@ -152,6 +152,17 @@ static HANDOFF_REPLAY_CACHE: LazyLock<Mutex<HandoffReplayCache>> =
 static HLS_INSPECTION_REPLAY_CACHE: LazyLock<Mutex<HandoffReplayCache>> =
     LazyLock::new(|| Mutex::new(HandoffReplayCache::default()));
 
+/// Drop every reserved nonce. Called on pairing rotation: entries reserved
+/// under the old secret must not carry over to the new one.
+fn clear_handoff_replay_caches() {
+    for cache in [&HANDOFF_REPLAY_CACHE, &HLS_INSPECTION_REPLAY_CACHE] {
+        match cache.lock() {
+            Ok(mut guard) => guard.expires_at_ms.clear(),
+            Err(poisoned) => poisoned.into_inner().expires_at_ms.clear(),
+        }
+    }
+}
+
 struct HlsInspectionRateLimiter {
     tokens: f64,
     updated_at: Instant,
@@ -367,6 +378,11 @@ impl Pairing {
         write_secret(path, &secret)?;
         *self.secret.write().unwrap_or_else(|e| e.into_inner()) = secret;
         PAIRING_SECRET_RECOVERED.store(false, Ordering::Release);
+        // Rotation revokes derived state too: staged jars from the old
+        // secret must not attach to later spawns, and replay nonces
+        // reserved under it must not carry over.
+        purge_handoff_cookies();
+        clear_handoff_replay_caches();
         Ok(self.code())
     }
 
@@ -1445,23 +1461,61 @@ pub(crate) fn handoff_cookie_args(url: &str) -> Vec<String> {
 /// Synchronous cleanup retained only for deterministic unit-test fixtures.
 #[cfg(test)]
 pub(crate) fn discard_handoff_cookies(url: &str) {
-    if let Some(path) = take_handoff_cookie_path(url) {
+    if let Some(path) = take_resolved_handoff_cookie_path(url) {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// Remove the entry `handoff_entry` resolves for `url` (exact, then newest
+/// same-host fallback) and return its staged file. Finished downloads
+/// discard by their own URL, which often differs from the collection URL
+/// the jar was staged under; exact-key removal would leave it live.
+fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
+    let key = handoff_key(url)?;
+    let mut store = lock_handoff_cookies();
+    let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
+    let current = |entry: &HandoffCookies| {
+        store
+            .suppressed_hosts
+            .get(&host)
+            .is_none_or(|suppressed| entry.request_instant >= suppressed.at)
+    };
+    // Resolution mirrors handoff_entry (exact-if-current, else newest
+    // current same-host fallback). If nothing current resolves but the
+    // exact entry exists (suppressed), still take it: removing the old
+    // jar is what lets prune_suppression reclaim the host suppression.
+    let resolved_key = if store.by_key.get(&key).is_some_and(&current) {
+        Some(key.clone())
+    } else {
+        store
+            .order
+            .iter()
+            .rev()
+            .find_map(|candidate| {
+                let khost = url::Url::parse(candidate)
+                    .ok()?
+                    .host_str()?
+                    .to_ascii_lowercase();
+                (khost == host && store.by_key.get(candidate).is_some_and(&current))
+                    .then(|| candidate.clone())
+            })
+            .or_else(|| store.by_key.contains_key(&key).then(|| key.clone()))
+    };
+    let resolved_key = resolved_key?;
+    store.order.retain(|candidate| candidate != &resolved_key);
+    let path = store.by_key.remove(&resolved_key).map(|entry| entry.path);
+    prune_suppression(&mut store, &host);
+    path
 }
 
 /// Non-blocking variant: drop the in-memory entry now and unlink its file on
 /// the runtime's blocking pool. Safe for GTK callbacks and async handlers.
 pub(crate) fn discard_handoff_cookies_async(url: &str) {
-    if let Some(p) = take_handoff_cookie_path(url) {
+    if let Some(p) = take_resolved_handoff_cookie_path(url) {
         drop(crate::runtime::tokio_rt().spawn_blocking(move || {
             let _ = std::fs::remove_file(p);
         }));
     }
-}
-
-fn take_handoff_cookie_path(url: &str) -> Option<PathBuf> {
-    take_handoff_cookie_path_matching(url, |_| true)
 }
 
 /// Remove a URL entry only while it still owns the expected staged file.

@@ -1182,6 +1182,29 @@ fn failed_older_handoff_cleanup_cannot_remove_a_newer_jar() {
 }
 
 #[test]
+fn finished_discard_removes_the_resolved_same_host_fallback_entry() {
+    let _g = exclusive_blocking();
+    clear_handoff_cookies();
+    let collection_url = "https://discard-host.example/collection";
+    let jar = write_handoff_cookies(collection_url, &[cookie("c", "v")]).expect("jar");
+    assert!(store_handoff_cookies_at(
+        collection_url,
+        jar.clone(),
+        None,
+        Instant::now(),
+    ));
+
+    discard_handoff_cookies("https://discard-host.example/items/1.m3u8");
+
+    assert!(
+        handoff_entry("https://discard-host.example/items/1.m3u8").is_none(),
+        "the resolved fallback entry is removed by the finished discard"
+    );
+    assert!(!jar.exists(), "the staged jar file is unlinked");
+    clear_handoff_cookies();
+}
+
+#[test]
 fn same_host_fallback_uses_request_order_not_staging_completion_order() {
     let _g = exclusive_blocking();
     clear_handoff_cookies();
@@ -2240,6 +2263,55 @@ fn regenerate_changes_the_secret_and_persists_it() {
     let recovered = Pairing::load_or_create(&path).unwrap();
     assert_ne!(recovered.code(), code);
     assert!(pairing_secret_recovered());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn regenerate_purges_staged_handoff_cookies_and_replay_caches() {
+    let dir = std::env::temp_dir().join(format!("grab-pairing-purge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("extension-pairing");
+    let pairing = Pairing::load_or_create(&path).unwrap();
+    let jar_path = write_handoff_cookies("https://example.com/collection", &[cookie("c", "v")])
+        .expect("staged jar");
+    assert!(store_handoff_cookies_at(
+        "https://example.com/collection",
+        jar_path.clone(),
+        None,
+        Instant::now(),
+    ));
+    HANDOFF_REPLAY_CACHE
+        .lock()
+        .unwrap()
+        .expires_at_ms
+        .insert("nonce".to_string(), u64::MAX);
+    HLS_INSPECTION_REPLAY_CACHE
+        .lock()
+        .unwrap()
+        .expires_at_ms
+        .insert("nonce2".to_string(), u64::MAX);
+
+    pairing.regenerate(&path).unwrap();
+
+    assert!(
+        handoff_entry("https://example.com/collection").is_none(),
+        "staged jars do not survive rotation"
+    );
+    assert!(!jar_path.exists(), "the staged jar file is removed");
+    assert!(
+        HANDOFF_REPLAY_CACHE.lock().unwrap().expires_at_ms.is_empty(),
+        "handoff replay nonces are cleared"
+    );
+    assert!(
+        HLS_INSPECTION_REPLAY_CACHE
+            .lock()
+            .unwrap()
+            .expires_at_ms
+            .is_empty(),
+        "inspection replay nonces are cleared"
+    );
+    clear_handoff_cookies();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

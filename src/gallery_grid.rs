@@ -473,6 +473,7 @@ mod tests {
         assert_eq!(grid.selected_indices(), vec![1, 2]);
     }
 
+    #[test]
     fn append_stops_at_the_entry_and_byte_caps() {
         let grid = GalleryGrid::new();
         grid.append(&vec!["t".to_string(); MAX_PICKER_ENTRIES + 10]);

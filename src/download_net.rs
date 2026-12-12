@@ -1826,6 +1826,14 @@ mod tests {
             ),
             Err(CollectionHostError::UnsafeDestination)
         );
+        assert_eq!(
+            children.inherit(
+                "https://ordinary.example/list.m3u8",
+                "http://0.0.0.0:9/segment.ts",
+            ),
+            Err(CollectionHostError::UnsafeDestination),
+            "unspecified-address children are loopback too"
+        );
         // LAN-private children of an ordinary parent stay allowed: only
         // loopback (this machine) is special.
         children
@@ -1918,6 +1926,13 @@ mod tests {
             "::ffff:7f00:1",
             "::7f00:1",
             "64:ff9b::7f00:1",
+            // Unspecified addresses connect to the local host on Linux.
+            "0.0.0.0",
+            "0.1.2.3",
+            "::",
+            "[::]",
+            "::ffff:0.0.0.0",
+            "::ffff:0:0",
         ] {
             assert!(is_loopback_host(h), "loopback: {h}");
         }

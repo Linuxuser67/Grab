@@ -3183,6 +3183,72 @@ mod tests {
     }
 
     #[test]
+    fn rejects_oversized_segment_template_strings() {
+        let long = "a".repeat(5000);
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="{long}" duration="2"/><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "oversized inherited media template must be rejected, not cloned per representation"
+        );
+
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate initialization="{long}" media="seg-$Number$.m4s" duration="2"/><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "oversized inherited initialization template must be rejected"
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_segment_timeline() {
+        let entries = "<S d=\"2\"/>".repeat(MAX_SEGMENTS + 1);
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period duration="PT4S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate timescale="1" media="seg-$Number$.m4s"><SegmentTimeline>{entries}</SegmentTimeline></SegmentTemplate><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "timeline entries past the segment cap must be rejected"
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_segment_list_strings() {
+        let long_url = "i".repeat(5000);
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><SegmentList timescale="1"><Initialization sourceURL="{long_url}"/><SegmentURL media="segment.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "oversized inherited initialization URL must be rejected"
+        );
+
+        let segment = format!(r#"<SegmentURL media="{}"/>"#, "s".repeat(100));
+        let segments = segment.repeat(3000);
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><SegmentList timescale="1">{segments}</SegmentList></Representation></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "inherited segment media past the total byte bound must be rejected"
+        );
+    }
+
+    #[test]
+    fn rejects_adaptation_with_oversized_metadata() {
+        let mime = format!("video/mp4{}", "/".repeat(1000));
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="{mime}"><SegmentTemplate media="seg-$Number$.m4s" duration="2"/><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "an adaptation with oversized inherited metadata must not be retained per representation"
+        );
+    }
+
+    #[test]
     fn accepts_safe_representation_ids_used_by_common_packagers() {
         let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="2"/><Representation id="video=2400000,main+0" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#;
         let manifest = parse_dash_manifest(BASE_URL, mpd).expect("valid DASH manifest");

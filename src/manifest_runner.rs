@@ -2753,6 +2753,9 @@ pub(crate) async fn run_manifest_download(
         let caption_staging = staging.clone();
         let proxy = job.proxy.clone();
         let referer = job.referer.clone();
+        let preferred_caption_language = crate::video_prefs::subtitle_lang_active(
+            &crate::settings::AppSettings::new().subtitle_language(),
+        );
         caption_tasks.spawn(async move {
             crate::caption_intake::stage_handoff_captions(
                 &handoff_url,
@@ -2760,6 +2763,7 @@ pub(crate) async fn run_manifest_download(
                 &caption_staging,
                 proxy.as_ref(),
                 referer.as_deref(),
+                preferred_caption_language.as_deref(),
             )
             .await
             .into_iter()
@@ -4248,6 +4252,15 @@ async fn finalize_manifest_download(
             }
         }
     }
+    // Handoff captions carry their declared language on the staged track:
+    // tag the muxed stream with it instead of leaving the default `und`.
+    let external_subtitle_metadata = external_caption.as_ref().and_then(|caption| {
+        let language = caption.language.trim();
+        (!language.is_empty()).then(|| ManifestSubtitleMetadata {
+            language: Some(manifest_subtitle_language(Some(language)).to_string()),
+            ..Default::default()
+        })
+    });
     let subtitle_output_metadata = if external_caption.is_none() {
         match &tracks {
             Tracks::Hls {
@@ -4259,7 +4272,7 @@ async fn finalize_manifest_download(
             Tracks::DashLiveOffline { .. } => None,
         }
     } else {
-        None
+        external_subtitle_metadata.as_ref()
     };
     let declared_language = external_caption
         .as_ref()

@@ -42,6 +42,7 @@ pub(crate) async fn stage_handoff_captions(
     staging_dir: &Path,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     source_referer: Option<&str>,
+    preferred_language: Option<&str>,
 ) -> Vec<StagedCaption> {
     let deadline = tokio::time::Instant::now() + CAPTION_FETCH_BUDGET;
     if captions.is_empty() {
@@ -101,7 +102,14 @@ pub(crate) async fn stage_handoff_captions(
         }
     };
     let staged =
-        stage_with_client_and_referer(&client, &accepted, staging_dir, source_referer, deadline)
+        stage_with_client_and_referer(
+            &client,
+            &accepted,
+            staging_dir,
+            source_referer,
+            deadline,
+            preferred_language,
+        )
             .await;
     drop(leases);
     staged
@@ -116,6 +124,7 @@ pub(crate) async fn publish_handoff_captions(
     item_id: u64,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     source_referer: Option<&str>,
+    preferred_language: Option<&str>,
 ) -> Vec<String> {
     // The extension sends candidates only after pairing them with a video
     // element. Signed media URLs often have no meaningful file extension.
@@ -164,8 +173,15 @@ pub(crate) async fn publish_handoff_captions(
             return Vec::new();
         }
     };
-    let staged =
-        stage_handoff_captions(handoff_url, captions, &staging_dir, proxy, source_referer).await;
+    let staged = stage_handoff_captions(
+        handoff_url,
+        captions,
+        &staging_dir,
+        proxy,
+        source_referer,
+        preferred_language,
+    )
+    .await;
     let mut published_sidecars = Vec::new();
     for caption in staged {
         let format = caption
@@ -522,7 +538,23 @@ async fn stage_with_client(
     staging_dir: &Path,
 ) -> Vec<StagedCaption> {
     let deadline = tokio::time::Instant::now() + CAPTION_FETCH_BUDGET;
-    stage_with_client_and_referer(client, captions, staging_dir, None, deadline).await
+    stage_with_client_and_referer(client, captions, staging_dir, None, deadline, None).await
+}
+
+/// Preference tier for one candidate: configured language first, then the
+/// English fallback the rendition path uses, then everything else in its
+/// original (sniff) order. Stable sorting keeps tiers internally ordered.
+fn caption_preference_tier(preferred: Option<&str>, language: &str) -> u8 {
+    let Some(preferred) = preferred else {
+        return 2;
+    };
+    if crate::manifest_plan::subtitle_language_matches(preferred, language) {
+        0
+    } else if crate::manifest_plan::subtitle_language_matches("en", language) {
+        1
+    } else {
+        2
+    }
 }
 
 async fn stage_with_client_and_referer(
@@ -531,13 +563,20 @@ async fn stage_with_client_and_referer(
     staging_dir: &Path,
     source_referer: Option<&str>,
     deadline: tokio::time::Instant,
+    preferred_language: Option<&str>,
 ) -> Vec<StagedCaption> {
     let mut staged = Vec::new();
     if let Err(error) = crate::video_staging::ensure_real_staging_leaf(staging_dir) {
         tracing::warn!(error = %error, "caption staging directory unavailable; continuing without captions");
         return staged;
     }
-    for caption in captions {
+    // The extension orders by sniff proximity, not language: apply the
+    // configured preference here so the first usable track is in the
+    // user's language when one exists. Fetch count is unchanged in the
+    // worst case (same candidates, same stop-at-first-usable).
+    let mut ordered: Vec<&Caption> = captions.to_vec();
+    ordered.sort_by_key(|caption| caption_preference_tier(preferred_language, &caption.language));
+    for caption in ordered {
         if tokio::time::Instant::now() >= deadline {
             tracing::warn!("caption candidates exhausted the total 10-second budget");
             break;
@@ -545,8 +584,8 @@ async fn stage_with_client_and_referer(
         match stage_one(client, caption, staging_dir, source_referer, deadline).await {
             Ok(item) => {
                 // Finalization selects one external track. Stop after the
-                // first usable candidate (the browser orders these by match
-                // quality) instead of downloading and retaining unused files.
+                // first usable candidate in preference order instead of
+                // downloading and retaining unused files.
                 staged.push(item);
                 break;
             }
@@ -1543,6 +1582,7 @@ mod tests {
             directory.path(),
             None,
             None,
+            None,
         )
         .await;
 
@@ -1758,6 +1798,7 @@ mod tests {
             directory.path(),
             Some("http://source.example.test/watch/private?token=secret#player"),
             tokio::time::Instant::now() + CAPTION_FETCH_BUDGET,
+            None,
         )
         .await;
 
@@ -1800,6 +1841,7 @@ mod tests {
             directory.path(),
             Some("http://source.example.test/watch/private?token=secret"),
             tokio::time::Instant::now() + CAPTION_FETCH_BUDGET,
+            None,
         )
         .await;
 
@@ -1845,6 +1887,7 @@ mod tests {
             directory.path(),
             Some("http://source.example.test/watch?token=secret"),
             tokio::time::Instant::now() + CAPTION_FETCH_BUDGET,
+            None,
         )
         .await;
 

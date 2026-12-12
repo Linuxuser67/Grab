@@ -130,6 +130,10 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
                     ctx.item_id,
                     proxy.as_ref(),
                     ctx.referer.as_deref(),
+                    crate::video_prefs::subtitle_lang_active(
+                        &crate::settings::AppSettings::new().subtitle_language(),
+                    )
+                    .as_deref(),
                 )
                 .await
             }

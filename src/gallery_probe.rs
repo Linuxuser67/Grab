@@ -222,7 +222,11 @@ fn apply_guarded_proxy(
         .ok()
         .and_then(|parsed| parsed.host_str().map(str::to_string))
     else {
-        return Ok(false);
+        // Fail closed: a hostless/unparseable URL must never spawn the
+        // extractor without the guarded proxy.
+        return Err(GalleryError::probe(
+            "Cannot safely enforce public-address checks for an unparseable page URL".to_string(),
+        ));
     };
     if !crate::download_net::is_untrusted_handoff_host(&host) {
         return Ok(false);

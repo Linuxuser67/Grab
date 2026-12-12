@@ -1119,8 +1119,28 @@ fn codec_label(codecs: Option<&str>) -> Option<String> {
 
 fn short_label(value: &str) -> String {
     const MAX_LABEL_CHARS: usize = 36;
-    let mut label = value.chars().take(MAX_LABEL_CHARS).collect::<String>();
-    if value.chars().count() > MAX_LABEL_CHARS {
+    static FORMAT_CHARACTERS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let format_characters = FORMAT_CHARACTERS.get_or_init(|| {
+        regex::Regex::new(r"\p{Cf}").expect("Unicode format-character regex is valid")
+    });
+    // Server-controlled names reach picker labels: strip control and
+    // Unicode format characters (bidi overrides can visually reorder the
+    // appended quality text), mirroring sanitize_display_name.
+    let mut label = String::new();
+    let mut kept = 0usize;
+    let mut buffer = [0; 4];
+    for character in value.chars() {
+        if character.is_control()
+            || format_characters.is_match(character.encode_utf8(&mut buffer))
+        {
+            continue;
+        }
+        kept += 1;
+        if kept <= MAX_LABEL_CHARS {
+            label.push(character);
+        }
+    }
+    if kept > MAX_LABEL_CHARS {
         label.push('…');
     }
     label

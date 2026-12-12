@@ -78,7 +78,9 @@ fn identity_from_path(path: &Path) -> std::io::Result<DestinationIdentity> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        // O_NONBLOCK: a swapped-in FIFO must fail the is_file check in
+        // identity_from_file instead of blocking the rollback worker.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     }
     let file = options.open(path)?;
     identity_from_file(&file)

@@ -102,10 +102,13 @@ pub(crate) fn redact_query_tokens(text: &str) -> String {
                 // URL-shaped token: strip userinfo, redact token-like path
                 // segments, and cut the query/fragment as before.
                 let after_scheme = &token[scheme_end + 3..];
-                let (authority, path) = match after_scheme.find('/') {
-                    Some(slash) => (&after_scheme[..slash], &after_scheme[slash..]),
-                    None => (after_scheme, ""),
-                };
+                // The authority ends at the first path/query/fragment
+                // delimiter; a path-less URL's `?query`/`#fragment` must not
+                // survive inside the logged host.
+                let authority_end = after_scheme
+                    .find(['/', '?', '#'])
+                    .unwrap_or(after_scheme.len());
+                let (authority, path) = after_scheme.split_at(authority_end);
                 let host = match authority.rfind('@') {
                     Some(at) => &authority[at + 1..],
                     None => authority,

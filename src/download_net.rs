@@ -1783,6 +1783,40 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_manifest_child_loopback_is_refused_unless_parent_is_loopback() {
+        let mut children = PublicResolutionSet::default();
+        assert_eq!(
+            children.inherit(
+                "https://ordinary.example/list.m3u8",
+                "http://127.0.0.1:9/segment.ts",
+            ),
+            Err(CollectionHostError::UnsafeDestination)
+        );
+        assert_eq!(
+            children.inherit(
+                "https://ordinary.example/list.m3u8",
+                "http://localhost/segment.ts",
+            ),
+            Err(CollectionHostError::UnsafeDestination)
+        );
+        // LAN-private children of an ordinary parent stay allowed: only
+        // loopback (this machine) is special.
+        children
+            .inherit(
+                "https://ordinary.example/list.m3u8",
+                "http://192.168.1.5/segment.ts",
+            )
+            .expect("LAN child of an ordinary parent is allowed");
+        // A loopback parent the user opened may list loopback children.
+        children
+            .inherit(
+                "http://127.0.0.1:8080/list.m3u8",
+                "http://127.0.0.1:8080/segment.ts",
+            )
+            .expect("loopback child of a loopback parent is allowed");
+    }
+
+    #[test]
     fn public_resolution_cap_fails_closed() {
         let _test_lock = lock_untrusted_handoff_policy_for_test();
         let cache = UNTRUSTED_HANDOFF_HOSTS.get_or_init(Default::default);

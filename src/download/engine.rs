@@ -2211,14 +2211,23 @@ impl DownloadManager {
             settings.torrent_listen_port(),
             settings.torrent_upnp(),
         );
-        let net = crate::torrent::plan_torrent_net(
+        let net = match crate::torrent::plan_torrent_net(
             settings.torrent_dht(),
             settings.torrent_lsd(),
             listen_port,
             upnp,
             trackers,
             proxy.as_ref(),
-        );
+        ) {
+            Ok(net) => net,
+            Err(e) => {
+                item.set_detail(e.to_string());
+                item.set_status(DownloadStatus::Failed);
+                self.changed();
+                self.start_next();
+                return;
+            }
+        };
         let is_file = crate::torrent::is_torrent_url(&magnet);
         let source = if is_file {
             match crate::torrent::archive_path_for_url(&magnet) {

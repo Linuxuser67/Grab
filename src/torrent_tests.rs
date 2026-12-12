@@ -285,7 +285,7 @@ fn torrent_socks_url_accepts_only_socks() {
         socks.torrent_socks_url().as_deref(),
         Some("socks5://127.0.0.1:9050")
     );
-    // HTTP(S) proxies have no engine peer path: direct, never fail.
+    // HTTP(S) proxies have no engine peer path: torrent planning fails closed on them.
     let http = manual_proxy("http").expect("proxied");
     assert_eq!(http.torrent_socks_url(), None);
 }
@@ -322,7 +322,7 @@ fn torrent_net_plan_direct_passthrough() {
         "udp://tracker.example:80".to_string(),
         "https://tracker.example/announce".to_string(),
     ]);
-    let plan = plan_torrent_net(true, true, 6881, true, trackers.clone(), None);
+    let plan = plan_torrent_net(true, true, 6881, true, trackers.clone(), None).unwrap();
     assert!(plan.dht);
     assert!(plan.lsd);
     assert_eq!(plan.listen_port, 6881);
@@ -334,7 +334,7 @@ fn torrent_net_plan_direct_passthrough() {
 #[test]
 fn torrent_net_plan_upnp_defaults_off() {
     // UPnP is user-configurable via the torrent-upnp setting; the plan respects the passed flag.
-    let plan = plan_torrent_net(true, true, 6881, false, None, None);
+    let plan = plan_torrent_net(true, true, 6881, false, None, None).unwrap();
     assert!(plan.dht);
     assert_eq!(plan.listen_port, 6881);
     assert!(!plan.upnp);
@@ -354,7 +354,8 @@ fn torrent_net_plan_socks_darkens_unproxyable() {
             "https://tracker.example/announce".to_string(),
         ]),
         socks.as_ref(),
-    );
+    )
+    .unwrap();
     // DHT, LSD, listener and UDP trackers would leak around the tunnel.
     assert!(!plan.dht);
     assert!(!plan.lsd);
@@ -377,19 +378,19 @@ fn torrent_net_plan_socks_all_udp_trackers_means_none() {
         true,
         Some(vec!["udp://tracker.example:80".to_string()]),
         socks.as_ref(),
-    );
+    )
+    .unwrap();
     assert_eq!(plan.trackers, None);
     assert!(plan.socks_proxy.is_some());
 }
 
 #[test]
-fn torrent_net_plan_http_proxy_stays_direct() {
+fn torrent_net_plan_http_proxy_fails_closed() {
     let http = manual_proxy("http");
-    let plan = plan_torrent_net(true, true, 6881, true, None, http.as_ref());
-    assert!(plan.dht);
-    assert_eq!(plan.listen_port, 6881);
-    assert!(plan.upnp);
-    assert_eq!(plan.socks_proxy, None);
+    assert!(
+        plan_torrent_net(true, true, 6881, true, None, http.as_ref()).is_err(),
+        "an HTTP(S) proxy cannot carry torrent peers; refusing beats leaking the real IP"
+    );
 }
 
 #[test]

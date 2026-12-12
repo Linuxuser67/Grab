@@ -11,7 +11,7 @@ pub(crate) struct ResolvedProxy {
 }
 
 impl ResolvedProxy {
-    /// SOCKS5 URL for torrents: `socks5h://` normalizes to `socks5://` (librqbit demands it); peers arrive as IPs so nothing leaks, HTTP(S) yields `None` (no CONNECT path, stays direct).
+    /// SOCKS5 URL for torrents: `socks5h://` normalizes to `socks5://` (librqbit demands it); peers arrive as IPs so nothing leaks, HTTP(S) yields `None` (no CONNECT path; torrent planning fails closed on it).
     pub fn torrent_socks_url(&self) -> Option<String> {
         let rest = self
             .cli_url

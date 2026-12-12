@@ -922,18 +922,25 @@ async fn attempt_once(
                         let vmatch = ctx.if_range.get().map(|session| {
                             validator_match(session, etag.as_deref(), last_modified.as_deref())
                         });
+                        // HEAD responses carry no body: hyper zeroes the
+                        // decoded length, so read the raw header instead.
+                        let head_length = hresp
+                            .headers()
+                            .get(reqwest::header::CONTENT_LENGTH)
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|text| text.trim().parse::<u64>().ok());
                         let verified = claim.verify(&ctx.dest).await;
                         let llen = local_len(&ctx.dest).await;
                         let holes = has_holes(&ctx.dest).await;
                         eprintln!(
-                            "HEADDBG status={} cl={:?} vmatch={vmatch:?} verify_ok={} local_len={llen:?} start={start} holes={holes} session={:?}",
+                            "HEADDBG status={} headers={:?} head_length={head_length:?} vmatch={vmatch:?} verify_ok={} local_len={llen:?} start={start} holes={holes} session={:?}",
                             hresp.status(),
-                            hresp.content_length(),
+                            hresp.headers(),
                             verified.is_ok(),
                             ctx.if_range.get().map(|s| s.as_str()),
                         );
                         already_complete = hresp.status().is_success()
-                            && hresp.content_length() == Some(start)
+                            && head_length == Some(start)
                             && vmatch != Some(ValidatorMatch::Changed)
                             && verified.is_ok()
                             && llen == Some(start)

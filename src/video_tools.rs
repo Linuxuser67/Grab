@@ -384,7 +384,7 @@ fn secure_lib_dir(dir: &Path) -> bool {
         if metadata.uid() != crate::download_net::current_uid() {
             return false;
         }
-        if metadata.permissions().mode() & 0o022 != 0
+        if metadata.permissions().mode() & 0o777 != 0o700
             && std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).is_err()
         {
             return false;

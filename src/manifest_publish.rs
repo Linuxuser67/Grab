@@ -78,7 +78,9 @@ fn identity_from_path(path: &Path) -> std::io::Result<DestinationIdentity> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        // O_NONBLOCK: a swapped-in FIFO must fail the is_file check in
+        // identity_from_file instead of blocking the rollback worker.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     }
     let file = options.open(path)?;
     identity_from_file(&file)
@@ -542,6 +544,25 @@ pub(crate) async fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn identity_from_path_rejects_fifo_without_blocking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("dest.fifo");
+        let c_path =
+            std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).expect("fifo path");
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(identity_from_path(&path));
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("identity check must not block on a FIFO");
+        assert!(result.is_err(), "a FIFO is not a publishable regular file");
+    }
 
     struct DiscardAfterFirstWrite<'a> {
         file: &'a mut std::fs::File,

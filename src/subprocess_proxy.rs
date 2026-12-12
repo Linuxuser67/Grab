@@ -61,6 +61,17 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
+/// Whether a header must never be forwarded to the origin. The name
+/// comparison trims and case-folds exactly like the authentication
+/// matcher, so a whitespace-padded Proxy-Authorization cannot slip the
+/// token to the remote server under a disguised name.
+fn proxy_forward_strips_header(name: &str) -> bool {
+    let name = name.trim();
+    name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("proxy-connection")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+}
+
 /// Match exactly one Proxy-Authorization header; duplicated headers are rejected.
 fn proxy_authorization_matches(header: &[u8], expected: &str) -> bool {
     let text = String::from_utf8_lossy(header);
@@ -540,10 +551,7 @@ async fn serve_connection(
         let Some((name, _)) = line.split_once(':') else {
             continue;
         };
-        if name.eq_ignore_ascii_case("connection")
-            || name.eq_ignore_ascii_case("proxy-connection")
-            || name.eq_ignore_ascii_case("proxy-authorization")
-        {
+        if proxy_forward_strips_header(name) {
             continue;
         }
         forwarded.push_str(line);
@@ -562,6 +570,15 @@ async fn serve_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stripped_proxy_headers_match_with_surrounding_whitespace() {
+        assert!(proxy_forward_strips_header(" Proxy-Authorization "));
+        assert!(proxy_forward_strips_header("connection"));
+        assert!(proxy_forward_strips_header("PROXY-CONNECTION"));
+        assert!(!proxy_forward_strips_header("Authorization"));
+        assert!(!proxy_forward_strips_header("Host"));
+    }
 
     #[test]
     fn proxy_started_from_short_lived_runtime_survives_runtime_drop() {

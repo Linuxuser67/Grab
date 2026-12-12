@@ -1480,7 +1480,7 @@ fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
             .get(&host)
             .is_none_or(|suppressed| entry.request_instant >= suppressed.at)
     };
-    let resolved_key = if store.by_key.get(&key).is_some_and(|entry| current(entry)) {
+    let resolved_key = if store.by_key.get(&key).is_some_and(&current) {
         key.clone()
     } else {
         store.order.iter().rev().find_map(|candidate| {

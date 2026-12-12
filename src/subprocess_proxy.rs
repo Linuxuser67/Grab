@@ -101,6 +101,12 @@ const TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PROXY_CONNECTIONS: usize = 64;
 static PROXY_CONNECTIONS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_PROXY_CONNECTIONS)));
+/// Pre-auth stage bound: idle unauthenticated connections hold only these
+/// (plus the header timeout), never the main permits authenticated
+/// extractor traffic needs.
+const MAX_PREAUTH_CONNECTIONS: usize = 128;
+static PROXY_PREAUTH_CONNECTIONS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_PREAUTH_CONNECTIONS)));
 static PROXY_CLOCK_ORIGIN: OnceLock<Instant> = OnceLock::new();
 
 fn proxy_clock_ms() -> u64 {
@@ -263,7 +269,8 @@ fn start_proxy_listener(
                 .ok_or_else(|| "guarded proxy state was not initialized".to_string())?;
             runtime.spawn(async move {
                 loop {
-                    let permit = match Arc::clone(&PROXY_CONNECTIONS).acquire_owned().await {
+                    let permit = match Arc::clone(&PROXY_PREAUTH_CONNECTIONS).acquire_owned().await
+                    {
                         Ok(permit) => permit,
                         Err(_) => return,
                     };
@@ -271,9 +278,8 @@ fn start_proxy_listener(
                         Ok((stream, _peer)) => {
                             let expected_authorization = expected_authorization.clone();
                             tokio::spawn(async move {
-                                let _permit = permit;
                                 if let Err(e) =
-                                    serve_connection(stream, &expected_authorization).await
+                                    serve_connection(stream, &expected_authorization, permit).await
                                 {
                                     tracing::debug!(error = %e, "guarded extractor proxy request failed");
                                 }
@@ -458,6 +464,7 @@ async fn reply_proxy_auth_required(stream: &mut TcpStream) -> io::Result<()> {
 async fn serve_connection(
     mut client: TcpStream,
     expected_authorization: &str,
+    preauth_permit: tokio::sync::OwnedSemaphorePermit,
 ) -> std::io::Result<()> {
     let (header, trailing) = match read_header_with_timeout(&mut client, HEADER_TIMEOUT).await {
         Ok(parts) => parts,
@@ -474,6 +481,19 @@ async fn serve_connection(
         reply_proxy_auth_required(&mut client).await?;
         return Ok(());
     }
+    // Authenticated: trade the pre-auth permit for a main connection permit
+    // held for the proxied exchange. Idle unauthenticated connections never
+    // reach this line, so they cannot exhaust the main budget.
+    drop(preauth_permit);
+    let _permit = match Arc::clone(&PROXY_CONNECTIONS).acquire_owned().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "guarded extractor proxy is shutting down",
+            ));
+        }
+    };
     let text = String::from_utf8_lossy(&header);
     let mut lines = text.split("\r\n");
     let Some(request_line) = lines.next() else {
@@ -645,6 +665,56 @@ mod tests {
         assert!(semaphore.try_acquire().is_ok());
     }
 
+    #[test]
+    fn unauthenticated_idle_connections_do_not_exhaust_proxy_permits() {
+        let state = OnceLock::new();
+        let proxy_url = crate::runtime::tokio_rt()
+            .block_on(async {
+                let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+                start_proxy_listener(listener, &state, "test-token".to_string())
+            })
+            .expect("start guarded proxy");
+        let parsed = url::Url::parse(&proxy_url).expect("proxy URL");
+        let address: SocketAddr = format!(
+            "{}:{}",
+            parsed.host_str().expect("proxy host"),
+            parsed.port().expect("proxy port")
+        )
+        .parse()
+        .expect("proxy address");
+
+        let response = crate::runtime::tokio_rt()
+            .block_on(async {
+                // Fill every main connection permit with idle sockets that
+                // never authenticate or send a byte.
+                let mut idle = Vec::new();
+                for _ in 0..MAX_PROXY_CONNECTIONS {
+                    idle.push(TcpStream::connect(address).await?);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                // An authenticated request must still be served: permit
+                // exhaustion by unauthenticated idlers would starve it.
+                let mut client = TcpStream::connect(address).await?;
+                let request = format!(
+                    "CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\nProxy-Authorization: {}\r\n\r\n",
+                    proxy_authorization_header("test-token")
+                );
+                client.write_all(request.as_bytes()).await?;
+                let mut response = Vec::new();
+                tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+                    .await
+                    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "request timed out"))??;
+                drop(idle);
+                Ok::<_, io::Error>(response)
+            })
+            .expect("authenticated request served despite idle unauthenticated connections");
+        assert!(
+            String::from_utf8_lossy(&response).starts_with("HTTP/1.1 403"),
+            "proxy must reject private CONNECT targets: {}",
+            String::from_utf8_lossy(&response)
+        );
+    }
+
     #[tokio::test]
     async fn proxy_dns_and_connect_attempt_timeout_is_enforced() {
         let error = connect_with_timeout(
@@ -729,7 +799,11 @@ mod tests {
         let expected_authorization = proxy_authorization_header("test-token");
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            serve_connection(stream, &expected_authorization)
+            let preauth_permit = Arc::clone(&PROXY_PREAUTH_CONNECTIONS)
+                .acquire_owned()
+                .await
+                .unwrap();
+            serve_connection(stream, &expected_authorization, preauth_permit)
                 .await
                 .unwrap();
         });

@@ -435,8 +435,13 @@ impl DownloadManager {
     pub(super) fn remove_inner(self: &Rc<Self>, id: u64) {
         // Selections are URL-keyed and peeked at spawn: a removed row must
         // not bequeath its picker subset to a later add of the same URL.
+        // Duplicate rows for one URL can coexist, though: only revoke when
+        // this was the last row referencing it.
         if let Some(item) = self.find(id)
             && crate::torrent::is_torrent(&item.url())
+            && !self
+                .items()
+                .any(|other| other.id() != id && other.url() == item.url())
         {
             crate::torrent::drop_selection(&item.url());
         }

@@ -2982,6 +2982,41 @@ fn removing_a_row_drops_its_staged_torrent_selection() {
 }
 
 #[test]
+fn removing_one_duplicate_row_keeps_the_staged_selection_for_the_other() {
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("remove-selection-duplicate");
+    let dest = std::env::temp_dir()
+        .join("grab-remove-selection-dup")
+        .to_string_lossy()
+        .into_owned();
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let url = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    let first = manager
+        .restore_existing(&stored_row(url, &dest, "x.bin", DownloadStatus::Paused))
+        .expect("first row created")
+        .id();
+    let second = manager
+        .restore_existing(&stored_row(url, &dest, "x.bin", DownloadStatus::Paused))
+        .expect("duplicate row created")
+        .id();
+    crate::torrent::stage_selection(url, vec![1]);
+
+    manager.remove(first);
+    assert_eq!(
+        crate::torrent::get_selection(url),
+        Some(vec![1]),
+        "the surviving duplicate row keeps its staged selection"
+    );
+
+    manager.remove(second);
+    assert_eq!(
+        crate::torrent::get_selection(url),
+        None,
+        "removing the last row for the URL revokes the selection"
+    );
+}
+
+#[test]
 fn staged_selection_survives_respawn() {
     // Regression: take-once lost the file filter on re-spawn; selections now peek until pruned.
     let url = "torrent:/tmp/grab-test-sel.torrent";

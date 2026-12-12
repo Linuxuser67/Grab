@@ -1138,6 +1138,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_label_strips_bidi_and_control_characters() {
+        assert_eq!(short_label("a\u{202e}b\u{200e}c"), "abc");
+        assert_eq!(short_label("x\u{0007}y"), "xy");
+        assert_eq!(short_label("plain label"), "plain label");
+    }
+
+    #[test]
     fn subtitle_preference_uses_english_fallback_but_not_manifest_default() {
         let choices = vec![
             ManifestSubtitleChoice {

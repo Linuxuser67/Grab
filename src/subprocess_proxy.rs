@@ -564,6 +564,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stripped_proxy_headers_match_with_surrounding_whitespace() {
+        assert!(proxy_forward_strips_header(" Proxy-Authorization "));
+        assert!(proxy_forward_strips_header("connection"));
+        assert!(proxy_forward_strips_header("PROXY-CONNECTION"));
+        assert!(!proxy_forward_strips_header("Authorization"));
+        assert!(!proxy_forward_strips_header("Host"));
+    }
+
+    #[test]
     fn proxy_started_from_short_lived_runtime_survives_runtime_drop() {
         // Local state makes the test independent of other tests that might
         // initialize the process-wide proxy before this test runs.

@@ -543,6 +543,25 @@ pub(crate) async fn publish(
 mod tests {
     use super::*;
 
+    #[test]
+    #[cfg(unix)]
+    fn identity_from_path_rejects_fifo_without_blocking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("dest.fifo");
+        let c_path =
+            std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).expect("fifo path");
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(identity_from_path(&path));
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("identity check must not block on a FIFO");
+        assert!(result.is_err(), "a FIFO is not a publishable regular file");
+    }
+
     struct DiscardAfterFirstWrite<'a> {
         file: &'a mut std::fs::File,
         gate: Arc<crate::attempt_gate::AttemptGate>,

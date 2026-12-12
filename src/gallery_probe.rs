@@ -1113,6 +1113,16 @@ mod capped_line_reader_tests {
 mod tests {
     use super::*;
 
+    #[test]
+    fn guarded_proxy_fails_closed_on_unparseable_page_url() {
+        let mut cmd = tokio::process::Command::new("true");
+        let result = apply_guarded_proxy(&mut cmd, "not a url", false);
+        assert!(
+            result.is_err(),
+            "hostless URLs must never spawn gallery-dl unguarded: {result:?}"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn run_timeout_is_a_probe_error() {

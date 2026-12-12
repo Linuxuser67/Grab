@@ -916,17 +916,32 @@ async fn attempt_once(
                     &ctx.user_agent,
                     ctx.referer_context(),
                 );
-                if let Ok(hresp) = execute_with_timeout(&ctx.client, hreq, ctx.timeout).await {
-                    let (_, etag, last_modified) = response_validators(&hresp);
-                    already_complete = hresp.status().is_success()
-                        && hresp.content_length() == Some(start)
-                        && ctx.if_range.get().is_none_or(|session| {
+                match execute_with_timeout(&ctx.client, hreq, ctx.timeout).await {
+                    Ok(hresp) => {
+                        let (_, etag, last_modified) = response_validators(&hresp);
+                        let vmatch = ctx.if_range.get().map(|session| {
                             validator_match(session, etag.as_deref(), last_modified.as_deref())
-                                != ValidatorMatch::Changed
-                        })
-                        && claim.verify(&ctx.dest).await.is_ok()
-                        && local_len(&ctx.dest).await == Some(start)
-                        && !has_holes(&ctx.dest).await;
+                        });
+                        let verified = claim.verify(&ctx.dest).await;
+                        let llen = local_len(&ctx.dest).await;
+                        let holes = has_holes(&ctx.dest).await;
+                        eprintln!(
+                            "HEADDBG status={} cl={:?} vmatch={vmatch:?} verify_ok={} local_len={llen:?} start={start} holes={holes} session={:?}",
+                            hresp.status(),
+                            hresp.content_length(),
+                            verified.is_ok(),
+                            ctx.if_range.get().map(|s| s.as_str()),
+                        );
+                        already_complete = hresp.status().is_success()
+                            && hresp.content_length() == Some(start)
+                            && vmatch != Some(ValidatorMatch::Changed)
+                            && verified.is_ok()
+                            && llen == Some(start)
+                            && !holes;
+                    }
+                    Err(error) => {
+                        eprintln!("HEADDBG execute err: {error}");
+                    }
                 }
             }
             if already_complete {

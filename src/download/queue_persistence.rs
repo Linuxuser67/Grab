@@ -442,6 +442,44 @@ impl DownloadManager {
     }
 }
 
+#[cfg(all(test, unix))]
+mod queue_dir_ownership_tests {
+    use super::ensure_private_queue_dir;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn ensure_private_queue_dir_tightens_loose_owned_dir() {
+        let root =
+            std::env::temp_dir().join(format!("grab-queue-dir-loose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ensure_private_queue_dir(&root));
+        assert_eq!(
+            std::fs::metadata(&root).unwrap().permissions().mode() & 0o077,
+            0,
+            "loose owned queue dir is tightened to owner-only"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_private_queue_dir_refuses_symlink() {
+        let root =
+            std::env::temp_dir().join(format!("grab-queue-dir-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(
+            !ensure_private_queue_dir(&link),
+            "a symlinked queue dir must be refused"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[cfg(test)]
 mod referrer_persistence_tests {
     use super::DownloadManager;

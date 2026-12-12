@@ -49,7 +49,7 @@ fn ensure_private_queue_dir(parent: &std::path::Path) -> bool {
         if metadata.uid() != crate::download_net::current_uid() {
             return false;
         }
-        if metadata.permissions().mode() & 0o022 != 0 {
+        if metadata.permissions().mode() & 0o777 != 0o700 {
             return std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
                 .is_ok();
         }

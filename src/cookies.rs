@@ -275,8 +275,9 @@ pub(crate) async fn export_cookies_to_file(
     cookies_browser: &str,
     page_url: &str,
     timeout: Duration,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
 ) -> Option<StagedCookies> {
-    stage_cookie_file(youtube_bin, cookies_browser, page_url, timeout).await
+    stage_cookie_file(youtube_bin, cookies_browser, page_url, timeout, proxy).await
 }
 
 /// Dump one profile's cookies through yt-dlp to a temp file. Its RAII owner
@@ -286,8 +287,9 @@ async fn export_cookies(
     cookies_browser: &str,
     page_url: &str,
     timeout: Duration,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
 ) -> Option<String> {
-    let staged = stage_cookie_file(youtube_bin, cookies_browser, page_url, timeout).await?;
+    let staged = stage_cookie_file(youtube_bin, cookies_browser, page_url, timeout, proxy).await?;
     // A full profile dump can be large: read it on the blocking pool, not a worker.
     tokio::fs::read_to_string(staged.path()).await.ok()
 }
@@ -299,6 +301,7 @@ async fn stage_cookie_file(
     cookies_browser: &str,
     page_url: &str,
     timeout: Duration,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
 ) -> Option<StagedCookies> {
     // Runtime readiness is managed by the caller so its deadline can cover
     // Deno provisioning plus this export subprocess.
@@ -333,6 +336,11 @@ async fn stage_cookie_file(
             return None;
         }
     };
+    // The export spawn honors the attempt's configured proxy like every
+    // other yt-dlp spawn (argv before the identity args' `--` separator);
+    // the guarded handoff env then overrides it for untrusted hosts.
+    cmd.args(crate::video_argv::proxy_cli_args(proxy));
+    crate::video_spawn::apply_configured_proxy_env(&mut cmd, proxy);
     cmd.args(&identity_args);
     crate::video_spawn::apply_guarded_proxy_env(&mut cmd, guarded_proxy.as_deref());
     cmd.stdin(std::process::Stdio::null())
@@ -377,6 +385,7 @@ pub(crate) async fn jar_for_browser(
     cookies_browser: &str,
     youtube_bin: &Path,
     page_url: &str,
+    proxy: Option<&crate::net_types::ResolvedProxy>,
 ) -> Option<Arc<reqwest::cookie::Jar>> {
     if cookies_browser.is_empty() || cookies_browser == "none" {
         return None;
@@ -391,20 +400,32 @@ pub(crate) async fn jar_for_browser(
     // Validated here (not inside the exporter) so an unknown browser still
     // fails closed instead of exporting with no --cookies-from-browser.
     crate::video_tools::cookies_browser_spec(cookies_browser)?;
+    // Stamp the export start: a fresher entry that lands while this export
+    // runs (e.g. after a browser logout) must not be overwritten by this
+    // slower, older snapshot, and this snapshot's TTL runs from its start.
+    let export_started_at = Instant::now();
     let text = export_cookies(
         youtube_bin,
         cookies_browser,
         page_url,
         Duration::from_secs(120),
+        proxy,
     )
     .await?;
     let (jar, count) = jar_from_export(&text);
     tracing::debug!(cookies = count, "exported browser cookies");
-    crate::runtime::lock_recover(jar_cache()).insert(
+    let mut cache = crate::runtime::lock_recover(jar_cache());
+    if let Some(existing) = cache.get(cookies_browser)
+        && existing.at > export_started_at
+    {
+        let (fresh_jar, _) = jar_from_export(&existing.text);
+        return Some(fresh_jar);
+    }
+    cache.insert(
         cookies_browser.to_string(),
         CachedJar {
             text,
-            at: Instant::now(),
+            at: export_started_at,
         },
     );
     // Empty jar is valid (logged-out profile): send no Cookie header.
@@ -688,5 +709,121 @@ mod tests {
             after_creation,
             &owned
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cookie_export_spawn_uses_configured_proxy() {
+        use super::{jar_cache, jar_for_browser};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("fake-ytdlp-proxy");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+printf 'argv:%s\n' "$*" > "$(dirname "$0")/export.log"
+printf 'env:%s\n' "$HTTP_PROXY" >> "$(dirname "$0")/export.log"
+out=""
+prev=""
+for a in "$@"; do
+    if [ "$prev" = "--cookies" ]; then out="$a"; fi
+    prev="$a"
+done
+printf '.example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tabc123\n' > "$out"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::runtime::lock_recover(jar_cache()).clear();
+
+        let proxy = crate::net_types::ResolvedProxy {
+            proxies: Vec::new(),
+            cli_url: "http://127.0.0.1:43123".to_string(),
+            no_proxy_env: "localhost".to_string(),
+        };
+        let jar = crate::runtime::tokio_rt()
+            .block_on(jar_for_browser(
+                "firefox",
+                &bin,
+                "https://example.com/v",
+                Some(&proxy),
+            ))
+            .expect("exported jar");
+        assert!(
+            super::cookie_header_for(&jar, "https://example.com/v").is_some(),
+            "exported cookie reaches the jar"
+        );
+        let log = std::fs::read_to_string(dir.path().join("export.log")).unwrap();
+        assert!(
+            log.contains("--proxy http://127.0.0.1:43123"),
+            "export spawn must carry the configured --proxy: {log}"
+        );
+        assert!(
+            log.contains("env:http://127.0.0.1:43123"),
+            "export spawn must carry the configured proxy env: {log}"
+        );
+        crate::runtime::lock_recover(jar_cache()).clear();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_cookie_export_does_not_overwrite_fresher_cache_entry() {
+        use super::{CachedJar, jar_cache, jar_for_browser};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("fake-ytdlp-slow");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+sleep 1
+out=""
+prev=""
+for a in "$@"; do
+    if [ "$prev" = "--cookies" ]; then out="$a"; fi
+    prev="$a"
+done
+printf '.example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tstale\n' > "$out"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::runtime::lock_recover(jar_cache()).clear();
+
+        let export_bin = bin.clone();
+        let jar = crate::runtime::tokio_rt()
+            .block_on(async move {
+                let task = tokio::spawn(async move {
+                    jar_for_browser("firefox", &export_bin, "https://example.com/v", None).await
+                });
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                // A concurrent attempt exported after a browser logout and
+                // cached its fresher snapshot while this export still ran.
+                crate::runtime::lock_recover(jar_cache()).insert(
+                    "firefox".to_string(),
+                    CachedJar {
+                        text: ".example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tfresh\n".to_string(),
+                        at: std::time::Instant::now(),
+                    },
+                );
+                task.await.expect("export task")
+            })
+            .expect("jar returned");
+        assert_eq!(
+            super::cookie_header_for(&jar, "https://example.com/v")
+                .map(|value| value.to_str().unwrap_or_default().to_string()),
+            Some("sid=fresh".to_string()),
+            "the fresher cached snapshot wins over the slow stale export"
+        );
+        let cached = crate::runtime::lock_recover(jar_cache())
+            .get("firefox")
+            .map(|entry| entry.text.clone())
+            .unwrap_or_default();
+        crate::runtime::lock_recover(jar_cache()).clear();
+        assert!(
+            cached.contains("fresh"),
+            "fresher cache entry must survive the slow insert: {cached}"
+        );
     }
 }

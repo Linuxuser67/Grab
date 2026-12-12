@@ -2300,7 +2300,11 @@ fn regenerate_purges_staged_handoff_cookies_and_replay_caches() {
     );
     assert!(!jar_path.exists(), "the staged jar file is removed");
     assert!(
-        HANDOFF_REPLAY_CACHE.lock().unwrap().expires_at_ms.is_empty(),
+        HANDOFF_REPLAY_CACHE
+            .lock()
+            .unwrap()
+            .expires_at_ms
+            .is_empty(),
         "handoff replay nonces are cleared"
     );
     assert!(

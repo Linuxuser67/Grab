@@ -100,8 +100,15 @@ pub(crate) enum ManifestError {
 /// an identity client supports the instance when version 1 is listed
 /// (RFC 8216 Section 4.3.2.4), not only for the exact string "1".
 fn hls_keyformatversions_include_1(versions: &str) -> bool {
-    versions.split('/').any(|version| version == "1")
+    // The active key is cloned into every segment and retained in the
+    // local playlist: a version list needs a few dozen bytes, anything
+    // longer is unsupported instead of being retained per segment.
+    versions.len() <= 64 && versions.split('/').any(|version| version == "1")
 }
+
+/// An IV is 16 bytes; anything far past that is not a real IV and must not
+/// be retained in every segment's cloned key.
+const MAX_KEY_IV_BYTES: usize = 128;
 
 /// m3u8-rs matches playlist types case-sensitively. Real playlists mix case,
 /// and some emit `LIVE`, which RFC 8216 leaves to ENDLIST semantics.
@@ -548,6 +555,10 @@ impl HlsPlan {
                             .keyformatversions
                             .as_deref()
                             .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                        || key
+                            .iv
+                            .as_deref()
+                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
                     {
                         return false;
                     }
@@ -1024,6 +1035,10 @@ impl HlsLiveAccumulator {
                             .keyformatversions
                             .as_deref()
                             .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                        || key
+                            .iv
+                            .as_deref()
+                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
                     {
                         return Err(ManifestError::UnsupportedEncryption);
                     }

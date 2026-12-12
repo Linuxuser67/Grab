@@ -567,6 +567,21 @@ pub fn torrent_file_list(bytes: &[u8]) -> Result<(String, Vec<TorrentFileEntry>)
                 })
                 .collect()
         });
+    // Single-file torrents carry no entries list, but the engine writes
+    // the raw info.name under the output folder: hostile-check it too.
+    if meta.info.data.files.is_none() {
+        let raw_name = meta
+            .info
+            .data
+            .name
+            .as_ref()
+            .map(|n| String::from_utf8_lossy(n.as_ref()).into_owned())
+            .unwrap_or_default();
+        reject_hostile_entries(&[TorrentFileEntry {
+            raw_path: raw_name,
+            display_path: String::new(),
+        }])?;
+    }
     reject_hostile_entries(&entries)?;
     Ok((name, entries))
 }

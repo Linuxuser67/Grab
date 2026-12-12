@@ -8016,6 +8016,7 @@ exit 0
             "firefox",
             &bin,
             "https://example.com/v",
+            None,
         ))
         .expect("exported jar");
     let header = crate::cookies::cookie_header_for(&jar, "https://sub.example.com/v")
@@ -8026,6 +8027,7 @@ exit 0
         "none",
         &bin,
         "https://example.com/v",
+        None,
     ));
     assert!(none.is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -8067,6 +8069,7 @@ exit 0
             "firefox",
             &bin,
             "https://example.com/v",
+            None,
         ))
         .expect("exported jar with --ignore-config");
     assert!(crate::cookies::cookie_header_for(&jar, "https://example.com/v").is_some());
@@ -8269,6 +8272,7 @@ fn cookies_export_failure_means_plain_requests() {
         "chrome",
         &bin,
         "https://example.com/v",
+        None,
     ));
     assert!(jar.is_none(), "failed export degrades to plain");
     let _ = std::fs::remove_dir_all(&dir);
@@ -8305,6 +8309,7 @@ exit 0
             "opera",
             &bin,
             "https://example.com/v",
+            None,
         ))
         .expect("empty export is still an answer");
     assert!(

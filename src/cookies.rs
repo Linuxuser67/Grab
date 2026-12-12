@@ -689,4 +689,123 @@ mod tests {
             &owned
         ));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn cookie_export_spawn_uses_configured_proxy() {
+        use super::{jar_cache, jar_for_browser};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("fake-ytdlp-proxy");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+printf 'argv:%s\n' "$*" > "$(dirname "$0")/export.log"
+printf 'env:%s\n' "$HTTP_PROXY" >> "$(dirname "$0")/export.log"
+out=""
+prev=""
+for a in "$@"; do
+    if [ "$prev" = "--cookies" ]; then out="$a"; fi
+    prev="$a"
+done
+printf '.example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tabc123\n' > "$out"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::runtime::lock_recover(jar_cache()).clear();
+
+        let proxy = crate::net_types::ResolvedProxy {
+            proxies: Vec::new(),
+            cli_url: "http://127.0.0.1:43123".to_string(),
+            no_proxy_env: "localhost".to_string(),
+        };
+        let jar = crate::runtime::tokio_rt()
+            .block_on(jar_for_browser(
+                "firefox",
+                &bin,
+                "https://example.com/v",
+                Some(&proxy),
+            ))
+            .expect("exported jar");
+        assert!(
+            super::cookie_header_for(&jar, "https://example.com/v").is_some(),
+            "exported cookie reaches the jar"
+        );
+        let log = std::fs::read_to_string(dir.path().join("export.log")).unwrap();
+        assert!(
+            log.contains("--proxy http://127.0.0.1:43123"),
+            "export spawn must carry the configured --proxy: {log}"
+        );
+        assert!(
+            log.contains("env:http://127.0.0.1:43123"),
+            "export spawn must carry the configured proxy env: {log}"
+        );
+        crate::runtime::lock_recover(jar_cache()).clear();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_cookie_export_does_not_overwrite_fresher_cache_entry() {
+        use super::{CachedJar, jar_cache, jar_for_browser};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("fake-ytdlp-slow");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+sleep 1
+out=""
+prev=""
+for a in "$@"; do
+    if [ "$prev" = "--cookies" ]; then out="$a"; fi
+    prev="$a"
+done
+printf '.example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tstale\n' > "$out"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::runtime::lock_recover(jar_cache()).clear();
+
+        let export_bin = bin.clone();
+        let jar = crate::runtime::tokio_rt()
+            .block_on(async move {
+                let task = tokio::spawn(jar_for_browser(
+                    "firefox",
+                    &export_bin,
+                    "https://example.com/v",
+                    None,
+                ));
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                // A concurrent attempt exported after a browser logout and
+                // cached its fresher snapshot while this export still ran.
+                crate::runtime::lock_recover(jar_cache()).insert(
+                    "firefox".to_string(),
+                    CachedJar {
+                        text: ".example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tfresh\n"
+                            .to_string(),
+                        at: std::time::Instant::now(),
+                    },
+                );
+                task.await.expect("export task")
+            })
+            .expect("jar returned");
+        assert_eq!(
+            super::cookie_header_for(&jar, "https://example.com/v").as_deref(),
+            Some("sid=fresh"),
+            "the fresher cached snapshot wins over the slow stale export"
+        );
+        let cached = crate::runtime::lock_recover(jar_cache())
+            .get("firefox")
+            .map(|entry| entry.text.clone())
+            .unwrap_or_default();
+        crate::runtime::lock_recover(jar_cache()).clear();
+        assert!(
+            cached.contains("fresh"),
+            "fresher cache entry must survive the slow insert: {cached}"
+        );
+    }
 }

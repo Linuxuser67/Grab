@@ -298,10 +298,9 @@ pub(crate) fn cache_key(
     )
 }
 
-/// Which surface a key is for. A playlist listing holds no signed media URLs,
-/// so it may be scoped to a browser profile or a staged handoff jar. Video
-/// metadata may be scoped to a jar's staged path, but not to a browser profile:
-/// it carries signed media URLs.
+/// Which surface a key is for. Both scopes may be bound to a staged handoff
+/// jar (content-hashed into the key); neither may be scoped to a bare
+/// browser profile, whose cookie contents cannot be hashed into the key.
 enum CacheScope {
     Video,
     Playlist,
@@ -372,16 +371,18 @@ fn identity_key(
     // A staged handoff jar replaces the configured browser profile. Its
     // contents, not its ephemeral path, identify the authentication context:
     // identical handoffs can reuse metadata, while cookie rotation changes
-    // the key. A profile alone still refuses video metadata because it carries
-    // signed media URLs; playlist listings may use either source.
-    if matches!(scope, CacheScope::Video) && browser_profile_is_active && !has_cookie_file {
+    // the key. A bare browser profile can never be content-bound: after a
+    // logout/account switch its spec string is unchanged, so scoped entries
+    // (video metadata or playlist listings) would leak the previous
+    // account's results. Both scopes refuse it; a staged jar stays allowed.
+    if browser_profile_is_active && !has_cookie_file {
         return None;
     }
-    // Cookie- or Referer-bound video previews stay in memory: their results
-    // can contain signed media URLs, and the persistent cache is keyed by video
-    // id rather than the full extraction identity.
-    let video_needs_memory_cache =
-        matches!(scope, CacheScope::Video) && (has_cookie_file || referer_hash.is_some());
+    // Cookie-, Referer-, or query-bound video previews stay in memory: their
+    // results can contain signed media URLs, and the persistent cache is
+    // keyed by video id rather than the full extraction identity.
+    let video_needs_memory_cache = matches!(scope, CacheScope::Video)
+        && (has_cookie_file || referer_hash.is_some() || has_untrusted_cache_query(&url));
     let schema = if video_needs_memory_cache {
         AUTHENTICATED_VIDEO_NAMESPACE
     } else {
@@ -698,6 +699,75 @@ mod tests {
         let binary = directory.join("yt-dlp");
         std::fs::write(&binary, b"fake yt-dlp binary").expect("write fake binary");
         binary
+    }
+
+    #[test]
+    fn playlist_cache_key_refuses_browser_profile_without_staged_jar() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let binary = fake_binary(directory.path());
+        let url = "https://example.test/playlist?list=1";
+        // A bare browser profile cannot be content-hashed into the key:
+        // after logout/account switch the previous account's private
+        // listing would still hit until TTL.
+        assert_eq!(
+            playlist_cache_key(
+                url,
+                &binary,
+                "2026.10.23",
+                "firefox",
+                None,
+                &[
+                    "--cookies-from-browser=firefox".to_string(),
+                    "--".to_string(),
+                    url.to_string(),
+                ],
+                None,
+            ),
+            None,
+            "browser-profile playlist identity must not be cached"
+        );
+        // A staged jar binds by content hash, so the playlist may be cached.
+        let jar = directory.path().join("jar.txt");
+        std::fs::write(&jar, "#header\n").unwrap();
+        assert!(
+            playlist_cache_key(
+                url,
+                &binary,
+                "2026.10.23",
+                "firefox",
+                None,
+                &[
+                    "--cookies".to_string(),
+                    jar.to_string_lossy().into_owned(),
+                    "--".to_string(),
+                    url.to_string(),
+                ],
+                None,
+            )
+            .is_some(),
+            "staged-jar playlist identity remains cacheable"
+        );
+    }
+
+    #[test]
+    fn query_bearing_video_key_stays_in_memory_namespace() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let binary = fake_binary(directory.path());
+        let url = "https://cdn.example.test/watch?session=opaque";
+        let key = cache_key(
+            url,
+            &binary,
+            "2026.10.23",
+            "none",
+            None,
+            &["--".to_string(), url.to_string()],
+            None,
+        )
+        .expect("query-bearing lookup should be memory-cacheable");
+        assert!(
+            key.starts_with(AUTHENTICATED_VIDEO_NAMESPACE),
+            "extractions of signed page URLs must stay memory-only: {key}"
+        );
     }
 
     #[test]
@@ -1292,7 +1362,7 @@ mod tests {
     }
 
     #[test]
-    fn playlist_cache_key_allows_a_browser_profile_and_a_staged_handoff_jar() {
+    fn playlist_cache_key_refuses_a_browser_profile_but_allows_a_staged_handoff_jar() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let binary = fake_binary(directory.path());
         let url = "https://example.test/playlist?list=1";
@@ -1314,7 +1384,7 @@ mod tests {
             None,
             "profile-scoped video metadata must stay out of the cache"
         );
-        assert!(
+        assert_eq!(
             playlist_cache_key(
                 url,
                 &binary,
@@ -1323,9 +1393,9 @@ mod tests {
                 None,
                 &profile_args,
                 None
-            )
-            .is_some(),
-            "a playlist listing has no signed URLs and may be cached per profile"
+            ),
+            None,
+            "a bare browser profile cannot bind playlist cache entries to cookie contents"
         );
         let handoff_jar = directory.path().join("handoff.jar");
         std::fs::write(&handoff_jar, "# Netscape HTTP Cookie File\n").expect("write cookie jar");

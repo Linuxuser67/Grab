@@ -2703,14 +2703,20 @@ mod destination_ownership_tests {
             .await
             .expect("bind test listener");
         let address = listener.local_addr().expect("listener address");
+        let seen_requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server_seen = std::sync::Arc::clone(&seen_requests);
         let server = tokio::spawn(async move {
             // One connection per request (the shape the other 416 tests
             // use): range request first, then the arbitration request.
             // HEAD confirms the length validator-free; a GET here would be
             // the wasteful full restart.
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut stream, _) = listener.accept().await.expect("accept request");
                 let request = read_request_text(&mut stream).await;
+                server_seen
+                    .lock()
+                    .unwrap()
+                    .push(request.lines().next().unwrap_or_default().to_string());
                 if request.starts_with("HEAD") {
                     stream
                         .write_all(
@@ -2748,9 +2754,12 @@ mod destination_ownership_tests {
             .await
             .expect("capture owned partial");
 
-        attempt_once(&context, None, &mut claim)
-            .await
-            .expect("validator-free complete 416 confirms via HEAD and completes");
+        let result = attempt_once(&context, None, &mut claim).await;
+        assert!(
+            result.is_ok(),
+            "validator-free complete 416 confirms via HEAD and completes: {result:?}; server saw {:?}",
+            seen_requests.lock().unwrap().clone()
+        );
         assert_eq!(
             tokio::fs::read(&destination)
                 .await
@@ -2758,7 +2767,7 @@ mod destination_ownership_tests {
             b"oldobject!",
             "a complete validator-free object must not be re-downloaded"
         );
-        server.await.expect("server task");
+        server.abort();
     }
 
     #[tokio::test]

@@ -861,10 +861,21 @@ async fn attempt_once(
                     ParsedContentRange::Satisfied { .. } => None,
                 });
             let still_owned = claim.verify(&ctx.dest).await.is_ok();
+            // A same-length replacement must not pass as the old object:
+            // the 416 response validator must match the session validator.
+            let (_, complete_etag, complete_last_modified) = response_validators(&resp);
+            let validator_unchanged = ctx.if_range.get().is_none_or(|session| {
+                !validator_changed(
+                    session,
+                    complete_etag.as_deref(),
+                    complete_last_modified.as_deref(),
+                )
+            });
             // "Already complete" only with proof: matching length, unchanged inode,
             // unchanged local size, and fully allocated bytes.
             let mut already_complete = start > 0
                 && still_owned
+                && validator_unchanged
                 && claimed == Some(start)
                 && local_len(&ctx.dest).await == Some(start)
                 && !has_holes(&ctx.dest).await;
@@ -876,8 +887,12 @@ async fn attempt_once(
                     ctx.referer_context(),
                 );
                 if let Ok(hresp) = execute_with_timeout(&ctx.client, hreq, ctx.timeout).await {
+                    let (_, etag, last_modified) = response_validators(&hresp);
                     already_complete = hresp.status().is_success()
                         && hresp.content_length() == Some(start)
+                        && ctx.if_range.get().is_none_or(|session| {
+                            !validator_changed(session, etag.as_deref(), last_modified.as_deref())
+                        })
                         && claim.verify(&ctx.dest).await.is_ok()
                         && local_len(&ctx.dest).await == Some(start)
                         && !has_holes(&ctx.dest).await;
@@ -2079,10 +2094,20 @@ pub(crate) async fn fetch_piece(
             }
         };
         send_last_modified(&ctx.tx, &resp);
-        // Capture once: if we sent If-Range and got 206, the validator is
-        // already known — don't let a mid-download change poison it.
+        // First-wins binding (mirrors attempt_once): the first piece binds
+        // the session validator so later pieces are checked against it and
+        // the stored validator is reported once instead of being rebound
+        // by every piece. Responses without a usable validator keep the
+        // legacy report-only behavior.
         if ctx.if_range.get().is_none() {
-            send_validator(&ctx.tx, &resp);
+            match response_validator(&resp) {
+                Some(validator) => {
+                    if ctx.if_range.set(validator).is_ok() {
+                        send_validator(&ctx.tx, &resp);
+                    }
+                }
+                None => send_validator(&ctx.tx, &resp),
+            }
         }
         if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             let code = resp.status().as_u16();
@@ -2485,6 +2510,60 @@ mod destination_ownership_tests {
                 .is_empty(),
             "the changed partial must be empty before the UI clears its resume metadata"
         );
+    }
+
+    #[tokio::test]
+    async fn complete_416_for_a_changed_object_restarts_instead_of_completing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            // Range request: the object changed (different ETag) but has
+            // the same total length, so a bare 416 looks "complete".
+            let (mut stream, _) = listener.accept().await.expect("accept range request");
+            read_request(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nETag: \"server-etag-v2\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write 416 response");
+            drop(stream);
+            // Restart request: serve the changed object in full.
+            let (mut stream, _) = listener.accept().await.expect("accept restart request");
+            read_request(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nETag: \"server-etag-v2\"\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnewobject!")
+                .await
+                .expect("write 200 response");
+        });
+
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+        tokio::fs::write(&destination, b"oldobject!")
+            .await
+            .expect("write complete-looking partial");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(
+            format!("http://{address}/download.bin"),
+            destination.clone(),
+            tx,
+        );
+        let _ = context.if_range.set("\"client-etag-v1\"".to_string());
+        let mut claim = DestinationClaim::capture(&destination)
+            .await
+            .expect("capture owned partial");
+
+        attempt_once(&context, None, &mut claim)
+            .await
+            .expect("changed complete-looking object restarts and completes");
+        assert_eq!(
+            tokio::fs::read(&destination)
+                .await
+                .expect("read destination"),
+            b"newobject!",
+            "a changed same-length object must be re-fetched, not accepted as already complete"
+        );
+        server.await.expect("server task");
     }
 
     #[tokio::test]

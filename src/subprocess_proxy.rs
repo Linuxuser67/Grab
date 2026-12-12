@@ -99,6 +99,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const ADDRESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PROXY_CONNECTIONS: usize = 64;
+/// Bound on queueing for a main connection permit after authentication:
+/// waiting tasks hold buffers, so exhaustion fails fast instead of queueing.
+const PROXY_PERMIT_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 static PROXY_CONNECTIONS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_PROXY_CONNECTIONS)));
 /// Pre-auth stage bound: idle unauthenticated connections hold only these
@@ -485,13 +488,16 @@ async fn serve_connection(
     // held for the proxied exchange. Idle unauthenticated connections never
     // reach this line, so they cannot exhaust the main budget.
     drop(preauth_permit);
-    let _permit = match Arc::clone(&PROXY_CONNECTIONS).acquire_owned().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "guarded extractor proxy is shutting down",
-            ));
+    let permit_wait = tokio::time::timeout(
+        PROXY_PERMIT_WAIT_TIMEOUT,
+        Arc::clone(&PROXY_CONNECTIONS).acquire_owned(),
+    )
+    .await;
+    let _permit = match permit_wait {
+        Ok(Ok(permit)) => permit,
+        _ => {
+            reply_status(&mut client, 503, "Service Unavailable").await;
+            return Ok(());
         }
     };
     let text = String::from_utf8_lossy(&header);
@@ -685,15 +691,17 @@ mod tests {
 
         let response = crate::runtime::tokio_rt()
             .block_on(async {
-                // Fill every main connection permit with idle sockets that
+                // Fill the entire pre-auth bound with idle sockets that
                 // never authenticate or send a byte.
                 let mut idle = Vec::new();
-                for _ in 0..MAX_PROXY_CONNECTIONS {
+                for _ in 0..MAX_PREAUTH_CONNECTIONS {
                     idle.push(TcpStream::connect(address).await?);
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
-                // An authenticated request must still be served: permit
-                // exhaustion by unauthenticated idlers would starve it.
+                // An authenticated request must still be served once the
+                // earliest idle socket hits the header timeout and frees a
+                // pre-auth slot: unauthenticated idlers must not starve it
+                // beyond that bound.
                 let mut client = TcpStream::connect(address).await?;
                 let request = format!(
                     "CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\nProxy-Authorization: {}\r\n\r\n",
@@ -701,7 +709,7 @@ mod tests {
                 );
                 client.write_all(request.as_bytes()).await?;
                 let mut response = Vec::new();
-                tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+                tokio::time::timeout(Duration::from_secs(15), client.read_to_end(&mut response))
                     .await
                     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "request timed out"))??;
                 drop(idle);
@@ -713,6 +721,46 @@ mod tests {
             "proxy must reject private CONNECT targets: {}",
             String::from_utf8_lossy(&response)
         );
+    }
+
+    #[tokio::test]
+    async fn authenticated_request_reply_503_instead_of_queueing_forever_for_a_permit() {
+        // Hold every main permit: an authenticated request must fail fast
+        // with 503 after the bounded wait, not queue without bound behind
+        // long tunnels (its pre-auth permit is already dropped by then).
+        let held = Arc::clone(&PROXY_CONNECTIONS)
+            .try_acquire_many_owned(MAX_PROXY_CONNECTIONS as u32)
+            .expect("main permits available at test start");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let expected_authorization = proxy_authorization_header("test-token");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let preauth = Arc::clone(&PROXY_PREAUTH_CONNECTIONS)
+                .acquire_owned()
+                .await
+                .unwrap();
+            let _ = serve_connection(stream, &expected_authorization, preauth).await;
+        });
+
+        let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+        let request = format!(
+            "CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\nProxy-Authorization: {}\r\n\r\n",
+            proxy_authorization_header("test-token")
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(8), client.read_to_end(&mut response))
+            .await
+            .expect("bounded permit wait replies instead of hanging")
+            .unwrap();
+        drop(held);
+        assert!(
+            String::from_utf8_lossy(&response).starts_with("HTTP/1.1 503"),
+            "permit exhaustion must fail fast with 503: {}",
+            String::from_utf8_lossy(&response)
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]

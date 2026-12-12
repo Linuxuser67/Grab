@@ -48,7 +48,7 @@ const MAX_PICKER_HEIGHT: i32 = 420;
 /// Retention bounds for streamed picker titles: the recycling GridView
 /// bounds realized widgets, but the backing StringList would otherwise
 /// grow without limit under a hostile enumeration.
-const MAX_PICKER_ENTRIES: usize = 10_000;
+const MAX_PICKER_ENTRIES: usize = 100_000;
 const MAX_PICKER_TITLE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Cloneable handle to the picker widgets (Rc inside, clone is cheap).

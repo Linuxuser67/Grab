@@ -1664,14 +1664,13 @@ fn validated_referer(raw: Option<String>) -> Option<String> {
 /// Validate browser-supplied caption metadata at the `/add` boundary.
 /// Invalid entries are warned and dropped independently; only the request-level
 /// count limit rejects the handoff. Header values must never reach a log.
-fn validated_captions(raw: Vec<serde_json::Value>) -> Result<Vec<Caption>, StatusCode> {
+fn validated_captions(
+    raw: Vec<serde_json::Value>,
+    generation_at_add: u64,
+) -> Result<Vec<Caption>, StatusCode> {
     if raw.len() > MAX_CAPTIONS {
         return Err(StatusCode::BAD_REQUEST);
     }
-    // Capture at entry (before the handler's authentication completes):
-    // a rotation during validation must leave these tracks stamped with
-    // the pre-rotation generation so publish drops them.
-    let generation = pairing_generation();
     let mut captions = Vec::with_capacity(raw.len());
     for (index, value) in raw.into_iter().enumerate() {
         let mut caption: Caption = match serde_json::from_value(value) {
@@ -1741,10 +1740,11 @@ fn validated_captions(raw: Vec<serde_json::Value>) -> Result<Vec<Caption>, Statu
         }
         captions.push(caption);
     }
-    // Stamp every accepted track with the generation captured at entry:
-    // after a rotation, publish must drop tracks from the revoked secret.
+    // Stamp every accepted track with the generation captured at handler
+    // entry (before verification): after a rotation, publish must drop
+    // tracks from the revoked secret.
     for caption in &mut captions {
-        caption.pairing_generation = generation;
+        caption.pairing_generation = generation_at_add;
     }
     Ok(captions)
 }
@@ -2428,6 +2428,10 @@ async fn handle_add(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    // Capture before any authentication work: caption stamps must use the
+    // generation in force when this request arrived, so a rotation landing
+    // mid-handler revokes (not re-stamps) tracks authenticated before it.
+    let generation_at_add = pairing_generation();
     tracing::debug!("Extension handoff received");
     // Capture request order before any asynchronous cookie staging.
     let request_instant = Instant::now();
@@ -2462,7 +2466,7 @@ async fn handle_add(
     }
     // Enforce the request-level caption count limit, but treat each track as
     // optional: malformed or unsafe entries are discarded independently.
-    let Ok(mut captions) = validated_captions(req.captions) else {
+    let Ok(mut captions) = validated_captions(req.captions, generation_at_add) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     // A pairing token is trusted only when freshness and single-use replay

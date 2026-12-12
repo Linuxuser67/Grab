@@ -464,6 +464,20 @@ mod browser_referer_tests {
                 .unwrap_or_default()
                 .contains("token=secret")
         );
+        // Default headers ride every redirect hop: only sensitive values
+        // are stripped by reqwest when the hop crosses hosts.
+        assert!(
+            headers
+                .get(reqwest::header::ORIGIN)
+                .is_some_and(|value| value.is_sensitive()),
+            "ORIGIN must be sensitive so redirects cannot forward it"
+        );
+        assert!(
+            headers
+                .get(reqwest::header::REFERER)
+                .is_some_and(|value| value.is_sensitive()),
+            "REFERER must be sensitive so redirects cannot forward it"
+        );
     }
 
     #[test]
@@ -1270,14 +1284,18 @@ pub(crate) fn source_context_headers(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
-    if let Some(value) = crate::referrer::origin_for_target(referer_context)
+    // Default headers ride every redirect hop: mark sensitive so reqwest
+    // strips them when a hop crosses hosts (mirrors the caption path).
+    if let Some(mut value) = crate::referrer::origin_for_target(referer_context)
         .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
     {
+        value.set_sensitive(true);
         headers.insert(reqwest::header::REFERER, value);
     }
-    if let Some(value) = crate::referrer::http_origin_for_target(referer_context)
+    if let Some(mut value) = crate::referrer::http_origin_for_target(referer_context)
         .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
     {
+        value.set_sensitive(true);
         headers.insert(reqwest::header::ORIGIN, value);
     }
     headers

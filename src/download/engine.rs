@@ -2420,7 +2420,7 @@ impl DownloadManager {
                     tx.send(EngineMsg::ExpandPlaylist(pl)).ok();
                 }
                 Err(e) => {
-                    tracing::warn!(item_id = id, error = %e.to_string(), "video attempt failed");
+                    tracing::warn!(item_id = id, error = %crate::backend_debug::redact_query_tokens(&e.to_string()), "video attempt failed");
                     tx.send(EngineMsg::Failed(e.to_string())).ok();
                 }
             }

@@ -3299,15 +3299,19 @@ async fn stale_replay_metadata_falls_back_to_confirmation_without_captions() {
 }
 
 #[tokio::test]
-async fn too_many_captions_are_rejected() {
+async fn captions_over_the_cap_are_truncated_not_rejected() {
+    // Captions are optional metadata: an over-cap list (e.g. from a newer
+    // extension talking to this build) keeps the first MAX_CAPTIONS tracks
+    // instead of failing the whole media handoff with 400.
     let _g = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let captions: Vec<serde_json::Value> = (0..=MAX_CAPTIONS).map(|_| caption()).collect();
     let body = body_with_captions(serde_json::json!(captions));
     let r = signed_add(srv.port, &host, &body).await;
-    assert_eq!(status(&r), "400", "{r}");
-    assert!(srv.rx.try_recv().is_err());
+    assert_eq!(status(&r), "200", "{r}");
+    let handoff = srv.rx.recv().await.expect("media handoff");
+    assert_eq!(handoff.captions.len(), MAX_CAPTIONS);
 }
 
 #[tokio::test]

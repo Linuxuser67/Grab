@@ -1672,11 +1672,11 @@ fn validated_captions(
     raw: Vec<serde_json::Value>,
     generation_at_add: u64,
 ) -> Result<Vec<Caption>, StatusCode> {
-    if raw.len() > MAX_CAPTIONS {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let mut captions = Vec::with_capacity(raw.len());
-    for (index, value) in raw.into_iter().enumerate() {
+    // Over-cap lists truncate instead of rejecting: captions are optional
+    // metadata and must never fail the media handoff. Preference ordering
+    // happens at staging time over whatever survives.
+    let mut captions = Vec::with_capacity(raw.len().min(MAX_CAPTIONS));
+    for (index, value) in raw.into_iter().take(MAX_CAPTIONS).enumerate() {
         let mut caption: Caption = match serde_json::from_value(value) {
             Ok(caption) => caption,
             Err(_) => {

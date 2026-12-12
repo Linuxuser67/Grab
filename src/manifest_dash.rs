@@ -17,6 +17,17 @@ mod low_latency;
 mod low_latency_tests;
 const MAX_REPRESENTATIONS: usize = 1_024;
 const MAX_SEGMENTS: usize = crate::manifest_types::MAX_MANIFEST_SEGMENTS;
+/// Bounds for inherited Period/AdaptationSet strings cloned into every
+/// representation: one oversized value must not amplify a capped manifest
+/// into gigabytes of retained strings.
+const MAX_TEMPLATE_STRING_BYTES: usize = 4 * 1024;
+const MAX_LIST_MEDIA_TOTAL_BYTES: usize = 256 * 1024;
+const MAX_ADAPTATION_MIME_BYTES: usize = 256;
+const MAX_ADAPTATION_CODECS_BYTES: usize = 2 * 1024;
+const MAX_ADAPTATION_LANG_BYTES: usize = 64;
+const MAX_ADAPTATION_ID_BYTES: usize = 256;
+const MAX_ADAPTATION_LABEL_BYTES: usize = 1024;
+const MAX_BASE_URL_BYTES: usize = 4 * 1024;
 const MIN_DYNAMIC_UPDATE_PERIOD: Duration = Duration::from_millis(500);
 const MAX_DYNAMIC_UPDATE_PERIOD: Duration = Duration::from_secs(300);
 // DASH-IF's current HTTPS identifier, the HTTP identifier emitted by FFmpeg,
@@ -663,6 +674,32 @@ pub(crate) fn parse_dash_manifest_at(
             }
 
             let adaptation_base = resolve_base_url(period_base.clone(), &adaptation.BaseURL)?;
+            // Adaptation-level strings and the resolved base are cloned into
+            // every representation: skip adaptations carrying oversized ones.
+            if adaptation
+                .mimeType
+                .as_deref()
+                .is_some_and(|value| value.len() > MAX_ADAPTATION_MIME_BYTES)
+                || adaptation
+                    .codecs
+                    .as_deref()
+                    .is_some_and(|value| value.len() > MAX_ADAPTATION_CODECS_BYTES)
+                || adaptation
+                    .lang
+                    .as_deref()
+                    .is_some_and(|value| value.len() > MAX_ADAPTATION_LANG_BYTES)
+                || adaptation
+                    .id
+                    .as_deref()
+                    .is_some_and(|value| value.len() > MAX_ADAPTATION_ID_BYTES)
+                || adaptation
+                    .Label
+                    .iter()
+                    .any(|label| label.content.len() > MAX_ADAPTATION_LABEL_BYTES)
+                || adaptation_base.as_str().len() > MAX_BASE_URL_BYTES
+            {
+                continue;
+            }
             for (representation_index, representation) in
                 adaptation.representations.iter().enumerate()
             {
@@ -1839,6 +1876,20 @@ fn effective_template(
     {
         return Err(DashError::InvalidSegment);
     }
+    // Inherited strings/timeline are cloned into every representation of
+    // the adaptation: bound them before that materialization.
+    if media.len() > MAX_TEMPLATE_STRING_BYTES
+        || initialization_template
+            .as_deref()
+            .is_some_and(|template| template.len() > MAX_TEMPLATE_STRING_BYTES)
+        || initialization_element
+            .as_ref()
+            .and_then(|element| element.sourceURL.as_deref())
+            .is_some_and(|url| url.len() > MAX_TEMPLATE_STRING_BYTES)
+        || timeline.is_some_and(|entries| entries.len() > MAX_SEGMENTS)
+    {
+        return Err(DashError::InvalidSegment);
+    }
 
     let initialization = if let Some(template) = initialization_template {
         Some(DashInitialization::Template(template))
@@ -1969,6 +2020,24 @@ fn effective_list(
         } else {
             DashError::InvalidSegment
         });
+    }
+    // The inherited list is cloned into every representation: bound the
+    // initialization URL and total segment-media bytes, not just the count.
+    let init_too_long = match &initialization {
+        Some(DashInitialization::Template(template)) => {
+            template.len() > MAX_TEMPLATE_STRING_BYTES
+        }
+        Some(DashInitialization::Resource {
+            url: Some(url), ..
+        }) => url.len() > MAX_TEMPLATE_STRING_BYTES,
+        _ => false,
+    };
+    let media_bytes: usize = segment_urls
+        .iter()
+        .map(|segment| segment.media.as_deref().map_or(0, str::len))
+        .sum();
+    if init_too_long || media_bytes > MAX_LIST_MEDIA_TOTAL_BYTES {
+        return Err(DashError::LimitExceeded);
     }
 
     if timescale == 0 {

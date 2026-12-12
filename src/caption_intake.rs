@@ -1259,6 +1259,7 @@ mod tests {
             headers: Vec::new(),
             language: language.to_string(),
             format: format.to_string(),
+            pairing_generation: 0,
         }
     }
 

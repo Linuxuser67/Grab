@@ -2233,8 +2233,7 @@ async fn wrong_or_unverifiable_token_falls_back_to_confirmation() {
 
 #[test]
 fn regenerate_bumps_pairing_generation() {
-    let dir =
-        std::env::temp_dir().join(format!("grab-pairing-gen-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("grab-pairing-gen-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("extension-pairing");

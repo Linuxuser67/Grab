@@ -383,6 +383,7 @@ impl Pairing {
         // reserved under it must not carry over.
         purge_handoff_cookies();
         clear_handoff_replay_caches();
+        PAIRING_GENERATION.fetch_add(1, Ordering::AcqRel);
         Ok(self.code())
     }
 
@@ -492,6 +493,19 @@ fn decode_secret(text: &str) -> Option<[u8; SECRET_LEN]> {
 }
 
 static PAIRING_SECRET_RECOVERED: AtomicBool = AtomicBool::new(false);
+
+/// Monotonic pairing generation, bumped on every secret rotation. State
+/// derived under an older generation (queued caption tracks, in-flight
+/// inspected requests) is stale once this advances.
+static PAIRING_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn pairing_generation() -> u64 {
+    PAIRING_GENERATION.load(Ordering::Acquire)
+}
+
+fn inspection_generation_current(captured: u64) -> bool {
+    captured == pairing_generation()
+}
 
 /// Whether startup had to replace an unusable pairing file, so Preferences can
 /// explain why the extension needs a new code.
@@ -1718,6 +1732,12 @@ fn validated_captions(raw: Vec<serde_json::Value>) -> Result<Vec<Caption>, Statu
         }
         captions.push(caption);
     }
+    // Stamp every accepted track with the current pairing generation:
+    // after a rotation, publish must drop tracks from the revoked secret.
+    let generation = pairing_generation();
+    for caption in &mut captions {
+        caption.pairing_generation = generation;
+    }
     Ok(captions)
 }
 
@@ -1729,6 +1749,10 @@ pub(crate) struct Caption {
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) language: String,
     pub(crate) format: String,
+    /// Pairing generation at `/add` validation time. Publishing is skipped
+    /// once the pairing has rotated past it (revoked extension).
+    #[serde(default)]
+    pub(crate) pairing_generation: u64,
 }
 
 impl std::fmt::Debug for Caption {
@@ -2286,6 +2310,7 @@ async fn handle_inspect_hls(
     if !pairing.verify_token_with_context(HLS_INSPECTION_CONTEXT, &body, token) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let generation_at_verify = pairing_generation();
     let request: InspectHlsRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(error) if error.is_data() => return StatusCode::UNPROCESSABLE_ENTITY.into_response(),
@@ -2348,6 +2373,11 @@ async fn handle_inspect_hls(
         inspect_hls_master_children_with_client(&client, &request.url),
     )
     .await;
+    // Rotation during the fetch revokes the paired-only answer: a request
+    // authenticated under the old secret must not complete after it.
+    if !inspection_generation_current(generation_at_verify) {
+        return Json(InspectHlsResponse::unknown()).into_response();
+    }
     match lookup {
         Ok(Some((child_keys, max_variant_height))) if !child_keys.is_empty() => {
             Json(InspectHlsResponse {

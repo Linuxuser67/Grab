@@ -113,7 +113,12 @@ impl FetchCtx {
 /// Stage and publish optional browser captions before the queue marks the row
 /// complete. Caption failures are deliberately isolated from the media result.
 async fn finish_download(ctx: &FetchCtx, size: u64) {
-    let caption_sidecars = if ctx.handoff_captions.is_empty() {
+    // Tracks stamped before a pairing rotation belong to the revoked
+    // secret: never fetch or publish them after the rotation.
+    let stale_pairing_captions = ctx.handoff_captions.first().is_some_and(|caption| {
+        caption.pairing_generation != crate::extension_server::pairing_generation()
+    });
+    let caption_sidecars = if ctx.handoff_captions.is_empty() || stale_pairing_captions {
         Vec::new()
     } else {
         match ctx.opts.proxy_config() {
@@ -2470,16 +2475,15 @@ mod destination_ownership_tests {
             destination.clone(),
             tx,
         );
+        // Caption tracks stamped before a pairing rotation: the generation
+        // no longer matches, so they must not be fetched or published.
         context.handoff_captions = vec![crate::extension_server::Caption {
             url: format!("http://{address}/c.vtt"),
             headers: Vec::new(),
             language: "en".to_string(),
             format: "vtt".to_string(),
+            pairing_generation: crate::extension_server::pairing_generation() + 1,
         }];
-        // Caption tracks stamped before a pairing rotation: the generation
-        // no longer matches, so they must not be fetched or published.
-        context.handoff_pairing_generation =
-            crate::extension_server::pairing_generation() + 1;
 
         finish_download(&context, 4).await;
 

@@ -485,6 +485,23 @@ impl DownloadManager {
                 "download queue path is not a regular file",
             ));
         }
+        // A planted queue in a loose/shared data dir must not restore as the
+        // victim's rows: refuse a foreign-owned file outright, and tighten a
+        // loose owned one (older installs) before reading it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            if metadata.uid() != crate::download_net::current_uid() {
+                tracing::warn!("refusing download queue owned by another user");
+                return Ok(None);
+            }
+            if metadata.permissions().mode() & 0o022 != 0 {
+                let _ = std::fs::set_permissions(
+                    &queue_file,
+                    std::fs::Permissions::from_mode(0o600),
+                );
+            }
+        }
 
         // Bound the read itself: the file can grow after the metadata check,
         // and an unbounded read would allocate all of it before the item cap

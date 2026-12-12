@@ -29,6 +29,38 @@ pub(super) fn next_queue_write_seq() -> u64 {
     QUEUE_WRITE_SEQ.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// Create the queue parent if needed and require it to be a real directory
+/// owned by the current user and owner-only. Loose-but-owned dirs (older
+/// installs) are tightened to 0700; symlinked or foreign-owned dirs refuse
+/// the write, so a planted parent cannot capture the persisted queue.
+fn ensure_private_queue_dir(parent: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+        let Ok(metadata) = std::fs::symlink_metadata(parent) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return false;
+        }
+        if metadata.uid() != crate::download_net::current_uid() {
+            return false;
+        }
+        if metadata.permissions().mode() & 0o022 != 0 {
+            return std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                .is_ok();
+        }
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(parent).is_ok()
+    }
+}
+
 impl DownloadManager {
     pub(super) fn queue_file() -> std::path::PathBuf {
         // Test seam only: release builds always use the real location, so a crafted launcher environment can never redirect queue state.
@@ -382,9 +414,11 @@ impl DownloadManager {
         // rare ack-gated persists.
         let queue_file = Self::queue_file();
         if let Some(parent) = queue_file.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
+            && !ensure_private_queue_dir(parent)
         {
-            tracing::error!("could not create download queue directory: {e}");
+            tracing::error!(
+                "download queue directory is not private to this user; refusing to persist"
+            );
             return false;
         }
         // Temp name is unique per write (PID + monotonic counter): a pre-existing

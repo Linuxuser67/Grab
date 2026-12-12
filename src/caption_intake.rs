@@ -1556,6 +1556,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn caption_staging_prefers_the_configured_language_over_sniff_order() {
+        let body = b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n";
+        let (url, server) = fixture_server(vec![response(body), response(body)]).await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let de = caption(&format!("{url}/de.vtt"), "de", "vtt");
+        let en = caption(&format!("{url}/en.vtt"), "en", "vtt");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+        let staged = stage_with_client_and_referer(
+            &fixture_client(),
+            &[&de, &en],
+            directory.path(),
+            None,
+            deadline,
+            Some("en"),
+        )
+        .await;
+
+        assert_eq!(staged.len(), 1, "only the first usable candidate is staged");
+        assert_eq!(
+            staged[0].language, "en",
+            "the configured language wins over sniff order"
+        );
+        let seen = server.await.expect("fixture server");
+        assert!(
+            seen[0].contains("/en.vtt"),
+            "preferred track is fetched first: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn caption_staging_without_preference_keeps_candidate_order() {
+        let body = b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n";
+        let (url, server) = fixture_server(vec![response(body), response(body)]).await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let de = caption(&format!("{url}/de.vtt"), "de", "vtt");
+        let en = caption(&format!("{url}/en.vtt"), "en", "vtt");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+        let staged = stage_with_client_and_referer(
+            &fixture_client(),
+            &[&de, &en],
+            directory.path(),
+            None,
+            deadline,
+            None,
+        )
+        .await;
+
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].language, "de", "no preference keeps sniff order");
+        let seen = server.await.expect("fixture server");
+        assert!(seen[0].contains("/de.vtt"), "first candidate fetched first: {seen:?}");
+    }
+
+    #[tokio::test]
     async fn ordered_caption_candidates_share_one_total_deadline() {
         let (url, requests, server) = slow_fixture_server(Duration::from_millis(500)).await;
         let directory = tempfile::tempdir().expect("staging dir");
@@ -1569,6 +1625,7 @@ mod tests {
             directory.path(),
             None,
             deadline,
+            None,
         )
         .await;
 

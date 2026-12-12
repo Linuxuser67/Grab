@@ -1778,6 +1778,7 @@ mod caption_debug_tests {
             headers: vec![("Authorization".to_string(), "Bearer secret".to_string())],
             language: "en".to_string(),
             format: "vtt".to_string(),
+            pairing_generation: 0,
         };
         let debug = format!("{caption:?}");
         assert!(!debug.contains("token=secret"));

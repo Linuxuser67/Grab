@@ -2485,7 +2485,7 @@ mod destination_ownership_tests {
             pairing_generation: crate::extension_server::pairing_generation() + 1,
         }];
 
-        finish_download(&context, 4).await;
+        FetchCtx::finish_download(&context, 4).await;
 
         let message = rx.recv().await.expect("finished message");
         assert!(

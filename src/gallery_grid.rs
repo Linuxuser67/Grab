@@ -478,7 +478,11 @@ mod tests {
         grid.append(&vec!["t".to_string(); MAX_PICKER_ENTRIES + 10]);
         assert_eq!(grid.len(), MAX_PICKER_ENTRIES);
         grid.append(&["overflow".to_string()]);
-        assert_eq!(grid.len(), MAX_PICKER_ENTRIES, "no growth past the entry cap");
+        assert_eq!(
+            grid.len(),
+            MAX_PICKER_ENTRIES,
+            "no growth past the entry cap"
+        );
 
         let grid = GalleryGrid::new();
         let big = "x".repeat(100 * 1024);
@@ -497,7 +501,10 @@ mod tests {
             retained <= MAX_PICKER_TITLE_BYTES,
             "retained title bytes stay bounded: {retained}"
         );
-        assert!(grid.len() < 100, "byte cap stops the append before the entry cap");
+        assert!(
+            grid.len() < 100,
+            "byte cap stops the append before the entry cap"
+        );
     }
 
     fn append_keeps_existing_selection() {

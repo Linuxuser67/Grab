@@ -376,6 +376,12 @@ impl Pairing {
         ensure_pairing_directory(path)?;
         let secret = random_secret()?;
         write_secret(path, &secret)?;
+        // Bump before the in-memory swap (no await between): handlers read
+        // the generation before verifying a token, so a request verified
+        // under the old secret stamps/compares the pre-rotation value and
+        // is revoked by the staleness checks. Reading after verification
+        // would let a mid-request rotation slip through with the new value.
+        PAIRING_GENERATION.fetch_add(1, Ordering::AcqRel);
         *self.secret.write().unwrap_or_else(|e| e.into_inner()) = secret;
         PAIRING_SECRET_RECOVERED.store(false, Ordering::Release);
         // Rotation revokes derived state too: staged jars from the old
@@ -383,7 +389,6 @@ impl Pairing {
         // reserved under it must not carry over.
         purge_handoff_cookies();
         clear_handoff_replay_caches();
-        PAIRING_GENERATION.fetch_add(1, Ordering::AcqRel);
         Ok(self.code())
     }
 
@@ -1663,6 +1668,10 @@ fn validated_captions(raw: Vec<serde_json::Value>) -> Result<Vec<Caption>, Statu
     if raw.len() > MAX_CAPTIONS {
         return Err(StatusCode::BAD_REQUEST);
     }
+    // Capture at entry (before the handler's authentication completes):
+    // a rotation during validation must leave these tracks stamped with
+    // the pre-rotation generation so publish drops them.
+    let generation = pairing_generation();
     let mut captions = Vec::with_capacity(raw.len());
     for (index, value) in raw.into_iter().enumerate() {
         let mut caption: Caption = match serde_json::from_value(value) {
@@ -1732,9 +1741,8 @@ fn validated_captions(raw: Vec<serde_json::Value>) -> Result<Vec<Caption>, Statu
         }
         captions.push(caption);
     }
-    // Stamp every accepted track with the current pairing generation:
+    // Stamp every accepted track with the generation captured at entry:
     // after a rotation, publish must drop tracks from the revoked secret.
-    let generation = pairing_generation();
     for caption in &mut captions {
         caption.pairing_generation = generation;
     }
@@ -2308,10 +2316,12 @@ async fn handle_inspect_hls(
     else {
         return StatusCode::FORBIDDEN.into_response();
     };
+    // Read before verification: a rotation between verify and this read
+    // would otherwise stamp the new generation onto an old-secret request.
+    let generation_at_verify = pairing_generation();
     if !pairing.verify_token_with_context(HLS_INSPECTION_CONTEXT, &body, token) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let generation_at_verify = pairing_generation();
     let request: InspectHlsRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(error) if error.is_data() => return StatusCode::UNPROCESSABLE_ENTITY.into_response(),

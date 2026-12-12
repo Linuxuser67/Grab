@@ -1689,10 +1689,12 @@ struct SeedConfig {
 /// No-progress window while a torrent is still initializing (metadata
 /// not yet arrived, or no peers): a dead magnet must fail the attempt
 /// instead of holding its concurrency slot forever.
-const TORRENT_INITIALIZING_STALL_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_secs(600);
+const TORRENT_INITIALIZING_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
-fn torrent_initializing_stalled(last_progress_at: std::time::Instant, now: std::time::Instant) -> bool {
+fn torrent_initializing_stalled(
+    last_progress_at: std::time::Instant,
+    now: std::time::Instant,
+) -> bool {
     now.saturating_duration_since(last_progress_at) > TORRENT_INITIALIZING_STALL_TIMEOUT
 }
 

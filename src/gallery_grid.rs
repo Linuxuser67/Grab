@@ -36,12 +36,20 @@ struct Inner {
     view: gtk4::GridView,
     scrolled: gtk4::ScrolledWindow,
     count: RefCell<Option<CountSink>>,
+    /// Bytes of title text currently retained in the store.
+    title_bytes: std::cell::Cell<usize>,
 }
 
 /// The scrolled grid grows with small selections and scrolls after this cap.
 /// 420px leaves the card compact for a handful of entries while keeping a
 /// useful number visible in long galleries, playlists, and torrent pickers.
 const MAX_PICKER_HEIGHT: i32 = 420;
+
+/// Retention bounds for streamed picker titles: the recycling GridView
+/// bounds realized widgets, but the backing StringList would otherwise
+/// grow without limit under a hostile enumeration.
+const MAX_PICKER_ENTRIES: usize = 100_000;
+const MAX_PICKER_TITLE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Cloneable handle to the picker widgets (Rc inside, clone is cheap).
 #[derive(Clone)]
@@ -295,6 +303,7 @@ impl GalleryGrid {
                 view: view.clone(),
                 scrolled,
                 count: RefCell::new(None),
+                title_bytes: std::cell::Cell::new(0),
             }),
         }
     }
@@ -304,9 +313,26 @@ impl GalleryGrid {
         if titles.is_empty() {
             return;
         }
-        let start = self.inner.store.n_items();
-        let additions: Vec<&str> = titles.iter().map(String::as_str).collect();
-        self.inner.store.splice(start, 0, &additions);
+        let start = self.inner.store.n_items() as usize;
+        let entry_budget = MAX_PICKER_ENTRIES.saturating_sub(start);
+        let mut retained = self.inner.title_bytes.get();
+        let mut additions: Vec<&str> = Vec::new();
+        for title in titles {
+            if additions.len() >= entry_budget {
+                break;
+            }
+            if retained + title.len() > MAX_PICKER_TITLE_BYTES {
+                break;
+            }
+            retained += title.len();
+            additions.push(title.as_str());
+        }
+        if additions.is_empty() {
+            return;
+        }
+        self.inner.title_bytes.set(retained);
+        let added = additions.len() as u32;
+        self.inner.store.splice(start as u32, 0, &additions);
         // Match the column limit to the number of available items. GTK's
         // GridView needs at least one column even while the model is empty.
         self.inner
@@ -316,7 +342,7 @@ impl GalleryGrid {
         // in must not reset the user's current pick.
         self.inner
             .selection
-            .select_range(start, titles.len() as u32, false);
+            .select_range(start as u32, added, false);
     }
 
     /// The widget to append into the picker page's box.
@@ -423,6 +449,7 @@ mod tests {
         gtk4::init().expect("gtk::init (run under Xvfb)");
         selection_semantics();
         append_keeps_existing_selection();
+        append_stops_at_the_entry_and_byte_caps();
         empty_grid();
         column_count_tracks_streamed_item_count();
         cells_recycle_and_count_follows();
@@ -445,6 +472,40 @@ mod tests {
         assert_eq!(grid.selected_indices(), vec![2]);
         grid.inner.selection.select_item(1, false);
         assert_eq!(grid.selected_indices(), vec![1, 2]);
+    }
+
+    fn append_stops_at_the_entry_and_byte_caps() {
+        let grid = GalleryGrid::new();
+        grid.append(&vec!["t".to_string(); MAX_PICKER_ENTRIES + 10]);
+        assert_eq!(grid.len(), MAX_PICKER_ENTRIES);
+        grid.append(&["overflow".to_string()]);
+        assert_eq!(
+            grid.len(),
+            MAX_PICKER_ENTRIES,
+            "no growth past the entry cap"
+        );
+
+        let grid = GalleryGrid::new();
+        let big = "x".repeat(100 * 1024);
+        grid.append(&vec![big; 100]);
+        let retained: usize = (0..grid.len())
+            .map(|i| {
+                grid.inner
+                    .store
+                    .item(i as u32)
+                    .and_downcast::<gtk4::StringObject>()
+                    .map(|object| object.string().len())
+                    .unwrap_or(0)
+            })
+            .sum();
+        assert!(
+            retained <= MAX_PICKER_TITLE_BYTES,
+            "retained title bytes stay bounded: {retained}"
+        );
+        assert!(
+            grid.len() < 100,
+            "byte cap stops the append before the entry cap"
+        );
     }
 
     fn append_keeps_existing_selection() {

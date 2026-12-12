@@ -245,9 +245,46 @@ async fn run_video_playlist_download_inner(
 ) -> Result<VideoOutcome, VideoError> {
     use crate::engine_msg::{EngineMsg, PlaylistFileEvent};
 
-    let libs = resolve_libraries_off_thread().await?;
-    let (_yt_version, ff_version) = ensure_tool_versions(&libs).await?;
-    crate::video_tools::ensure_deno(&job.page_url).await?;
+    // Mirror the single-video path: every pre-spawn await races the abort
+    // channel so Pause/Discard lands promptly instead of after tool
+    // resolution, Deno provisioning, or the raw-dump fetch completes.
+    let libs = match await_video_operation_or_stop(&mut abort, resolve_libraries_off_thread()).await
+    {
+        Ok(result) => result?,
+        Err(intent) => {
+            tracing::debug!(
+                item_id = job.item_id,
+                ?intent,
+                "playlist attempt stopped during library resolution"
+            );
+            return Ok(VideoOutcome::Aborted);
+        }
+    };
+    let (_yt_version, ff_version) =
+        match await_video_operation_or_stop(&mut abort, ensure_tool_versions(&libs)).await {
+            Ok(result) => result?,
+            Err(intent) => {
+                tracing::debug!(
+                    item_id = job.item_id,
+                    ?intent,
+                    "playlist attempt stopped during tool version checks"
+                );
+                return Ok(VideoOutcome::Aborted);
+            }
+        };
+    match await_video_operation_or_stop(&mut abort, crate::video_tools::ensure_deno(&job.page_url))
+        .await
+    {
+        Ok(result) => result?,
+        Err(intent) => {
+            tracing::debug!(
+                item_id = job.item_id,
+                ?intent,
+                "playlist attempt stopped during Deno setup"
+            );
+            return Ok(VideoOutcome::Aborted);
+        }
+    }
     tracing::debug!(
         item_id = job.item_id,
         host = %page_host(&job.page_url),
@@ -284,20 +321,34 @@ async fn run_video_playlist_download_inner(
     }
 
     phase_playlist(&tx, gettext("Resolving playlist…"));
-    let playlist_json = fetch_raw_dump_json(
-        &libs.youtube,
-        &job.page_url,
-        RawDumpOptions {
-            cookies_browser: &job.cookies_browser,
-            timeout: Duration::from_secs(300),
-            fetch_proxy: job.proxy.as_ref(),
-            flat_playlist: true,
-            preserve_playlist_entries: true,
-            identity_args: None,
-            referer: job.referer.as_deref(),
-        },
+    let playlist_json = match await_video_operation_or_stop(
+        &mut abort,
+        fetch_raw_dump_json(
+            &libs.youtube,
+            &job.page_url,
+            RawDumpOptions {
+                cookies_browser: &job.cookies_browser,
+                timeout: Duration::from_secs(300),
+                fetch_proxy: job.proxy.as_ref(),
+                flat_playlist: true,
+                preserve_playlist_entries: true,
+                identity_args: None,
+                referer: job.referer.as_deref(),
+            },
+        ),
     )
-    .await?;
+    .await
+    {
+        Ok(result) => result?,
+        Err(intent) => {
+            tracing::debug!(
+                item_id = job.item_id,
+                ?intent,
+                "playlist attempt stopped during playlist resolution"
+            );
+            return Ok(VideoOutcome::Aborted);
+        }
+    };
     let mut current_playlist = crate::video_probe::parse_playlist_json(
         &playlist_json,
         &job.page_url,

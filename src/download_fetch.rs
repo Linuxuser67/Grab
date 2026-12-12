@@ -121,6 +121,11 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
     let caption_sidecars = if ctx.handoff_captions.is_empty() || stale_pairing_captions {
         Vec::new()
     } else {
+        // Resolve into an owned String first: an AppSettings temporary held
+        // across the publish await would make this future !Send.
+        let preferred_caption_language = crate::video_prefs::subtitle_lang_active(
+            &crate::settings::AppSettings::new().subtitle_language(),
+        );
         match ctx.opts.proxy_config() {
             Ok(proxy) => {
                 crate::caption_intake::publish_handoff_captions(
@@ -130,6 +135,7 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
                     ctx.item_id,
                     proxy.as_ref(),
                     ctx.referer.as_deref(),
+                    preferred_caption_language.as_deref(),
                 )
                 .await
             }

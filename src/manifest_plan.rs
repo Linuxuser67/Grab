@@ -964,7 +964,7 @@ fn normalize_subtitle_language(language: &str) -> Option<String> {
     crate::video_prefs::subtitle_lang_active(normalized)
 }
 
-fn subtitle_language_matches(preferred: &str, available: &str) -> bool {
+pub(crate) fn subtitle_language_matches(preferred: &str, available: &str) -> bool {
     let preferred = preferred
         .split(['-', '_'])
         .next()

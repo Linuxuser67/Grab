@@ -58,6 +58,19 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.10~beta.1" type="development" date="2026-12-12">
+      <description>
+        <ul>
+          <li>Security hardening from a full audit: hostile torrent single-file names rejected at intake, torrent proxy failures fail closed with embedded trackers filtered under SOCKS5, and initializing torrents are bounded by stall deadlines.</li>
+          <li>Downloads: bounded single-stream bodies with per-chunk caps, validator-checked resume/416 completion (including validator-free HEAD arbitration), first-piece validator binding, and loopback separated from LAN-private for redirects and manifest children, including unspecified addresses.</li>
+          <li>Manifests: inherited DASH/HLS strings bounded against per-representation clone amplification, pinned ffprobe demuxers with timeouts, and live polling floors.</li>
+          <li>Local state privacy: queue, tool-lib, archive, and private staging directories require current-uid ownership with owner-only modes; sensitive Referer/Origin headers are no longer forwarded across redirects, and tool subprocesses ignore ambient proxy environment variables.</li>
+          <li>Extension pairing: rotation purges staged cookies and replay caches, and generation-stamped captions and inspections are revoked after rotation; browser-cookie export now honors the configured proxy and cannot resurrect stale jars.</li>
+          <li>Caches and logs: playlist/video cache keys bind to credentials (browser-profile listings refused, signed-page previews memory-only), and tool-failure diagnostics redact signed query tokens including path-less URLs.</li>
+          <li>CI and packaging: PR/release cache separation, job timeouts, digest-pinned containers, and bounded tool downloads and gallery enumeration.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.9" date="2026-12-11">
       <description>
         <ul>

@@ -348,7 +348,7 @@ fn ensure_lib_dir_blocking(dir: &Path) -> std::io::Result<()> {
         // The normal XDG tree gets the same private-dir requirement as the
         // /tmp fallback root: a pre-existing leaf/parent that is symlinked,
         // foreign-owned, or loose must not receive managed executables.
-        if !secure_lib_dir(dir) {
+        if !secure_lib_dir(dir, true) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "library dir is not private to this user",
@@ -363,12 +363,13 @@ fn ensure_lib_dir_blocking(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Whether `dir` and its parent are real directories owned by the current
-/// user and not group/world-writable. Loose-but-owned dirs are tightened to
-/// 0700 (older installs); symlinked or foreign-owned dirs are refused.
-/// Used before installing into the tool lib dir and before searching it, so
-/// a planted dir never wins tool discovery either.
+/// user. Symlinked or foreign-owned dirs are refused. With `tighten`
+/// (install path), loose-but-owned dirs (older installs) are tightened to
+/// exactly 0700. Without it (discovery, which runs on GTK-thread paths and
+/// must never chmod) the check is read-only `validate_secure_dir`
+/// semantics: owned and not group/world-writable is usable as-is.
 #[cfg(unix)]
-fn secure_lib_dir(dir: &Path) -> bool {
+fn secure_lib_dir(dir: &Path, tighten: bool) -> bool {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     let mut candidates = vec![dir];
     if let Some(parent) = dir.parent() {
@@ -384,9 +385,18 @@ fn secure_lib_dir(dir: &Path) -> bool {
         if metadata.uid() != crate::download_net::current_uid() {
             return false;
         }
-        if metadata.permissions().mode() & 0o777 != 0o700
-            && std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).is_err()
-        {
+        if tighten {
+            if metadata.permissions().mode() & 0o777 != 0o700
+                && std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700))
+                    .is_err()
+            {
+                return false;
+            }
+        } else if metadata.permissions().mode() & 0o022 != 0 {
+            // Read-only discovery mirrors validate_secure_dir: owned and
+            // not group/world-writable is usable; loose-but-not-writable
+            // (0755 from older installs) still resolves tools, and nothing
+            // is chmodded on this path.
             return false;
         }
     }
@@ -394,7 +404,7 @@ fn secure_lib_dir(dir: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn secure_lib_dir(_dir: &Path) -> bool {
+fn secure_lib_dir(_dir: &Path, _tighten: bool) -> bool {
     true
 }
 
@@ -424,7 +434,7 @@ pub(crate) fn tool_search_dirs() -> Vec<PathBuf> {
     // Only search the user lib dir when it is a private real directory: a
     // planted or loosened dir must not put attacker executables first.
     let user_lib = user_lib_dir();
-    if secure_lib_dir(&user_lib) {
+    if secure_lib_dir(&user_lib, false) {
         dirs.push(user_lib);
     }
     dirs.push(PathBuf::from(FLATPAK_APP_BIN));
@@ -3711,6 +3721,48 @@ mod lib_dir_tests {
         std::os::unix::fs::symlink(&target, &dir).unwrap();
         let err = ensure_lib_dir_blocking(&dir).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lib_dir_discovery_check_never_mutates_a_loose_dir() {
+        let root = std::env::temp_dir().join(format!("grab-lib-discovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("libs");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Discovery (tool_search_dirs) runs on GTK-thread paths: it must
+        // only validate, never chmod. A loose-but-owned, non-writable dir
+        // stays usable (validate_secure_dir semantics)…
+        assert!(
+            secure_lib_dir(&dir, false),
+            "owned non-writable dir remains usable for discovery"
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o077,
+            0o055,
+            "discovery check must not mutate the dir"
+        );
+        // …while a group/world-writable dir is refused, still unmutated.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            !secure_lib_dir(&dir, false),
+            "group/world-writable dir is not usable for discovery"
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o777,
+            "refusing discovery must not mutate the dir either"
+        );
+        // The install path still tightens, after which discovery passes.
+        assert!(secure_lib_dir(&dir, true));
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o077,
+            0,
+            "install-path check tightens to owner-only"
+        );
+        assert!(secure_lib_dir(&dir, false));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

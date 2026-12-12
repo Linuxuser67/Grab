@@ -2024,12 +2024,10 @@ fn effective_list(
     // The inherited list is cloned into every representation: bound the
     // initialization URL and total segment-media bytes, not just the count.
     let init_too_long = match &initialization {
-        Some(DashInitialization::Template(template)) => {
-            template.len() > MAX_TEMPLATE_STRING_BYTES
+        Some(DashInitialization::Template(template)) => template.len() > MAX_TEMPLATE_STRING_BYTES,
+        Some(DashInitialization::Resource { url: Some(url), .. }) => {
+            url.len() > MAX_TEMPLATE_STRING_BYTES
         }
-        Some(DashInitialization::Resource {
-            url: Some(url), ..
-        }) => url.len() > MAX_TEMPLATE_STRING_BYTES,
         _ => false,
     };
     let media_bytes: usize = segment_urls

@@ -2784,7 +2784,11 @@ impl DownloadManager {
                         return Ok::<_, crate::video_tools::VideoError>(None);
                     }
                     Ok(crate::cookies::export_cookies_to_file(
-                        &ytdlp, &browser, &page_url, remaining,
+                        &ytdlp,
+                        &browser,
+                        &page_url,
+                        remaining,
+                        proxy.as_ref(),
                     )
                     .await)
                 })

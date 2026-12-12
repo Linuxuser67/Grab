@@ -175,11 +175,26 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
         if let Some(bin) = youtube_bin {
             let browser = ctx.opts.cookies_browser.clone();
             let page_url = ctx.url.clone();
+            // The export spawn honors the attempt's proxy like every other
+            // yt-dlp spawn; an invalid manual proxy fails the row loudly.
+            let export_proxy = match ctx.opts.proxy_config() {
+                Ok(proxy) => proxy,
+                Err(e) => {
+                    ctx.tx.send(EngineMsg::Failed(e)).ok();
+                    return;
+                }
+            };
             let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
             match tokio::time::timeout_at(deadline, async {
                 crate::video_tools::ensure_deno(&page_url).await?;
                 Ok::<_, crate::video_tools::VideoError>(
-                    crate::cookies::jar_for_browser(&browser, &bin, &page_url).await,
+                    crate::cookies::jar_for_browser(
+                        &browser,
+                        &bin,
+                        &page_url,
+                        export_proxy.as_ref(),
+                    )
+                    .await,
                 )
             })
             .await

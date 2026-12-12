@@ -864,7 +864,7 @@ async fn client_with_browser_jar(
     match tokio::time::timeout_at(deadline, async {
         crate::video_tools::ensure_deno(raw_url).await?;
         Ok::<_, crate::video_tools::VideoError>(
-            crate::cookies::jar_for_browser(cookies_browser, &youtube_bin, raw_url).await,
+            crate::cookies::jar_for_browser(cookies_browser, &youtube_bin, raw_url, proxy).await,
         )
     })
     .await

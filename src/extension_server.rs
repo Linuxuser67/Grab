@@ -1488,12 +1488,8 @@ fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
                 .ok()?
                 .host_str()?
                 .to_ascii_lowercase();
-            (khost == host
-                && store
-                    .by_key
-                    .get(candidate)
-                    .is_some_and(&current))
-            .then(|| candidate.clone())
+            (khost == host && store.by_key.get(candidate).is_some_and(&current))
+                .then(|| candidate.clone())
         })?
     };
     store.order.retain(|candidate| candidate != &resolved_key);

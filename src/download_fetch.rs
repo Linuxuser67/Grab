@@ -861,10 +861,21 @@ async fn attempt_once(
                     ParsedContentRange::Satisfied { .. } => None,
                 });
             let still_owned = claim.verify(&ctx.dest).await.is_ok();
+            // A same-length replacement must not pass as the old object:
+            // the 416 response validator must match the session validator.
+            let (_, complete_etag, complete_last_modified) = response_validators(&resp);
+            let validator_unchanged = ctx.if_range.get().is_none_or(|session| {
+                !validator_changed(
+                    session,
+                    complete_etag.as_deref(),
+                    complete_last_modified.as_deref(),
+                )
+            });
             // "Already complete" only with proof: matching length, unchanged inode,
             // unchanged local size, and fully allocated bytes.
             let mut already_complete = start > 0
                 && still_owned
+                && validator_unchanged
                 && claimed == Some(start)
                 && local_len(&ctx.dest).await == Some(start)
                 && !has_holes(&ctx.dest).await;
@@ -876,8 +887,12 @@ async fn attempt_once(
                     ctx.referer_context(),
                 );
                 if let Ok(hresp) = execute_with_timeout(&ctx.client, hreq, ctx.timeout).await {
+                    let (_, etag, last_modified) = response_validators(&hresp);
                     already_complete = hresp.status().is_success()
                         && hresp.content_length() == Some(start)
+                        && ctx.if_range.get().is_none_or(|session| {
+                            !validator_changed(session, etag.as_deref(), last_modified.as_deref())
+                        })
                         && claim.verify(&ctx.dest).await.is_ok()
                         && local_len(&ctx.dest).await == Some(start)
                         && !has_holes(&ctx.dest).await;
@@ -2055,10 +2070,20 @@ pub(crate) async fn fetch_piece(
             }
         };
         send_last_modified(&ctx.tx, &resp);
-        // Capture once: if we sent If-Range and got 206, the validator is
-        // already known — don't let a mid-download change poison it.
+        // First-wins binding (mirrors attempt_once): the first piece binds
+        // the session validator so later pieces are checked against it and
+        // the stored validator is reported once instead of being rebound
+        // by every piece. Responses without a usable validator keep the
+        // legacy report-only behavior.
         if ctx.if_range.get().is_none() {
-            send_validator(&ctx.tx, &resp);
+            match response_validator(&resp) {
+                Some(validator) => {
+                    if ctx.if_range.set(validator).is_ok() {
+                        send_validator(&ctx.tx, &resp);
+                    }
+                }
+                None => send_validator(&ctx.tx, &resp),
+            }
         }
         if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             let code = resp.status().as_u16();

@@ -571,8 +571,9 @@ async fn stage_with_client_and_referer(
     }
     // The extension orders by sniff proximity, not language: apply the
     // configured preference here so the first usable track is in the
-    // user's language when one exists. Fetch count is unchanged in the
-    // worst case (same candidates, same stop-at-first-usable).
+    // user's language when one exists. Worst case still stops at the
+    // first usable track, but may now try up to MAX_CAPTIONS candidates
+    // sequentially — bounded by the shared deadline either way.
     let mut ordered: Vec<&Caption> = captions.to_vec();
     ordered.sort_by_key(|caption| caption_preference_tier(preferred_language, &caption.language));
     for caption in ordered {

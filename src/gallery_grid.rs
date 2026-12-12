@@ -447,6 +447,33 @@ mod tests {
         assert_eq!(grid.selected_indices(), vec![1, 2]);
     }
 
+    fn append_stops_at_the_entry_and_byte_caps() {
+        let grid = GalleryGrid::new();
+        grid.append(&vec!["t".to_string(); MAX_PICKER_ENTRIES + 10]);
+        assert_eq!(grid.len(), MAX_PICKER_ENTRIES);
+        grid.append(&["overflow".to_string()]);
+        assert_eq!(grid.len(), MAX_PICKER_ENTRIES, "no growth past the entry cap");
+
+        let grid = GalleryGrid::new();
+        let big = "x".repeat(100 * 1024);
+        grid.append(&vec![big; 100]);
+        let retained: usize = (0..grid.len())
+            .map(|i| {
+                grid.inner
+                    .store
+                    .item_at(i as u32)
+                    .and_downcast::<gtk4::StringObject>()
+                    .map(|object| object.string().len())
+                    .unwrap_or(0)
+            })
+            .sum();
+        assert!(
+            retained <= MAX_PICKER_TITLE_BYTES,
+            "retained title bytes stay bounded: {retained}"
+        );
+        assert!(grid.len() < 100, "byte cap stops the append before the entry cap");
+    }
+
     fn append_keeps_existing_selection() {
         let grid = GalleryGrid::new();
         grid.append(&["item-0".to_string(), "item-1".to_string()]);

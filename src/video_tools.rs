@@ -3316,6 +3316,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_capped_stream_aborts_at_the_total_deadline() {
+        // One byte, then silence: a trickling endpoint must not hold the
+        // install lock forever waiting on the next chunk.
+        use futures_util::StreamExt as _;
+        let chunks = futures_util::stream::iter([Ok::<Vec<u8>, String>(b"x".to_vec())])
+            .chain(futures_util::stream::pending::<Result<Vec<u8>, String>>());
+        let dir = unique_dir("cap-stream-deadline");
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("deno.part");
+
+        let err = write_capped_stream_with_deadline(
+            Box::pin(chunks),
+            &dest,
+            "http://127.0.0.1/deno",
+            "dummy",
+            8 * 1024 * 1024,
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
     async fn write_capped_stream_rejects_hash_mismatch() {
         // Wrong digest: the write must fail and the .part must not be usable.
         let chunks = futures_util::stream::iter([

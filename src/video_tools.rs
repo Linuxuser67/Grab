@@ -3713,6 +3713,37 @@ mod lib_dir_tests {
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn lib_dir_discovery_check_never_mutates_a_loose_dir() {
+        let root =
+            std::env::temp_dir().join(format!("grab-lib-discovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("libs");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Discovery (tool_search_dirs) runs on GTK-thread paths: it must
+        // only validate, never chmod.
+        assert!(
+            !secure_lib_dir(&dir, false),
+            "loose dir is not usable for discovery"
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o077,
+            0o055,
+            "discovery check must not mutate the dir"
+        );
+        // The install path still tightens, after which discovery passes.
+        assert!(secure_lib_dir(&dir, true));
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o077,
+            0,
+            "install-path check tightens to owner-only"
+        );
+        assert!(secure_lib_dir(&dir, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]

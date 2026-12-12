@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.10~beta.2" type="development" date="2026-12-12">
+      <description>
+        <ul>
+          <li>Captions: browser-discovered subtitle tracks are now staged in your configured subtitle-language preference order (with English fallback), and embedded tracks carry their language tag instead of `und`.</li>
+          <li>Fix native manifest downloads failing at mux time for destination-part inputs (for example X/Twitter HLS with separate audio): the first-packet timestamp probe now uses the intended container demuxer instead of deriving the raw `data` demuxer from the `.part` name.</li>
+          <li>Torrent: magnet metadata resolution on add now allows 180 seconds for slow-swarm DHT bootstrap, and initializing stalls pause the torrent before failing the row.</li>
+          <li>Extension pairing: the generation is captured at `/add` entry before token verification, closing the last revocation straddle for queued caption tracks.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.10~beta.1" type="development" date="2026-12-12">
       <description>
         <ul>

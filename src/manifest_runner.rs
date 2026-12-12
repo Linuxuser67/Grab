@@ -7333,6 +7333,39 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn transport_stream_validator_pins_the_mpegts_demuxer() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().expect("create ffprobe validator test directory");
+        let args_file = directory.path().join("ffprobe-args.txt");
+        let ffprobe = directory.path().join("ffprobe");
+        std::fs::write(
+            &ffprobe,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nprintf 'codec_type=video\\n'\n",
+                args_file.display()
+            ),
+        )
+        .expect("write fake ffprobe");
+        std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o700))
+            .expect("make fake ffprobe executable");
+        let ffmpeg = directory.path().join("ffmpeg");
+        let input = directory.path().join("part.bin");
+        std::fs::write(&input, vec![0u8; 376]).expect("write transport-stream-sized input");
+
+        validate_pre_muxed_hls_transport_stream(&ffmpeg, &input)
+            .await
+            .expect("fake ffprobe reports a video stream");
+
+        let args = std::fs::read_to_string(&args_file).expect("recorded ffprobe args");
+        let lines: Vec<&str> = args.lines().collect();
+        assert!(
+            lines.windows(2).any(|pair| pair == ["-f", "mpegts"]),
+            "validator must pin the mpegts demuxer before the input: {args:?}"
+        );
+    }
+
+    #[cfg(unix)]
     fn fake_ffprobe_reporting_pts(directory: &Path, pts: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
 

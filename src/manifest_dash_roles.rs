@@ -284,12 +284,14 @@ fn segment_list_attributes(start: &BytesStart<'_>) -> Option<SegmentListAttribut
                 }
             }
             "availabilityTimeOffset" => {
-                attributes.availability_time_offset = Some(
-                    attribute
-                        .normalized_value(XmlVersion::Implicit1_0)
-                        .ok()?
-                        .into_owned(),
-                );
+                let normalized = attribute.normalized_value(XmlVersion::Implicit1_0).ok()?;
+                // A numeric offset needs a few dozen bytes at most; anything
+                // longer is dropped (attribute absent) instead of being
+                // cloned into every representation (amplification bound).
+                // The stream still parses; only the offset is discarded.
+                if normalized.len() <= 64 {
+                    attributes.availability_time_offset = Some(normalized.into_owned());
+                }
             }
             "startNumber" => {
                 let value = attribute.normalized_value(XmlVersion::Implicit1_0).ok()?;
@@ -581,6 +583,24 @@ mod tests {
                 .segment_list_availability_time_offset
                 .as_deref(),
             Some("1")
+        );
+    }
+
+    #[test]
+    fn oversized_availability_time_offset_is_not_retained() {
+        let huge = "1".repeat(128);
+        let body = format!(
+            "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"><Period><SegmentList availabilityTimeOffset=\"{huge}\"/><AdaptationSet><Representation id=\"a\"/><Representation id=\"b\"/></AdaptationSet></Period></MPD>"
+        );
+        let metadata = representation_metadata(body.as_bytes(), 2)
+            .expect("metadata still parses without the oversized offset");
+        assert_eq!(
+            metadata.periods[0][0][0].segment_list_availability_time_offset,
+            None
+        );
+        assert_eq!(
+            metadata.periods[0][0][1].segment_list_availability_time_offset,
+            None
         );
     }
 

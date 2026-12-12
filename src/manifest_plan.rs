@@ -1130,9 +1130,7 @@ fn short_label(value: &str) -> String {
     let mut kept = 0usize;
     let mut buffer = [0; 4];
     for character in value.chars() {
-        if character.is_control()
-            || format_characters.is_match(character.encode_utf8(&mut buffer))
-        {
+        if character.is_control() || format_characters.is_match(character.encode_utf8(&mut buffer))
             continue;
         }
         kept += 1;

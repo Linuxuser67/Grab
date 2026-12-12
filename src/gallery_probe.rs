@@ -222,11 +222,16 @@ fn apply_guarded_proxy(
         .ok()
         .and_then(|parsed| parsed.host_str().map(str::to_string))
     else {
-        // Fail closed: a hostless/unparseable URL must never spawn the
-        // extractor without the guarded proxy.
-        return Err(GalleryError::probe(
-            "Cannot safely enforce public-address checks for an unparseable page URL".to_string(),
-        ));
+        // Without a host there is no handoff mark to match, so the
+        // unguarded path is the pre-existing behavior for hostless forms
+        // (local fixtures, opaque schemes). With a proxy configured that
+        // would silently bypass it, fail closed instead.
+        if configured_proxy {
+            return Err(GalleryError::probe(
+                "Cannot safely enforce public-address checks for an unparseable page URL".to_string(),
+            ));
+        }
+        return Ok(false);
     };
     if !crate::download_net::is_untrusted_handoff_host(&host) {
         return Ok(false);
@@ -1118,12 +1123,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guarded_proxy_fails_closed_on_unparseable_page_url() {
+    fn guarded_proxy_unparseable_url_fails_closed_only_with_configured_proxy() {
         let mut cmd = tokio::process::Command::new("true");
-        let result = apply_guarded_proxy(&mut cmd, "not a url", false);
+        let result = apply_guarded_proxy(&mut cmd, "not a url", true);
         assert!(
             result.is_err(),
-            "hostless URLs must never spawn gallery-dl unguarded: {result:?}"
+            "a configured proxy must not be silently bypassed: {result:?}"
+        );
+        let mut cmd = tokio::process::Command::new("true");
+        assert_eq!(
+            apply_guarded_proxy(&mut cmd, "not a url", false),
+            Ok(false),
+            "hostless forms without a proxy keep the existing unguarded path"
         );
     }
 

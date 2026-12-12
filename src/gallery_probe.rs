@@ -1132,9 +1132,8 @@ mod tests {
             "a configured proxy must not be silently bypassed: {result:?}"
         );
         let mut cmd = tokio::process::Command::new("true");
-        assert_eq!(
-            apply_guarded_proxy(&mut cmd, "not a url", false).unwrap(),
-            false,
+        assert!(
+            !apply_guarded_proxy(&mut cmd, "not a url", false).unwrap(),
             "hostless forms without a proxy keep the existing unguarded path"
         );
     }

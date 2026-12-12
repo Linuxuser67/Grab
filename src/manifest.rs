@@ -100,8 +100,15 @@ pub(crate) enum ManifestError {
 /// an identity client supports the instance when version 1 is listed
 /// (RFC 8216 Section 4.3.2.4), not only for the exact string "1".
 fn hls_keyformatversions_include_1(versions: &str) -> bool {
-    versions.split('/').any(|version| version == "1")
+    // The active key is cloned into every segment and retained in the
+    // local playlist: a version list needs a few dozen bytes, anything
+    // longer is unsupported instead of being retained per segment.
+    versions.len() <= 64 && versions.split('/').any(|version| version == "1")
 }
+
+/// An IV is 16 bytes; anything far past that is not a real IV and must not
+/// be retained in every segment's cloned key.
+const MAX_KEY_IV_BYTES: usize = 128;
 
 /// m3u8-rs matches playlist types case-sensitively. Real playlists mix case,
 /// and some emit `LIVE`, which RFC 8216 leaves to ENDLIST semantics.
@@ -548,6 +555,10 @@ impl HlsPlan {
                             .keyformatversions
                             .as_deref()
                             .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                        || key
+                            .iv
+                            .as_deref()
+                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
                     {
                         return false;
                     }
@@ -1024,6 +1035,10 @@ impl HlsLiveAccumulator {
                             .keyformatversions
                             .as_deref()
                             .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                        || key
+                            .iv
+                            .as_deref()
+                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
                     {
                         return Err(ManifestError::UnsupportedEncryption);
                     }
@@ -3298,6 +3313,10 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                         .keyformatversions
                         .as_deref()
                         .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                    || key
+                        .iv
+                        .as_deref()
+                        .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
                 {
                     return Err(ManifestError::UnsupportedEncryption);
                 }
@@ -6977,6 +6996,29 @@ one.ts
         let unsupported = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"2\"\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n";
         assert_eq!(
             plan_hls_media_playlist(BASE_URL, unsupported.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_keyformatversions_and_iv() {
+        // A long KEYFORMATVERSIONS list containing "1" fits the body cap
+        // but the retained key is cloned into every segment: bound it.
+        let versions = format!("1/{}", "9/".repeat(200));
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"{versions}\"\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n"
+        );
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+
+        let iv = format!("0x{}", "ab".repeat(200));
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV={iv}\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n"
+        );
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body.as_bytes()).err(),
             Some(ManifestError::UnsupportedEncryption)
         );
     }

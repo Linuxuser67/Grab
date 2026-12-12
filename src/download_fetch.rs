@@ -2753,11 +2753,12 @@ mod destination_ownership_tests {
         let mut claim = DestinationClaim::capture(&destination)
             .await
             .expect("capture owned partial");
+        let holes_before = has_holes(&destination).await;
 
         let result = attempt_once(&context, None, &mut claim).await;
         assert!(
             result.is_ok(),
-            "validator-free complete 416 confirms via HEAD and completes: {result:?}; server saw {:?}",
+            "validator-free complete 416 confirms via HEAD and completes: {result:?}; server saw {:?}; has_holes_before={holes_before}",
             seen_requests.lock().unwrap().clone()
         );
         assert_eq!(
@@ -2765,7 +2766,8 @@ mod destination_ownership_tests {
                 .await
                 .expect("read destination"),
             b"oldobject!",
-            "a complete validator-free object must not be re-downloaded"
+            "a complete validator-free object must not be re-downloaded; server saw {:?}; has_holes_before={holes_before}",
+            seen_requests.lock().unwrap().clone()
         );
         server.abort();
     }

@@ -2704,17 +2704,18 @@ mod destination_ownership_tests {
             .expect("bind test listener");
         let address = listener.local_addr().expect("listener address");
         let server = tokio::spawn(async move {
+            // One keep-alive connection serves both requests (reqwest pools
+            // it for the HEAD arbitration): range request first, then the
+            // arbitration request on the same stream.
+            let (mut stream, _) = listener.accept().await.expect("accept connection");
             // Range request: bare 416 with complete length, no validators.
-            let (mut stream, _) = listener.accept().await.expect("accept range request");
             read_request_text(&mut stream).await;
             stream
-                .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nContent-Length: 0\r\n\r\n")
                 .await
                 .expect("write 416 response");
-            drop(stream);
             // Arbitration request: HEAD confirms the length validator-free;
             // a GET here would be the wasteful full restart.
-            let (mut stream, _) = listener.accept().await.expect("accept second request");
             let request = read_request_text(&mut stream).await;
             if request.starts_with("HEAD") {
                 stream

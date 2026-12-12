@@ -597,6 +597,11 @@ async fn serve_connection(
 mod tests {
     use super::*;
 
+    /// Serializes tests that hold process-wide proxy permits: CI runs
+    /// `--test-threads=1`, but a plain parallel `cargo test` would let
+    /// them starve each other (64-permit holds vs. 128 idle sockets).
+    static PROXY_PERMIT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[test]
     fn stripped_proxy_headers_match_with_surrounding_whitespace() {
         assert!(proxy_forward_strips_header(" Proxy-Authorization "));
@@ -661,6 +666,7 @@ mod tests {
 
     #[test]
     fn proxy_connection_semaphore_caps_active_clients() {
+        let _guard = crate::runtime::tokio_rt().block_on(PROXY_PERMIT_TEST_LOCK.lock());
         let semaphore = Arc::clone(&PROXY_CONNECTIONS);
         let permit = semaphore
             .clone()
@@ -673,6 +679,7 @@ mod tests {
 
     #[test]
     fn unauthenticated_idle_connections_do_not_exhaust_proxy_permits() {
+        let _guard = crate::runtime::tokio_rt().block_on(PROXY_PERMIT_TEST_LOCK.lock());
         let state = OnceLock::new();
         let proxy_url = crate::runtime::tokio_rt()
             .block_on(async {
@@ -725,6 +732,7 @@ mod tests {
 
     #[tokio::test]
     async fn authenticated_request_reply_503_instead_of_queueing_forever_for_a_permit() {
+        let _guard = PROXY_PERMIT_TEST_LOCK.lock().await;
         // Hold every main permit: an authenticated request must fail fast
         // with 503 after the bounded wait, not queue without bound behind
         // long tunnels (its pre-auth permit is already dropped by then).

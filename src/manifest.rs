@@ -3313,6 +3313,10 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                         .keyformatversions
                         .as_deref()
                         .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                    || key
+                        .iv
+                        .as_deref()
+                        .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
                 {
                     return Err(ManifestError::UnsupportedEncryption);
                 }

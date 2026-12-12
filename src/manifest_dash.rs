@@ -17,6 +17,17 @@ mod low_latency;
 mod low_latency_tests;
 const MAX_REPRESENTATIONS: usize = 1_024;
 const MAX_SEGMENTS: usize = crate::manifest_types::MAX_MANIFEST_SEGMENTS;
+/// Bounds for inherited Period/AdaptationSet strings cloned into every
+/// representation: one oversized value must not amplify a capped manifest
+/// into gigabytes of retained strings.
+const MAX_TEMPLATE_STRING_BYTES: usize = 4 * 1024;
+const MAX_LIST_MEDIA_TOTAL_BYTES: usize = 256 * 1024;
+const MAX_ADAPTATION_MIME_BYTES: usize = 256;
+const MAX_ADAPTATION_CODECS_BYTES: usize = 2 * 1024;
+const MAX_ADAPTATION_LANG_BYTES: usize = 64;
+const MAX_ADAPTATION_ID_BYTES: usize = 256;
+const MAX_ADAPTATION_LABEL_BYTES: usize = 1024;
+const MAX_BASE_URL_BYTES: usize = 4 * 1024;
 const MIN_DYNAMIC_UPDATE_PERIOD: Duration = Duration::from_millis(500);
 const MAX_DYNAMIC_UPDATE_PERIOD: Duration = Duration::from_secs(300);
 // DASH-IF's current HTTPS identifier, the HTTP identifier emitted by FFmpeg,
@@ -663,6 +674,32 @@ pub(crate) fn parse_dash_manifest_at(
             }
 
             let adaptation_base = resolve_base_url(period_base.clone(), &adaptation.BaseURL)?;
+            // Adaptation-level strings and the resolved base are cloned into
+            // every representation: skip adaptations carrying oversized ones.
+            if adaptation
+                .mimeType
+                .as_deref()
+                .is_some_and(|value| value.len() > MAX_ADAPTATION_MIME_BYTES)
+                || adaptation
+                    .codecs
+                    .as_deref()
+                    .is_some_and(|value| value.len() > MAX_ADAPTATION_CODECS_BYTES)
+                || adaptation
+                    .lang
+                    .as_deref()
+                    .is_some_and(|value| value.len() > MAX_ADAPTATION_LANG_BYTES)
+                || adaptation
+                    .id
+                    .as_deref()
+                    .is_some_and(|value| value.len() > MAX_ADAPTATION_ID_BYTES)
+                || adaptation
+                    .Label
+                    .iter()
+                    .any(|label| label.content.len() > MAX_ADAPTATION_LABEL_BYTES)
+                || adaptation_base.as_str().len() > MAX_BASE_URL_BYTES
+            {
+                continue;
+            }
             for (representation_index, representation) in
                 adaptation.representations.iter().enumerate()
             {
@@ -1839,6 +1876,20 @@ fn effective_template(
     {
         return Err(DashError::InvalidSegment);
     }
+    // Inherited strings/timeline are cloned into every representation of
+    // the adaptation: bound them before that materialization.
+    if media.len() > MAX_TEMPLATE_STRING_BYTES
+        || initialization_template
+            .as_deref()
+            .is_some_and(|template| template.len() > MAX_TEMPLATE_STRING_BYTES)
+        || initialization_element
+            .as_ref()
+            .and_then(|element| element.sourceURL.as_deref())
+            .is_some_and(|url| url.len() > MAX_TEMPLATE_STRING_BYTES)
+        || timeline.is_some_and(|entries| entries.len() > MAX_SEGMENTS)
+    {
+        return Err(DashError::InvalidSegment);
+    }
 
     let initialization = if let Some(template) = initialization_template {
         Some(DashInitialization::Template(template))
@@ -1969,6 +2020,22 @@ fn effective_list(
         } else {
             DashError::InvalidSegment
         });
+    }
+    // The inherited list is cloned into every representation: bound the
+    // initialization URL and total segment-media bytes, not just the count.
+    let init_too_long = match &initialization {
+        Some(DashInitialization::Template(template)) => template.len() > MAX_TEMPLATE_STRING_BYTES,
+        Some(DashInitialization::Resource { url: Some(url), .. }) => {
+            url.len() > MAX_TEMPLATE_STRING_BYTES
+        }
+        _ => false,
+    };
+    let media_bytes: usize = segment_urls
+        .iter()
+        .map(|segment| segment.media.as_deref().map_or(0, str::len))
+        .sum();
+    if init_too_long || media_bytes > MAX_LIST_MEDIA_TOTAL_BYTES {
+        return Err(DashError::LimitExceeded);
     }
 
     if timescale == 0 {
@@ -3179,6 +3246,72 @@ mod tests {
         assert_eq!(
             parse_dash_manifest(BASE_URL, body).err(),
             Some(DashError::UnsupportedAddressing)
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_segment_template_strings() {
+        let long = "a".repeat(5000);
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="{long}" duration="2"/><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "oversized inherited media template must be rejected, not cloned per representation"
+        );
+
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate initialization="{long}" media="seg-$Number$.m4s" duration="2"/><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "oversized inherited initialization template must be rejected"
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_segment_timeline() {
+        let entries = "<S d=\"2\"/>".repeat(MAX_SEGMENTS + 1);
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period duration="PT4S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate timescale="1" media="seg-$Number$.m4s"><SegmentTimeline>{entries}</SegmentTimeline></SegmentTemplate><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "timeline entries past the segment cap must be rejected"
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_segment_list_strings() {
+        let long_url = "i".repeat(5000);
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><SegmentList timescale="1"><Initialization sourceURL="{long_url}"/><SegmentURL media="segment.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "oversized inherited initialization URL must be rejected"
+        );
+
+        let segment = format!(r#"<SegmentURL media="{}"/>"#, "s".repeat(100));
+        let segments = segment.repeat(3000);
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><SegmentList timescale="1">{segments}</SegmentList></Representation></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "inherited segment media past the total byte bound must be rejected"
+        );
+    }
+
+    #[test]
+    fn rejects_adaptation_with_oversized_metadata() {
+        let mime = format!("video/mp4{}", "/".repeat(1000));
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="{mime}"><SegmentTemplate media="seg-$Number$.m4s" duration="2"/><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &mpd).is_err(),
+            "an adaptation with oversized inherited metadata must not be retained per representation"
         );
     }
 

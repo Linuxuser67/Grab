@@ -113,7 +113,12 @@ impl FetchCtx {
 /// Stage and publish optional browser captions before the queue marks the row
 /// complete. Caption failures are deliberately isolated from the media result.
 async fn finish_download(ctx: &FetchCtx, size: u64) {
-    let caption_sidecars = if ctx.handoff_captions.is_empty() {
+    // Tracks stamped before a pairing rotation belong to the revoked
+    // secret: never fetch or publish them after the rotation.
+    let stale_pairing_captions = ctx.handoff_captions.first().is_some_and(|caption| {
+        caption.pairing_generation != crate::extension_server::pairing_generation()
+    });
+    let caption_sidecars = if ctx.handoff_captions.is_empty() || stale_pairing_captions {
         Vec::new()
     } else {
         match ctx.opts.proxy_config() {
@@ -2294,7 +2299,7 @@ const PIECE_TRIES: u32 = 3;
 mod destination_ownership_tests {
     use super::{
         AttemptFail, DestinationClaim, DestinationProblem, FetchCtx, FileIdentity,
-        PrefixTruncation, PrefixTruncationError, attempt_once, ensure_sized,
+        PrefixTruncation, PrefixTruncationError, attempt_once, ensure_sized, finish_download,
         reset_changed_destination, single_loop, truncate_open_file_to_zero, truncate_to_prefix,
         truncate_to_prefix_owned, wait_for_fallback_ack,
     };
@@ -2436,6 +2441,70 @@ mod destination_ownership_tests {
                 .expect("read replacement"),
             b"foreign sentinel"
         );
+    }
+
+    #[tokio::test]
+    async fn finish_download_skips_captions_from_stale_pairing_generation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let address = listener.local_addr().expect("listener address");
+        let accepts = std::sync::Arc::new(AtomicUsize::new(0));
+        let server_accepts = std::sync::Arc::clone(&accepts);
+        let server = tokio::spawn(async move {
+            loop {
+                match listener.accept().await {
+                    Ok(_) => {
+                        server_accepts.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+        tokio::fs::write(&destination, b"done")
+            .await
+            .expect("write completed download");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut context = test_context(
+            format!("http://{address}/download.bin"),
+            destination.clone(),
+            tx,
+        );
+        // Caption tracks stamped before a pairing rotation: the generation
+        // no longer matches, so they must not be fetched or published.
+        context.handoff_captions = vec![crate::extension_server::Caption {
+            url: format!("http://{address}/c.vtt"),
+            headers: Vec::new(),
+            language: "en".to_string(),
+            format: "vtt".to_string(),
+            pairing_generation: crate::extension_server::pairing_generation() + 1,
+        }];
+
+        finish_download(&context, 4).await;
+
+        let message = rx.recv().await.expect("finished message");
+        assert!(
+            matches!(
+                message,
+                crate::engine_msg::EngineMsg::Finished {
+                    caption_sidecars,
+                    ..
+                } if caption_sidecars.is_empty()
+            ),
+            "stale-generation captions publish nothing"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            0,
+            "stale-generation caption URLs must never be fetched"
+        );
+        server.abort();
     }
 
     #[tokio::test]

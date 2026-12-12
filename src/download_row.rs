@@ -346,6 +346,7 @@ mod tests {
             headers: vec![("Authorization".to_string(), "Bearer private".to_string())],
             language: "en".to_string(),
             format: "vtt".to_string(),
+            pairing_generation: 0,
         };
 
         first.set_handoff_captions(vec![caption.clone()]);

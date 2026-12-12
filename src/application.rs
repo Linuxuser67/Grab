@@ -1487,6 +1487,7 @@ mod tests {
                 headers: Vec::new(),
                 language: "en".to_string(),
                 format: "vtt".to_string(),
+                pairing_generation: 0,
             }];
             gtk4::glib::MainContext::default()
                 .block_on(enqueue_direct_handoff(

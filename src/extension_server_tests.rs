@@ -2232,6 +2232,30 @@ async fn wrong_or_unverifiable_token_falls_back_to_confirmation() {
 }
 
 #[test]
+fn regenerate_bumps_pairing_generation() {
+    let dir = std::env::temp_dir().join(format!("grab-pairing-gen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("extension-pairing");
+    let pairing = Pairing::load_or_create(&path).unwrap();
+
+    let before = pairing_generation();
+    pairing.regenerate(&path).unwrap();
+
+    assert_eq!(
+        pairing_generation(),
+        before + 1,
+        "rotation advances the generation so pre-rotation state is stale"
+    );
+    assert!(inspection_generation_current(before + 1));
+    assert!(
+        !inspection_generation_current(before),
+        "work authenticated before rotation must not complete after it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn regenerate_changes_the_secret_and_persists_it() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!("grab-pairing-test-{}", std::process::id()));

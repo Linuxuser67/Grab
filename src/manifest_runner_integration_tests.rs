@@ -6416,11 +6416,39 @@ async fn first_packet_pts_probe_whitelists_file_protocol() {
     tokio::fs::write(&input, b"#EXTM3U\nnot really media")
         .await
         .expect("write fake TS input");
-    let pts = probe_first_video_pts(&ffmpeg, &input)
+    let pts = probe_first_video_pts(&ffmpeg, &input, None)
         .await
         .expect("fake ffprobe reports a first packet");
     assert_eq!(pts, 0.5);
     assert_file_whitelist_before_input(&argv_file, &input);
+}
+
+#[tokio::test]
+async fn first_packet_pts_probe_uses_the_plumbed_demuxer_for_part_files() {
+    // Destination-part inputs carry no container extension: deriving the
+    // demuxer from the ".part" name pins the raw `data` demuxer, which
+    // yields no packets and fails the Preserve-timestamp mux. The caller
+    // already knows the container demuxer and must pass it through.
+    let root = TempRoot::new("pts-part-demuxer");
+    let (ffmpeg, argv_file) = fake_ffprobe(root.path(), "0.066667");
+    let input = root.path().join("download.video.part");
+    tokio::fs::write(&input, b"fake fmp4 part")
+        .await
+        .expect("write fake part input");
+    let pts = probe_first_video_pts(&ffmpeg, &input, Some("mov"))
+        .await
+        .expect("probe reads the first packet pts");
+    assert_eq!(pts, 0.066667);
+    let argv = tokio::fs::read_to_string(&argv_file).expect("fake ffprobe argv recorded");
+    let args: Vec<&str> = argv.lines().collect();
+    assert!(
+        args.windows(2).any(|pair| pair == ["-f", "mov"]),
+        "plumbed demuxer must be pinned: {args:?}"
+    );
+    assert!(
+        !args.windows(2).any(|pair| pair == ["-f", "data"]),
+        "extension-derived data demuxer must not be used: {args:?}"
+    );
 }
 
 #[tokio::test]

@@ -2718,7 +2718,7 @@ mod destination_ownership_tests {
                         )
                         .await
                         .expect("write HEAD response");
-                } else if request.contains("Range:") {
+                } else if request.to_ascii_lowercase().contains("range:") {
                     stream
                         .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                         .await

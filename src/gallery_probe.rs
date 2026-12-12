@@ -228,7 +228,8 @@ fn apply_guarded_proxy(
         // would silently bypass it, fail closed instead.
         if configured_proxy {
             return Err(GalleryError::probe(
-                "Cannot safely enforce public-address checks for an unparseable page URL".to_string(),
+                "Cannot safely enforce public-address checks for an unparseable page URL"
+                    .to_string(),
             ));
         }
         return Ok(false);
@@ -1132,8 +1133,8 @@ mod tests {
         );
         let mut cmd = tokio::process::Command::new("true");
         assert_eq!(
-            apply_guarded_proxy(&mut cmd, "not a url", false),
-            Ok(false),
+            apply_guarded_proxy(&mut cmd, "not a url", false).unwrap(),
+            false,
             "hostless forms without a proxy keep the existing unguarded path"
         );
     }

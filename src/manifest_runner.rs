@@ -5790,7 +5790,9 @@ async fn validate_pre_muxed_hls_transport_stream(
     input: &Path,
 ) -> Result<(), ManifestRunError> {
     let ffprobe = ffmpeg.with_file_name("ffprobe");
-    let output = tokio::process::Command::new(&ffprobe)
+    let mut command = tokio::process::Command::new(&ffprobe);
+    command.kill_on_drop(true);
+    command
         .args([
             "-v",
             "error",
@@ -5800,10 +5802,18 @@ async fn validate_pre_muxed_hls_transport_stream(
             "default=noprint_wrappers=1",
             "-protocol_whitelist",
             "file",
+            "-f",
+            "mpegts",
         ])
-        .arg(input)
-        .output()
+        .arg(input);
+    let output = tokio::time::timeout(Duration::from_secs(15), command.output())
         .await
+        .map_err(|_| {
+            ManifestRunError::Failed(format!(
+                "ffprobe timed out while validating the assembled HLS MPEG-TS stream {}",
+                input.display()
+            ))
+        })?
         .map_err(|error| {
             ManifestRunError::Failed(format!(
                 "Could not validate the assembled HLS MPEG-TS stream with {}: {error}",
@@ -6680,7 +6690,12 @@ async fn probe_first_video_pts(ffmpeg: &Path, input: &Path) -> Result<f64, Manif
         if is_hls_playlist_input(probe_input) {
             add_hls_staging_options(&mut command);
         } else {
-            command.args(["-protocol_whitelist", "file"]);
+            command.args([
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                local_mux_input_demuxer(probe_input),
+            ]);
         }
         command.kill_on_drop(true);
         let output = tokio::time::timeout(
@@ -7329,6 +7344,39 @@ mod tests {
         assert!(
             before_input.ends_with(&["-protocol_whitelist", "file", "-f", demuxer]),
             "{path} must be file-only and pinned to the {demuxer} demuxer: {args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transport_stream_validator_pins_the_mpegts_demuxer() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().expect("create ffprobe validator test directory");
+        let args_file = directory.path().join("ffprobe-args.txt");
+        let ffprobe = directory.path().join("ffprobe");
+        std::fs::write(
+            &ffprobe,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nprintf 'codec_type=video\\n'\n",
+                args_file.display()
+            ),
+        )
+        .expect("write fake ffprobe");
+        std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o700))
+            .expect("make fake ffprobe executable");
+        let ffmpeg = directory.path().join("ffmpeg");
+        let input = directory.path().join("part.bin");
+        std::fs::write(&input, vec![0u8; 376]).expect("write transport-stream-sized input");
+
+        validate_pre_muxed_hls_transport_stream(&ffmpeg, &input)
+            .await
+            .expect("fake ffprobe reports a video stream");
+
+        let args = std::fs::read_to_string(&args_file).expect("recorded ffprobe args");
+        let lines: Vec<&str> = args.lines().collect();
+        assert!(
+            lines.windows(2).any(|pair| pair == ["-f", "mpegts"]),
+            "validator must pin the mpegts demuxer before the input: {args:?}"
         );
     }
 

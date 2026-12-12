@@ -754,19 +754,28 @@ impl PublicResolutionSet {
         parent_url: &str,
         child_url: &str,
     ) -> Result<(), CollectionHostError> {
-        let Some(parent_host) = url::Url::parse(parent_url)
+        let parent_host = url::Url::parse(parent_url)
             .ok()
-            .and_then(|url| url.host_str().map(str::to_string))
-        else {
+            .and_then(|url| url.host_str().map(str::to_string));
+        // Loopback is not LAN-private: a server-supplied child URL may only
+        // point at this machine when the parent the user opened is itself
+        // loopback. This applies to ordinary (non-handoff) parents too,
+        // whose children otherwise skip every destination check below.
+        let child_host = url::Url::parse(child_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string));
+        if !parent_host.as_deref().is_some_and(is_loopback_host)
+            && child_host.as_deref().is_some_and(is_loopback_host)
+        {
+            return Err(CollectionHostError::UnsafeDestination);
+        }
+        let Some(parent_host) = parent_host else {
             return Ok(());
         };
         if !is_untrusted_handoff_host(&parent_host) {
             return Ok(());
         }
-        let Some(child_host) = url::Url::parse(child_url)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_string))
-        else {
+        let Some(child_host) = child_host else {
             return Err(CollectionHostError::UnsafeDestination);
         };
         let key = host_key(&child_host);

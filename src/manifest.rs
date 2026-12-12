@@ -6982,6 +6982,29 @@ one.ts
     }
 
     #[test]
+    fn rejects_oversized_keyformatversions_and_iv() {
+        // A long KEYFORMATVERSIONS list containing "1" fits the body cap
+        // but the retained key is cloned into every segment: bound it.
+        let versions = format!("1/{}", "9/".repeat(200));
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"{versions}\"\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n"
+        );
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+
+        let iv = format!("0x{}", "ab".repeat(200));
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV={iv}\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n"
+        );
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+    }
+
+    #[test]
     fn rejects_parallel_key_tags_for_one_segment() {
         // RFC 8216 permits parallel EXT-X-KEY tags with different KEYFORMATs
         // for one segment; Grab's single-key model must fall back rather

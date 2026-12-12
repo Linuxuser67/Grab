@@ -10630,6 +10630,29 @@ fn persist_task_loop_delivers_final_value_before_close() {
 }
 
 #[test]
+fn exceeds_declared_total_caps_the_write_loop() {
+    use crate::download_fetch::exceeds_declared_total;
+    assert!(!exceeds_declared_total(0, 10, Some(100)));
+    assert!(
+        !exceeds_declared_total(90, 10, Some(100)),
+        "exactly at the total is allowed"
+    );
+    assert!(
+        exceeds_declared_total(90, 11, Some(100)),
+        "one byte past the total aborts"
+    );
+    assert!(exceeds_declared_total(101, 1, Some(100)));
+    assert!(
+        !exceeds_declared_total(0, usize::MAX, None),
+        "unknown total is unbounded here"
+    );
+    assert!(
+        exceeds_declared_total(u64::MAX - 1, 10, Some(u64::MAX)),
+        "no overflow wrap"
+    );
+}
+
+#[test]
 fn validator_changed_compares_same_kind_only() {
     use crate::download_fetch::validator_changed;
     let lm = "Wed, 21 Oct 2026 07:28:00 GMT";
@@ -10642,14 +10665,16 @@ fn validator_changed_compares_same_kind_only() {
         None,
         Some("Thu, 22 Oct 2026 07:28:00 GMT")
     ));
-    // Mixed kinds must never read as a change (edge nodes differ in which validators they send).
-    assert!(!validator_changed("\"abc\"", None, Some(lm)));
-    assert!(!validator_changed("\"abc\"", Some("W/\"zzz\""), Some(lm)));
-    assert!(!validator_changed(lm, Some("\"abc\""), None));
+    // A response lacking the session validator's kind cannot prove the
+    // object is unchanged: it reads as a change (RFC 9110: a server must
+    // not send 206 to If-Range unless the validator matches strongly).
+    assert!(validator_changed("\"abc\"", None, Some(lm)));
+    assert!(validator_changed("\"abc\"", Some("W/\"zzz\""), Some(lm)));
+    assert!(validator_changed(lm, Some("\"abc\""), None));
     // Servers that send bare (unquoted) ETags: still an ETag, never a date.
     assert!(!validator_changed("abc123", Some("abc123"), Some(lm)));
     assert!(validator_changed("abc123", Some("def456"), Some(lm)));
-    assert!(!validator_changed("abc123", None, Some(lm)));
+    assert!(validator_changed("abc123", None, Some(lm)));
 }
 
 #[cfg(test)]

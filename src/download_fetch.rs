@@ -1065,6 +1065,11 @@ async fn attempt_once(
                 continue;
             }
             empty_streak = 0;
+            if exceeds_declared_total(downloaded, chunk.len(), total) {
+                return Err(AttemptFail::Retryable(gettext(
+                    "Server sent more data than declared",
+                )));
+            }
             file.write_all(&chunk)
                 .await
                 .map_err(|error| AttemptFail::Retryable(format!("Cannot write file: {error}")))?;
@@ -1075,6 +1080,14 @@ async fn attempt_once(
                 // instead of downloading the rest of the body into an
                 // unlinked or foreign inode.
                 claim.verify(&ctx.dest).await?;
+                if total.is_none()
+                    && free_space_at(&ctx.dest)
+                        .is_some_and(|free| free < UNKNOWN_TOTAL_RESERVE_BYTES)
+                {
+                    return Err(AttemptFail::Retryable(gettext(
+                        "Not enough free space to finish the download",
+                    )));
+                }
                 last_destination_check = Instant::now();
             }
             pace_chunk(&mut paced, pace_start, rate, chunk.len()).await;
@@ -1814,24 +1827,52 @@ async fn execute_with_timeout(
     }
 }
 
-/// True only when the response carries the same kind of validator as the
-/// session one and it differs. The kind follows the value's shape: an
-/// IMF-fixdate (always ends in "GMT") is a Last-Modified, anything else is an
-/// ETag, quoted or not (some servers send them bare). Comparing across kinds
-/// or against a weak ETag would report a false change and delete a good
-/// partial; a response without the matching kind never reads as a change.
+/// True when the response proves the object changed, or cannot prove it
+/// stayed the same. The kind follows the value's shape: an IMF-fixdate
+/// (always ends in "GMT") is a Last-Modified, anything else is an ETag,
+/// quoted or not (some servers send them bare). A 206 that lacks the
+/// session validator's kind (or carries only a weak ETag) never splices
+/// onto the old partial unverified: absence reads as changed. An empty
+/// session validator has nothing to compare and reads as unchanged.
 pub(crate) fn validator_changed(
     session: &str,
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> bool {
+    if session.is_empty() {
+        return false;
+    }
     let candidate = if session.ends_with("GMT") {
         last_modified
     } else {
         etag.filter(|e| !e.starts_with("W/"))
     };
-    candidate.is_some_and(|c| c != session)
+    candidate.is_none_or(|c| c != session)
 }
+
+/// True when accepting `chunk_len` more bytes would pass the declared
+/// total. Unknown totals are unbounded here; the write loop guards those
+/// with a free-space reserve instead.
+pub(crate) fn exceeds_declared_total(
+    downloaded: u64,
+    chunk_len: usize,
+    total: Option<u64>,
+) -> bool {
+    total.is_some_and(|t| {
+        downloaded
+            .checked_add(chunk_len as u64)
+            .is_none_or(|end| end > t)
+    })
+}
+
+/// Free bytes on the destination filesystem, when the platform reports it.
+fn free_space_at(path: &std::path::Path) -> Option<u64> {
+    let stats = rustix::fs::statvfs(path).ok()?;
+    stats.f_bavail.checked_mul(stats.f_frsize)
+}
+
+/// Reserve kept free on unknown-length single-stream downloads.
+const UNKNOWN_TOTAL_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Extract the validator from a response: strong ETag preferred, Last-Modified
 /// fallback. Weak ETags are skipped (never valid for If-Range).

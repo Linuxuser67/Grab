@@ -6439,7 +6439,7 @@ async fn first_packet_pts_probe_uses_the_plumbed_demuxer_for_part_files() {
         .await
         .expect("probe reads the first packet pts");
     assert_eq!(pts, 0.066667);
-    let argv = tokio::fs::read_to_string(&argv_file).expect("fake ffprobe argv recorded");
+    let argv = std::fs::read_to_string(&argv_file).expect("fake ffprobe argv recorded");
     let args: Vec<&str> = argv.lines().collect();
     assert!(
         args.windows(2).any(|pair| pair == ["-f", "mov"]),

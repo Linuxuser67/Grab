@@ -622,15 +622,7 @@ fn handle_open_files(s: Rc<State>, files: Vec<gio::File>) {
                 // System-handler opens are page-triggerable (a website's
                 // magnet: link plus the browser's launch prompt), so they
                 // take the untrusted-handoff policy like grab: links.
-                dispatch_handoff(
-                    &s,
-                    uri,
-                    true,
-                    None,
-                    None,
-                    None,
-                    HandoffExtras::default(),
-                );
+                dispatch_handoff(&s, uri, true, None, None, None, HandoffExtras::default());
                 continue;
             }
             if let Some(path) = f.path() {

@@ -248,8 +248,7 @@ async fn run_video_playlist_download_inner(
     // Mirror the single-video path: every pre-spawn await races the abort
     // channel so Pause/Discard lands promptly instead of after tool
     // resolution, Deno provisioning, or the raw-dump fetch completes.
-    let libs = match await_video_operation_or_stop(&mut abort, resolve_libraries_off_thread())
-        .await
+    let libs = match await_video_operation_or_stop(&mut abort, resolve_libraries_off_thread()).await
     {
         Ok(result) => result?,
         Err(intent) => {

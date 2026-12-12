@@ -344,12 +344,62 @@ fn ensure_lib_dir_blocking(dir: &Path) -> std::io::Result<()> {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(dir)
+            .create(dir)?;
+        // The normal XDG tree gets the same private-dir requirement as the
+        // /tmp fallback root: a pre-existing leaf/parent that is symlinked,
+        // foreign-owned, or loose must not receive managed executables.
+        if !secure_lib_dir(dir) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "library dir is not private to this user",
+            ));
+        }
+        Ok(())
     }
     #[cfg(not(unix))]
     {
         std::fs::create_dir_all(dir)
     }
+}
+
+/// Whether `dir` and its parent are real directories owned by the current
+/// user and not group/world-writable. Loose-but-owned dirs are tightened to
+/// 0700 (older installs); symlinked or foreign-owned dirs are refused.
+/// Used before installing into the tool lib dir and before searching it, so
+/// a planted dir never wins tool discovery either.
+#[cfg(unix)]
+fn secure_lib_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let mut candidates = vec![dir];
+    if let Some(parent) = dir.parent() {
+        candidates.push(parent);
+    }
+    for candidate in candidates {
+        let Ok(metadata) = std::fs::symlink_metadata(candidate) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return false;
+        }
+        if metadata.uid() != crate::download_net::current_uid() {
+            return false;
+        }
+        if metadata.permissions().mode() & 0o022 != 0
+            && std::fs::set_permissions(
+                candidate,
+                std::fs::Permissions::from_mode(0o700),
+            )
+            .is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(not(unix))]
+fn secure_lib_dir(_dir: &Path) -> bool {
+    true
 }
 
 /// Bundled-tool dir inside the Flatpak sandbox — Flatpak mounts the app tree at
@@ -374,7 +424,14 @@ fn tool_path_dirs_from(path: &std::ffi::OsStr) -> Vec<PathBuf> {
 /// version floor refuses it. FFmpeg uses [`ffmpeg_search_dirs`] instead: under
 /// Flatpak a user copy must not shadow the runtime.
 pub(crate) fn tool_search_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![user_lib_dir(), PathBuf::from(FLATPAK_APP_BIN)];
+    let mut dirs = Vec::new();
+    // Only search the user lib dir when it is a private real directory: a
+    // planted or loosened dir must not put attacker executables first.
+    let user_lib = user_lib_dir();
+    if secure_lib_dir(&user_lib) {
+        dirs.push(user_lib);
+    }
+    dirs.push(PathBuf::from(FLATPAK_APP_BIN));
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(tool_path_dirs_from(&path));
     }
@@ -3649,7 +3706,8 @@ mod lib_dir_tests {
 
     #[test]
     fn ensure_lib_dir_refuses_a_symlink_leaf() {
-        let root = std::env::temp_dir().join(format!("grab-lib-symlink-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("grab-lib-symlink-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let target = root.join("target");
         std::fs::create_dir_all(&target).unwrap();

@@ -2464,6 +2464,60 @@ mod destination_ownership_tests {
     }
 
     #[tokio::test]
+    async fn complete_416_for_a_changed_object_restarts_instead_of_completing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            // Range request: the object changed (different ETag) but has
+            // the same total length, so a bare 416 looks "complete".
+            let (mut stream, _) = listener.accept().await.expect("accept range request");
+            read_request(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nETag: \"server-etag-v2\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write 416 response");
+            drop(stream);
+            // Restart request: serve the changed object in full.
+            let (mut stream, _) = listener.accept().await.expect("accept restart request");
+            read_request(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nETag: \"server-etag-v2\"\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnewobject!")
+                .await
+                .expect("write 200 response");
+        });
+
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+        tokio::fs::write(&destination, b"oldobject!")
+            .await
+            .expect("write complete-looking partial");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(
+            format!("http://{address}/download.bin"),
+            destination.clone(),
+            tx,
+        );
+        let _ = context.if_range.set("\"client-etag-v1\"".to_string());
+        let mut claim = DestinationClaim::capture(&destination)
+            .await
+            .expect("capture owned partial");
+
+        attempt_once(&context, None, &mut claim)
+            .await
+            .expect("changed complete-looking object restarts and completes");
+        assert_eq!(
+            tokio::fs::read(&destination)
+                .await
+                .expect("read destination"),
+            b"newobject!",
+            "a changed same-length object must be re-fetched, not accepted as already complete"
+        );
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
     async fn changed_version_reset_never_truncates_a_replacement_inode() {
         let directory = tempfile::tempdir().expect("create destination directory");
         let destination = directory.path().join("download.bin");

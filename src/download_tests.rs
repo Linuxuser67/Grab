@@ -10477,6 +10477,56 @@ fn piece_rejects_206_with_mismatched_validator() {
     cleanup(&server, &_dir);
 }
 
+/// First piece binds the session validator: with no probe validator, the
+/// first fetch_piece response must set the shared If-Range lock (first-wins)
+/// so later pieces are checked against it instead of rebinding per piece.
+#[test]
+fn piece_binds_first_validator_when_session_starts_empty() {
+    let Fixture {
+        dir,
+        dl,
+        payload,
+        port,
+        server,
+    } = spawn_fixture(
+        "piecebind",
+        "v.bin",
+        300_000,
+        "0",
+        &["", "", "\"server-etag\""],
+        47,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
+    let ctx = FetchCtx {
+        referer: None,
+        client: http_client().expect("http client").clone(),
+        url: format!("http://127.0.0.1:{port}/v.bin"),
+        dest: dl.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
+        opts: DownloadOptions {
+            ..Default::default()
+        },
+        cookies: None,
+        user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
+        timeout: Duration::from_secs(30),
+        tx,
+        if_range: std::sync::Arc::clone(&if_range),
+    };
+    let total = payload.len() as u64;
+    match tokio_rt().block_on(fetch_piece(&ctx, 0, 1023, total)) {
+        Ok(_) => {}
+        Err(_) => abort(&server, "piece fetch failed"),
+    }
+    assert_eq!(
+        if_range.get().map(String::as_str),
+        Some("\"server-etag\""),
+        "the first piece must bind the session validator for later pieces"
+    );
+    cleanup(&server, &dir);
+}
+
 /// Probe validator is persisted via EngineMsg::Validator: when a fresh
 /// segmented download starts, the probe's ETag must be sent through the
 /// channel before workers proceed, so pause/restart can resume with If-Range.

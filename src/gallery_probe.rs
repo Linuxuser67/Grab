@@ -1004,7 +1004,7 @@ impl ProbeReader {
     fn finish(self) -> Result<(), GalleryError> {
         match (self.got_items, self.pending_err) {
             (true, Some(e)) => {
-                tracing::warn!(error = %e, "gallery-dl probe had error but returned items");
+                tracing::warn!(error = %crate::backend_debug::redact_query_tokens(&e.to_string()), "gallery-dl probe had error but returned items");
                 Ok(())
             }
             (false, Some(e)) => Err(e),

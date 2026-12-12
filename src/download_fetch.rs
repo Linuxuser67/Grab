@@ -1820,11 +1820,19 @@ pub(crate) fn stamp_request(
     if !user_agent.trim().is_empty() {
         req = req.header("User-Agent", user_agent.trim());
     }
-    if let Some(referer) = crate::referrer::origin_for_target(referer_context) {
-        req = req.header(reqwest::header::REFERER, referer);
+    // Sensitive so the auto-redirect client strips them on cross-host
+    // hops instead of leaking the source-page origin to the redirector.
+    if let Some(referer) = crate::referrer::origin_for_target(referer_context)
+        && let Ok(mut value) = reqwest::header::HeaderValue::from_str(&referer)
+    {
+        value.set_sensitive(true);
+        req = req.header(reqwest::header::REFERER, value);
     }
-    if let Some(origin) = crate::referrer::http_origin_for_target(referer_context) {
-        req = req.header(reqwest::header::ORIGIN, origin);
+    if let Some(origin) = crate::referrer::http_origin_for_target(referer_context)
+        && let Ok(mut value) = reqwest::header::HeaderValue::from_str(&origin)
+    {
+        value.set_sensitive(true);
+        req = req.header(reqwest::header::ORIGIN, value);
     }
     req
 }

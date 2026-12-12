@@ -922,6 +922,9 @@ pub(crate) fn apply_proxy_env(
     cmd: &mut tokio::process::Command,
     proxy: Option<&crate::net_types::ResolvedProxy>,
 ) {
+    // The proxy itself travels via --proxy argv; ambient proxy variables
+    // must not steer the child around it (or anywhere) on their own.
+    crate::video_spawn::strip_ambient_proxy_env(cmd);
     if let Some(p) = proxy
         && !p.no_proxy_env.is_empty()
     {

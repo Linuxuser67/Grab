@@ -26,11 +26,30 @@ pub(crate) fn prepend_user_lib_to_path(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// Proxy variables a child must never inherit ambiently from Grab's own
+/// environment: when no Grab proxy applies, the child connects directly
+/// instead of through whatever proxy the launching environment asked for.
+pub(crate) fn strip_ambient_proxy_env(cmd: &mut tokio::process::Command) {
+    for variable in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        cmd.env_remove(variable);
+    }
+}
+
 /// Propagate Grab's configured proxy to gallery-dl and delegated downloader processes.
 pub(crate) fn apply_configured_proxy_env(
     cmd: &mut tokio::process::Command,
     proxy: Option<&crate::net_types::ResolvedProxy>,
 ) {
+    strip_ambient_proxy_env(cmd);
     if let Some(proxy) = proxy {
         cmd.env("HTTP_PROXY", &proxy.cli_url)
             .env("http_proxy", &proxy.cli_url)
@@ -220,7 +239,7 @@ pub(crate) async fn fetch_raw_dump_json(
             } else {
                 format!("{}: {diagnostic}", gettext("the lookup timed out"))
             };
-            tracing::warn!(error = %detail, "yt-dlp metadata lookup timed out");
+            tracing::warn!(error = %crate::backend_debug::redact_query_tokens(&detail), "yt-dlp metadata lookup timed out");
             return Err(VideoError::retryable_fetch(detail));
         }
     };
@@ -607,6 +626,12 @@ pub(crate) fn guard_untrusted_args(args: &[String]) -> Result<Option<String>, Vi
 /// Route extractor and external-downloader requests through the guarded proxy.
 /// The authenticated URL stays in standard environment variables, never argv.
 pub(crate) fn apply_guarded_proxy_env(cmd: &mut tokio::process::Command, proxy: Option<&str>) {
+    // Runs after the configured-proxy helpers at every spawn site: ambient
+    // ALL_PROXY (never stamped by those helpers) must not steer the child
+    // around the guarded/configured proxy. Other variables were already
+    // stripped/stamped by the earlier helpers; with no earlier helper the
+    // Some(..) stamp below overwrites them.
+    cmd.env_remove("ALL_PROXY").env_remove("all_proxy");
     if let Some(proxy) = proxy {
         cmd.env("NO_PROXY", "")
             .env("no_proxy", "")
@@ -1257,7 +1282,25 @@ mod tests {
         let mut plain = tokio::process::Command::new("ffmpeg");
         apply_proxy_env(&mut plain, None);
 
-        for command in [&configured, &guarded, &plain] {
+        // The guarded helper runs last at spawn sites: it strips the
+        // ALL_PROXY pair the configured helpers never stamp, without
+        // removing their NO_PROXY stamp.
+        let guarded_envs: Vec<_> = guarded
+            .as_std()
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(ToOwned::to_owned)))
+            .collect();
+        for name in ["ALL_PROXY", "all_proxy"] {
+            let entry = guarded_envs
+                .iter()
+                .find(|(key, _)| key == OsStr::new(name));
+            assert!(
+                entry.is_some_and(|(_, value)| value.is_none()),
+                "guarded helper must strip ambient {name}"
+            );
+        }
+
+        for command in [&configured, &plain] {
             let envs: Vec<_> = command
                 .as_std()
                 .get_envs()

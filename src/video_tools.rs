@@ -348,7 +348,7 @@ fn ensure_lib_dir_blocking(dir: &Path) -> std::io::Result<()> {
         // The normal XDG tree gets the same private-dir requirement as the
         // /tmp fallback root: a pre-existing leaf/parent that is symlinked,
         // foreign-owned, or loose must not receive managed executables.
-        if !secure_lib_dir(dir) {
+        if !secure_lib_dir(dir, true) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "library dir is not private to this user",
@@ -363,12 +363,12 @@ fn ensure_lib_dir_blocking(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Whether `dir` and its parent are real directories owned by the current
-/// user and not group/world-writable. Loose-but-owned dirs are tightened to
-/// 0700 (older installs); symlinked or foreign-owned dirs are refused.
-/// Used before installing into the tool lib dir and before searching it, so
-/// a planted dir never wins tool discovery either.
+/// user and exactly owner-only. Symlinked or foreign-owned dirs are
+/// refused. With `tighten`, loose-but-owned dirs (older installs) are
+/// tightened to 0700 instead of refused; without it the check is read-only
+/// (discovery runs on GTK-thread paths and must never chmod).
 #[cfg(unix)]
-fn secure_lib_dir(dir: &Path) -> bool {
+fn secure_lib_dir(dir: &Path, tighten: bool) -> bool {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     let mut candidates = vec![dir];
     if let Some(parent) = dir.parent() {
@@ -384,17 +384,21 @@ fn secure_lib_dir(dir: &Path) -> bool {
         if metadata.uid() != crate::download_net::current_uid() {
             return false;
         }
-        if metadata.permissions().mode() & 0o777 != 0o700
-            && std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).is_err()
-        {
-            return false;
+        if metadata.permissions().mode() & 0o777 != 0o700 {
+            if !tighten {
+                return false;
+            }
+            if std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).is_err()
+            {
+                return false;
+            }
         }
     }
     true
 }
 
 #[cfg(not(unix))]
-fn secure_lib_dir(_dir: &Path) -> bool {
+fn secure_lib_dir(_dir: &Path, _tighten: bool) -> bool {
     true
 }
 
@@ -424,7 +428,7 @@ pub(crate) fn tool_search_dirs() -> Vec<PathBuf> {
     // Only search the user lib dir when it is a private real directory: a
     // planted or loosened dir must not put attacker executables first.
     let user_lib = user_lib_dir();
-    if secure_lib_dir(&user_lib) {
+    if secure_lib_dir(&user_lib, false) {
         dirs.push(user_lib);
     }
     dirs.push(PathBuf::from(FLATPAK_APP_BIN));

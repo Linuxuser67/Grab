@@ -2651,6 +2651,80 @@ mod destination_ownership_tests {
     }
 
     #[tokio::test]
+    async fn complete_416_without_any_validator_still_completes() {
+        async fn read_request_text(stream: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).await.expect("read request");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            String::from_utf8_lossy(&request).into_owned()
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            // Range request: bare 416 with complete length, no validators.
+            let (mut stream, _) = listener.accept().await.expect("accept range request");
+            read_request_text(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write 416 response");
+            drop(stream);
+            // Arbitration request: HEAD confirms the length validator-free;
+            // a GET here would be the wasteful full restart.
+            let (mut stream, _) = listener.accept().await.expect("accept second request");
+            let request = read_request_text(&mut stream).await;
+            if request.starts_with("HEAD") {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
+                    .await
+                    .expect("write HEAD response");
+            } else {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnewobject!")
+                    .await
+                    .expect("write 200 response");
+            }
+        });
+
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+        tokio::fs::write(&destination, b"oldobject!")
+            .await
+            .expect("write complete-looking partial");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(
+            format!("http://{address}/download.bin"),
+            destination.clone(),
+            tx,
+        );
+        let _ = context.if_range.set("\"client-etag-v1\"".to_string());
+        let mut claim = DestinationClaim::capture(&destination)
+            .await
+            .expect("capture owned partial");
+
+        attempt_once(&context, None, &mut claim)
+            .await
+            .expect("validator-free complete 416 confirms via HEAD and completes");
+        assert_eq!(
+            tokio::fs::read(&destination)
+                .await
+                .expect("read destination"),
+            b"oldobject!",
+            "a complete validator-free object must not be re-downloaded"
+        );
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
     async fn changed_version_reset_never_truncates_a_replacement_inode() {
         let directory = tempfile::tempdir().expect("create destination directory");
         let destination = directory.path().join("download.bin");

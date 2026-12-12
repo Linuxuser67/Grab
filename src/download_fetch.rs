@@ -916,39 +916,25 @@ async fn attempt_once(
                     &ctx.user_agent,
                     ctx.referer_context(),
                 );
-                match execute_with_timeout(&ctx.client, hreq, ctx.timeout).await {
-                    Ok(hresp) => {
-                        let (_, etag, last_modified) = response_validators(&hresp);
-                        let vmatch = ctx.if_range.get().map(|session| {
+                if let Ok(hresp) = execute_with_timeout(&ctx.client, hreq, ctx.timeout).await {
+                    let (_, etag, last_modified) = response_validators(&hresp);
+                    // HEAD responses carry no body: hyper zeroes the decoded
+                    // length, so read the raw Content-Length header instead
+                    // of Response::content_length().
+                    let head_length = hresp
+                        .headers()
+                        .get(reqwest::header::CONTENT_LENGTH)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|text| text.trim().parse::<u64>().ok());
+                    already_complete = hresp.status().is_success()
+                        && head_length == Some(start)
+                        && ctx.if_range.get().is_none_or(|session| {
                             validator_match(session, etag.as_deref(), last_modified.as_deref())
-                        });
-                        // HEAD responses carry no body: hyper zeroes the
-                        // decoded length, so read the raw header instead.
-                        let head_length = hresp
-                            .headers()
-                            .get(reqwest::header::CONTENT_LENGTH)
-                            .and_then(|value| value.to_str().ok())
-                            .and_then(|text| text.trim().parse::<u64>().ok());
-                        let verified = claim.verify(&ctx.dest).await;
-                        let llen = local_len(&ctx.dest).await;
-                        let holes = has_holes(&ctx.dest).await;
-                        eprintln!(
-                            "HEADDBG status={} headers={:?} head_length={head_length:?} vmatch={vmatch:?} verify_ok={} local_len={llen:?} start={start} holes={holes} session={:?}",
-                            hresp.status(),
-                            hresp.headers(),
-                            verified.is_ok(),
-                            ctx.if_range.get().map(|s| s.as_str()),
-                        );
-                        already_complete = hresp.status().is_success()
-                            && head_length == Some(start)
-                            && vmatch != Some(ValidatorMatch::Changed)
-                            && verified.is_ok()
-                            && llen == Some(start)
-                            && !holes;
-                    }
-                    Err(error) => {
-                        eprintln!("HEADDBG execute err: {error}");
-                    }
+                                != ValidatorMatch::Changed
+                        })
+                        && claim.verify(&ctx.dest).await.is_ok()
+                        && local_len(&ctx.dest).await == Some(start)
+                        && !has_holes(&ctx.dest).await;
                 }
             }
             if already_complete {
@@ -2356,8 +2342,8 @@ mod destination_ownership_tests {
     use super::{
         AttemptFail, DestinationClaim, DestinationProblem, FetchCtx, FileIdentity,
         PrefixTruncation, PrefixTruncationError, attempt_once, ensure_sized, finish_download,
-        has_holes, reset_changed_destination, single_loop, truncate_open_file_to_zero,
-        truncate_to_prefix, truncate_to_prefix_owned, wait_for_fallback_ack,
+        reset_changed_destination, single_loop, truncate_open_file_to_zero, truncate_to_prefix,
+        truncate_to_prefix_owned, wait_for_fallback_ack,
     };
     use crate::download_net::{DEFAULT_USER_AGENT, DownloadOptions};
     use crate::download_pieces::SegmentState;
@@ -2725,8 +2711,6 @@ mod destination_ownership_tests {
             .await
             .expect("bind test listener");
         let address = listener.local_addr().expect("listener address");
-        let seen_requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let server_seen = std::sync::Arc::clone(&seen_requests);
         let server = tokio::spawn(async move {
             // One connection per request (the shape the other 416 tests
             // use): range request first, then the arbitration request.
@@ -2735,10 +2719,6 @@ mod destination_ownership_tests {
             for _ in 0..3 {
                 let (mut stream, _) = listener.accept().await.expect("accept request");
                 let request = read_request_text(&mut stream).await;
-                server_seen
-                    .lock()
-                    .unwrap()
-                    .push(request.lines().next().unwrap_or_default().to_string());
                 if request.starts_with("HEAD") {
                     stream
                         .write_all(
@@ -2775,21 +2755,16 @@ mod destination_ownership_tests {
         let mut claim = DestinationClaim::capture(&destination)
             .await
             .expect("capture owned partial");
-        let holes_before = has_holes(&destination).await;
 
-        let result = attempt_once(&context, None, &mut claim).await;
-        assert!(
-            result.is_ok(),
-            "validator-free complete 416 confirms via HEAD and completes: {result:?}; server saw {:?}; has_holes_before={holes_before}",
-            seen_requests.lock().unwrap().clone()
-        );
+        attempt_once(&context, None, &mut claim)
+            .await
+            .expect("validator-free complete 416 confirms via HEAD and completes");
         assert_eq!(
             tokio::fs::read(&destination)
                 .await
                 .expect("read destination"),
             b"oldobject!",
-            "a complete validator-free object must not be re-downloaded; server saw {:?}; has_holes_before={holes_before}",
-            seen_requests.lock().unwrap().clone()
+            "a complete validator-free object must not be re-downloaded"
         );
         server.abort();
     }

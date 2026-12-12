@@ -701,6 +701,75 @@ mod tests {
     }
 
     #[test]
+    fn playlist_cache_key_refuses_browser_profile_without_staged_jar() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let binary = fake_binary(directory.path());
+        let url = "https://example.test/playlist?list=1";
+        // A bare browser profile cannot be content-hashed into the key:
+        // after logout/account switch the previous account's private
+        // listing would still hit until TTL.
+        assert_eq!(
+            playlist_cache_key(
+                url,
+                &binary,
+                "2026.10.23",
+                "firefox",
+                None,
+                &[
+                    "--cookies-from-browser=firefox".to_string(),
+                    "--".to_string(),
+                    url.to_string(),
+                ],
+                None,
+            ),
+            None,
+            "browser-profile playlist identity must not be cached"
+        );
+        // A staged jar binds by content hash, so the playlist may be cached.
+        let jar = directory.path().join("jar.txt");
+        std::fs::write(&jar, "#header\n").unwrap();
+        assert!(
+            playlist_cache_key(
+                url,
+                &binary,
+                "2026.10.23",
+                "firefox",
+                None,
+                &[
+                    "--cookies".to_string(),
+                    jar.to_string_lossy().into_owned(),
+                    "--".to_string(),
+                    url.to_string(),
+                ],
+                None,
+            )
+            .is_some(),
+            "staged-jar playlist identity remains cacheable"
+        );
+    }
+
+    #[test]
+    fn query_bearing_video_key_stays_in_memory_namespace() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let binary = fake_binary(directory.path());
+        let url = "https://cdn.example.test/watch?session=opaque";
+        let key = cache_key(
+            url,
+            &binary,
+            "2026.10.23",
+            "none",
+            None,
+            &["--".to_string(), url.to_string()],
+            None,
+        )
+        .expect("query-bearing lookup should be memory-cacheable");
+        assert!(
+            key.starts_with(AUTHENTICATED_VIDEO_NAMESPACE),
+            "extractions of signed page URLs must stay memory-only: {key}"
+        );
+    }
+
+    #[test]
     fn cache_key_scopes_proxy_and_extractor_identity() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let binary = fake_binary(directory.path());

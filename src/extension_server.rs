@@ -1508,10 +1508,6 @@ pub(crate) fn discard_handoff_cookies_async(url: &str) {
     }
 }
 
-fn take_handoff_cookie_path(url: &str) -> Option<PathBuf> {
-    take_handoff_cookie_path_matching(url, |_| true)
-}
-
 /// Remove a URL entry only while it still owns the expected staged file.
 fn take_handoff_cookie_path_if_path(url: &str, expected_path: &Path) -> Option<PathBuf> {
     take_handoff_cookie_path_matching(url, |entry| entry.path.as_path() == expected_path)

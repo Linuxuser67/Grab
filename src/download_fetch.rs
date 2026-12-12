@@ -2718,7 +2718,9 @@ mod destination_ownership_tests {
             let request = read_request_text(&mut stream).await;
             if request.starts_with("HEAD") {
                 stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n",
+                    )
                     .await
                     .expect("write HEAD response");
             } else {

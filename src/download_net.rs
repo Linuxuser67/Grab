@@ -695,19 +695,24 @@ pub(crate) fn is_local_or_private_host(host: &str) -> bool {
 }
 
 /// Whether a hostname targets this computer itself: localhost names,
-/// 127/8, ::1, and IPv4-mapped/embedded loopback forms. LAN-private
+/// 127/8, ::1, unspecified 0.0.0.0/8 and :: (both connect locally on
+/// Linux), and IPv4-mapped/embedded loopback forms. LAN-private
 /// hosts are not loopback: a LAN server may not bounce a download here.
 pub(crate) fn is_loopback_host(host: &str) -> bool {
     let h = normalized_redirect_host(host);
     if h == "localhost" || h.ends_with(".localhost") {
         return true;
     }
+    // Unspecified addresses (0.0.0.0/8, ::) connect to the local host on
+    // Linux, so they classify as loopback here too.
+    let v4_is_loopback = |a: std::net::Ipv4Addr| a.is_loopback() || a.octets()[0] == 0;
     match h.parse::<IpAddr>() {
-        Ok(IpAddr::V4(a)) => a.is_loopback(),
+        Ok(IpAddr::V4(a)) => v4_is_loopback(a),
         Ok(IpAddr::V6(a)) => {
             a.is_loopback()
-                || a.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-                || embedded_v4(a).is_some_and(|v4| v4.is_loopback())
+                || a.is_unspecified()
+                || a.to_ipv4_mapped().is_some_and(v4_is_loopback)
+                || embedded_v4(a).is_some_and(v4_is_loopback)
         }
         Err(_) => false,
     }
@@ -1826,6 +1831,14 @@ mod tests {
             ),
             Err(CollectionHostError::UnsafeDestination)
         );
+        assert_eq!(
+            children.inherit(
+                "https://ordinary.example/list.m3u8",
+                "http://0.0.0.0:9/segment.ts",
+            ),
+            Err(CollectionHostError::UnsafeDestination),
+            "unspecified-address children are loopback too"
+        );
         // LAN-private children of an ordinary parent stay allowed: only
         // loopback (this machine) is special.
         children
@@ -1918,6 +1931,13 @@ mod tests {
             "::ffff:7f00:1",
             "::7f00:1",
             "64:ff9b::7f00:1",
+            // Unspecified addresses connect to the local host on Linux.
+            "0.0.0.0",
+            "0.1.2.3",
+            "::",
+            "[::]",
+            "::ffff:0.0.0.0",
+            "::ffff:0:0",
         ] {
             assert!(is_loopback_host(h), "loopback: {h}");
         }

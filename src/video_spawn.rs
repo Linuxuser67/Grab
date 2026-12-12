@@ -1291,9 +1291,7 @@ mod tests {
             .map(|(key, value)| (key.to_os_string(), value.map(ToOwned::to_owned)))
             .collect();
         for name in ["ALL_PROXY", "all_proxy"] {
-            let entry = guarded_envs
-                .iter()
-                .find(|(key, _)| key == OsStr::new(name));
+            let entry = guarded_envs.iter().find(|(key, _)| key == OsStr::new(name));
             assert!(
                 entry.is_some_and(|(_, value)| value.is_none()),
                 "guarded helper must strip ambient {name}"

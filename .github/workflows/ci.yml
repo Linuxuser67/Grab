@@ -25,6 +25,7 @@ jobs:
   # neither the Fedora container nor the GTK stack.
   fmt:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,8 +39,10 @@ jobs:
     runs-on: ubuntu-latest
     # ubuntu-latest ships GTK 4.14 / libadwaita 1.4, but the gtk4 (v4_18)
     # and libadwaita (v1_8) crate features need system libs >= 4.18 / 1.8,
-    # so run inside Fedora instead of on the host runner.
-    container: fedora:44
+    # so run inside Fedora instead of on the host runner. The image is
+    # pinned by index digest (not the mutable tag); bump it deliberately.
+    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
+    timeout-minutes: 30
     steps:
       - name: Install system dependencies
         run: dnf install -y git gcc pkg-config gtk4-devel libadwaita-devel gettext meson ninja-build appstream desktop-file-utils python3 python3-pip python3-requests ffmpeg-free xorg-x11-server-Xvfb
@@ -54,17 +57,17 @@ jobs:
           components: clippy
       - name: Check gettext source coverage
         run: python3 build-aux/check-gettext-potfiles.py
-      # Save this under the default-branch scope so tag-triggered release
-      # workflows can restore it; caches created by one release tag are not
-      # available to a different tag. The tarball job uses this exact key
-      # and path for its in-SDK cargo vendor step.
+      # Event-scoped cache: PR runs execute PR-controlled code and must
+      # never write entries the tag-triggered release tarball job restores
+      # under its own tarball-cargo key. Release builds warm their own
+      # cache (slower first build after a lockfile change, by design).
       - name: Cache Cargo registry
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cargo-home/registry
-          key: tarball-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: ci-cargo-${{ github.event_name }}-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            tarball-cargo-${{ runner.os }}-
+            ci-cargo-${{ github.event_name }}-${{ runner.os }}-
       - name: Use shared Cargo registry path
         run: echo "CARGO_HOME=$GITHUB_WORKSPACE/.cargo-home" >> "$GITHUB_ENV"
       # The Meson step builds with `cargo build --offline`, so the registry
@@ -127,7 +130,8 @@ jobs:
   # the CI toolchain.
   msrv:
     runs-on: ubuntu-latest
-    container: fedora:44
+    timeout-minutes: 15
+    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
     steps:
       - name: Install system dependencies
         run: dnf install -y git gcc pkg-config gtk4-devel libadwaita-devel gettext
@@ -142,9 +146,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cargo-home/registry
-          key: msrv-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: msrv-cargo-${{ github.event_name }}-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            msrv-cargo-${{ runner.os }}-
+            msrv-cargo-${{ github.event_name }}-${{ runner.os }}-
       - name: Use shared Cargo registry path
         run: echo "CARGO_HOME=$GITHUB_WORKSPACE/.cargo-home" >> "$GITHUB_ENV"
       - run: cargo check --locked --all-targets
@@ -154,7 +158,8 @@ jobs:
   # in Fedora like the check job because the binary links libgtk-3.
   structure:
     runs-on: ubuntu-latest
-    container: fedora:44
+    timeout-minutes: 10
+    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
     steps:
       - name: Install system dependencies
         run: dnf install -y curl gtk3
@@ -176,6 +181,7 @@ jobs:
   # v4.0.0-beta.4 shipped without its bundle. Seconds, no system deps.
   vendor-sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -195,6 +201,7 @@ jobs:
   # versions are pinned so upstream releases cannot silently change verdicts.
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

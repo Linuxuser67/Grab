@@ -883,9 +883,12 @@ async fn attempt_once(
             let still_owned = claim.verify(&ctx.dest).await.is_ok();
             // A same-length replacement must not pass as the old object:
             // the 416 response validator must match the session validator.
+            // Absent (bare 416s from validator-less CDNs carry none) is not
+            // "changed" here: it falls through to the HEAD confirmation
+            // below instead of resetting a complete-looking partial.
             let (_, complete_etag, complete_last_modified) = response_validators(&resp);
-            let validator_unchanged = ctx.if_range.get().is_none_or(|session| {
-                !validator_changed(
+            let match416 = ctx.if_range.get().map(|session| {
+                validator_match(
                     session,
                     complete_etag.as_deref(),
                     complete_last_modified.as_deref(),
@@ -895,12 +898,19 @@ async fn attempt_once(
             // unchanged local size, and fully allocated bytes.
             let mut already_complete = start > 0
                 && still_owned
-                && validator_unchanged
+                && match416 != Some(ValidatorMatch::Changed)
+                && match416 != Some(ValidatorMatch::Absent)
                 && claimed == Some(start)
                 && local_len(&ctx.dest).await == Some(start)
                 && !has_holes(&ctx.dest).await;
-            if !already_complete && claimed.is_none() && start > 0 && !restarted {
-                // Bare 416 with no usable Content-Range: confirm the length before resetting.
+            if !already_complete
+                && start > 0
+                && !restarted
+                && (claimed.is_none() || match416 == Some(ValidatorMatch::Absent))
+            {
+                // Bare 416 (no usable Content-Range) or validator-free 416:
+                // confirm the length (and validator, when HEAD carries one)
+                // before resetting.
                 let hreq = stamp_request(
                     ctx.client.head(&ctx.url),
                     &ctx.user_agent,
@@ -908,10 +918,19 @@ async fn attempt_once(
                 );
                 if let Ok(hresp) = execute_with_timeout(&ctx.client, hreq, ctx.timeout).await {
                     let (_, etag, last_modified) = response_validators(&hresp);
+                    // HEAD responses carry no body: hyper zeroes the decoded
+                    // length, so read the raw Content-Length header instead
+                    // of Response::content_length().
+                    let head_length = hresp
+                        .headers()
+                        .get(reqwest::header::CONTENT_LENGTH)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|text| text.trim().parse::<u64>().ok());
                     already_complete = hresp.status().is_success()
-                        && hresp.content_length() == Some(start)
+                        && head_length == Some(start)
                         && ctx.if_range.get().is_none_or(|session| {
-                            !validator_changed(session, etag.as_deref(), last_modified.as_deref())
+                            validator_match(session, etag.as_deref(), last_modified.as_deref())
+                                != ValidatorMatch::Changed
                         })
                         && claim.verify(&ctx.dest).await.is_ok()
                         && local_len(&ctx.dest).await == Some(start)
@@ -1898,15 +1917,38 @@ pub(crate) fn validator_changed(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> bool {
+    validator_match(session, etag, last_modified) != ValidatorMatch::Unchanged
+}
+
+/// How a response validator relates to the session validator: equal,
+/// different, or no validator of the session's kind present at all. The
+/// 416 completion path needs the third state separately: absence there
+/// means "arbitrate with HEAD", not "changed" (bare 416s are common).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValidatorMatch {
+    Unchanged,
+    Changed,
+    Absent,
+}
+
+fn validator_match(
+    session: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> ValidatorMatch {
     if session.is_empty() {
-        return false;
+        return ValidatorMatch::Unchanged;
     }
     let candidate = if session.ends_with("GMT") {
         last_modified
     } else {
         etag.filter(|e| !e.starts_with("W/"))
     };
-    candidate.is_none_or(|c| c != session)
+    match candidate {
+        None => ValidatorMatch::Absent,
+        Some(candidate) if candidate == session => ValidatorMatch::Unchanged,
+        Some(_) => ValidatorMatch::Changed,
+    }
 }
 
 /// True when accepting `chunk_len` more bytes would pass the declared
@@ -2648,6 +2690,83 @@ mod destination_ownership_tests {
             "a changed same-length object must be re-fetched, not accepted as already complete"
         );
         server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn complete_416_without_any_validator_still_completes() {
+        async fn read_request_text(stream: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).await.expect("read request");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            String::from_utf8_lossy(&request).into_owned()
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            // One connection per request (the shape the other 416 tests
+            // use): range request first, then the arbitration request.
+            // HEAD confirms the length validator-free; a GET here would be
+            // the wasteful full restart.
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().await.expect("accept request");
+                let request = read_request_text(&mut stream).await;
+                if request.starts_with("HEAD") {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .expect("write HEAD response");
+                } else if request.to_ascii_lowercase().contains("range:") {
+                    stream
+                        .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await
+                        .expect("write 416 response");
+                } else {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnewobject!")
+                        .await
+                        .expect("write 200 response");
+                }
+            }
+        });
+
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+        tokio::fs::write(&destination, b"oldobject!")
+            .await
+            .expect("write complete-looking partial");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(
+            format!("http://{address}/download.bin"),
+            destination.clone(),
+            tx,
+        );
+        let _ = context.if_range.set("\"client-etag-v1\"".to_string());
+        let mut claim = DestinationClaim::capture(&destination)
+            .await
+            .expect("capture owned partial");
+
+        attempt_once(&context, None, &mut claim)
+            .await
+            .expect("validator-free complete 416 confirms via HEAD and completes");
+        assert_eq!(
+            tokio::fs::read(&destination)
+                .await
+                .expect("read destination"),
+            b"oldobject!",
+            "a complete validator-free object must not be re-downloaded"
+        );
+        server.abort();
     }
 
     #[tokio::test]

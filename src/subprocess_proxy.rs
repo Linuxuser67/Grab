@@ -645,6 +645,56 @@ mod tests {
         assert!(semaphore.try_acquire().is_ok());
     }
 
+    #[test]
+    fn unauthenticated_idle_connections_do_not_exhaust_proxy_permits() {
+        let state = OnceLock::new();
+        let proxy_url = crate::runtime::tokio_rt()
+            .block_on(async {
+                let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+                start_proxy_listener(listener, &state, "test-token".to_string())
+            })
+            .expect("start guarded proxy");
+        let parsed = url::Url::parse(&proxy_url).expect("proxy URL");
+        let address: SocketAddr = format!(
+            "{}:{}",
+            parsed.host_str().expect("proxy host"),
+            parsed.port().expect("proxy port")
+        )
+        .parse()
+        .expect("proxy address");
+
+        let response = crate::runtime::tokio_rt()
+            .block_on(async {
+                // Fill every main connection permit with idle sockets that
+                // never authenticate or send a byte.
+                let mut idle = Vec::new();
+                for _ in 0..MAX_PROXY_CONNECTIONS {
+                    idle.push(TcpStream::connect(address).await?);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                // An authenticated request must still be served: permit
+                // exhaustion by unauthenticated idlers would starve it.
+                let mut client = TcpStream::connect(address).await?;
+                let request = format!(
+                    "CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\nProxy-Authorization: {}\r\n\r\n",
+                    proxy_authorization_header("test-token")
+                );
+                client.write_all(request.as_bytes()).await?;
+                let mut response = Vec::new();
+                tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+                    .await
+                    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "request timed out"))??;
+                drop(idle);
+                Ok::<_, io::Error>(response)
+            })
+            .expect("authenticated request served despite idle unauthenticated connections");
+        assert!(
+            String::from_utf8_lossy(&response).starts_with("HTTP/1.1 403"),
+            "proxy must reject private CONNECT targets: {}",
+            String::from_utf8_lossy(&response)
+        );
+    }
+
     #[tokio::test]
     async fn proxy_dns_and_connect_attempt_timeout_is_enforced() {
         let error = connect_with_timeout(

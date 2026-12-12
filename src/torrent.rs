@@ -2327,38 +2327,38 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                 fail(gettext("Torrent is already in the queue"));
                 return;
             }
-        Ok(Ok(resp)) => resp.into_handle(),
-        Err(_elapsed) => {
-            ACTIVE.lock().await.remove(&id);
-            fail(gettext("Timed out while resolving torrent metadata"));
-            return;
-        }
-        Ok(Err(e)) => {
-            // Outer contexts hide the storage error, so match the whole chain.
-            if add_conflict_error(&format!("{e:#}")) {
-                let first_conflict = {
-                    let mut active = ACTIVE.lock().await;
-                    active.get_mut(&id).is_some_and(|a| {
-                        // Flip once: a second conflict means resume did not help.
-                        !std::mem::replace(&mut a.resume_once, true)
-                    })
-                };
-                if first_conflict {
-                    mark_resume_hint(&hash_hex);
-                    fail(gettext(
-                        "Existing files found. Retry to resume, or remove them to start over.",
-                    ));
+            Ok(Ok(resp)) => resp.into_handle(),
+            Err(_elapsed) => {
+                ACTIVE.lock().await.remove(&id);
+                fail(gettext("Timed out while resolving torrent metadata"));
+                return;
+            }
+            Ok(Err(e)) => {
+                // Outer contexts hide the storage error, so match the whole chain.
+                if add_conflict_error(&format!("{e:#}")) {
+                    let first_conflict = {
+                        let mut active = ACTIVE.lock().await;
+                        active.get_mut(&id).is_some_and(|a| {
+                            // Flip once: a second conflict means resume did not help.
+                            !std::mem::replace(&mut a.resume_once, true)
+                        })
+                    };
+                    if first_conflict {
+                        mark_resume_hint(&hash_hex);
+                        fail(gettext(
+                            "Existing files found. Retry to resume, or remove them to start over.",
+                        ));
+                    } else {
+                        ACTIVE.lock().await.remove(&id);
+                        fail(format!("Cannot add torrent: {e}"));
+                    }
                 } else {
                     ACTIVE.lock().await.remove(&id);
                     fail(format!("Cannot add torrent: {e}"));
                 }
-            } else {
-                ACTIVE.lock().await.remove(&id);
-                fail(format!("Cannot add torrent: {e}"));
+                return;
             }
-            return;
-        }
-    };
+        };
     let Some(handle) = handle else {
         ACTIVE.lock().await.remove(&id);
         fail(gettext("Torrent produced no files"));

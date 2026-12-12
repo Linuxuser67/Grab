@@ -2334,6 +2334,7 @@ mod destination_ownership_tests {
     use super::{
         AttemptFail, DestinationClaim, DestinationProblem, FetchCtx, FileIdentity,
         PrefixTruncation, PrefixTruncationError, attempt_once, ensure_sized, finish_download,
+        has_holes,
         reset_changed_destination, single_loop, truncate_open_file_to_zero, truncate_to_prefix,
         truncate_to_prefix_owned, wait_for_fallback_ack,
     };

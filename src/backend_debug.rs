@@ -200,6 +200,28 @@ mod tests {
     }
 
     #[test]
+    fn command_url_redaction_covers_pathless_urls() {
+        // No '/' before the query/fragment: the authority split must still
+        // cut at '?'/'#' or the credential stays in the logged "host".
+        assert_eq!(
+            redact_query_tokens("https://cdn.example?token=secret"),
+            "https://cdn.example(...)"
+        );
+        assert_eq!(
+            redact_query_tokens("https://cdn.example?next=a/b&sig=x"),
+            "https://cdn.example(...)"
+        );
+        assert_eq!(
+            redact_query_tokens("https://cdn.example#access_token=abc"),
+            "https://cdn.example(...)"
+        );
+        assert_eq!(
+            redact_query_tokens("https://user:pass@cdn.example?token=secret"),
+            "https://cdn.example(...)"
+        );
+    }
+
+    #[test]
     fn command_url_redaction_strips_userinfo_and_token_path_segments() {
         assert_eq!(
             redact_query_tokens("https://user:pass@media.example/file?token=secret"),

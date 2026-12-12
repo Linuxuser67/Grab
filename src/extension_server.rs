@@ -1480,17 +1480,29 @@ fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
             .get(&host)
             .is_none_or(|suppressed| entry.request_instant >= suppressed.at)
     };
+    // Resolution mirrors handoff_entry (exact-if-current, else newest
+    // current same-host fallback). If nothing current resolves but the
+    // exact entry exists (suppressed), still take it: removing the old
+    // jar is what lets prune_suppression reclaim the host suppression.
     let resolved_key = if store.by_key.get(&key).is_some_and(&current) {
-        key.clone()
+        Some(key.clone())
     } else {
-        store.order.iter().rev().find_map(|candidate| {
-            let khost = url::Url::parse(candidate)
-                .ok()?
-                .host_str()?
-                .to_ascii_lowercase();
-            (khost == host && store.by_key.get(candidate).is_some_and(&current))
-                .then(|| candidate.clone())
-        })?
+        store
+            .order
+            .iter()
+            .rev()
+            .find_map(|candidate| {
+                let khost = url::Url::parse(candidate)
+                    .ok()?
+                    .host_str()?
+                    .to_ascii_lowercase();
+                (khost == host && store.by_key.get(candidate).is_some_and(&current))
+                    .then(|| candidate.clone())
+            })
+            .or_else(|| store.by_key.contains_key(&key).then(|| key.clone()))
+    };
+    let Some(resolved_key) = resolved_key else {
+        return None;
     };
     store.order.retain(|candidate| candidate != &resolved_key);
     let path = store.by_key.remove(&resolved_key).map(|entry| entry.path);

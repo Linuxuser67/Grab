@@ -496,10 +496,8 @@ impl DownloadManager {
                 return Ok(None);
             }
             if metadata.permissions().mode() & 0o022 != 0 {
-                let _ = std::fs::set_permissions(
-                    &queue_file,
-                    std::fs::Permissions::from_mode(0o600),
-                );
+                let _ =
+                    std::fs::set_permissions(&queue_file, std::fs::Permissions::from_mode(0o600));
             }
         }
 

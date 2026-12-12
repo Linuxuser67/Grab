@@ -1247,6 +1247,42 @@ mod tests {
     }
 
     #[test]
+    fn proxy_env_helpers_strip_ambient_proxy_variables() {
+        use std::ffi::OsStr;
+
+        let mut configured = tokio::process::Command::new("ffmpeg");
+        apply_configured_proxy_env(&mut configured, None);
+        let mut guarded = tokio::process::Command::new("ffmpeg");
+        apply_guarded_proxy_env(&mut guarded, None);
+        let mut plain = tokio::process::Command::new("ffmpeg");
+        apply_proxy_env(&mut plain, None);
+
+        for command in [&configured, &guarded, &plain] {
+            let envs: Vec<_> = command
+                .as_std()
+                .get_envs()
+                .map(|(key, value)| (key.to_os_string(), value.map(ToOwned::to_owned)))
+                .collect();
+            for name in [
+                "HTTP_PROXY",
+                "http_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+                "NO_PROXY",
+                "no_proxy",
+            ] {
+                let entry = envs.iter().find(|(key, _)| key == OsStr::new(name));
+                assert!(
+                    entry.is_some_and(|(_, value)| value.is_none()),
+                    "ambient {name} must be stripped from the child environment"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn fetch_video_infos_reports_cancelled_when_pre_cancelled() {
         // A caller cancelling before the probe starts: the probe must
         // report Cancelled (not run the pipeline, not a generic error).

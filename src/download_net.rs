@@ -464,6 +464,20 @@ mod browser_referer_tests {
                 .unwrap_or_default()
                 .contains("token=secret")
         );
+        // Default headers ride every redirect hop: only sensitive values
+        // are stripped by reqwest when the hop crosses hosts.
+        assert!(
+            headers
+                .get(reqwest::header::ORIGIN)
+                .is_some_and(|value| value.is_sensitive()),
+            "ORIGIN must be sensitive so redirects cannot forward it"
+        );
+        assert!(
+            headers
+                .get(reqwest::header::REFERER)
+                .is_some_and(|value| value.is_sensitive()),
+            "REFERER must be sensitive so redirects cannot forward it"
+        );
     }
 
     #[test]

@@ -1638,6 +1638,22 @@ mod request_referer_tests {
                 .and_then(|value| value.to_str().ok()),
             Some("https://source.example.test/")
         );
+        // These requests run on the auto-redirect client: only sensitive
+        // values are stripped when a hop crosses hosts.
+        assert!(
+            request
+                .headers()
+                .get(reqwest::header::ORIGIN)
+                .is_some_and(|value| value.is_sensitive()),
+            "ORIGIN must be sensitive so redirects cannot forward it"
+        );
+        assert!(
+            request
+                .headers()
+                .get(reqwest::header::REFERER)
+                .is_some_and(|value| value.is_sensitive()),
+            "REFERER must be sensitive so redirects cannot forward it"
+        );
     }
 
     #[tokio::test]

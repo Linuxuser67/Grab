@@ -1402,8 +1402,9 @@ mod tests {
     #[test]
     fn direct_handoff_drops_stale_torrent_selection() {
         let (settings, _queue_file) = auto_add_test_settings(true, "direct-selection");
-        // Occupy every slot so the enqueue never spawns a real engine.
-        settings.set_int("max-concurrent", 0).unwrap();
+        // One slot only (0 is outside the key's range): the enqueue returns
+        // after row creation; any spawned intake is dropped with the runtime.
+        settings.set_int("max-concurrent", 1).unwrap();
         let manager = DownloadManager::new(
             gio::ListStore::new::<crate::download_row::DownloadItem>(),
             settings,

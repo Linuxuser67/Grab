@@ -1492,7 +1492,7 @@ fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
                 && store
                     .by_key
                     .get(candidate)
-                    .is_some_and(|entry| current(entry)))
+                    .is_some_and(&current))
             .then(|| candidate.clone())
         })?
     };

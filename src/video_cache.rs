@@ -298,10 +298,9 @@ pub(crate) fn cache_key(
     )
 }
 
-/// Which surface a key is for. A playlist listing holds no signed media URLs,
-/// so it may be scoped to a browser profile or a staged handoff jar. Video
-/// metadata may be scoped to a jar's staged path, but not to a browser profile:
-/// it carries signed media URLs.
+/// Which surface a key is for. Both scopes may be bound to a staged handoff
+/// jar (content-hashed into the key); neither may be scoped to a bare
+/// browser profile, whose cookie contents cannot be hashed into the key.
 enum CacheScope {
     Video,
     Playlist,
@@ -372,16 +371,18 @@ fn identity_key(
     // A staged handoff jar replaces the configured browser profile. Its
     // contents, not its ephemeral path, identify the authentication context:
     // identical handoffs can reuse metadata, while cookie rotation changes
-    // the key. A profile alone still refuses video metadata because it carries
-    // signed media URLs; playlist listings may use either source.
-    if matches!(scope, CacheScope::Video) && browser_profile_is_active && !has_cookie_file {
+    // the key. A bare browser profile can never be content-bound: after a
+    // logout/account switch its spec string is unchanged, so scoped entries
+    // (video metadata or playlist listings) would leak the previous
+    // account's results. Both scopes refuse it; a staged jar stays allowed.
+    if browser_profile_is_active && !has_cookie_file {
         return None;
     }
-    // Cookie- or Referer-bound video previews stay in memory: their results
-    // can contain signed media URLs, and the persistent cache is keyed by video
-    // id rather than the full extraction identity.
-    let video_needs_memory_cache =
-        matches!(scope, CacheScope::Video) && (has_cookie_file || referer_hash.is_some());
+    // Cookie-, Referer-, or query-bound video previews stay in memory: their
+    // results can contain signed media URLs, and the persistent cache is
+    // keyed by video id rather than the full extraction identity.
+    let video_needs_memory_cache = matches!(scope, CacheScope::Video)
+        && (has_cookie_file || referer_hash.is_some() || has_untrusted_cache_query(&url));
     let schema = if video_needs_memory_cache {
         AUTHENTICATED_VIDEO_NAMESPACE
     } else {

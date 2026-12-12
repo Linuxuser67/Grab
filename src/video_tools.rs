@@ -3720,8 +3720,7 @@ mod lib_dir_tests {
 
     #[test]
     fn lib_dir_discovery_check_never_mutates_a_loose_dir() {
-        let root =
-            std::env::temp_dir().join(format!("grab-lib-discovery-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("grab-lib-discovery-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("libs");
         std::fs::create_dir_all(&dir).unwrap();

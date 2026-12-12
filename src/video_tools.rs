@@ -1545,12 +1545,42 @@ pub(crate) async fn download_to_file(
 /// endpoint must not be able to fill memory or disk before we notice.
 /// Split from `download_to_file` so the cap is pinnable with a synthetic
 /// stream — pushing 8 MiB through a loopback test server proved flaky.
+/// Total budget for one tool download body. The per-read timeout resets
+/// on every chunk, so without a total deadline a trickling endpoint
+/// holds the install lock indefinitely.
+pub(crate) const TOOL_DOWNLOAD_TOTAL_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(600);
+
 async fn write_capped_stream<S, B, E>(
+    stream: S,
+    dest: &Path,
+    url: &str,
+    expected_sha256: &str,
+    max_bytes: u64,
+) -> Result<(), String>
+where
+    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
+    write_capped_stream_with_deadline(
+        stream,
+        dest,
+        url,
+        expected_sha256,
+        max_bytes,
+        TOOL_DOWNLOAD_TOTAL_TIMEOUT,
+    )
+    .await
+}
+
+async fn write_capped_stream_with_deadline<S, B, E>(
     mut stream: S,
     dest: &Path,
     url: &str,
     expected_sha256: &str,
     max_bytes: u64,
+    total_timeout: std::time::Duration,
 ) -> Result<(), String>
 where
     S: futures_util::Stream<Item = Result<B, E>> + Unpin,
@@ -1567,7 +1597,13 @@ where
     use futures_util::StreamExt as _;
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
-    while let Some(chunk) = stream.next().await {
+    let deadline = tokio::time::Instant::now()
+        .checked_add(total_timeout)
+        .ok_or_else(|| format!("couldn't compute download deadline for {url}"))?;
+    while let Some(chunk) = match tokio::time::timeout_at(deadline, stream.next()).await {
+        Ok(maybe_chunk) => maybe_chunk,
+        Err(_) => return Err(format!("{url} download timed out")),
+    } {
         let chunk = chunk.map_err(|e| format!("couldn't read {url}: {e}"))?;
         let bytes = chunk.as_ref();
         downloaded += bytes.len() as u64;
@@ -3332,7 +3368,7 @@ mod tests {
             "http://127.0.0.1/deno",
             "dummy",
             8 * 1024 * 1024,
-            Duration::from_millis(100),
+            std::time::Duration::from_millis(100),
         )
         .await
         .unwrap_err();

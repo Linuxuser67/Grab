@@ -3628,6 +3628,37 @@ mod lib_dir_tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn ensure_lib_dir_tightens_a_loose_owned_dir() {
+        let root = std::env::temp_dir().join(format!("grab-lib-loose-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("libs");
+        std::fs::create_dir_all(&dir).unwrap();
+        // An older/looser install left the dir group/world-readable: it is
+        // ours, so it is tightened to owner-only instead of trusted loose.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_lib_dir_blocking(&dir).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o077,
+            0,
+            "loose owned lib dir is tightened to owner-only"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_lib_dir_refuses_a_symlink_leaf() {
+        let root = std::env::temp_dir().join(format!("grab-lib-symlink-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let dir = root.join("libs");
+        std::os::unix::fs::symlink(&target, &dir).unwrap();
+        let err = ensure_lib_dir_blocking(&dir).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]

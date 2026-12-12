@@ -485,6 +485,21 @@ impl DownloadManager {
                 "download queue path is not a regular file",
             ));
         }
+        // A planted queue in a loose/shared data dir must not restore as the
+        // victim's rows: refuse a foreign-owned file outright, and tighten a
+        // loose owned one (older installs) before reading it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            if metadata.uid() != crate::download_net::current_uid() {
+                tracing::warn!("refusing download queue owned by another user");
+                return Ok(None);
+            }
+            if metadata.permissions().mode() & 0o777 != 0o600 {
+                let _ =
+                    std::fs::set_permissions(&queue_file, std::fs::Permissions::from_mode(0o600));
+            }
+        }
 
         // Bound the read itself: the file can grow after the metadata check,
         // and an unbounded read would allocate all of it before the item cap
@@ -1068,5 +1083,34 @@ mod referrer_restore_tests {
             gallery.referer.as_deref(),
             Some("https://source.example.test/")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_tightens_loose_owned_queue_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir =
+            std::env::temp_dir().join(format!("grab-queue-file-loose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("queue.json");
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{"version":{},"items":[]}}"#,
+                crate::download_store::QUEUE_VERSION
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+        DownloadManager::load_restore_queue(file.clone()).expect("owned queue loads");
+
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o077,
+            0,
+            "loose owned queue file is tightened to owner-only on load"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

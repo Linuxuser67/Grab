@@ -814,8 +814,9 @@ printf '.example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tstale\n' > "$out"
             })
             .expect("jar returned");
         assert_eq!(
-            super::cookie_header_for(&jar, "https://example.com/v").as_deref(),
-            Some("sid=fresh"),
+            super::cookie_header_for(&jar, "https://example.com/v")
+                .map(|value| value.to_str().unwrap_or_default().to_string()),
+            Some("sid=fresh".to_string()),
             "the fresher cached snapshot wins over the slow stale export"
         );
         let cached = crate::runtime::lock_recover(jar_cache())

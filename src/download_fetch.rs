@@ -883,9 +883,12 @@ async fn attempt_once(
             let still_owned = claim.verify(&ctx.dest).await.is_ok();
             // A same-length replacement must not pass as the old object:
             // the 416 response validator must match the session validator.
+            // Absent (bare 416s from validator-less CDNs carry none) is not
+            // "changed" here: it falls through to the HEAD confirmation
+            // below instead of resetting a complete-looking partial.
             let (_, complete_etag, complete_last_modified) = response_validators(&resp);
-            let validator_unchanged = ctx.if_range.get().is_none_or(|session| {
-                !validator_changed(
+            let match416 = ctx.if_range.get().map(|session| {
+                validator_match(
                     session,
                     complete_etag.as_deref(),
                     complete_last_modified.as_deref(),
@@ -895,12 +898,19 @@ async fn attempt_once(
             // unchanged local size, and fully allocated bytes.
             let mut already_complete = start > 0
                 && still_owned
-                && validator_unchanged
+                && match416 != Some(ValidatorMatch::Changed)
+                && match416 != Some(ValidatorMatch::Absent)
                 && claimed == Some(start)
                 && local_len(&ctx.dest).await == Some(start)
                 && !has_holes(&ctx.dest).await;
-            if !already_complete && claimed.is_none() && start > 0 && !restarted {
-                // Bare 416 with no usable Content-Range: confirm the length before resetting.
+            if !already_complete
+                && start > 0
+                && !restarted
+                && (claimed.is_none() || match416 == Some(ValidatorMatch::Absent))
+            {
+                // Bare 416 (no usable Content-Range) or validator-free 416:
+                // confirm the length (and validator, when HEAD carries one)
+                // before resetting.
                 let hreq = stamp_request(
                     ctx.client.head(&ctx.url),
                     &ctx.user_agent,
@@ -911,7 +921,8 @@ async fn attempt_once(
                     already_complete = hresp.status().is_success()
                         && hresp.content_length() == Some(start)
                         && ctx.if_range.get().is_none_or(|session| {
-                            !validator_changed(session, etag.as_deref(), last_modified.as_deref())
+                            validator_match(session, etag.as_deref(), last_modified.as_deref())
+                                != ValidatorMatch::Changed
                         })
                         && claim.verify(&ctx.dest).await.is_ok()
                         && local_len(&ctx.dest).await == Some(start)
@@ -1898,15 +1909,34 @@ pub(crate) fn validator_changed(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> bool {
+    validator_match(session, etag, last_modified) != ValidatorMatch::Unchanged
+}
+
+/// How a response validator relates to the session validator: equal,
+/// different, or no validator of the session's kind present at all. The
+/// 416 completion path needs the third state separately: absence there
+/// means "arbitrate with HEAD", not "changed" (bare 416s are common).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValidatorMatch {
+    Unchanged,
+    Changed,
+    Absent,
+}
+
+fn validator_match(session: &str, etag: Option<&str>, last_modified: Option<&str>) -> ValidatorMatch {
     if session.is_empty() {
-        return false;
+        return ValidatorMatch::Unchanged;
     }
     let candidate = if session.ends_with("GMT") {
         last_modified
     } else {
         etag.filter(|e| !e.starts_with("W/"))
     };
-    candidate.is_none_or(|c| c != session)
+    match candidate {
+        None => ValidatorMatch::Absent,
+        Some(candidate) if candidate == session => ValidatorMatch::Unchanged,
+        Some(_) => ValidatorMatch::Changed,
+    }
 }
 
 /// True when accepting `chunk_len` more bytes would pass the declared

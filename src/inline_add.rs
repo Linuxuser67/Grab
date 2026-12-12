@@ -468,7 +468,9 @@ fn should_auto_add_lookup(auto_add_enabled: bool, url: &str) -> bool {
     }
     url::Url::parse(url).is_ok_and(|parsed| {
         matches!(parsed.scheme(), "http" | "https")
-            && parsed.host_str().is_some_and(|host| host.contains('.'))
+            && parsed.host_str().is_some_and(|host| {
+                host.contains('.') && crate::download_net::is_public_destination_host(host)
+            })
     })
 }
 

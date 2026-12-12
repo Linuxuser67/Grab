@@ -423,8 +423,10 @@ async fn route_open_uri(
 }
 
 /// Single policy gate for an http(s)/magnet URI that arrived from outside the
-/// window: browser-extension POSTs and `grab:` links (`via_grab`) come from
-/// pages the user does not control; system-handler opens do not.
+/// window. Browser-extension POSTs, `grab:` links, AND system-handler
+/// opens (`via_grab`) are all page-triggerable — a visited website can
+/// launch a registered `magnet:` handler — so all three take the
+/// untrusted-handoff policy below.
 ///
 /// - Handoffs that would enqueue on their own show the confirm dialog first,
 ///   unless the auto-add toggle opted out of that protection. Unpaired and
@@ -611,20 +613,19 @@ fn handle_open_files(s: Rc<State>, files: Vec<gio::File>) {
         for f in files {
             // grab: links arrive here from the browser extension; restore
             // the original URL so the normal routing below applies.
-            let via_grab = f
-                .uri()
-                .parse::<url::Url>()
-                .is_ok_and(|u| u.scheme() == "grab");
             let uri_text = normalize_grab_uri(&f.uri());
             // magnet: links arrive here when Grab is the system's magnet
             // handler; enqueue validates them like pasted links.
             if let Ok(uri) = uri_text.parse::<url::Url>()
                 && matches!(uri.scheme(), "http" | "https" | "magnet")
             {
+                // System-handler opens are page-triggerable (a website's
+                // magnet: link plus the browser's launch prompt), so they
+                // take the untrusted-handoff policy like grab: links.
                 dispatch_handoff(
                     &s,
                     uri,
-                    via_grab,
+                    true,
                     None,
                     None,
                     None,
@@ -1538,8 +1539,9 @@ mod tests {
         // handle_open_files routes magnet/http(s) opens through
         // dispatch_handoff with via_grab=true, so the policy below is
         // what a browser-launched magnet: link now faces.
-        let magnet =
-            "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3".parse::<url::Url>().unwrap();
+        let magnet = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"
+            .parse::<url::Url>()
+            .unwrap();
         assert!(
             handoff_should_confirm(true, None, &magnet, false),
             "a magnet open confirms while auto-add is off"

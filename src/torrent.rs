@@ -287,16 +287,46 @@ fn archive_dir_is_real(dir: &Path) -> bool {
 }
 
 /// Create the archive directory, then reject a pre-existing symlink or
-/// non-directory leaf before any archive file is opened beneath it.
+/// non-directory leaf before any archive file is opened beneath it. The
+/// root must also be owned by the current user: loose-but-owned roots are
+/// tightened to 0700, foreign-owned roots are refused.
 fn ensure_archive_dir(dir: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    if archive_dir_is_real(dir) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        if !archive_dir_is_real(dir) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "torrent archive root is not a real directory",
+            ));
+        }
+        let metadata = std::fs::symlink_metadata(dir)?;
+        if metadata.uid() != crate::download_net::current_uid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "torrent archive root is not owned by the current user",
+            ));
+        }
+        if metadata.permissions().mode() & 0o777 != 0o700 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
         Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "torrent archive root is not a real directory",
-        ))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+        if archive_dir_is_real(dir) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "torrent archive root is not a real directory",
+            ))
+        }
     }
 }
 
@@ -356,11 +386,14 @@ pub fn archive_torrent_file(file_name: &str, bytes: &[u8]) -> Result<String, Tor
         });
         tried.push(candidate.clone());
         let path = dir.join(&candidate);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
             Ok(mut f) => {
                 use std::io::Write;
                 // Clean up partial file on write/sync failure: a corrupt

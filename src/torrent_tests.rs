@@ -467,6 +467,56 @@ fn archive_path_and_directory_creation_refuse_a_symlinked_root() {
 
 #[cfg(unix)]
 #[test]
+fn ensure_archive_dir_tightens_loose_owned_root() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let base =
+        std::env::temp_dir().join(format!("grab-torrent-archive-loose-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create archive root");
+    // Loose pre-existing root (shared XDG base / older install): ours, so it
+    // is tightened to owner-only instead of trusted loose.
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    ensure_archive_dir(&base).expect("owned loose archive root is tightened");
+
+    assert_eq!(
+        std::fs::metadata(&base).unwrap().permissions().mode() & 0o077,
+        0,
+        "archive root must be owner-only"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn archived_torrent_file_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after Unix epoch")
+        .as_nanos();
+    let bytes = format!(
+        "d8:announce12:http://t.co/4:infod5:filesld6:lengthi2e4:pathl5:a.txteed6:lengthi3e4:pathl3:sub5:b.txteee4:name3:bar12:piece lengthi16384e6:pieces20:{}ee",
+        "A".repeat(20)
+    )
+    .into_bytes();
+    let pseudo =
+        archive_torrent_file(&format!("owner-only-{unique}.torrent"), &bytes).expect("archive");
+    let path = pseudo.strip_prefix("torrent:").expect("archive pseudo-url");
+    let mode = std::fs::metadata(path).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o077,
+        0,
+        "archived .torrent must be owner-only, got {mode:o}"
+    );
+    delete_archive_for_url(&pseudo);
+}
+
+#[cfg(unix)]
+#[test]
 fn read_torrent_bytes_refuses_symlinked_files() {
     use std::os::unix::fs::symlink;
 

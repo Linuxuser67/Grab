@@ -491,7 +491,7 @@ mod tests {
             .map(|i| {
                 grid.inner
                     .store
-                    .item_at(i as u32)
+                    .item(i as u32)
                     .and_downcast::<gtk4::StringObject>()
                     .map(|object| object.string().len())
                     .unwrap_or(0)

@@ -1392,6 +1392,12 @@ pub(crate) struct VideoStep {
     /// edit): switch handlers must not treat those programmatic toggles
     /// as the user choosing to forget the keyring entry.
     pub(crate) suppress_login_forget: Cell<bool>,
+    /// Edit affordance shown while the credential rows are collapsed
+    /// behind their summary (see `collapse_signin_if_complete`).
+    pub(crate) login_edit_btn: gtk4::Button,
+    /// Whether the credential rows are collapsed behind the summary row
+    /// (credentials complete) rather than expanded for editing.
+    pub(crate) login_collapsed: Cell<bool>,
     /// Whether the card is currently open. Late async completions (e.g. an
     /// enqueue error landing after close) must not flip switch state that
     /// would leak into the next open.
@@ -1468,19 +1474,22 @@ pub(crate) struct VideoStep {
 
 /// Whether the entered credentials count as complete enough to collapse
 /// the sign-in rows behind their summary. Username-only logins count.
-#[allow(dead_code)] // stub until the wiring lands in the next commit
 fn signin_complete(username: &str, _password: &str) -> bool {
-    // stub (red phase)
-    let _ = username;
-    false
+    !username.trim().is_empty()
 }
 
-/// One-line state summary for the Site sign-in switch row.
-#[allow(dead_code)] // stub until the wiring lands in the next commit
+/// One-line state summary for the Site sign-in switch row: the prompt
+/// while off/empty, the username (plus saved state) once set.
 fn signin_summary(username: &str, remember: bool, switch_on: bool) -> String {
-    // stub (red phase)
-    let _ = (username, remember, switch_on);
-    String::new()
+    let user = username.trim();
+    if !switch_on || user.is_empty() {
+        return gettext("Username and password for this download");
+    }
+    if remember {
+        format!("{user} · saved in keyring")
+    } else {
+        user.to_string()
+    }
 }
 
 /// Credentials typed in the card's sign-in rows, when the switch is on and
@@ -1499,7 +1508,45 @@ pub(crate) fn step_login(step: &VideoStep) -> Option<crate::download_auth::Login
 /// Persist the card's credentials to the keyring when the user opted in
 /// with the Remember switch. Fire-and-forget on the main context:
 /// failures leave the session-only attempt untouched.
+/// Refresh the Site sign-in row subtitle from the current field state.
+fn sync_signin_summary(step: &VideoStep) {
+    let summary = signin_summary(
+        &step.login_username.text(),
+        step.login_remember.is_active(),
+        step.signin_switch.is_active(),
+    );
+    step.signin_switch.set_subtitle(&summary);
+}
+
+/// Collapse the credential rows behind their summary once complete
+/// (HIG progressive disclosure): the switch row stays, showing who is
+/// signed in; the edit button reopens without toggling the setting off.
+fn collapse_signin_if_complete(step: &VideoStep) {
+    if !step.signin_switch.is_active() || step.login_collapsed.get() {
+        return;
+    }
+    if signin_complete(
+        &step.login_username.text(),
+        &step.login_password.text(),
+    ) {
+        step.login_collapsed.set(true);
+        step.login_revealer.set_reveal_child(false);
+        step.login_edit_btn.set_visible(true);
+        sync_signin_summary(step);
+    }
+}
+
+/// Reopen the credential rows from their collapsed summary state.
+fn expand_signin(step: &VideoStep) {
+    step.login_collapsed.set(false);
+    step.login_revealer.set_visible(true);
+    step.login_revealer.set_reveal_child(true);
+    step.login_edit_btn.set_visible(false);
+    step.login_username.grab_focus();
+}
+
 pub(crate) fn remember_step_login(step: &VideoStep) {
+    collapse_signin_if_complete(step);
     if !step.signin_switch.is_active() || !step.login_remember.is_active() {
         return;
     }
@@ -1909,6 +1956,8 @@ fn reset_video_step(step: &VideoStep) {
     // closing the card is not the user asking to un-remember the keyring.
     step.suppress_login_forget.set(true);
     step.card_open.set(false);
+    step.login_collapsed.set(false);
+    step.login_edit_btn.set_visible(false);
     step.signin_switch.set_active(false);
     step.login_remember.set_active(false);
     step.login_username.set_text("");
@@ -3697,6 +3746,19 @@ fn build_video_preview(
         .title(gettext("Site sign-in"))
         .subtitle(gettext("Username and password for this download"))
         .build();
+    // Reopen affordance for the collapsed summary state (see
+    // `collapse_signin_if_complete`); hidden until credentials complete.
+    let login_edit_btn = gtk4::Button::builder()
+        .icon_name("edit-symbolic")
+        .css_classes(["flat"])
+        .tooltip_text(gettext("Edit sign-in"))
+        .valign(gtk4::Align::Center)
+        .visible(false)
+        .build();
+    login_edit_btn.update_property(&[gtk4::accessible::Property::Label(&gettext(
+        "Edit sign-in",
+    ))]);
+    signin_switch.add_suffix(&login_edit_btn);
     let signin_group = adw::PreferencesGroup::new();
     signin_group.add(&signin_switch);
     let login_username = adw::EntryRow::builder().title(gettext("Username")).build();
@@ -3741,6 +3803,8 @@ fn build_video_preview(
         login_remember,
         login_revealer,
         suppress_login_forget: Cell::new(false),
+        login_edit_btn,
+        login_collapsed: Cell::new(false),
         card_open: Cell::new(false),
         format: video_format,
         playlist_format,
@@ -3794,8 +3858,16 @@ fn wire_video_preview(step: Rc<VideoStep>) {
             let active = sw.is_active();
             if active {
                 step.login_revealer.set_visible(true);
+                step.login_revealer
+                    .set_reveal_child(!step.login_collapsed.get());
+                step.login_edit_btn
+                    .set_visible(step.login_collapsed.get());
+            } else {
+                step.login_collapsed.set(false);
+                step.login_edit_btn.set_visible(false);
+                step.login_revealer.set_reveal_child(false);
             }
-            step.login_revealer.set_reveal_child(active);
+            sync_signin_summary(&step);
             if !active {
                 let username = step.login_username.text().to_string();
                 step.login_username.set_text("");
@@ -3811,17 +3883,52 @@ fn wire_video_preview(step: Rc<VideoStep>) {
     {
         let step_weak = Rc::downgrade(&step);
         step.login_remember.connect_active_notify(move |sw| {
-            if sw.is_active() {
-                return;
-            }
             let Some(step) = step_weak.upgrade() else {
                 return;
             };
-            if step.suppress_login_forget.get() {
+            sync_signin_summary(&step);
+            if sw.is_active() || step.suppress_login_forget.get() {
                 return;
             }
             let username = step.login_username.text().to_string();
             forget_step_login(&step, None, username);
+        });
+    }
+    // Edit button reopens the collapsed summary; leaving the password row
+    // with complete credentials collapses it again; typing refreshes the
+    // summary subtitle live.
+    {
+        let step_weak = Rc::downgrade(&step);
+        step.login_edit_btn.connect_clicked(move |_| {
+            if let Some(step) = step_weak.upgrade() {
+                expand_signin(&step);
+            }
+        });
+    }
+    {
+        let step_weak = Rc::downgrade(&step);
+        let focus = gtk4::EventControllerFocus::new();
+        focus.connect_leave(move |_| {
+            if let Some(step) = step_weak.upgrade() {
+                collapse_signin_if_complete(&step);
+            }
+        });
+        step.login_password.add_controller(focus);
+    }
+    {
+        let step_weak = Rc::downgrade(&step);
+        step.login_username.connect_changed(move |_| {
+            if let Some(step) = step_weak.upgrade() {
+                sync_signin_summary(&step);
+            }
+        });
+    }
+    {
+        let step_weak = Rc::downgrade(&step);
+        step.login_password.connect_changed(move |_| {
+            if let Some(step) = step_weak.upgrade() {
+                sync_signin_summary(&step);
+            }
         });
     }
     // Pre-fill from the keyring once the URL settles (debounced): only into
@@ -3858,6 +3965,7 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                     step_c.login_password.set_text(login.password());
                     step_c.login_remember.set_active(true);
                     step_c.signin_switch.set_active(true);
+                    collapse_signin_if_complete(&step_c);
                 });
             });
         });

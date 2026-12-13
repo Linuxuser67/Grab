@@ -1166,7 +1166,7 @@ async fn lookup_ytdlp_only_inner(
                 MediaLookupFailure::Failed(format!(
                     "{}: {e}",
                     gettext("Could not stage sign-in credentials")
-                )
+                ))
             })?,
         ),
         None => None,
@@ -1319,7 +1319,7 @@ async fn lookup_extractors_inner(
                     MediaLookupFailure::Failed(format!(
                         "{}: {e}",
                         gettext("Could not stage sign-in credentials")
-                    )
+                    ))
                 })?,
             ),
             None => None,

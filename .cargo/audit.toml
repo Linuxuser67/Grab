@@ -8,6 +8,6 @@
 #
 # The zip advisories (RUSTSEC-2026-0367/0368/0369) need no exemption
 # anymore: they are patched in zip >=9.0.0, and the lockfile now resolves
-# zip 9.6.0 (yt-dlp 2.10.0 no longer pins zip 8). Do not re-add them
+# zip 9.9.0 (yt-dlp 2.10.0 no longer pins zip 8). Do not re-add them
 # blindly — a future zip advisory must reach the audit job.
 ignore = ["RUSTSEC-2026-0293"]

@@ -2414,10 +2414,8 @@ async fn handle_inspect_hls(
 /// Invalid, out-of-scope, and malformed cookies are skipped by design, but
 /// the extension should be able to detect a partial cookie handoff.
 fn cookie_report_response(accepted: usize, status: StatusCode, pairing_stale: bool) -> Response {
-    let value = accepted
-        .to_string()
-        .parse::<HeaderValue>()
-        .expect("an integer is always a valid header value");
+    let value = HeaderValue::from_str(&accepted.to_string())
+        .unwrap_or_else(|_| HeaderValue::from_static("0"));
     let mut response = status.into_response();
     response
         .headers_mut()

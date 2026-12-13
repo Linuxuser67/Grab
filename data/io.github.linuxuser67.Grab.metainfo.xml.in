@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.10~beta.6" type="development" date="2026-12-13">
+      <description>
+        <ul>
+          <li>Sign-in hardening: credentials now travel in private staged config files instead of process arguments, login staging refuses the on-disk fallback when no runtime directory exists, and invalid sign-in entries show the reason instead of silently continuing anonymously.</li>
+          <li>The Secret Service grant is now scoped to Chromium-family browsers only, and gallery downloads can no longer block on a hidden password prompt.</li>
+          <li>Resuming a torrent now shows a Checking existing files phase with checked progress instead of sitting at Starting, and downloads of unknown size scale their free-space safety reserve with progress.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.10~beta.5" type="development" date="2026-12-13">
       <description>
         <ul>

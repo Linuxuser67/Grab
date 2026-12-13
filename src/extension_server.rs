@@ -1666,8 +1666,8 @@ fn validated_referer(raw: Option<String>) -> Option<String> {
 }
 
 /// Validate browser-supplied caption metadata at the `/add` boundary.
-/// Invalid entries are warned and dropped independently; only the request-level
-/// count limit rejects the handoff. Header values must never reach a log.
+/// Invalid entries are warned and dropped independently; over-cap lists
+/// truncate to `MAX_CAPTIONS`. Header values must never reach a log.
 fn validated_captions(
     raw: Vec<serde_json::Value>,
     generation_at_add: u64,
@@ -1675,6 +1675,13 @@ fn validated_captions(
     // Over-cap lists truncate instead of rejecting: captions are optional
     // metadata and must never fail the media handoff. Preference ordering
     // happens at staging time over whatever survives.
+    if raw.len() > MAX_CAPTIONS {
+        tracing::warn!(
+            supplied = raw.len(),
+            kept = MAX_CAPTIONS,
+            "browser caption list exceeds the cap; truncating extras"
+        );
+    }
     let mut captions = Vec::with_capacity(raw.len().min(MAX_CAPTIONS));
     for (index, value) in raw.into_iter().take(MAX_CAPTIONS).enumerate() {
         let mut caption: Caption = match serde_json::from_value(value) {

@@ -975,9 +975,15 @@ impl DownloadManager {
         }
         let seeding = item.status() == DownloadStatus::Seeding;
         // Phase owns the detail text until bytes flow; then
-        // Progress resumes normal detail.
+        // Progress resumes normal detail. While phase-owned at zero
+        // bytes (e.g. a resumed torrent re-checking existing pieces),
+        // leave both bar and detail untouched instead of resetting the
+        // resumed fraction to 0.
         if st.phase_owned && downloaded > 0 {
             st.phase_owned = false;
+        }
+        if st.phase_owned && downloaded == 0 {
+            return PumpStep::Next;
         }
         let (d0, tb) = match st.base {
             Some((d0, tb)) if downloaded >= d0 => (d0, tb),
@@ -2279,8 +2285,9 @@ impl DownloadManager {
         }));
         self.running.borrow_mut().insert(id, handle);
         item.set_status(DownloadStatus::Downloading);
-        // Attempts start indeterminate (see spawn): clear stale fractions through "Starting torrent…".
-        item.set_progress(0.0);
+        // Keep any existing fraction: a resume re-enters at its paused
+        // progress (fresh attempts already sit at 0), and the first poll
+        // tick/phase replaces this detail within half a second.
         item.set_detail(gettext("Starting torrent…"));
         self.changed();
         self.pump(item, id, generation, rx);

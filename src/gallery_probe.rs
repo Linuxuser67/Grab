@@ -1925,6 +1925,46 @@ done
         assert!(pass < sep, "credentials must precede --:\n{argv}");
     }
 
+    /// A login-walled probe must surface the backend's own words (stderr),
+    /// not just the exit code — the card's auth detection reads them.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn probe_error_surfaces_stderr_login_message() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("grab-probe-stderr-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-gallery-dl.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'gallery-dl: AuthenticationError: login required' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let err = probe_gallery_with_proxy(
+            &script,
+            "https://example.com/",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("failed probe must error");
+        assert!(
+            err.to_string().contains("login required"),
+            "probe error must surface the stderr login message: {err}"
+        );
+        assert!(
+            crate::download_auth::auth_failure_hint(&err.to_string()).is_some(),
+            "surfaced probe error must classify as auth-requiring: {err}"
+        );
+    }
+
     /// Picker enumeration must carry the same card credentials as the probe.
     #[test]
     fn enumerate_command_carries_login_credentials() {

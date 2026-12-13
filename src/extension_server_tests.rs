@@ -2251,7 +2251,7 @@ fn validated_captions_stamp_the_generation_captured_before_rotation() {
         "language": "en",
         "format": "vtt",
     })];
-    let captions = validated_captions(raw, captured).expect("valid captions");
+    let captions = validated_captions(raw, captured);
     assert_eq!(captions.len(), 1);
     assert_eq!(captions[0].pairing_generation, captured);
     assert!(

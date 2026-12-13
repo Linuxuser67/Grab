@@ -14,6 +14,12 @@ const MAX_PASSWORD_LEN: usize = 512;
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginPassword(String);
 
+fn valid_password(password: &str) -> bool {
+    // No control characters (config-file/log safety); tab stays allowed —
+    // quoted config values carry it literally.
+    password.len() <= MAX_PASSWORD_LEN && !password.chars().any(|c| c.is_control() && c != '\t')
+}
+
 impl LoginPassword {
     pub fn new(value: String) -> Option<Self> {
         valid_password(&value).then_some(Self(value))
@@ -37,17 +43,47 @@ pub struct LoginCredentials {
     password: LoginPassword,
 }
 
+/// Why a username/password pair was rejected, so callers can say which
+/// rule failed instead of silently dropping the credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginCredentialError {
+    EmptyUsername,
+    UsernameTooLong,
+    UsernameChars,
+    PasswordTooLong,
+    PasswordControls,
+}
+
 impl LoginCredentials {
+    /// Validating constructor with the rejection reason.
+    pub fn try_new(username: String, password: String) -> Result<Self, LoginCredentialError> {
+        let username = username.trim().to_string();
+        if username.is_empty() {
+            return Err(LoginCredentialError::EmptyUsername);
+        }
+        if username.len() > MAX_USERNAME_LEN {
+            return Err(LoginCredentialError::UsernameTooLong);
+        }
+        if !valid_username(&username) {
+            return Err(LoginCredentialError::UsernameChars);
+        }
+        if password.len() > MAX_PASSWORD_LEN {
+            return Err(LoginCredentialError::PasswordTooLong);
+        }
+        if !valid_password(&password) {
+            return Err(LoginCredentialError::PasswordControls);
+        }
+        LoginPassword::new(password)
+            .map(|password| Self { username, password })
+            .ok_or(LoginCredentialError::PasswordControls)
+    }
+
     /// Validate and build. The username is trimmed; the password is taken
     /// verbatim (it may be empty for username-only logins). Values that
     /// would break the config-file formats (embedded newlines) or blow
     /// the length caps are rejected.
     pub fn new(username: String, password: String) -> Option<Self> {
-        let username = username.trim().to_string();
-        valid_username(&username)
-            .then_some(())
-            .and_then(|()| LoginPassword::new(password))
-            .map(|password| Self { username, password })
+        Self::try_new(username, password).ok()
     }
 
     pub fn username(&self) -> &str {
@@ -65,12 +101,6 @@ fn valid_username(username: &str) -> bool {
         && !username
             .chars()
             .any(|c| c.is_whitespace() || c.is_control())
-}
-
-fn valid_password(password: &str) -> bool {
-    // No control characters (config-file/log safety); tab stays allowed —
-    // quoted config values carry it literally.
-    password.len() <= MAX_PASSWORD_LEN && !password.chars().any(|c| c.is_control() && c != '\t')
 }
 
 /// Backend output that means "this download needs sign-in", lowercased.
@@ -373,6 +403,38 @@ mod tests {
         // Transport is a config file now, not argv: a leading `-` is data.
         assert!(LoginCredentials::new("-alice".into(), "pw".into()).is_some());
         assert!(LoginCredentials::new("alice".into(), "-pw".into()).is_some());
+    }
+
+    #[test]
+    fn try_new_names_the_rejected_rule() {
+        use LoginCredentialError::*;
+        assert_eq!(
+            LoginCredentials::try_new(String::new(), "pw".into()).unwrap_err(),
+            EmptyUsername
+        );
+        assert_eq!(
+            LoginCredentials::try_new("  ".into(), "pw".into()).unwrap_err(),
+            EmptyUsername
+        );
+        assert_eq!(
+            LoginCredentials::try_new("a".repeat(129), "pw".into()).unwrap_err(),
+            UsernameTooLong
+        );
+        assert_eq!(
+            LoginCredentials::try_new("al ice".into(), "pw".into()).unwrap_err(),
+            UsernameChars
+        );
+        assert_eq!(
+            LoginCredentials::try_new("alice".into(), "p".repeat(513)).unwrap_err(),
+            PasswordTooLong
+        );
+        assert_eq!(
+            LoginCredentials::try_new("alice".into(), "p\nw".into()).unwrap_err(),
+            PasswordControls
+        );
+        let ok = LoginCredentials::try_new("alice".into(), String::new()).unwrap();
+        assert_eq!(ok.username(), "alice");
+        assert_eq!(ok.password(), "");
     }
 
     #[test]

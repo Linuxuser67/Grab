@@ -328,7 +328,7 @@ async fn run_video_playlist_download_inner(
             &job.page_url,
             RawDumpOptions {
                 cookies_browser: &job.cookies_browser,
-                login_config: None,
+                login_config: job.login_config.as_deref(),
                 timeout: Duration::from_secs(300),
                 fetch_proxy: job.proxy.as_ref(),
                 flat_playlist: true,
@@ -861,7 +861,7 @@ async fn run_video_download_inner(
                     &job.page_url,
                     job.referer.as_deref(),
                     &job.cookies_browser,
-                    None,
+                    job.login_config.as_deref(),
                     Duration::from_secs(300),
                     job.proxy.as_ref(),
                     job.playlist_item_id.as_deref(),

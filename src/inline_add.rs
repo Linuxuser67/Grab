@@ -1160,11 +1160,16 @@ async fn lookup_ytdlp_only_inner(
         proxy.as_ref().map(|proxy| proxy.cli_url.clone()),
         referer.as_deref(),
     );
+    let login_config_guard = login
+        .as_ref()
+        .and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
     let ytdlp_result = crate::video::fetch_video_infos(
         youtube_bin,
         url,
         browser,
-        None,
+        login_config_guard
+            .as_ref()
+            .map(|guard| guard.path().to_path_buf()),
         newest_first,
         proxy,
         referer,
@@ -1300,12 +1305,17 @@ async fn lookup_extractors_inner(
             crate::gallery_probe::ProbeOutcome::None => (ytdlp, gallery_error),
         }
     } else {
+        let login_config_guard = login
+            .as_ref()
+            .and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
         (
             crate::video::fetch_video_infos(
                 youtube_bin,
                 url.clone(),
                 browser,
-                None,
+                login_config_guard
+                    .as_ref()
+                    .map(|guard| guard.path().to_path_buf()),
                 newest_first,
                 proxy,
                 referer,
@@ -6219,6 +6229,9 @@ fn make_gallery_picker_opener(
             // sign-in rows mid-enumeration must not diverge the download
             // credentials from the ones that produced the listing.
             let picker_login_for_source = picker_login.clone();
+            let picker_config_guard = picker_login
+                .as_ref()
+                .and_then(crate::download_auth::StagedLoginConfig::for_gallery);
             let handle =
                 crate::runtime::tokio_rt().spawn(enumeration_lease_guard.hold(async move {
                     // Unified auth: handoff jar first, browser export as
@@ -6240,7 +6253,7 @@ fn make_gallery_picker_opener(
                         referer_context,
                         filter,
                         proxy: proxy3.as_ref(),
-                        login: auth.login.as_ref(),
+                        login_config: picker_config_guard.as_ref().map(|guard| guard.path()),
                     };
                     let r = crate::gallery_probe::enumerate_gallery_files_streamed_with_proxy(
                         &tool, &url_c, options, items_tx,

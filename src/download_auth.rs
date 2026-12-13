@@ -40,7 +40,7 @@ pub struct LoginCredentials {
 impl LoginCredentials {
     /// Validate and build. The username is trimmed; the password is taken
     /// verbatim (it may be empty for username-only logins). Values that
-    /// would confuse argv parsing (leading `-`, embedded newlines) or blow
+    /// would break the config-file formats (embedded newlines) or blow
     /// the length caps are rejected.
     pub fn new(username: String, password: String) -> Option<Self> {
         let username = username.trim().to_string();
@@ -62,7 +62,6 @@ impl LoginCredentials {
 fn valid_username(username: &str) -> bool {
     !username.is_empty()
         && username.len() <= MAX_USERNAME_LEN
-        && !username.starts_with('-')
         && !username
             .chars()
             .any(|c| c.is_whitespace() || c.is_control())
@@ -70,7 +69,6 @@ fn valid_username(username: &str) -> bool {
 
 fn valid_password(password: &str) -> bool {
     password.len() <= MAX_PASSWORD_LEN
-        && !password.starts_with('-')
         && !password.chars().any(|c| matches!(c, '\n' | '\r' | '\0'))
 }
 
@@ -126,15 +124,46 @@ pub struct StagedLoginConfig(std::path::PathBuf);
 impl StagedLoginConfig {
     /// yt-dlp config (`--config-locations`): `--username`/`--password`
     /// lines, shell-quoted.
-    pub fn for_ytdlp(_login: &LoginCredentials) -> Option<Self> {
-        // stub (red phase)
-        None
+    pub fn for_ytdlp(login: &LoginCredentials) -> Option<Self> {
+        Self::write_staged("conf", &ytdlp_config_content(login))
     }
 
     /// gallery-dl JSON config (`-c`): `extractor.username/password`.
-    pub fn for_gallery(_login: &LoginCredentials) -> Option<Self> {
-        // stub (red phase)
-        None
+    pub fn for_gallery(login: &LoginCredentials) -> Option<Self> {
+        Self::write_staged("json", &gallery_config_content(login))
+    }
+
+    fn write_staged(ext: &str, content: &str) -> Option<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = crate::download_net::cookie_staging_dir()?;
+        loop {
+            let candidate = dir.join(format!(
+                "grab-login-{}-{}.{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed),
+                ext
+            ));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            match options.open(&candidate) {
+                Ok(mut file) => {
+                    use std::io::Write as _;
+                    if file.write_all(content.as_bytes()).is_err() {
+                        let _ = std::fs::remove_file(&candidate);
+                        return None;
+                    }
+                    return Some(Self(candidate));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
+            }
+        }
     }
 
     pub fn path(&self) -> &std::path::Path {
@@ -142,37 +171,87 @@ impl StagedLoginConfig {
     }
 }
 
+impl Drop for StagedLoginConfig {
+    fn drop(&mut self) {
+        let path = std::mem::take(&mut self.0);
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                drop(runtime.spawn_blocking(move || std::fs::remove_file(path)));
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Shell-quote one config value (POSIX shlex): bare when plainly safe,
+/// single-quoted otherwise, embedded quotes escaped as `'"'"'`.
+fn config_quote(value: &str) -> String {
+    let bare = !value.is_empty()
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-')
+        });
+    if bare {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\"'\"'"))
+    }
+}
+
 /// yt-dlp config file content for `login` (both lines always present —
 /// an explicit empty password keeps yt-dlp from prompting via getpass).
-pub fn ytdlp_config_content(_login: &LoginCredentials) -> String {
-    // stub (red phase)
-    String::new()
+pub fn ytdlp_config_content(login: &LoginCredentials) -> String {
+    format!(
+        "--username {}\n--password {}\n",
+        config_quote(login.username()),
+        config_quote(login.password())
+    )
 }
 
 /// gallery-dl JSON config content for `login`. The password key is
 /// omitted when empty (gallery-dl prompts on empty-or-undefined alike;
 /// with no TTY in the sandbox that fails fast instead of hanging).
-pub fn gallery_config_content(_login: &LoginCredentials) -> String {
-    // stub (red phase)
-    String::new()
+pub fn gallery_config_content(login: &LoginCredentials) -> String {
+    let mut extractor = serde_json::Map::new();
+    extractor.insert(
+        "username".to_string(),
+        serde_json::Value::String(login.username().to_string()),
+    );
+    if !login.password().is_empty() {
+        extractor.insert(
+            "password".to_string(),
+            serde_json::Value::String(login.password().to_string()),
+        );
+    }
+    serde_json::json!({ "extractor": extractor }).to_string()
 }
 
 /// `--config-locations <path>` argv for yt-dlp. Empty when `None`.
-pub fn ytdlp_config_args(_path: Option<&std::path::Path>) -> Vec<String> {
-    // stub (red phase)
-    Vec::new()
+pub fn ytdlp_config_args(path: Option<&std::path::Path>) -> Vec<String> {
+    match path {
+        Some(path) => vec![
+            "--config-locations".to_string(),
+            path.to_string_lossy().into_owned(),
+        ],
+        None => Vec::new(),
+    }
 }
 
 /// `-c <path>` argv for gallery-dl. Empty when `None`.
-pub fn gallery_config_args(_path: Option<&std::path::Path>) -> Vec<String> {
-    // stub (red phase)
-    Vec::new()
+pub fn gallery_config_args(path: Option<&std::path::Path>) -> Vec<String> {
+    match path {
+        Some(path) => vec!["-c".to_string(), path.to_string_lossy().into_owned()],
+        None => Vec::new(),
+    }
 }
 
 /// Replace any occurrence of the known password in surfaced backend text.
-pub fn scrub_secret(text: &str, _secret: Option<&str>) -> String {
-    // stub (red phase)
-    text.to_string()
+pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
+    match secret {
+        Some(secret) if !secret.is_empty() => text.replace(secret, "(redacted)"),
+        _ => text.to_string(),
+    }
 }
 
 /// Suffix distinguishing a login probe's info-JSON cache key from the

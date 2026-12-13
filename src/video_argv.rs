@@ -53,9 +53,10 @@ pub struct VideoJob {
     pub audio_only: bool,
     /// Raw browser-auth setting (`none` = off), resolved to `--cookies-from-browser` in the worker.
     pub cookies_browser: String,
-    /// Session-only login credentials from the add card's sign-in rows; `None` =
-    /// anonymous attempt. Memory-only like `info_json`: the struct is never
-    /// serialized, and queue restore falls back to anonymous.
+    /// Staged yt-dlp config file carrying the card's sign-in credentials
+    /// (owner lives in the spawning task; `None` = anonymous attempt).
+    /// Memory-only like `info_json`: never serialized, queue restore
+    /// falls back to anonymous.
     pub login_config: Option<std::path::PathBuf>,
     /// Subtitle language code for sidecars (`None` = off); missing language warns, never fails.
     pub subtitles: Option<String>,

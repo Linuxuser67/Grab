@@ -2359,6 +2359,8 @@ impl DownloadManager {
         // proxy, and source-page context used for the preview.
         let cookies_browser = self.settings.cookies_browser();
         let login = item.login_credentials();
+        let login_config_guard =
+            login.as_ref().and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
         let referer = item.referer_opt();
         let probe_json_key = crate::download::probe_json_key(
             page_url.clone(),
@@ -2385,7 +2387,9 @@ impl DownloadManager {
             live_from_start: self.settings.live_from_start(),
             newest_codecs: self.settings.video_codec_newest(),
             cookies_browser,
-            login_config: None,
+            login_config: login_config_guard
+                .as_ref()
+                .map(|guard| guard.path().to_path_buf()),
             referer,
             // Audio-only rows never subtitle or remux (no video leg exists): resolve to `None` here rather than gating at every use.
             subtitles: if audio_only {
@@ -2410,6 +2414,8 @@ impl DownloadManager {
             info_json: self.take_probe_json(&probe_json_key),
         };
         let handle = tokio_rt().spawn(async move {
+            // Keep the staged credential config alive for the whole attempt.
+            let _login_config_guard = login_config_guard;
             let worker_tx = tx.clone();
             match crate::video::run_video_download(job, &gate, abort_rx, worker_tx).await {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {
@@ -2492,6 +2498,10 @@ impl DownloadManager {
         self.video_abort.borrow_mut().insert(id, abort_tx);
         self.live_rows.borrow_mut().remove(&id);
 
+        let login_config_guard = item
+            .login_credentials()
+            .as_ref()
+            .and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
         let job = crate::video::VideoJob {
             item_id: id,
             page_url: page_url.clone(),
@@ -2506,7 +2516,9 @@ impl DownloadManager {
             live_from_start: false,
             newest_codecs: self.settings.video_codec_newest(),
             cookies_browser: self.settings.cookies_browser(),
-            login_config: None,
+            login_config: login_config_guard
+                .as_ref()
+                .map(|guard| guard.path().to_path_buf()),
             referer: item.referer_opt(),
             subtitles: if audio_only {
                 None
@@ -2527,6 +2539,7 @@ impl DownloadManager {
             info_json: None,
         };
         let handle = tokio_rt().spawn(async move {
+            let _login_config_guard = login_config_guard;
             let worker_tx = tx.clone();
             match crate::video_runner::run_video_playlist_download(
                 job, state, &gate, abort_rx, worker_tx,
@@ -3042,16 +3055,22 @@ impl DownloadManager {
                                 // Set detail/error_log BEFORE status: the status
                                 // notify fires synchronously and opens the dialog,
                                 // which reads these fields.
-                                let summary = e.lines().next().unwrap_or(&e).trim();
+                                let creds = item_c.login_credentials();
+                                let scrubbed = crate::download_auth::scrub_secret(
+                                    &e,
+                                    creds.as_ref().map(|l| l.password()),
+                                );
+                                let summary = scrubbed.lines().next().unwrap_or(&scrubbed).trim();
                                 item_c.set_detail(format_gettext_template(
                                     &gettext("Gallery failed: {summary}"),
                                     &[("summary", summary)],
                                 ));
-                                item_c
-                                    .set_error_log(crate::download_auth::with_auth_hint(e.clone()));
+                                item_c.set_error_log(crate::download_auth::with_auth_hint(
+                                    scrubbed.clone(),
+                                ));
                                 this.finish_gallery_file_rows(item_c.id(), DownloadStatus::Failed);
                                 item_c.set_status(DownloadStatus::Failed);
-                                tracing::error!(error = %e, "gallery download failed");
+                                tracing::error!(error = %scrubbed, "gallery download failed");
                             }
                         }
                         this.changed();

@@ -484,26 +484,41 @@ fn exit_message(what: &str, status: &std::process::ExitStatus) -> String {
     format!("{what} failed (exit {})", status.code().unwrap_or(-1))
 }
 
+/// Char cap for the stderr detail in [`failure_message`].
+const MAX_FAILURE_DETAIL_CHARS: usize = 500;
+
 /// [`exit_message`] plus the backend's last stderr lines (same
 /// `": line | line"` shape as the streamed path's `stderr_summary`), so
 /// login walls and other extractor messages survive into the error text
 /// that auth detection and the failure dialog read. Bounded: last
-/// [`STDERR_TAIL_LINES`] non-empty lines, last 500 chars.
+/// [`STDERR_TAIL_LINES`] non-empty lines, last [`MAX_FAILURE_DETAIL_CHARS`]
+/// chars (the newest lines win — the fatal extractor message is last).
+/// Redacted at the source (signed URLs are bearer credentials), control
+/// characters stripped.
 fn failure_message(what: &str, status: &std::process::ExitStatus, stderr: &[u8]) -> String {
     let base = exit_message(what, status);
     let text = String::from_utf8_lossy(stderr);
-    let lines: Vec<&str> = text
+    let lines: Vec<String> = text
         .lines()
-        .map(str::trim)
+        .map(|line| {
+            line.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+        })
+        .map(|line| line.trim().to_owned())
         .filter(|line| !line.is_empty())
         .collect();
     if lines.is_empty() {
         return base;
     }
     let tail = &lines[lines.len().saturating_sub(STDERR_TAIL_LINES)..];
-    let joined = tail.join(" | ");
-    let joined: String = if joined.chars().count() > 500 {
-        joined.chars().skip(joined.chars().count() - 500).collect()
+    let joined = crate::backend_debug::redact_query_tokens(&tail.join(" | "));
+    let count = joined.chars().count();
+    let joined: String = if count > MAX_FAILURE_DETAIL_CHARS {
+        joined
+            .chars()
+            .skip(count - MAX_FAILURE_DETAIL_CHARS)
+            .collect()
     } else {
         joined
     };
@@ -878,12 +893,15 @@ fn spawn_stderr_tail(
 }
 
 /// `": line | line"` for the error text, or empty when stderr said nothing.
+/// Redacted at the source like [`failure_message`]: the text lands in
+/// user-visible (and potentially persisted) error strings.
 fn stderr_summary(tail: &StderrTail) -> String {
     let t = tail.lock().unwrap_or_else(|p| p.into_inner());
     if t.is_empty() {
         return String::new();
     }
-    format!(": {}", t.iter().cloned().collect::<Vec<_>>().join(" | "))
+    let joined = t.iter().cloned().collect::<Vec<_>>().join(" | ");
+    format!(": {}", crate::backend_debug::redact_query_tokens(&joined))
 }
 
 /// Parse `gallery-dl -o output.jsonl=true` output: one JSON message array
@@ -1991,6 +2009,93 @@ done
             crate::download_auth::auth_failure_hint(&err.to_string()).is_some(),
             "surfaced probe error must classify as auth-requiring: {err}"
         );
+        assert!(
+            should_surface(&err),
+            "surfaced probe error must pass the surfacing gate: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn failure_message_bounds_and_redaction() {
+        use std::os::unix::process::ExitStatusExt;
+        let status = std::process::ExitStatus::from_raw(256);
+        // Empty / whitespace-only stderr keeps the bare exit message.
+        assert_eq!(
+            failure_message("gallery-dl probe", &status, b""),
+            "gallery-dl probe failed (exit 1)"
+        );
+        assert_eq!(
+            failure_message("gallery-dl probe", &status, b"\n  \n\t\n"),
+            "gallery-dl probe failed (exit 1)"
+        );
+        // Only the last STDERR_TAIL_LINES lines survive.
+        let many = (0..12)
+            .map(|i| format!("line-{i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let msg = failure_message("gallery-dl probe", &status, many.as_bytes());
+        assert!(msg.contains("line-04"), "{msg}");
+        assert!(msg.contains("line-11"), "{msg}");
+        assert!(!msg.contains("line-00"), "{msg}");
+        // Control characters are stripped.
+        let msg = failure_message("gallery-dl probe", &status, b"\x1b[31mlogin required\x1b[0m");
+        assert!(msg.contains("login required"), "{msg}");
+        assert!(!msg.contains('\x1b'), "{msg}");
+        // Signed URLs are redacted, not surfaced raw.
+        let msg = failure_message(
+            "gallery-dl probe",
+            &status,
+            b"failed https://cdn.example/v?token=secret",
+        );
+        assert!(!msg.contains("token=secret"), "{msg}");
+        // Overlong multibyte tails are capped by chars without panicking.
+        let long = "é".repeat(600);
+        let msg = failure_message("gallery-dl probe", &status, long.as_bytes());
+        assert!(msg.chars().count() <= 560, "len={}", msg.chars().count());
+        assert!(msg.ends_with('é'), "{msg}");
+    }
+
+    /// Document-mode enumeration surfaces the same stderr login message.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn enumerate_error_surfaces_stderr_login_message() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "grab-enumerate-stderr-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-gallery-dl.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'gallery-dl: AuthenticationError: login required' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let err = enumerate_gallery_files_with_proxy(
+            &script,
+            "https://example.com/",
+            GalleryEnumerationOptions {
+                cookies_file: None,
+                cookies_browser: None,
+                user_agent: None,
+                referer_context: None,
+                filter: crate::gallery_argv::GalleryFilter::All,
+                proxy: None,
+                login: None,
+            },
+        )
+        .await
+        .expect_err("failed enumeration must error");
+        assert!(
+            err.to_string().contains("login required"),
+            "enumerate error must surface the stderr login message: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Picker enumeration must carry the same card credentials as the probe.

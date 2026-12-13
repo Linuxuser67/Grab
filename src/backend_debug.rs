@@ -42,23 +42,42 @@ pub fn log_command(cmd: &tokio::process::Command) {
     }
     let std_cmd = cmd.as_std();
     let program = std_cmd.get_program().to_string_lossy().into_owned();
-    let mut args = Vec::new();
+    let raw_args: Vec<String> = std_cmd
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let args = redact_command_args(&raw_args);
+    eprintln!("[grab-backend] spawn: {program} {}", args.join(" "));
+}
+
+/// Redact secret-bearing argv values: extractor-arg values and the value
+/// following a password flag (`--password` for yt-dlp, `-p` for gallery-dl).
+fn redact_command_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
     let mut redact_next_extractor_args = false;
-    for arg in std_cmd.get_args() {
-        let text = arg.to_string_lossy();
-        if redact_next_extractor_args {
-            args.push(redact_extractor_args(&text));
+    let mut redact_next_password = false;
+    for text in args {
+        if redact_next_password {
+            out.push("(redacted)".to_string());
+            redact_next_password = false;
+        } else if redact_next_extractor_args {
+            out.push(redact_extractor_args(text));
             redact_next_extractor_args = false;
         } else if text == "--extractor-args" {
-            args.push(text.into_owned());
+            out.push(text.clone());
             redact_next_extractor_args = true;
         } else if let Some(value) = text.strip_prefix("--extractor-args=") {
-            args.push(format!("--extractor-args={}", redact_extractor_args(value)));
+            out.push(format!("--extractor-args={}", redact_extractor_args(value)));
+        } else if text == "--password" || text == "-p" {
+            out.push(text.clone());
+            redact_next_password = true;
+        } else if text.starts_with("--password=") {
+            out.push("--password=(redacted)".to_string());
         } else {
-            args.push(redact_query_tokens(&text));
+            out.push(redact_query_tokens(text));
         }
     }
-    eprintln!("[grab-backend] spawn: {program} {}", args.join(" "));
+    out
 }
 
 /// Hide all extractor-argument values in diagnostics. User settings may contain
@@ -184,6 +203,30 @@ mod tests {
             "youtube:player_client=(redacted);po_token=(redacted)"
         );
         assert_eq!(redact_extractor_args("no-colon-secret"), "(redacted)");
+    }
+
+    #[test]
+    fn password_arg_values_are_redacted() {
+        let args: Vec<String> = ["--username", "alice", "--password", "s3cret", "--", "https://x.example/v"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            redact_command_args(&args),
+            vec!["--username", "alice", "--password", "(redacted)", "--", "https://x.example/v"]
+        );
+        let gallery: Vec<String> = ["-u", "alice", "-p", "s3cret"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            redact_command_args(&gallery),
+            vec!["-u", "alice", "-p", "(redacted)"]
+        );
+        assert_eq!(
+            redact_command_args(&["--password=s3cret".to_string()]),
+            vec!["--password=(redacted)"]
+        );
     }
 
     #[test]

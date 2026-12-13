@@ -5,15 +5,18 @@
 //! field skipped). The password wrapper redacts `Debug` so a stray
 //! `{:?}` of a job cannot leak it into logs.
 
+use gettextrs::gettext;
+
+const MAX_USERNAME_LEN: usize = 128;
+const MAX_PASSWORD_LEN: usize = 512;
+
 /// A login password. `Debug` is redacted unconditionally.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginPassword(String);
 
 impl LoginPassword {
     pub fn new(value: String) -> Option<Self> {
-        // stub (red phase)
-        let _ = value;
-        None
+        valid_password(&value).then_some(Self(value))
     }
 
     pub fn as_str(&self) -> &str {
@@ -35,10 +38,16 @@ pub struct LoginCredentials {
 }
 
 impl LoginCredentials {
+    /// Validate and build. The username is trimmed; the password is taken
+    /// verbatim (it may be empty for username-only logins). Values that
+    /// would confuse argv parsing (leading `-`, embedded newlines) or blow
+    /// the length caps are rejected.
     pub fn new(username: String, password: String) -> Option<Self> {
-        // stub (red phase)
-        let _ = (username, password);
-        None
+        let username = username.trim().to_string();
+        valid_username(&username)
+            .then_some(())
+            .and_then(|()| LoginPassword::new(password))
+            .map(|password| Self { username, password })
     }
 
     pub fn username(&self) -> &str {
@@ -50,32 +59,90 @@ impl LoginCredentials {
     }
 }
 
+fn valid_username(username: &str) -> bool {
+    !username.is_empty()
+        && username.len() <= MAX_USERNAME_LEN
+        && !username.starts_with('-')
+        && !username
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn valid_password(password: &str) -> bool {
+    password.len() <= MAX_PASSWORD_LEN
+        && !password.starts_with('-')
+        && !password.chars().any(|c| matches!(c, '\n' | '\r' | '\0'))
+}
+
+/// Backend output that means "this download needs sign-in", lowercased.
+/// Deliberately phrase-based: a bare 403 is usually hotlink protection, not
+/// a solvable login prompt, so it stays out.
+const AUTH_NEEDLES: &[&str] = &[
+    "sign in to confirm",
+    "sign-in required",
+    "login required",
+    "please sign in",
+    "please log in",
+    "sign in to continue",
+    "log in to continue",
+    "authentication required",
+    "requires authentication",
+    "authenticationerror",
+    "http error 401",
+    "401 unauthorized",
+];
+
 /// Guidance appended to a failure whose backend output says the download
 /// needs sign-in. `None` when the message shows no auth demand.
 pub fn auth_failure_hint(message: &str) -> Option<String> {
-    // stub (red phase)
-    let _ = message;
-    None
+    let lower = message.to_ascii_lowercase();
+    AUTH_NEEDLES
+        .iter()
+        .any(|needle| lower.contains(needle))
+        .then(|| {
+            gettext(
+                "This download needs sign-in. Retry with login, or set browser cookies in Preferences.",
+            )
+        })
 }
 
 /// Append the auth guidance to `message` when it matches, once.
 pub fn with_auth_hint(message: String) -> String {
-    // stub (red phase)
-    message
+    let Some(hint) = auth_failure_hint(&message) else {
+        return message;
+    };
+    if message.contains(&hint) {
+        return message;
+    }
+    format!("{}\n\n{hint}", message.trim_end())
 }
 
-/// `--username`/`--password` argv for yt-dlp. Empty when `None`.
+/// `--username`/`--password` argv for yt-dlp. Empty when `None`; the
+/// password flag is omitted for username-only logins.
 pub fn ytdlp_login_args(login: Option<&LoginCredentials>) -> Vec<String> {
-    // stub (red phase)
-    let _ = login;
-    Vec::new()
+    let Some(login) = login else {
+        return Vec::new();
+    };
+    let mut args = vec!["--username".to_string(), login.username().to_string()];
+    if !login.password().is_empty() {
+        args.push("--password".to_string());
+        args.push(login.password().to_string());
+    }
+    args
 }
 
-/// `-u`/`-p` argv for gallery-dl. Empty when `None`.
+/// `-u`/`-p` argv for gallery-dl. Empty when `None`; the password flag is
+/// omitted for username-only logins.
 pub fn gallery_login_args(login: Option<&LoginCredentials>) -> Vec<String> {
-    // stub (red phase)
-    let _ = login;
-    Vec::new()
+    let Some(login) = login else {
+        return Vec::new();
+    };
+    let mut args = vec!["-u".to_string(), login.username().to_string()];
+    if !login.password().is_empty() {
+        args.push("-p".to_string());
+        args.push(login.password().to_string());
+    }
+    args
 }
 
 #[cfg(test)]

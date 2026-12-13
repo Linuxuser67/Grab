@@ -212,6 +212,9 @@ pub async fn run_gallery_download_with_proxy(
     cmd.env("GRAB_GALLERY_EVENT_NONCE", &event_nonce);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
+    // Null stdin (like probe/enumeration): a username-only login must fail
+    // fast via gallery-dl's input check, never prompt on a real TTY.
+    cmd.stdin(std::process::Stdio::null());
     // Own process group + kill-on-drop: cancel/abort/shutdown drops this
     // future, and only a group kill reaches gallery-dl's grandchildren too
     // (mirrors ytdlp_command; a bare killpg on the raw pid is an ESRCH

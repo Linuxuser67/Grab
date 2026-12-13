@@ -73,9 +73,12 @@ impl LoginCredentials {
         if !valid_password(&password) {
             return Err(LoginCredentialError::PasswordControls);
         }
-        LoginPassword::new(password)
-            .map(|password| Self { username, password })
-            .ok_or(LoginCredentialError::PasswordControls)
+        // Already validated above; construct directly (no second check
+        // with a mislabeled fallback error).
+        Ok(Self {
+            username,
+            password: LoginPassword(password),
+        })
     }
 
     /// Validate and build. The username is trimmed; the password is taken
@@ -168,6 +171,11 @@ impl StagedLoginConfig {
     fn write_staged(ext: &str, content: &str) -> Result<Self, String> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
+        // Plaintext credentials must never land on the disk fallback
+        // (~/.cache via cookie_staging_dir): tmpfs runtime dir or fail.
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|v| v.is_empty()) {
+            return Err("no private runtime directory for login config".to_string());
+        }
         let dir = crate::download_net::cookie_staging_dir()
             .ok_or_else(|| "no private staging directory available".to_string())?;
         loop {
@@ -485,6 +493,10 @@ mod tests {
 
     #[test]
     fn staged_ytdlp_config_writes_then_deletes() {
+        let runtime =
+            std::env::temp_dir().join(format!("grab-login-staging-test-{}", std::process::id()));
+        std::fs::create_dir_all(&runtime).unwrap();
+        let _env = ScopedRuntimeDir::apply(Some(&runtime));
         let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
         let staged = StagedLoginConfig::for_ytdlp(&login).expect("staged config");
         let path = staged.path().to_path_buf();
@@ -495,29 +507,55 @@ mod tests {
         );
         drop(staged);
         assert!(!path.exists(), "staged config must be deleted on drop");
+        let _ = std::fs::remove_dir_all(&runtime);
+    }
+
+    /// Scoped `XDG_RUNTIME_DIR` override, restored on drop. Serial suite
+    /// only: the environment is process-global (see ScopedEnv in
+    /// video_tests).
+    struct ScopedRuntimeDir(Option<std::ffi::OsString>);
+
+    impl ScopedRuntimeDir {
+        fn apply(runtime: Option<&std::path::Path>) -> Self {
+            let saved = Self(std::env::var_os("XDG_RUNTIME_DIR"));
+            // SAFETY: serial suite; restored on drop below.
+            unsafe {
+                match runtime {
+                    Some(dir) => std::env::set_var("XDG_RUNTIME_DIR", dir),
+                    None => std::env::remove_var("XDG_RUNTIME_DIR"),
+                }
+            }
+            saved
+        }
+    }
+
+    impl Drop for ScopedRuntimeDir {
+        fn drop(&mut self) {
+            // SAFETY: same serial-suite context as apply().
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+                    None => std::env::remove_var("XDG_RUNTIME_DIR"),
+                }
+            }
+        }
     }
 
     #[test]
     fn staged_login_refuses_disk_fallback_without_runtime_dir() {
-        // Serial suite only: the environment is process-global (see the
-        // ScopedEnv helper in video_tests). Without XDG_RUNTIME_DIR the
-        // cookie staging dir falls back to ~/.cache on disk — login
-        // configs must refuse that rather than persist plaintext there.
-        let saved = std::env::var_os("XDG_RUNTIME_DIR");
-        // SAFETY: serial suite; restored below on every path.
-        unsafe { std::env::remove_var("XDG_RUNTIME_DIR") };
+        // Without XDG_RUNTIME_DIR the cookie staging dir falls back to
+        // ~/.cache on disk — login configs must refuse that rather than
+        // persist plaintext there.
+        let _env = ScopedRuntimeDir::apply(None);
         let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
-        let yt = StagedLoginConfig::for_ytdlp(&login);
-        let ga = StagedLoginConfig::for_gallery(&login);
-        // SAFETY: same serial-suite context as above.
-        unsafe {
-            match saved {
-                Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
-                None => std::env::remove_var("XDG_RUNTIME_DIR"),
-            }
-        }
-        assert!(yt.is_err(), "login staging must refuse the disk fallback");
-        assert!(ga.is_err(), "login staging must refuse the disk fallback");
+        assert!(
+            StagedLoginConfig::for_ytdlp(&login).is_err(),
+            "login staging must refuse the disk fallback"
+        );
+        assert!(
+            StagedLoginConfig::for_gallery(&login).is_err(),
+            "login staging must refuse the disk fallback"
+        );
     }
 
     #[test]

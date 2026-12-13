@@ -1743,7 +1743,6 @@ const TORRENT_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// the torrent is checking existing pieces (fresh or resumed) until bytes
 /// flow — say so instead of a generic "starting".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // stub until the wiring lands in the next commit
 enum TorrentInitPhase {
     FetchingMetadata,
     FindingPeers,

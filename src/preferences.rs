@@ -206,9 +206,7 @@ fn sync_secrets_override_row(
     let restart_row = restart_row.downgrade();
     let settings = settings.clone();
     gtk4::glib::MainContext::default().spawn_local(async move {
-        let show = flatpak
-            && browser == "none"
-            && !crate::secret_login::available().await;
+        let show = flatpak && browser == "none" && !crate::secret_login::available().await;
         if settings
             .string(crate::settings::key::COOKIES_BROWSER)
             .as_str()
@@ -219,9 +217,7 @@ fn sync_secrets_override_row(
         let (Some(row), Some(restart_row)) = (row.upgrade(), restart_row.upgrade()) else {
             return;
         };
-        if show
-            && let Some(command) = crate::video_tools::secrets_override_command()
-        {
+        if show && let Some(command) = crate::video_tools::secrets_override_command() {
             row.set_subtitle(&command);
             row.set_visible(true);
             restart_row.set_visible(true);

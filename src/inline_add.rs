@@ -6467,6 +6467,7 @@ mod tests {
                 referer: None,
                 quality: crate::media_types::default_video_quality(),
                 audio_only: false,
+                login: None,
             },
             crate::media_types::PlaylistInfo {
                 title: "Playlist".into(),

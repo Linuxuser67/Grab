@@ -350,6 +350,10 @@ impl Drop for AbortOnDrop {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "login joined the established probe parameter list; grouping them would churn every caller"
+)]
 pub async fn fetch_video_infos(
     youtube_bin: PathBuf,
     url: String,

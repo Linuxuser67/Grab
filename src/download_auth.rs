@@ -15,9 +15,9 @@ const MAX_PASSWORD_LEN: usize = 512;
 pub struct LoginPassword(String);
 
 fn valid_password(password: &str) -> bool {
-    password.len() <= MAX_PASSWORD_LEN
-        && !password.starts_with('-')
-        && !password.chars().any(|c| matches!(c, '\n' | '\r' | '\0'))
+    // No control characters (config-file/log safety); tab stays allowed —
+    // quoted config values carry it literally.
+    password.len() <= MAX_PASSWORD_LEN && !password.chars().any(|c| c.is_control() && c != '\t')
 }
 
 impl LoginPassword {

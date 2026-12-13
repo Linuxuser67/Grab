@@ -6134,7 +6134,7 @@ fn make_gallery_picker_opener(
                             url: url.clone(),
                             referer: referer.clone(),
                             filter,
-                            login: picker_login_for_source,
+                            login: picker_login_for_source.clone(),
                         },
                         crate::gallery_grid::GalleryGrid::new(),
                     ) {

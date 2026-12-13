@@ -678,16 +678,10 @@ mod tests {
             crate::download_auth::LoginCredentials::new("alice".into(), "wrong-password".into())
                 .unwrap(),
         );
-        let login_key = gallery_preview_cache_key(url, &login_auth, None, None)
-            .expect("login key");
+        let login_key = gallery_preview_cache_key(url, &login_auth, None, None).expect("login key");
         assert_ne!(
             Some(login_key.clone()),
-            gallery_preview_cache_key(
-                url,
-                &cache_auth(None, Some("firefox"), None),
-                None,
-                None
-            ),
+            gallery_preview_cache_key(url, &cache_auth(None, Some("firefox"), None), None, None),
             "a login probe must not reuse the anonymous slot"
         );
         assert!(

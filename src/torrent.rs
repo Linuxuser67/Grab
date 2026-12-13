@@ -1739,6 +1739,23 @@ const TORRENT_INITIALIZING_STALL_TIMEOUT: std::time::Duration = std::time::Durat
 /// initializing-stall bound it sits beside.
 const TORRENT_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
+/// Display phase while a torrent is initializing. Once metadata is known
+/// the torrent is checking existing pieces (fresh or resumed) until bytes
+/// flow — say so instead of a generic "starting".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // stub until the wiring lands in the next commit
+enum TorrentInitPhase {
+    FetchingMetadata,
+    FindingPeers,
+    CheckingFiles,
+}
+
+#[allow(dead_code)] // stub until the wiring lands in the next commit
+fn torrent_init_phase(_metadata_known: bool, _peer_count: usize) -> TorrentInitPhase {
+    // stub (red phase)
+    TorrentInitPhase::FindingPeers
+}
+
 fn torrent_initializing_stalled(
     last_progress_at: std::time::Instant,
     now: std::time::Instant,

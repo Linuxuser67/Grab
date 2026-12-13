@@ -173,11 +173,19 @@ impl StagedLoginConfig {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         // Plaintext credentials must never land on the disk fallback
         // (~/.cache via cookie_staging_dir): tmpfs runtime dir or fail.
-        if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|v| v.is_empty()) {
-            return Err("no private runtime directory for login config".to_string());
-        }
+        // Derive the check from the resolved dir: cookie_staging_dir
+        // reads the var as UTF-8, so a non-UTF-8 value would otherwise
+        // pass this guard and still resolve to the disk fallback.
+        let runtime_missing = gettext(
+            "Sign-in needs a private runtime directory (XDG_RUNTIME_DIR is not set)",
+        );
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| runtime_missing.clone())?;
         let dir = crate::download_net::cookie_staging_dir()
-            .ok_or_else(|| "no private staging directory available".to_string())?;
+            .filter(|d| d.starts_with(&runtime))
+            .ok_or(runtime_missing)?;
         loop {
             let candidate = dir.join(format!(
                 "grab-login-{}-{}.{}",
@@ -270,7 +278,10 @@ pub fn gallery_config_content(login: &LoginCredentials) -> String {
             serde_json::Value::String(login.password().to_string()),
         );
     }
-    serde_json::json!({ "extractor": extractor }).to_string()
+    // Root `input: false`: gallery-dl checks the root key first, so a
+    // username-only login aborts instead of prompting — getpass could
+    // otherwise reach /dev/tty even with null stdin (terminal launch).
+    serde_json::json!({ "input": false, "extractor": extractor }).to_string()
 }
 
 /// `--config-locations <path>` argv for yt-dlp. Empty when `None`.

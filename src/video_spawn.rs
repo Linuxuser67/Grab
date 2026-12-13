@@ -129,6 +129,7 @@ fn ytdlp_failure_is_retryable(detail: &str) -> bool {
 /// Options applied to one yt-dlp metadata subprocess.
 pub(crate) struct RawDumpOptions<'a> {
     pub(crate) cookies_browser: &'a str,
+    pub(crate) login: Option<&'a crate::download_auth::LoginCredentials>,
     pub(crate) timeout: Duration,
     pub(crate) fetch_proxy: Option<&'a crate::net_types::ResolvedProxy>,
     pub(crate) flat_playlist: bool,
@@ -164,6 +165,7 @@ fn raw_dump_argv(url: &str, options: &RawDumpOptions<'_>) -> Vec<String> {
         args.push("--add-headers".to_string());
         args.push(format!("Origin:{origin}"));
     }
+    args.extend(crate::download_auth::ytdlp_login_args(options.login));
     // Extension handoff (Cloudflare bypass): staged by the handoff receiver,
     // peeked here. The entry outlives the probe — the subtitle probe and the
     // media download spawn yt-dlp separately and need it too; the finished
@@ -274,11 +276,16 @@ pub(crate) async fn fetch_raw_dump_json(
 }
 
 /// Strict single-video model for the download worker (full extraction; playlist output selects the picked entry or expands worker-side).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "login joined the established probe parameter list; grouping them would churn every caller"
+)]
 pub(crate) async fn fetch_video_page(
     youtube_bin: &Path,
     url: &str,
     referer: Option<&str>,
     cookies_browser: &str,
+    login: Option<&crate::download_auth::LoginCredentials>,
     timeout: Duration,
     fetch_proxy: Option<&crate::net_types::ResolvedProxy>,
     playlist_item_id: Option<&str>,
@@ -288,6 +295,7 @@ pub(crate) async fn fetch_video_page(
         url,
         RawDumpOptions {
             cookies_browser,
+            login,
             timeout,
             fetch_proxy,
             flat_playlist: false,
@@ -342,10 +350,15 @@ impl Drop for AbortOnDrop {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "login joined the established probe parameter list; grouping them would churn every caller"
+)]
 pub async fn fetch_video_infos(
     youtube_bin: PathBuf,
     url: String,
     cookies_browser: String,
+    login: Option<crate::download_auth::LoginCredentials>,
     newest_first: bool,
     fetch_proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
@@ -434,9 +447,12 @@ pub async fn fetch_video_infos(
             // A metadata hit avoids starting yt-dlp (and Deno) for a repeat
             // preview. The raw JSON is intentionally absent on a hit: the
             // download worker must obtain fresh extraction data later.
+            // A login probe must not reuse (or populate) the anonymous
+            // metadata cache: its result proves access the cache key
+            // does not record.
             if let Some(video) = match cache_key.as_deref() {
-                Some(key) => crate::video_cache::lookup_video(key).await,
-                None => None,
+                Some(key) if login.is_none() => crate::video_cache::lookup_video(key).await,
+                _ => None,
             } {
                 tracing::info!(
                     url_host = %page_host(&url),
@@ -460,6 +476,7 @@ pub async fn fetch_video_infos(
                 &url,
                 RawDumpOptions {
                     cookies_browser: &cookies_browser,
+                    login: login.as_ref(),
                     timeout: Duration::from_secs(FETCH_TIMEOUT_SECS),
                     fetch_proxy: fetch_proxy.as_ref(),
                     flat_playlist: true,
@@ -474,7 +491,9 @@ pub async fn fetch_video_infos(
             let phase_started = std::time::Instant::now();
             if let Some(mut playlist) = parse_playlist_json(&value, &url) {
                 retarget_story_items(&url, &mut playlist);
-                if let Some(key) = playlist_cache_key.as_deref() {
+                if login.is_none()
+                    && let Some(key) = playlist_cache_key.as_deref()
+                {
                     crate::video_playlist_cache::store(key, &playlist).await;
                 }
                 parse_ms = phase_started.elapsed().as_millis() as u64;
@@ -484,7 +503,9 @@ pub async fn fetch_video_infos(
             let (raw_json, parsed_video) = split_probe_dump(value);
             parse_ms = phase_started.elapsed().as_millis() as u64;
             let video = parsed_video?;
-            if let Some(key) = cache_key.as_deref() {
+            if login.is_none()
+                && let Some(key) = cache_key.as_deref()
+            {
                 crate::video_cache::store_video(key, &video).await;
             }
             Ok((
@@ -1334,6 +1355,7 @@ mod tests {
             youtube_bin,
             "https://example.com/video".to_string(),
             String::new(),
+            None,
             false,
             None,
             None,
@@ -1532,6 +1554,7 @@ mod raw_dump_tests {
     ) -> RawDumpOptions<'a> {
         RawDumpOptions {
             cookies_browser: "none",
+            login: None,
             timeout: std::time::Duration::from_secs(300),
             fetch_proxy: None,
             flat_playlist,
@@ -1658,6 +1681,7 @@ mod raw_dump_tests {
             "https://example.invalid/playlist",
             RawDumpOptions {
                 cookies_browser: "none",
+                login: None,
                 timeout: Duration::from_secs(2),
                 fetch_proxy: None,
                 flat_playlist: false,

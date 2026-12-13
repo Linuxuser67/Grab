@@ -138,6 +138,7 @@ pub(crate) struct GalleryDownloadOptions<'a> {
     pub range: Option<&'a str>,
     pub proxy: Option<&'a crate::net_types::ResolvedProxy>,
     pub event_nonce: &'a str,
+    pub login: Option<&'a crate::download_auth::LoginCredentials>,
 }
 
 /// Build gallery-dl's source headers for extractors, HTTP downloads and ytdl delegation.
@@ -185,6 +186,7 @@ pub fn download_argv(
         range,
         proxy,
         event_nonce,
+        login,
     } = options;
     let mut argv = vec![
         tool.to_string_lossy().to_string(),
@@ -239,6 +241,7 @@ pub fn download_argv(
     // Instagram rate-limits aggressively: throttle requests.
     argv.extend(instagram_throttle_args(url, true));
     argv.extend(crate::video_argv::proxy_cli_args(proxy));
+    argv.extend(crate::download_auth::gallery_login_args(login));
     // Guarded browser handoffs reject configured proxies rather than bypassing public-address checks.
     // `--` guards against URLs starting with `-` being parsed as options.
     argv.push("--".to_string());
@@ -318,6 +321,11 @@ pub struct GalleryJob {
     /// Resolved to a staged file at spawn time (not enqueue time);
     /// the staged file is ephemeral.
     pub cookies_browser: String,
+    /// Session-only login credentials from the add card's sign-in rows. Skipped
+    /// on serialize: queue files are plaintext and must never carry a
+    /// password; a restored job retries anonymously.
+    #[serde(skip, default)]
+    pub login: Option<crate::download_auth::LoginCredentials>,
     /// Per-download speed cap in bytes/sec (`-r`/`--limit-rate`); `None` = unlimited.
     pub speed_limit: Option<u64>,
     /// gallery-dl `--range` spec for a file-picker selection (e.g. "1,3,5-7");
@@ -347,6 +355,7 @@ mod tests {
             range: None,
             proxy: None,
             event_nonce: "test-run",
+            login: None,
         }
     }
 
@@ -488,6 +497,7 @@ mod tests {
             dest_dir: PathBuf::from("/tmp/gallery"),
             filter: GalleryFilter::All,
             cookies_browser: "none".to_string(),
+            login: None,
             speed_limit: None,
             range: None,
             file_rows: Vec::new(),
@@ -656,6 +666,7 @@ mod tests {
                 range: None,
                 proxy: Some(&proxy),
                 event_nonce: "test-run",
+                login: None,
             },
         );
         let end = argv.iter().position(|x| x == "--").unwrap();
@@ -719,6 +730,7 @@ mod tests {
                 range: Some("1,3,5-7"),
                 proxy: None,
                 event_nonce: "test-run",
+                login: None,
             },
         );
         let pos = argv

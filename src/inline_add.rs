@@ -83,6 +83,8 @@ struct PlaylistPickerOwner {
     referer: Option<String>,
     quality: String,
     audio_only: bool,
+    login: Option<crate::download_auth::LoginCredentials>,
+    login_remember: bool,
 }
 
 /// Tokio detaches a task when its JoinHandle is dropped. Own the abort handle
@@ -521,11 +523,20 @@ async fn lookup_media(
     proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
+    login: Option<crate::download_auth::LoginCredentials>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
     let started = std::time::Instant::now();
     let host = crate::video_probe::page_host(&url);
-    let result =
-        lookup_media_inner(url, browser, newest_first, proxy, referer, manifest_hint).await;
+    let result = lookup_media_inner(
+        url,
+        browser,
+        newest_first,
+        proxy,
+        referer,
+        manifest_hint,
+        login,
+    )
+    .await;
     tracing::info!(
         url_host = %host,
         total_ms = started.elapsed().as_millis() as u64,
@@ -906,6 +917,7 @@ async fn lookup_media_inner(
     proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
+    login: Option<crate::download_auth::LoginCredentials>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
     let text_hls_endpoint = crate::manifest_intake::is_text_hls_endpoint_url(&url);
     if manifest_hint.is_some() || text_hls_endpoint {
@@ -954,8 +966,15 @@ async fn lookup_media_inner(
                     reason = %crate::backend_debug::redact_query_tokens(&native_error),
                     "protocol-hinted native manifest lookup failed; starting yt-dlp fallback"
                 );
-                let fallback =
-                    lookup_ytdlp_only_inner(url, browser, newest_first, proxy, referer).await;
+                let fallback = lookup_ytdlp_only_inner(
+                    url,
+                    browser,
+                    newest_first,
+                    proxy,
+                    referer,
+                    login.clone(),
+                )
+                .await;
                 return attach_native_fallback_reason(fallback, native_error);
             }
         }
@@ -964,7 +983,8 @@ async fn lookup_media_inner(
     if !crate::manifest_intake::supports(&url) {
         let host = crate::video_probe::page_host(&url);
         if !plain_fallback_allowed(&url, manifest_hint.is_some()) {
-            return lookup_extractors_inner(url, browser, newest_first, proxy, referer).await;
+            return lookup_extractors_inner(url, browser, newest_first, proxy, referer, login)
+                .await;
         }
 
         // Unknown HTTP resources can still be direct files when their paths
@@ -989,6 +1009,7 @@ async fn lookup_media_inner(
             newest_first,
             proxy.clone(),
             referer.clone(),
+            login.clone(),
         );
         return match arbitrate_opaque_resource_lookup(direct_future, extractor_future).await {
             OpaqueLookupDecision::DirectFile => Ok(MediaLookupOutcome::DirectFile),
@@ -1035,9 +1056,15 @@ async fn lookup_media_inner(
                             reason = %crate::backend_debug::redact_query_tokens(&native_error),
                             "MIME-identified manifest failed body validation; starting yt-dlp fallback"
                         );
-                        let fallback =
-                            lookup_ytdlp_only_inner(url, browser, newest_first, proxy, referer)
-                                .await;
+                        let fallback = lookup_ytdlp_only_inner(
+                            url,
+                            browser,
+                            newest_first,
+                            proxy,
+                            referer,
+                            login.clone(),
+                        )
+                        .await;
                         attach_native_fallback_reason(fallback, native_error)
                     }
                 }
@@ -1071,7 +1098,8 @@ async fn lookup_media_inner(
 
     // Tool lookup is part of this future, so it starts as soon as native intake
     // first yields. It is not awaited as a prerequisite to the native request.
-    let extractor_future = lookup_extractors_inner(url, browser, newest_first, proxy, referer);
+    let extractor_future =
+        lookup_extractors_inner(url, browser, newest_first, proxy, referer, login);
     match prefer_native_manifest(native_future, extractor_future).await {
         NativePriorityOutcome::Native {
             manifest,
@@ -1114,6 +1142,7 @@ async fn lookup_ytdlp_only_inner(
     newest_first: bool,
     proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
+    login: Option<crate::download_auth::LoginCredentials>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
     let youtube_bin = crate::video_tools::resolve_ytdlp_off_thread()
         .await
@@ -1123,7 +1152,11 @@ async fn lookup_ytdlp_only_inner(
     let key_url = crate::download::normalize_url(&url).unwrap_or_else(|_| url.clone());
     let probe_json_key = crate::download::probe_json_key(
         key_url,
-        browser.clone(),
+        format!(
+            "{}{}",
+            browser,
+            crate::download_auth::probe_identity_suffix(login.as_ref())
+        ),
         proxy.as_ref().map(|proxy| proxy.cli_url.clone()),
         referer.as_deref(),
     );
@@ -1131,6 +1164,7 @@ async fn lookup_ytdlp_only_inner(
         youtube_bin,
         url,
         browser,
+        login,
         newest_first,
         proxy,
         referer,
@@ -1154,6 +1188,7 @@ async fn lookup_extractors_inner(
     newest_first: bool,
     proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
+    login: Option<crate::download_auth::LoginCredentials>,
 ) -> Result<MediaLookupOutcome, MediaLookupFailure> {
     let needs_gallery_tool = needs_gallery_probe(&url);
     let tool_started = std::time::Instant::now();
@@ -1208,7 +1243,11 @@ async fn lookup_extractors_inner(
     let key_url = crate::download::normalize_url(&url).unwrap_or_else(|_| url.clone());
     let probe_json_key = crate::download::probe_json_key(
         key_url,
-        browser.clone(),
+        format!(
+            "{}{}",
+            browser,
+            crate::download_auth::probe_identity_suffix(login.as_ref())
+        ),
         proxy.as_ref().map(|p| p.cli_url.clone()),
         referer.as_deref(),
     );
@@ -1224,6 +1263,7 @@ async fn lookup_extractors_inner(
                 url: &probe_url,
                 referer: probe_referer,
                 browser: probe_browser,
+                login: login.clone(),
                 newest_first,
                 proxy: probe_proxy,
                 youtube_bin: probe_youtube_bin,
@@ -1265,6 +1305,7 @@ async fn lookup_extractors_inner(
                 youtube_bin,
                 url.clone(),
                 browser,
+                login,
                 newest_first,
                 proxy,
                 referer,
@@ -1338,6 +1379,19 @@ pub(crate) struct VideoStep {
     pub(crate) group_revealer: gtk4::Revealer,
     pub(crate) name: adw::EntryRow,
     pub(crate) revert: gtk4::Button,
+    /// Optional per-download sign-in: the switch reveals the username and
+    /// password rows. Card-local session state — read at probe/submit time,
+    /// cleared on close and on URL edits (credentials belong to the URL
+    /// they were typed for).
+    pub(crate) signin_switch: adw::SwitchRow,
+    pub(crate) login_username: adw::EntryRow,
+    pub(crate) login_password: adw::PasswordEntryRow,
+    pub(crate) login_remember: adw::SwitchRow,
+    pub(crate) login_revealer: gtk4::Revealer,
+    /// Set while the card itself clears the credential rows (close, URL
+    /// edit): switch handlers must not treat those programmatic toggles
+    /// as the user choosing to forget the keyring entry.
+    pub(crate) suppress_login_forget: Cell<bool>,
     /// Media-format selector for one resolved video.
     pub(crate) format: adw::ComboRow,
     /// Collection-wide quality selector for one yt-dlp playlist. Individual
@@ -1406,6 +1460,49 @@ pub(crate) struct VideoStep {
     /// Queue-all action for collections; reused as the labeled Add action
     /// for single-media results.
     pub(crate) add_btn: gtk4::Button,
+}
+
+/// Credentials typed in the card's sign-in rows, when the switch is on and
+/// the pair validates. `None` keeps the anonymous attempt. Session-only:
+/// callers attach the result to the queued row, never to persisted state.
+pub(crate) fn step_login(step: &VideoStep) -> Option<crate::download_auth::LoginCredentials> {
+    if !step.signin_switch.is_active() {
+        return None;
+    }
+    crate::download_auth::LoginCredentials::new(
+        step.login_username.text().to_string(),
+        step.login_password.text().to_string(),
+    )
+}
+
+/// Persist the card's credentials to the keyring when the user opted in
+/// with the Remember switch. Fire-and-forget on the main context:
+/// failures leave the session-only attempt untouched.
+pub(crate) fn remember_step_login(step: &VideoStep) {
+    if !step.signin_switch.is_active() || !step.login_remember.is_active() {
+        return;
+    }
+    let Some(login) = step_login(step) else {
+        return;
+    };
+    let Some(host) = crate::secret_login::host_key(step.url_entry.text().trim()) else {
+        return;
+    };
+    glib::spawn_future_local(async move {
+        crate::secret_login::store(&host, &login).await;
+    });
+}
+
+/// Forget the keyring entry for `host` (default: the URL entry's current
+/// host) and `username`, when a username is known.
+fn forget_step_login(step: &VideoStep, host: Option<String>, username: String) {
+    let Some(host) = host.or_else(|| crate::secret_login::host_key(step.url_entry.text().trim()))
+    else {
+        return;
+    };
+    glib::spawn_future_local(async move {
+        crate::secret_login::forget(&host, &username).await;
+    });
 }
 
 /// Copy captions only when the preview still belongs to the exact URL.
@@ -1786,6 +1883,15 @@ fn reset_video_step(step: &VideoStep) {
     // Name row and the tools/error subtitles keep their last text when
     // only hidden; clear them so nothing stale survives.
     step.name.set_text("");
+    // Credentials never survive a close: the password must not sit in the
+    // hidden rows waiting for the next card session. Suppressed forgets:
+    // closing the card is not the user asking to un-remember the keyring.
+    step.suppress_login_forget.set(true);
+    step.signin_switch.set_active(false);
+    step.login_remember.set_active(false);
+    step.login_username.set_text("");
+    step.login_password.set_text("");
+    step.suppress_login_forget.set(false);
     step.tools.set_subtitle("");
     step.error.set_subtitle("");
     hide_video_step(step);
@@ -1858,13 +1964,15 @@ fn show_video_tools_missing(v: &VideoStep, message: &str) {
 }
 
 pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
+    // Auth-demanding probe failures get the sign-in guidance appended.
+    let message = crate::download_auth::with_auth_hint(message.to_string());
     hide_video_step(v);
     set_looking_up(v, false);
     // Lookup failed: nothing to add. Slide the Add button out (the
     // child-revealed handler hides it once the animation finishes); the
     // entry carries no icon — Retry in the error row owns recovery.
     v.action_revealer.set_reveal_child(false);
-    v.error.set_subtitle(message);
+    v.error.set_subtitle(&message);
     v.error.set_visible(true);
     // Reveal after the row is shown: set_visible(true) first so the
     // SlideDown has a mapped widget to animate (see slide_down_revealer).
@@ -2012,13 +2120,15 @@ fn submit_probed_single(
     // close_card drops the card's guarded-host lease, but the queued row only
     // claims its own policy inside the enqueue; keep the lease alive until then.
     let host_lease = step.public_host_leases.borrow().lease_guard();
+    let login = step_login(step);
+    remember_step_login(step);
     enqueue_and_close_async(
         dest,
         close_card,
         scheduled_at,
         move |d| async move {
             let _host_lease = host_lease;
-            enqueue_manager
+            let result = enqueue_manager
                 .enqueue_video_async_batched(
                     &page_url,
                     d.as_deref(),
@@ -2032,7 +2142,13 @@ fn submit_probed_single(
                     },
                     referer.as_deref(),
                 )
-                .await
+                .await;
+            // Attach before the batch guard drops: the scheduler must not
+            // spawn the first attempt anonymously.
+            if let Ok((item, _guard)) = &result {
+                item.set_login_credentials(login.clone());
+            }
+            result
         },
         move |e| {
             show_video_error(&error_step, e);
@@ -2108,6 +2224,8 @@ fn submit_probe(
                     referer: source_referer_for(step, &submitted_url),
                     quality,
                     audio_only,
+                    login: step_login(step),
+                    login_remember: step.login_remember.is_active(),
                 },
                 pl,
                 scheduled_at,
@@ -2170,6 +2288,7 @@ fn submit_gallery_all(
     let enqueue_host_lease_guard = step.public_host_leases.borrow().lease_guard();
 
     let referer = source_referer_for(step, &submitted_url);
+    remember_step_login(step);
     let settings = manager.settings();
     let job = crate::gallery_argv::GalleryJob {
         item_id: 0,
@@ -2180,6 +2299,7 @@ fn submit_gallery_all(
         dest_dir: std::path::PathBuf::from("."),
         filter,
         cookies_browser: settings.cookies_browser().to_string(),
+        login: step_login(step),
         speed_limit: crate::gallery_runner::gallery_speed_limit(settings),
         range: None,
         file_rows: Vec::new(),
@@ -2337,6 +2457,8 @@ struct PlaylistImportRequest {
     scheduled_at: Option<i64>,
     quality: String,
     audio_only: bool,
+    login: Option<crate::download_auth::LoginCredentials>,
+    login_remember: bool,
 }
 
 struct PlaylistImportOutcome {
@@ -2430,6 +2552,8 @@ async fn import_playlist_selection(
         scheduled_at,
         quality,
         audio_only,
+        login,
+        login_remember,
     } = request;
 
     let dir = prepare_playlist_destination(existing_destination, base_dir, title).await?;
@@ -2507,6 +2631,7 @@ async fn import_playlist_selection(
     }
 
     if !playlist_files.is_empty() {
+        let login_host = crate::secret_login::host_key(&page_url);
         let owner =
             manager.enqueue_video_playlist_staged(crate::download::VideoPlaylistEnqueue {
                 page_url,
@@ -2517,6 +2642,16 @@ async fn import_playlist_selection(
                 audio_only,
                 referer,
             })?;
+        // Attach while the import's batch guard still defers the spawn.
+        owner.set_login_credentials(login.clone());
+        if login_remember
+            && let Some(login) = login.clone()
+            && let Some(host) = login_host
+        {
+            glib::spawn_future_local(async move {
+                crate::secret_login::store(&host, &login).await;
+            });
+        }
         apply_scheduled_at(&owner, scheduled_at);
     }
 
@@ -2692,6 +2827,8 @@ fn push_playlist_items_page(
             scheduled_at,
             quality,
             audio_only,
+            login: owner.login.clone(),
+            login_remember: owner.login_remember,
         };
 
         // Disable the button while the import is in flight.
@@ -3405,7 +3542,13 @@ fn build_video_preview(
     select_files_btn: &gtk4::Button,
     add_btn: &gtk4::Button,
     public_host_leases: PublicHostLeases,
-) -> (Rc<VideoStep>, gtk4::Revealer, gtk4::Button, gtk4::Button) {
+) -> (
+    Rc<VideoStep>,
+    gtk4::Revealer,
+    gtk4::Button,
+    gtk4::Button,
+    gtk4::Box,
+) {
     // Video preview block: hidden until a lookup runs; exactly one state shows.
     // HIG AdwPreferencesGroup: title/description are built-in, rows get the
     // 12px internal margins natively.
@@ -3506,6 +3649,36 @@ fn build_video_preview(
     let collection_group = adw::PreferencesGroup::new();
     collection_group.add(&gallery_info);
     collection_group.set_visible(false);
+    // Optional per-download sign-in, in the form itself (HIG: labeled entry
+    // rows grouped by purpose). The switch reveals the credential rows the
+    // way the schedule switch reveals its pickers; the common case stays
+    // one row: switch off, anonymous attempt.
+    let signin_switch = adw::SwitchRow::builder()
+        .title(gettext("Site sign-in"))
+        .subtitle(gettext("Username and password for this download"))
+        .build();
+    let signin_group = adw::PreferencesGroup::new();
+    signin_group.add(&signin_switch);
+    let login_username = adw::EntryRow::builder().title(gettext("Username")).build();
+    let login_password = adw::PasswordEntryRow::builder()
+        .title(gettext("Password"))
+        .build();
+    // Opt-in persistence: off by default, the credentials live only for
+    // this download row unless the user asks the keyring to keep them.
+    let login_remember = adw::SwitchRow::builder()
+        .title(gettext("Remember in keyring"))
+        .subtitle(gettext("Save for this site on this device"))
+        .build();
+    let signin_fields = adw::PreferencesGroup::new();
+    signin_fields.add(&login_username);
+    signin_fields.add(&login_password);
+    signin_fields.add(&login_remember);
+    let login_revealer = slide_down_revealer();
+    login_revealer.set_child(Some(&signin_fields));
+    login_revealer.set_visible(false);
+    let signin_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    signin_box.append(&signin_group);
+    signin_box.append(&login_revealer);
     // The preview block slides down like the options section: the revealer
     // owns show/hide.
     let video_revealer = slide_down_revealer();
@@ -3522,6 +3695,12 @@ fn build_video_preview(
         group_revealer: video_revealer.clone(),
         name: video_name,
         revert: video_revert_btn,
+        signin_switch,
+        login_username,
+        login_password,
+        login_remember,
+        login_revealer,
+        suppress_login_forget: Cell::new(false),
         format: video_format,
         playlist_format,
         manifest: Rc::new(RefCell::new(None)),
@@ -3551,11 +3730,97 @@ fn build_video_preview(
         add_btn: add_btn.clone(),
     });
 
-    (step, video_revealer, video_install_btn, video_retry_btn)
+    (
+        step,
+        video_revealer,
+        video_install_btn,
+        video_retry_btn,
+        signin_box,
+    )
 }
 
 /// Connect the controls whose behavior is local to the video/gallery preview.
 fn wire_video_preview(step: Rc<VideoStep>) {
+    // Sign-in switch reveals the credential rows (schedule-picker pattern);
+    // switching off wipes them so no password lingers in a hidden field,
+    // and forgets the keyring entry for the typed user.
+    {
+        let step_weak = Rc::downgrade(&step);
+        step.signin_switch.connect_active_notify(move |sw| {
+            let Some(step) = step_weak.upgrade() else {
+                return;
+            };
+            let active = sw.is_active();
+            if active {
+                step.login_revealer.set_visible(true);
+            }
+            step.login_revealer.set_reveal_child(active);
+            if !active {
+                let username = step.login_username.text().to_string();
+                step.login_username.set_text("");
+                step.login_password.set_text("");
+                if !step.suppress_login_forget.get() {
+                    forget_step_login(&step, None, username);
+                }
+            }
+        });
+    }
+    // Remember off means "don't keep this": drop the stored entry for the
+    // current host+user. The fields stay for this attempt either way.
+    {
+        let step_weak = Rc::downgrade(&step);
+        step.login_remember.connect_active_notify(move |sw| {
+            if sw.is_active() {
+                return;
+            }
+            let Some(step) = step_weak.upgrade() else {
+                return;
+            };
+            if step.suppress_login_forget.get() {
+                return;
+            }
+            let username = step.login_username.text().to_string();
+            forget_step_login(&step, None, username);
+        });
+    }
+    // Pre-fill from the keyring once the URL settles (debounced): only into
+    // untouched fields, and cancelled by any later edit.
+    {
+        let step_weak = Rc::downgrade(&step);
+        let generation = Rc::new(Cell::new(0u64));
+        step.url_entry.connect_changed(move |entry| {
+            let my = generation.get().wrapping_add(1);
+            generation.set(my);
+            let Some(step) = step_weak.upgrade() else {
+                return;
+            };
+            if step.signin_switch.is_active() {
+                return;
+            }
+            let Some(host) = crate::secret_login::host_key(entry.text().trim()) else {
+                return;
+            };
+            let generation_c = Rc::clone(&generation);
+            let step_c = Rc::clone(&step);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                glib::spawn_future_local(async move {
+                    let Some(login) = crate::secret_login::lookup(&host).await else {
+                        return;
+                    };
+                    if generation_c.get() != my
+                        || step_c.signin_switch.is_active()
+                        || !step_c.login_username.text().is_empty()
+                    {
+                        return;
+                    }
+                    step_c.login_username.set_text(login.username());
+                    step_c.login_password.set_text(login.password());
+                    step_c.login_remember.set_active(true);
+                    step_c.signin_switch.set_active(true);
+                });
+            });
+        });
+    }
     // Keep both selections aligned with their ComboRows. Changing video
     // representation resets audio to that representation's default rendition.
     {
@@ -4031,6 +4296,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 // Tokio lookup has actually stopped, even when card close
                 // aborts the outer GLib future.
                 let lookup_host_lease_guard = step_b.public_host_leases.borrow().lease_guard();
+                remember_step_login(&step_b);
                 let lookup_task =
                     crate::runtime::tokio_rt().spawn(lookup_host_lease_guard.hold(lookup_media(
                         lookup_url,
@@ -4039,6 +4305,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         proxy,
                         source_referer.clone(),
                         manifest_hint,
+                        step_login(&step_b),
                     )));
                 let _abort_lookup_on_drop = AbortTaskOnDrop(lookup_task.abort_handle());
                 let outcome = match lookup_task.await {
@@ -4432,6 +4699,8 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                             referer: source_referer.clone(),
                                             quality: settings_b.video_quality(),
                                             audio_only: false,
+                                            login: step_login(&step_b),
+                                            login_remember: step_b.login_remember.is_active(),
                                         },
                                         pl,
                                         scheduled_at_b.get(),
@@ -5080,6 +5349,18 @@ fn wire_url_entry(
                 // read to completion for a URL the user left.
                 probe_sync.borrow_mut().bump_generation();
                 abort_lookup(&step_sync);
+                // Credentials were typed for the previous URL: forget the
+                // keyring entry and wipe the fields so they can never be
+                // sent to a different site.
+                let old_username = step_sync.login_username.text().to_string();
+                let old_host = crate::secret_login::host_key(last_text_sync.borrow().as_str());
+                step_sync.suppress_login_forget.set(true);
+                step_sync.signin_switch.set_active(false);
+                step_sync.login_remember.set_active(false);
+                step_sync.login_username.set_text("");
+                step_sync.login_password.set_text("");
+                step_sync.suppress_login_forget.set(false);
+                forget_step_login(&step_sync, old_host, old_username);
                 // The abort drops the task that would clear the lock; reset
                 // here so an edit that settles back to `last_text` can't
                 // leave the spinner up and the entry locked.
@@ -5291,18 +5572,20 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
     form.append(&url_bar);
     let public_host_leases: PublicHostLeases =
         Rc::new(RefCell::new(PublicHostLeaseScope::default()));
-    let (step, video_revealer, video_install_btn, video_retry_btn) = build_video_preview(
-        &url_entry,
-        spinner_paintable,
-        &action_revealer,
-        &select_files_btn,
-        &add_btn,
-        Rc::clone(&public_host_leases),
-    );
+    let (step, video_revealer, video_install_btn, video_retry_btn, signin_box) =
+        build_video_preview(
+            &url_entry,
+            spinner_paintable,
+            &action_revealer,
+            &select_files_btn,
+            &add_btn,
+            Rc::clone(&public_host_leases),
+        );
     wire_video_preview(Rc::clone(&step));
     // Collection row sits directly under the URL bar, above the gear options.
     form.append(&step.collection_group);
     form.append(&opts_revealer);
+    form.append(&signin_box);
     form.append(&video_revealer);
 
     let DownloadOptionsUi {
@@ -5830,6 +6113,7 @@ fn make_gallery_picker_opener(
                         return;
                     }
                     restore_btn();
+                    remember_step_login(&step3);
                     page = match crate::inline_gallery::push_gallery_picker_page(
                         PickerContext {
                             nav: &nav3,
@@ -5843,6 +6127,7 @@ fn make_gallery_picker_opener(
                             url: url.clone(),
                             referer: referer.clone(),
                             filter,
+                            login: step_login(&step3),
                         },
                         crate::gallery_grid::GalleryGrid::new(),
                     ) {
@@ -6317,6 +6602,8 @@ mod tests {
                 referer: None,
                 quality: crate::media_types::default_video_quality(),
                 audio_only: false,
+                login: None,
+                login_remember: false,
             },
             crate::media_types::PlaylistInfo {
                 title: "Playlist".into(),

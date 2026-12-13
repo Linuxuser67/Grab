@@ -276,6 +276,10 @@ pub(crate) async fn fetch_raw_dump_json(
 }
 
 /// Strict single-video model for the download worker (full extraction; playlist output selects the picked entry or expands worker-side).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "login joined the established probe parameter list; grouping them would churn every caller"
+)]
 pub(crate) async fn fetch_video_page(
     youtube_bin: &Path,
     url: &str,

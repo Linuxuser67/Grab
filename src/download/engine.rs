@@ -3018,6 +3018,14 @@ impl DownloadManager {
                                         DownloadStatus::Done,
                                     );
                                     item_c.set_status(DownloadStatus::Done);
+                                    // Session login served its purpose; drop it
+                                    // from the stored job too (the row's own copy
+                                    // is cleared by set_status).
+                                    if let Some(job) =
+                                        this.gallery_jobs.borrow_mut().get_mut(&item_c.id())
+                                    {
+                                        job.login = None;
+                                    }
                                 }
                                 tracing::info!(
                                     files = r.files_completed,

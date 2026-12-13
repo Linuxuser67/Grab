@@ -7326,7 +7326,6 @@ fn apply_proxy_env_stamps_no_proxy_when_proxied() {
         proxy_host: "127.0.0.1".into(),
         proxy_port: 9050,
         cookies_browser: String::new(),
-        login: None,
     }
     .proxy_config()
     .expect("well-formed")
@@ -7354,7 +7353,6 @@ fn proxy_cli_args_passes_plain_url() {
         proxy_host: "127.0.0.1".into(),
         proxy_port: 9050,
         cookies_browser: String::new(),
-        login: None,
     }
     .proxy_config()
     .expect("well-formed")

@@ -332,19 +332,13 @@ fn initializing_stall_requires_a_full_window_without_progress() {
 #[test]
 fn init_phase_names_each_startup_stage() {
     assert_eq!(
-        torrent_init_phase(false, 0),
-        TorrentInitPhase::FetchingMetadata
-    );
-    assert_eq!(
-        torrent_init_phase(false, 5),
+        torrent_init_phase(false),
         TorrentInitPhase::FetchingMetadata
     );
     // Metadata known: librqbit is in its initializing (hash-check) state
     // until the torrent goes live, and stats.live is None for that whole
-    // window — so the peer count is always 0 there and must not mislabel
-    // the re-hash as peer discovery.
-    assert_eq!(torrent_init_phase(true, 0), TorrentInitPhase::CheckingFiles);
-    assert_eq!(torrent_init_phase(true, 3), TorrentInitPhase::CheckingFiles);
+    // window — the re-hash must not be mislabeled as peer discovery.
+    assert_eq!(torrent_init_phase(true), TorrentInitPhase::CheckingFiles);
 }
 
 #[test]

@@ -165,7 +165,9 @@ fn raw_dump_argv(url: &str, options: &RawDumpOptions<'_>) -> Vec<String> {
         args.push("--add-headers".to_string());
         args.push(format!("Origin:{origin}"));
     }
-    args.extend(crate::download_auth::ytdlp_config_args(options.login_config));
+    args.extend(crate::download_auth::ytdlp_config_args(
+        options.login_config,
+    ));
     // Extension handoff (Cloudflare bypass): staged by the handoff receiver,
     // peeked here. The entry outlives the probe — the subtitle probe and the
     // media download spawn yt-dlp separately and need it too; the finished

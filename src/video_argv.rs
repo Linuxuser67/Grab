@@ -210,7 +210,9 @@ fn push_vod_tail_args(args: &mut Vec<String>, job: &VideoJob, subtitle_language:
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
     push_ytdlp_source_headers(args, job);
-    args.extend(crate::download_auth::ytdlp_config_args(job.login_config.as_deref()));
+    args.extend(crate::download_auth::ytdlp_config_args(
+        job.login_config.as_deref(),
+    ));
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.
     args.extend(crate::extension_server::ytdlp_spawn_identity(
@@ -625,7 +627,9 @@ pub(crate) fn live_capture_argv_with_mode(
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
     push_ytdlp_source_headers(&mut args, job);
-    args.extend(crate::download_auth::ytdlp_config_args(job.login_config.as_deref()));
+    args.extend(crate::download_auth::ytdlp_config_args(
+        job.login_config.as_deref(),
+    ));
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.
     args.extend(crate::extension_server::ytdlp_spawn_identity(
@@ -1301,10 +1305,16 @@ mod attempt_subtitle_language_tests {
             .iter()
             .position(|a| a == "--config-locations")
             .expect("--config-locations missing");
-        assert_eq!(argv.get(pos + 1).map(String::as_str), Some("/tmp/grab-login.conf"));
+        assert_eq!(
+            argv.get(pos + 1).map(String::as_str),
+            Some("/tmp/grab-login.conf")
+        );
         let sep = argv.iter().position(|a| a == "--").expect("-- missing");
         assert!(pos < sep, "config must precede --: {argv:?}");
-        assert!(!argv.iter().any(|a| a == "--password"), "password must not be in argv: {argv:?}");
+        assert!(
+            !argv.iter().any(|a| a == "--password"),
+            "password must not be in argv: {argv:?}"
+        );
     }
 
     fn video_job() -> VideoJob {

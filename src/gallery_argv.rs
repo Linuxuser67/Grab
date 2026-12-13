@@ -361,10 +361,16 @@ mod tests {
             options,
         );
         let pos = argv.iter().position(|a| a == "-c").expect("-c missing");
-        assert_eq!(argv.get(pos + 1).map(String::as_str), Some("/tmp/grab-login.json"));
+        assert_eq!(
+            argv.get(pos + 1).map(String::as_str),
+            Some("/tmp/grab-login.json")
+        );
         let sep = argv.iter().position(|a| a == "--").expect("-- missing");
         assert!(pos < sep, "config must precede --: {argv:?}");
-        assert!(!argv.iter().any(|a| a == "-p"), "password must not be in argv: {argv:?}");
+        assert!(
+            !argv.iter().any(|a| a == "-p"),
+            "password must not be in argv: {argv:?}"
+        );
     }
 
     fn test_options(filter: GalleryFilter) -> GalleryDownloadOptions<'static> {

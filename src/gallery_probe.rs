@@ -594,7 +594,9 @@ fn enumerate_command(
         crate::video_spawn::apply_configured_proxy_env(&mut cmd, Some(proxy));
     }
     apply_guarded_proxy(&mut cmd, url, options.proxy.is_some())?;
-    cmd.args(crate::download_auth::gallery_config_args(options.login_config));
+    cmd.args(crate::download_auth::gallery_config_args(
+        options.login_config,
+    ));
     cmd.arg("--").arg(url);
     Ok(cmd)
 }
@@ -1959,8 +1961,15 @@ done
         let argv = std::fs::read_to_string(&argvfile).expect("fake tool never ran");
         let lines: Vec<&str> = argv.lines().collect();
         let cred = lines.iter().position(|l| *l == "-c").expect("-c missing");
-        assert_eq!(lines.get(cred + 1), Some(&"/tmp/grab-login.json"), "argv:\n{argv}");
-        assert!(!lines.iter().any(|l| *l == "-p"), "password must not be in argv:\n{argv}");
+        assert_eq!(
+            lines.get(cred + 1),
+            Some(&"/tmp/grab-login.json"),
+            "argv:\n{argv}"
+        );
+        assert!(
+            !lines.iter().any(|l| *l == "-p"),
+            "password must not be in argv:\n{argv}"
+        );
         let sep = lines.iter().position(|l| *l == "--").expect("-- missing");
         assert!(cred < sep, "config must precede --:\n{argv}");
     }
@@ -2123,7 +2132,10 @@ done
             args.get(cred + 1).map(String::as_str),
             Some("/tmp/grab-login.json")
         );
-        assert!(!args.iter().any(|a| a == "-p"), "password must not be in argv: {args:?}");
+        assert!(
+            !args.iter().any(|a| a == "-p"),
+            "password must not be in argv: {args:?}"
+        );
         let sep = args.iter().position(|a| a == "--").expect("-- missing");
         assert!(cred < sep, "config must precede --: {args:?}");
     }

@@ -2359,8 +2359,9 @@ impl DownloadManager {
         // proxy, and source-page context used for the preview.
         let cookies_browser = self.settings.cookies_browser();
         let login = item.login_credentials();
-        let login_config_guard =
-            login.as_ref().and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
+        let login_config_guard = login
+            .as_ref()
+            .and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
         let referer = item.referer_opt();
         let probe_json_key = crate::download::probe_json_key(
             page_url.clone(),

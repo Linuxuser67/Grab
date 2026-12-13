@@ -319,7 +319,7 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
             )
             .await
             .map_err(|e| {
-                crate::gallery_probe::GalleryError::probe(crate::download_auth::scrub_secret(
+                crate::gallery_tools::GalleryError::probe(crate::download_auth::scrub_secret(
                     &e.to_string(),
                     ctx.login.as_ref().map(|l| l.password()),
                 ))

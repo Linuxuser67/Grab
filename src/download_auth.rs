@@ -68,8 +68,7 @@ fn valid_username(username: &str) -> bool {
 }
 
 fn valid_password(password: &str) -> bool {
-    password.len() <= MAX_PASSWORD_LEN
-        && !password.chars().any(|c| matches!(c, '\n' | '\r' | '\0'))
+    password.len() <= MAX_PASSWORD_LEN && !password.chars().any(|c| matches!(c, '\n' | '\r' | '\0'))
 }
 
 /// Backend output that means "this download needs sign-in", lowercased.
@@ -190,7 +189,11 @@ impl Drop for StagedLoginConfig {
 fn config_quote(value: &str) -> String {
     let bare = !value.is_empty()
         && value.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-')
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
+                )
         });
     if bare {
         value.to_string()
@@ -455,5 +458,4 @@ mod tests {
         assert_eq!(probe_identity_suffix(None), "");
         assert!(!probe_identity_suffix(Some(&login)).contains("s3cret"));
     }
-
 }

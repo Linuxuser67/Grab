@@ -354,6 +354,7 @@ pub async fn fetch_video_infos(
     youtube_bin: PathBuf,
     url: String,
     cookies_browser: String,
+    login: Option<crate::download_auth::LoginCredentials>,
     newest_first: bool,
     fetch_proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
@@ -442,9 +443,12 @@ pub async fn fetch_video_infos(
             // A metadata hit avoids starting yt-dlp (and Deno) for a repeat
             // preview. The raw JSON is intentionally absent on a hit: the
             // download worker must obtain fresh extraction data later.
+            // A login probe must not reuse (or populate) the anonymous
+            // metadata cache: its result proves access the cache key
+            // does not record.
             if let Some(video) = match cache_key.as_deref() {
-                Some(key) => crate::video_cache::lookup_video(key).await,
-                None => None,
+                Some(key) if login.is_none() => crate::video_cache::lookup_video(key).await,
+                _ => None,
             } {
                 tracing::info!(
                     url_host = %page_host(&url),
@@ -468,7 +472,7 @@ pub async fn fetch_video_infos(
                 &url,
                 RawDumpOptions {
                     cookies_browser: &cookies_browser,
-                    login: None,
+                    login: login.as_ref(),
                     timeout: Duration::from_secs(FETCH_TIMEOUT_SECS),
                     fetch_proxy: fetch_proxy.as_ref(),
                     flat_playlist: true,
@@ -483,7 +487,9 @@ pub async fn fetch_video_infos(
             let phase_started = std::time::Instant::now();
             if let Some(mut playlist) = parse_playlist_json(&value, &url) {
                 retarget_story_items(&url, &mut playlist);
-                if let Some(key) = playlist_cache_key.as_deref() {
+                if login.is_none()
+                    && let Some(key) = playlist_cache_key.as_deref()
+                {
                     crate::video_playlist_cache::store(key, &playlist).await;
                 }
                 parse_ms = phase_started.elapsed().as_millis() as u64;
@@ -493,7 +499,9 @@ pub async fn fetch_video_infos(
             let (raw_json, parsed_video) = split_probe_dump(value);
             parse_ms = phase_started.elapsed().as_millis() as u64;
             let video = parsed_video?;
-            if let Some(key) = cache_key.as_deref() {
+            if login.is_none()
+                && let Some(key) = cache_key.as_deref()
+            {
                 crate::video_cache::store_video(key, &video).await;
             }
             Ok((
@@ -1343,6 +1351,7 @@ mod tests {
             youtube_bin,
             "https://example.com/video".to_string(),
             String::new(),
+            None,
             false,
             None,
             None,

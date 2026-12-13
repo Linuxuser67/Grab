@@ -53,7 +53,7 @@ pub struct VideoJob {
     pub audio_only: bool,
     /// Raw browser-auth setting (`none` = off), resolved to `--cookies-from-browser` in the worker.
     pub cookies_browser: String,
-    /// Session-only login credentials from the row's retry prompt; `None` =
+    /// Session-only login credentials from the add card's sign-in rows; `None` =
     /// anonymous attempt. Memory-only like `info_json`: the struct is never
     /// serialized, and queue restore falls back to anonymous.
     pub login: Option<crate::download_auth::LoginCredentials>,

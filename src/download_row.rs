@@ -87,7 +87,7 @@ mod imp {
         /// Session-only external caption candidates supplied for this exact queue row.
         /// Deliberately not a GLib property or part of queue persistence.
         pub(crate) handoff_captions: RefCell<Vec<crate::extension_server::Caption>>,
-        /// Session-only login credentials from the retry prompt. Deliberately
+        /// Session-only login credentials from the add card's sign-in rows. Deliberately
         /// not a GLib property or part of queue persistence; cleared when the
         /// row finishes or is cancelled, kept across a failed attempt so a
         /// plain Retry reuses them.

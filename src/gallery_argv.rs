@@ -321,7 +321,7 @@ pub struct GalleryJob {
     /// Resolved to a staged file at spawn time (not enqueue time);
     /// the staged file is ephemeral.
     pub cookies_browser: String,
-    /// Session-only login credentials from the row's retry prompt. Skipped
+    /// Session-only login credentials from the add card's sign-in rows. Skipped
     /// on serialize: queue files are plaintext and must never carry a
     /// password; a restored job retries anonymously.
     #[serde(skip, default)]

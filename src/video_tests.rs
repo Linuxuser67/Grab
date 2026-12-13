@@ -2989,6 +2989,7 @@ fn fetch_video_infos_succeeds_with_yt_dlp_only_and_no_staging_root() {
         youtube,
         "https://example.com/v".to_string(),
         "none".to_string(),
+        None,
         false,
         None,
         None,

@@ -832,67 +832,6 @@ fn show_failure_dialog(
     dialog
 }
 
-/// Username/password prompt for an auth-failed row's Retry. Credentials go
-/// to the manager session-only (kept in memory for this row, never written
-/// to the queue file). The password field is never prefilled.
-fn show_login_prompt(
-    parent: &gtk4::Widget,
-    manager: &Rc<DownloadManager>,
-    toasts: &Rc<adw::ToastOverlay>,
-    id: u64,
-    prefill_username: Option<String>,
-) {
-    let dialog = adw::AlertDialog::new(
-        Some(&gettext("Sign-in required")),
-        Some(&gettext(
-            "This download needs a username and password for the site. \
-             They are kept only in memory for this row.",
-        )),
-    );
-    let username = gtk4::Entry::builder()
-        .placeholder_text(gettext("Username"))
-        .build();
-    if let Some(prefill) = prefill_username.filter(|user| !user.is_empty()) {
-        username.set_text(&prefill);
-    }
-    let password = gtk4::PasswordEntry::builder()
-        .placeholder_text(gettext("Password (optional)"))
-        .build();
-    let fields = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(6)
-        .build();
-    fields.append(&username);
-    fields.append(&password);
-    dialog.set_extra_child(Some(&fields));
-    dialog.add_responses(&[
-        ("cancel", &gettext("Cancel")),
-        ("retry", &gettext("Retry with login")),
-    ]);
-    dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("retry"));
-    dialog.set_close_response("cancel");
-
-    let m = Rc::clone(manager);
-    let t = Rc::clone(toasts);
-    dialog.connect_response(None, move |_dialog, response| {
-        if response != "retry" {
-            return;
-        }
-        let user = username.text().to_string();
-        let pass = password.text().to_string();
-        match crate::download_auth::LoginCredentials::new(user, pass) {
-            Some(login) => m.retry_with_login(id, login),
-            None => {
-                t.add_toast(crate::ui_util::plain_toast(&gettext(
-                    "Enter a username without spaces to retry with login",
-                )));
-            }
-        }
-    });
-    dialog.present(Some(parent));
-}
-
 /// One playlist group in a status section. Child rows remain the existing
 /// DownloadItem rows; only their parent row and group-level actions are new.
 #[derive(Clone)]
@@ -1731,26 +1670,7 @@ pub(crate) fn build_row(
     }
     {
         let m = Rc::clone(manager);
-        let t = Rc::clone(toasts);
-        let retry_parent = retry_btn.clone();
-        retry_btn.connect_clicked(move |_| {
-            // An auth-demanding failure retries through the login prompt;
-            // everything else keeps the plain one-click retry.
-            let auth_failed = m.find(id).is_some_and(|item| {
-                let log = item.error_log();
-                let text = if log.is_empty() { item.detail() } else { log };
-                crate::download_auth::auth_failure_hint(&text).is_some()
-            });
-            if auth_failed {
-                let prefill = m
-                    .find(id)
-                    .and_then(|item| item.login_credentials())
-                    .map(|login| login.username().to_string());
-                show_login_prompt(retry_parent.upcast_ref(), &m, &t, id, prefill);
-            } else {
-                m.retry(id);
-            }
-        });
+        retry_btn.connect_clicked(move |_| m.retry(id));
     }
     {
         let m = Rc::clone(manager);

@@ -26,6 +26,7 @@ pub(crate) struct GalleryPickerSource {
     pub url: String,
     pub referer: Option<String>,
     pub filter: crate::gallery_argv::GalleryFilter,
+    pub login: Option<crate::download_auth::LoginCredentials>,
 }
 
 /// Outcome of the dual-backend probe. The caller (inline_add.rs) checks
@@ -51,6 +52,7 @@ pub(crate) struct DualProbeCtx<'a> {
     pub url: &'a str,
     pub referer: Option<String>,
     pub browser: String,
+    pub login: Option<crate::download_auth::LoginCredentials>,
     pub newest_first: bool,
     pub proxy: Option<crate::net_types::ResolvedProxy>,
     pub youtube_bin: std::path::PathBuf,
@@ -255,6 +257,7 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
         ctx.youtube_bin,
         url.clone(),
         ctx.browser.clone(),
+        ctx.login.clone(),
         ctx.newest_first,
         ctx.proxy.clone(),
         ctx.referer.clone(),
@@ -395,6 +398,7 @@ pub(crate) fn push_gallery_picker_page(
         url,
         referer,
         filter,
+        login,
     } = source;
     // Only the form opens a picker: another picker (playlist, torrent) may
     // already own the card.
@@ -490,7 +494,7 @@ pub(crate) fn push_gallery_picker_page(
                 dest_dir: std::path::PathBuf::from("."),
                 filter,
                 cookies_browser: settings.cookies_browser().to_string(),
-                login: None,
+                login: login.clone(),
                 speed_limit: crate::gallery_runner::gallery_speed_limit(settings),
                 range: Some(range),
                 file_rows: Vec::new(),

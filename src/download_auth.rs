@@ -101,7 +101,7 @@ pub fn auth_failure_hint(message: &str) -> Option<String> {
         .any(|needle| lower.contains(needle))
         .then(|| {
             gettext(
-                "This download needs sign-in. Retry with login, or set browser cookies in Preferences.",
+                "This download needs sign-in. Enter the username and password in the new-download form, or set browser cookies in Preferences.",
             )
         })
 }
@@ -129,6 +129,15 @@ pub fn ytdlp_login_args(login: Option<&LoginCredentials>) -> Vec<String> {
         args.push(login.password().to_string());
     }
     args
+}
+
+/// Suffix distinguishing a login probe's info-JSON cache key from the
+/// anonymous one. Username only — never the password.
+pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
+    match login {
+        Some(login) => format!("#login:{}", login.username()),
+        None => String::new(),
+    }
 }
 
 /// `-u`/`-p` argv for gallery-dl. Empty when `None`; the password flag is
@@ -250,6 +259,14 @@ mod tests {
     fn ytdlp_args_skip_empty_password() {
         let login = LoginCredentials::new("alice".into(), String::new()).unwrap();
         assert_eq!(ytdlp_login_args(Some(&login)), vec!["--username", "alice"]);
+    }
+
+    #[test]
+    fn probe_suffix_names_the_user_only() {
+        let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        assert_eq!(probe_identity_suffix(Some(&login)), "#login:alice");
+        assert_eq!(probe_identity_suffix(None), "");
+        assert!(!probe_identity_suffix(Some(&login)).contains("s3cret"));
     }
 
     #[test]

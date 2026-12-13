@@ -2358,10 +2358,15 @@ impl DownloadManager {
         // Probe JSON is reusable only under the same page, authentication,
         // proxy, and source-page context used for the preview.
         let cookies_browser = self.settings.cookies_browser();
+        let login = item.login_credentials();
         let referer = item.referer_opt();
         let probe_json_key = crate::download::probe_json_key(
             page_url.clone(),
-            cookies_browser.clone(),
+            format!(
+                "{}{}",
+                cookies_browser,
+                crate::download_auth::probe_identity_suffix(login.as_ref())
+            ),
             proxy.as_ref().map(|p| p.cli_url.clone()),
             referer.as_deref(),
         );
@@ -2380,7 +2385,7 @@ impl DownloadManager {
             live_from_start: self.settings.live_from_start(),
             newest_codecs: self.settings.video_codec_newest(),
             cookies_browser,
-            login: item.login_credentials(),
+            login,
             referer,
             // Audio-only rows never subtitle or remux (no video leg exists): resolve to `None` here rather than gating at every use.
             subtitles: if audio_only {

@@ -1163,7 +1163,10 @@ async fn lookup_ytdlp_only_inner(
     let login_config_guard = match &login {
         Some(l) => Some(
             crate::download_auth::StagedLoginConfig::for_ytdlp(l).map_err(|e| {
-                MediaLookupFailure::Failed(format!("{}: {e}", gettext("Could not stage sign-in credentials")))
+                MediaLookupFailure::Failed(format!(
+                    "{}: {e}",
+                    gettext("Could not stage sign-in credentials")
+                )
             })?,
         ),
         None => None,
@@ -1313,7 +1316,10 @@ async fn lookup_extractors_inner(
         let login_config_guard = match &login {
             Some(l) => Some(
                 crate::download_auth::StagedLoginConfig::for_ytdlp(l).map_err(|e| {
-                    MediaLookupFailure::Failed(format!("{}: {e}", gettext("Could not stage sign-in credentials")))
+                    MediaLookupFailure::Failed(format!(
+                        "{}: {e}",
+                        gettext("Could not stage sign-in credentials")
+                    )
                 })?,
             ),
             None => None,
@@ -6249,7 +6255,10 @@ fn make_gallery_picker_opener(
                     Ok(g) => Some(g),
                     Err(e) => {
                         restore_btn();
-                        show_error(&format!("{}: {e}", gettext("Could not stage sign-in credentials")));
+                        show_error(&format!(
+                            "{}: {e}",
+                            gettext("Could not stage sign-in credentials")
+                        ));
                         return;
                     }
                 },

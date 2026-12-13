@@ -54,7 +54,8 @@ use crate::video_staging::{
 };
 use crate::video_tools::VideoError;
 use crate::video_tools::{
-    COOKIES_BROWSERS, MIN_YTDLP_VERSION, browser_override_command_for, browser_override_dirs,
+    COOKIES_BROWSERS, MIN_YTDLP_VERSION, browser_needs_secret_service,
+    browser_override_command_for, browser_override_dirs,
     browser_profile_dir_in, chromium_subdirs, cookies_browser_spec, deno_arch_supported,
     deno_download_url_for_arch, distro_packages, ensure_tool_versions, ffmpeg_version_token,
     find_in_dirs, is_youtube_url, parse_dotted_version, resolve_libraries, tool_update_available,
@@ -2664,6 +2665,12 @@ fn browser_override_command_covers_all_channels() {
              io.github.linuxuser67.Grab"
         )
     );
+    // Other Chromium-family browsers keep the grant.
+    let brave = browser_override_command_for("brave", "io.github.linuxuser67.Grab").unwrap();
+    assert!(
+        brave.contains("--talk-name=org.freedesktop.secrets"),
+        "{brave}"
+    );
     assert_eq!(
         browser_override_command_for("none", "io.github.linuxuser67.Grab"),
         None
@@ -2672,6 +2679,17 @@ fn browser_override_command_covers_all_channels() {
         browser_override_command_for("mystery", "io.github.linuxuser67.Grab"),
         None
     );
+}
+
+#[test]
+fn browser_needs_secret_service_only_for_chromium_family() {
+    assert!(browser_needs_secret_service("chrome"));
+    assert!(browser_needs_secret_service("brave"));
+    assert!(browser_needs_secret_service("whale"));
+    assert!(!browser_needs_secret_service("firefox"));
+    assert!(!browser_needs_secret_service("zen"));
+    assert!(!browser_needs_secret_service("none"));
+    assert!(!browser_needs_secret_service("mystery"));
 }
 
 #[test]

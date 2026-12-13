@@ -6512,9 +6512,10 @@ mod tests {
         assert!(!signin_complete("   ", ""));
         // Same validity rules as the attempt itself: anything step_login
         // would reject must not collapse behind a "signed in" summary.
+        // (Leading dashes are valid: credentials travel by config file.)
         assert!(!signin_complete("al ice", "pw"));
-        assert!(!signin_complete("-alice", "pw"));
-        assert!(!signin_complete("alice", "-pw"));
+        assert!(signin_complete("-alice", "pw"));
+        assert!(signin_complete("alice", "-pw"));
         assert!(!signin_complete("alice", "p\nw"));
     }
 

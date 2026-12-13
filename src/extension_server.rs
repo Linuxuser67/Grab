@@ -1668,10 +1668,7 @@ fn validated_referer(raw: Option<String>) -> Option<String> {
 /// Validate browser-supplied caption metadata at the `/add` boundary.
 /// Invalid entries are warned and dropped independently; over-cap lists
 /// truncate to `MAX_CAPTIONS`. Header values must never reach a log.
-fn validated_captions(
-    raw: Vec<serde_json::Value>,
-    generation_at_add: u64,
-) -> Vec<Caption> {
+fn validated_captions(raw: Vec<serde_json::Value>, generation_at_add: u64) -> Vec<Caption> {
     // Over-cap lists truncate instead of rejecting: captions are optional
     // metadata and must never fail the media handoff. Preference ordering
     // happens at staging time over whatever survives.

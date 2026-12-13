@@ -63,7 +63,7 @@
         <ul>
           <li>Downloads that need a login now have a Site sign-in section in the new-download form: optional username and password rows feed the preview probe and every download attempt, kept in memory only.</li>
           <li>Sign-ins can be remembered in your desktop keyring (opt-in switch under the password): saved per site, pre-filled on revisit, and forgotten when you switch it off or edit the URL away.</li>
-          <li>The Flatpak Secret Service permission is now opt-in instead of granted by default: grant it once from Preferences &#8594; Authentication, where the copyable override command now includes it alongside browser-profile access.</li>
+          <li>The Flatpak Secret Service permission is now opt-in instead of granted by default: grant it once from Preferences → Authentication, where the copyable override command now includes it alongside browser-profile access.</li>
         </ul>
       </description>
     </release>

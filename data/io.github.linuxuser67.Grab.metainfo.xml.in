@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.10~beta.3" type="development" date="2026-12-12">
+      <description>
+        <ul>
+          <li>Extension handoffs now carry up to 32 caption tracks (full multi-language player tracklists), so your subtitle-language preference can actually select your language; over-cap lists truncate instead of rejecting the download.</li>
+          <li>Pairing revocation is now race-free for queued captions: the generation is captured at handoff entry before verification and bumped before the secret swap.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.10~beta.2" type="development" date="2026-12-12">
       <description>
         <ul>

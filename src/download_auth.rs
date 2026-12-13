@@ -510,30 +510,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&runtime);
     }
 
-    /// Scoped `XDG_RUNTIME_DIR` override, restored on drop. Serial suite
-    /// only: the environment is process-global (see ScopedEnv in
-    /// video_tests).
-    struct ScopedRuntimeDir(Option<std::ffi::OsString>);
+    /// Scoped `XDG_RUNTIME_DIR` override, restored on drop. The guard is
+    /// held until drop so these tests serialize even under a plain
+    /// parallel `cargo test` (CI already runs --test-threads=1).
+    struct ScopedRuntimeDir {
+        saved: Option<std::ffi::OsString>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     impl ScopedRuntimeDir {
         fn apply(runtime: Option<&std::path::Path>) -> Self {
-            let saved = Self(std::env::var_os("XDG_RUNTIME_DIR"));
-            // SAFETY: serial suite; restored on drop below.
+            Self::apply_os(runtime.map(|p| p.as_os_str().to_os_string()))
+        }
+
+        fn apply_os(runtime: Option<std::ffi::OsString>) -> Self {
+            let guard = ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let saved = std::env::var_os("XDG_RUNTIME_DIR");
+            // SAFETY: guard held until drop; env restored there.
             unsafe {
-                match runtime {
+                match &runtime {
                     Some(dir) => std::env::set_var("XDG_RUNTIME_DIR", dir),
                     None => std::env::remove_var("XDG_RUNTIME_DIR"),
                 }
             }
-            saved
+            Self {
+                saved,
+                _guard: guard,
+            }
         }
     }
 
     impl Drop for ScopedRuntimeDir {
         fn drop(&mut self) {
-            // SAFETY: same serial-suite context as apply().
+            // SAFETY: guard still held (dropped after this); restored here.
             unsafe {
-                match &self.0 {
+                match &self.saved {
                     Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
                     None => std::env::remove_var("XDG_RUNTIME_DIR"),
                 }
@@ -558,6 +573,21 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn staged_login_refuses_non_utf8_runtime_dir() {
+        // cookie_staging_dir() reads the var as UTF-8 and falls back to
+        // ~/.cache on a non-UTF-8 value; the guard must not let that
+        // through just because the raw OsString is non-empty.
+        use std::os::unix::ffi::OsStringExt;
+        let _env = ScopedRuntimeDir::apply_os(Some(std::ffi::OsString::from_vec(vec![0xff])));
+        let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        assert!(
+            StagedLoginConfig::for_ytdlp(&login).is_err(),
+            "login staging must refuse the disk fallback"
+        );
+    }
+
     #[test]
     fn gallery_config_content_is_extractor_json() {
         let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
@@ -565,12 +595,16 @@ mod tests {
             serde_json::from_str(&gallery_config_content(&login)).unwrap();
         assert_eq!(value["extractor"]["username"], "alice");
         assert_eq!(value["extractor"]["password"], "s3cret");
+        // Root switch: gallery-dl must never prompt (getpass can reach
+        // /dev/tty even with null stdin when launched from a terminal).
+        assert_eq!(value["input"], false, "{value}");
         // Username-only: no password key (gallery-dl prompts on empty too).
         let bare = LoginCredentials::new("alice".into(), String::new()).unwrap();
         let value: serde_json::Value =
             serde_json::from_str(&gallery_config_content(&bare)).unwrap();
         assert_eq!(value["extractor"]["username"], "alice");
         assert!(value["extractor"].get("password").is_none(), "{value}");
+        assert_eq!(value["input"], false, "{value}");
     }
 
     #[test]

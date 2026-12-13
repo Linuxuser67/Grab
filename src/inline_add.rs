@@ -6473,12 +6473,18 @@ mod tests {
     }
 
     #[test]
-    fn signin_complete_needs_a_username() {
+    fn signin_complete_matches_credential_validity() {
         assert!(signin_complete("alice", "s3cret"));
         assert!(signin_complete("alice", ""));
         assert!(signin_complete("  alice  ", "s3cret"));
         assert!(!signin_complete("", "s3cret"));
         assert!(!signin_complete("   ", ""));
+        // Same validity rules as the attempt itself: anything step_login
+        // would reject must not collapse behind a "signed in" summary.
+        assert!(!signin_complete("al ice", "pw"));
+        assert!(!signin_complete("-alice", "pw"));
+        assert!(!signin_complete("alice", "-pw"));
+        assert!(!signin_complete("alice", "p\nw"));
     }
 
     #[test]
@@ -6486,12 +6492,15 @@ mod tests {
         let prompt = signin_summary("", false, false);
         assert!(!prompt.is_empty());
         assert_eq!(signin_summary("alice", false, true), "alice");
+        // Remember is intent, not a completed save: say so.
         assert_eq!(
             signin_summary("alice", true, true),
-            "alice · saved in keyring"
+            "alice · remember in keyring"
         );
         assert_eq!(signin_summary("alice", true, false), prompt);
         assert_eq!(signin_summary("  alice ", false, true), "alice");
+        assert_eq!(signin_summary("   ", true, true), prompt);
+        assert_eq!(signin_summary("", true, true), prompt);
     }
 
     #[test]

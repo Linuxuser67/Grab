@@ -6052,6 +6052,10 @@ fn make_gallery_picker_opener(
             );
             let enumeration_referer = referer.clone();
             let picker_login = step_login(&step3);
+            // The picker download job reuses this snapshot: editing the
+            // sign-in rows mid-enumeration must not diverge the download
+            // credentials from the ones that produced the listing.
+            let picker_login_for_source = picker_login.clone();
             let handle =
                 crate::runtime::tokio_rt().spawn(enumeration_lease_guard.hold(async move {
                     // Unified auth: handoff jar first, browser export as
@@ -6130,7 +6134,7 @@ fn make_gallery_picker_opener(
                             url: url.clone(),
                             referer: referer.clone(),
                             filter,
-                            login: step_login(&step3),
+                            login: picker_login_for_source,
                         },
                         crate::gallery_grid::GalleryGrid::new(),
                     ) {

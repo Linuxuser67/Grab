@@ -392,7 +392,6 @@ impl DownloadManager {
         }
     }
 
-
     /// Remove every row in a collection from the list with one queue update.
     pub fn remove_many(self: &Rc<Self>, ids: &[u64]) -> usize {
         let mut removed = 0;

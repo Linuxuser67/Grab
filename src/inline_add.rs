@@ -3604,9 +3604,7 @@ fn build_video_preview(
         .build();
     let signin_group = adw::PreferencesGroup::new();
     signin_group.add(&signin_switch);
-    let login_username = adw::EntryRow::builder()
-        .title(gettext("Username"))
-        .build();
+    let login_username = adw::EntryRow::builder().title(gettext("Username")).build();
     let login_password = adw::PasswordEntryRow::builder()
         .title(gettext("Password"))
         .build();
@@ -4575,6 +4573,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                             referer: source_referer.clone(),
                                             quality: settings_b.video_quality(),
                                             audio_only: false,
+                                            login: step_login(&step_b),
                                         },
                                         pl,
                                         scheduled_at_b.get(),
@@ -5441,13 +5440,13 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         Rc::new(RefCell::new(PublicHostLeaseScope::default()));
     let (step, video_revealer, video_install_btn, video_retry_btn, signin_box) =
         build_video_preview(
-        &url_entry,
-        spinner_paintable,
-        &action_revealer,
-        &select_files_btn,
-        &add_btn,
-        Rc::clone(&public_host_leases),
-    );
+            &url_entry,
+            spinner_paintable,
+            &action_revealer,
+            &select_files_btn,
+            &add_btn,
+            Rc::clone(&public_host_leases),
+        );
     wire_video_preview(Rc::clone(&step));
     // Collection row sits directly under the URL bar, above the gear options.
     form.append(&step.collection_group);

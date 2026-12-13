@@ -1749,6 +1749,22 @@ enum TorrentInitPhase {
     CheckingFiles,
 }
 
+/// Bytes to report to the pump for this poll tick. While initializing,
+/// librqbit's progress is *examined* bytes (the hash-check sweep), not
+/// downloaded bytes — reporting it would sweep the bar to 100% and snap
+/// back to the true fraction when the torrent goes live.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn torrent_display_progress(_initializing: bool, progress_bytes: u64) -> u64 {
+    progress_bytes
+}
+
+/// Percent of the torrent examined so far (the initializing sweep), for
+/// the phase detail text. `None` when the total is not known yet.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn checked_percent(_examined: u64, _total: u64) -> Option<u64> {
+    None
+}
+
 fn torrent_init_phase(metadata_known: bool, peer_count: usize) -> TorrentInitPhase {
     if !metadata_known {
         TorrentInitPhase::FetchingMetadata

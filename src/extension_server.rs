@@ -1668,10 +1668,7 @@ fn validated_referer(raw: Option<String>) -> Option<String> {
 /// Validate browser-supplied caption metadata at the `/add` boundary.
 /// Invalid entries are warned and dropped independently; over-cap lists
 /// truncate to `MAX_CAPTIONS`. Header values must never reach a log.
-fn validated_captions(
-    raw: Vec<serde_json::Value>,
-    generation_at_add: u64,
-) -> Result<Vec<Caption>, StatusCode> {
+fn validated_captions(raw: Vec<serde_json::Value>, generation_at_add: u64) -> Vec<Caption> {
     // Over-cap lists truncate instead of rejecting: captions are optional
     // metadata and must never fail the media handoff. Preference ordering
     // happens at staging time over whatever survives.
@@ -1757,7 +1754,7 @@ fn validated_captions(
     for caption in &mut captions {
         caption.pairing_generation = generation_at_add;
     }
-    Ok(captions)
+    captions
 }
 
 /// One optional caption track supplied by a paired browser extension.
@@ -2475,11 +2472,10 @@ async fn handle_add(
     if req.cookies.len() > 100 {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    // Enforce the request-level caption count limit, but treat each track as
-    // optional: malformed or unsafe entries are discarded independently.
-    let Ok(mut captions) = validated_captions(req.captions, generation_at_add) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+    // Validate caption metadata at the boundary; each track is optional
+    // (malformed/unsafe entries dropped, over-cap lists truncated inside),
+    // so this never rejects the handoff.
+    let mut captions = validated_captions(req.captions, generation_at_add);
     // A pairing token is trusted only when freshness and single-use replay
     // checks pass. Otherwise process this as an unpaired URL handoff, requiring
     // explicit confirmation and discarding all browser-supplied metadata.

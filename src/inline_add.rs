@@ -1392,6 +1392,10 @@ pub(crate) struct VideoStep {
     /// edit): switch handlers must not treat those programmatic toggles
     /// as the user choosing to forget the keyring entry.
     pub(crate) suppress_login_forget: Cell<bool>,
+    /// Whether the card is currently open. Late async completions (e.g. an
+    /// enqueue error landing after close) must not flip switch state that
+    /// would leak into the next open.
+    pub(crate) card_open: Cell<bool>,
     /// Media-format selector for one resolved video.
     pub(crate) format: adw::ComboRow,
     /// Collection-wide quality selector for one yt-dlp playlist. Individual
@@ -1887,6 +1891,7 @@ fn reset_video_step(step: &VideoStep) {
     // hidden rows waiting for the next card session. Suppressed forgets:
     // closing the card is not the user asking to un-remember the keyring.
     step.suppress_login_forget.set(true);
+    step.card_open.set(false);
     step.signin_switch.set_active(false);
     step.login_remember.set_active(false);
     step.login_username.set_text("");
@@ -1963,7 +1968,15 @@ fn show_video_tools_missing(v: &VideoStep, message: &str) {
     sync_entry_icon(v);
 }
 
+/// Whether an error should auto-reveal the sign-in section: the failure
+/// classifies as auth-required and the user has not already opened it.
+fn should_auto_reveal_signin(message: &str, switch_on: bool) -> bool {
+    !switch_on && crate::download_auth::auth_failure_hint(message).is_some()
+}
+
 pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
+    // Classify on the original text (the appended hint contains no needle).
+    let reveal_signin = should_auto_reveal_signin(message, v.signin_switch.is_active());
     // Auth-demanding probe failures get the sign-in guidance appended.
     let message = crate::download_auth::with_auth_hint(message.to_string());
     hide_video_step(v);
@@ -1979,6 +1992,16 @@ pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
     v.group_revealer.set_visible(true);
     v.group_revealer.set_reveal_child(true);
     sync_entry_icon(v);
+    // Login-walled pages prompt in place: when the failure says sign-in is
+    // required and the section is still off, reveal it and focus Username
+    // so the user can enter credentials and Retry. (The switch handler
+    // reveals the rows; proactive entry and keyring prefill still work.)
+    // Gated on the card being open: a late error landing after close must
+    // not flip switch state into the next open.
+    if v.card_open.get() && reveal_signin {
+        v.signin_switch.set_active(true);
+        v.login_username.grab_focus();
+    }
 }
 
 /// Desensitize the form's Add button while a lookup is in flight (a dead
@@ -3701,6 +3724,7 @@ fn build_video_preview(
         login_remember,
         login_revealer,
         suppress_login_forget: Cell::new(false),
+        card_open: Cell::new(false),
         format: video_format,
         playlist_format,
         manifest: Rc::new(RefCell::new(None)),
@@ -3794,9 +3818,6 @@ fn wire_video_preview(step: Rc<VideoStep>) {
             let Some(step) = step_weak.upgrade() else {
                 return;
             };
-            if step.signin_switch.is_active() {
-                return;
-            }
             let Some(host) = crate::secret_login::host_key(entry.text().trim()) else {
                 return;
             };
@@ -3807,9 +3828,12 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                     let Some(login) = crate::secret_login::lookup(&host).await else {
                         return;
                     };
+                    // Fill only untouched fields: emptiness is the guard, so
+                    // an auto-reveal that landed first (probe already failed)
+                    // does not suppress a saved login still in flight.
                     if generation_c.get() != my
-                        || step_c.signin_switch.is_active()
                         || !step_c.login_username.text().is_empty()
+                        || !step_c.login_password.text().is_empty()
                     {
                         return;
                     }
@@ -5770,8 +5794,10 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
     let reveal = {
         let revealer = revealer.clone();
         let open_state = Rc::clone(&open_state);
+        let step_open = Rc::clone(&step);
         Rc::new(move || {
             open_state.set(true);
+            step_open.card_open.set(true);
             revealer.set_reveal_child(true);
         })
     };
@@ -6313,6 +6339,18 @@ mod tests {
             "http://cdn.example.test/api/playback?id=opaque",
             true,
         ));
+    }
+
+    #[test]
+    fn auto_reveal_signin_only_for_auth_errors_with_switch_off() {
+        let auth = "[instagram:story] You need to log in to access this content";
+        assert!(should_auto_reveal_signin(auth, false));
+        assert!(!should_auto_reveal_signin(auth, true));
+        assert!(!should_auto_reveal_signin(
+            "ERROR: Video unavailable",
+            false
+        ));
+        assert!(!should_auto_reveal_signin("", false));
     }
 
     #[test]

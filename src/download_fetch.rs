@@ -1981,6 +1981,21 @@ fn free_space_at(path: &std::path::Path) -> Option<u64> {
 /// Reserve kept free on unknown-length single-stream downloads.
 const UNKNOWN_TOTAL_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Floor for the unknown-total reserve, so a tiny download on a nearly
+/// full disk is not failed by the full reserve before it proves its size.
+#[allow(dead_code)] // stub until the clamp lands in the next commit
+const MIN_UNKNOWN_TOTAL_RESERVE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Free-space reserve for an unknown-length download that already has
+/// `downloaded` bytes: scales with progress (a small early download is
+/// not failed by the full reserve), capped at the fixed reserve above.
+#[allow(dead_code)] // stub until the clamp lands in the next commit
+pub(crate) fn unknown_total_reserve(downloaded: u64) -> u64 {
+    // stub (red phase)
+    let _ = downloaded;
+    UNKNOWN_TOTAL_RESERVE_BYTES
+}
+
 /// Extract the validator from a response: strong ETag preferred, Last-Modified
 /// fallback. Weak ETags are skipped (never valid for If-Range).
 /// Returns the If-Range value to send.

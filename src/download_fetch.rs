@@ -1989,10 +1989,7 @@ const MIN_UNKNOWN_TOTAL_RESERVE_BYTES: u64 = 8 * 1024 * 1024;
 /// `downloaded` bytes: scales with progress (a small early download is
 /// not failed by the full reserve), capped at the fixed reserve above.
 pub(crate) fn unknown_total_reserve(downloaded: u64) -> u64 {
-    downloaded.clamp(
-        MIN_UNKNOWN_TOTAL_RESERVE_BYTES,
-        UNKNOWN_TOTAL_RESERVE_BYTES,
-    )
+    downloaded.clamp(MIN_UNKNOWN_TOTAL_RESERVE_BYTES, UNKNOWN_TOTAL_RESERVE_BYTES)
 }
 
 /// Extract the validator from a response: strong ETag preferred, Last-Modified

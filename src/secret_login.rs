@@ -74,8 +74,10 @@ async fn call(
 /// authenticated Unix session socket, as the Secret Service API allows).
 /// Returns the session object path.
 async fn open_session(conn: &gio::DBusConnection) -> Result<String, String> {
-    let params =
-        Variant::tuple_from_iter(["plain".to_variant(), Variant::from_variant(&"".to_variant())]);
+    let params = Variant::tuple_from_iter([
+        "plain".to_variant(),
+        Variant::from_variant(&"".to_variant()),
+    ]);
     let reply = call(
         conn,
         SERVICE_PATH,
@@ -244,7 +246,7 @@ async fn store_inner(host: &str, login: &LoginCredentials) -> Result<(), String>
         .ok_or_else(|| "no unlocked secret collection".to_string())?;
     let session = open_session(&conn).await?;
 
-    let mut properties = glib::VariantDict::new(None);
+    let properties = glib::VariantDict::new(None);
     properties.insert("label", format!("Grab login for {host}"));
     properties.insert("attributes", attributes(host, Some(login.username())));
     let secret = Variant::tuple_from_iter([
@@ -313,11 +315,11 @@ mod tests {
         );
         assert!(!host_only.contains_key("username"));
         let with_user = attributes("example.com", Some("alice"));
-        assert_eq!(with_user.get("application").map(String::as_str), Some("grab"));
         assert_eq!(
-            with_user.get("username").map(String::as_str),
-            Some("alice")
+            with_user.get("application").map(String::as_str),
+            Some("grab")
         );
+        assert_eq!(with_user.get("username").map(String::as_str), Some("alice"));
     }
 
     #[test]

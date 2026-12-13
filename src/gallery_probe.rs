@@ -1967,7 +1967,7 @@ done
             "argv:\n{argv}"
         );
         assert!(
-            !lines.iter().any(|l| *l == "-p"),
+            !lines.contains(&"-p"),
             "password must not be in argv:\n{argv}"
         );
         let sep = lines.iter().position(|l| *l == "--").expect("-- missing");

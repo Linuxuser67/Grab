@@ -2359,9 +2359,20 @@ impl DownloadManager {
         // proxy, and source-page context used for the preview.
         let cookies_browser = self.settings.cookies_browser();
         let login = item.login_credentials();
-        let login_config_guard = login
-            .as_ref()
-            .and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
+        let login_config_guard = match &login {
+            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    item.set_detail(e);
+                    item.set_status(DownloadStatus::Failed);
+                    self.changed();
+                    self.start_next();
+                    return;
+                }
+            },
+            None => None,
+        };
+        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
         let referer = item.referer_opt();
         let probe_json_key = crate::download::probe_json_key(
             page_url.clone(),
@@ -2391,6 +2402,9 @@ impl DownloadManager {
             login_config: login_config_guard
                 .as_ref()
                 .map(|guard| guard.path().to_path_buf()),
+            login_password: login
+                .as_ref()
+                .and_then(|l| crate::download_auth::LoginPassword::new(l.password().to_string())),
             referer,
             // Audio-only rows never subtitle or remux (no video leg exists): resolve to `None` here rather than gating at every use.
             subtitles: if audio_only {
@@ -2433,9 +2447,12 @@ impl DownloadManager {
                     tx.send(EngineMsg::ExpandPlaylist(pl)).ok();
                 }
                 Err(e) => {
-                    tracing::warn!(item_id = id, error = %crate::backend_debug::redact_query_tokens(&e.to_string()), "video attempt failed");
+                    let scrubbed = crate::backend_debug::redact_query_tokens(
+                        &crate::download_auth::scrub_secret(&e.to_string(), scrub_pw.as_deref()),
+                    );
+                    tracing::warn!(item_id = id, error = %scrubbed, "video attempt failed");
                     tx.send(EngineMsg::Failed(crate::download_auth::with_auth_hint(
-                        e.to_string(),
+                        scrubbed,
                     )))
                     .ok();
                 }
@@ -2499,10 +2516,21 @@ impl DownloadManager {
         self.video_abort.borrow_mut().insert(id, abort_tx);
         self.live_rows.borrow_mut().remove(&id);
 
-        let login_config_guard = item
-            .login_credentials()
-            .as_ref()
-            .and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
+        let login = item.login_credentials();
+        let login_config_guard = match &login {
+            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    item.set_detail(e);
+                    item.set_status(DownloadStatus::Failed);
+                    self.changed();
+                    self.start_next();
+                    return;
+                }
+            },
+            None => None,
+        };
+        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
         let job = crate::video::VideoJob {
             item_id: id,
             page_url: page_url.clone(),
@@ -2520,6 +2548,9 @@ impl DownloadManager {
             login_config: login_config_guard
                 .as_ref()
                 .map(|guard| guard.path().to_path_buf()),
+            login_password: login
+                .as_ref()
+                .and_then(|l| crate::download_auth::LoginPassword::new(l.password().to_string())),
             referer: item.referer_opt(),
             subtitles: if audio_only {
                 None
@@ -2562,13 +2593,19 @@ impl DownloadManager {
                     .ok();
                 }
                 Err(error) => {
+                    let scrubbed = crate::backend_debug::redact_query_tokens(
+                        &crate::download_auth::scrub_secret(
+                            &error.to_string(),
+                            scrub_pw.as_deref(),
+                        ),
+                    );
                     tracing::warn!(
                         item_id = id,
-                        error = %error,
+                        error = %scrubbed,
                         "yt-dlp playlist collection failed"
                     );
                     tx.send(EngineMsg::Failed(crate::download_auth::with_auth_hint(
-                        error.to_string(),
+                        scrubbed,
                     )))
                     .ok();
                 }

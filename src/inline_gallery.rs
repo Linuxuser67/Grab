@@ -265,14 +265,25 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
     let total_started = std::time::Instant::now();
     let url = ctx.url.to_string();
     let host = crate::video_probe::page_host(&url);
-    let ytdlp_config_guard = ctx
-        .login
-        .as_ref()
-        .and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
-    let gallery_config_guard = ctx
-        .login
-        .as_ref()
-        .and_then(crate::download_auth::StagedLoginConfig::for_gallery);
+    // Staging failure is a hard error, never a silent anonymous probe
+    // (which would also poison the anonymous metadata cache slots).
+    let (ytdlp_config_guard, gallery_config_guard) = match &ctx.login {
+        Some(l) => {
+            match (
+                crate::download_auth::StagedLoginConfig::for_ytdlp(l),
+                crate::download_auth::StagedLoginConfig::for_gallery(l),
+            ) {
+                (Ok(y), Ok(g)) => (Some(y), Some(g)),
+                (Err(e), _) | (_, Err(e)) => {
+                    return DualProbeOutcome::Complete {
+                        gallery: Err(crate::gallery_tools::GalleryError::probe(e.clone())),
+                        ytdlp: Err(crate::video_tools::VideoError::staging(e)),
+                    };
+                }
+            }
+        }
+        None => (None, None),
+    };
     // yt-dlp starts immediately: it uses the handoff jar or
     // --cookies-from-browser, not the exported file below.
     let ytdlp_fut = crate::video::fetch_video_infos(

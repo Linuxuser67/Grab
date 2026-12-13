@@ -8215,6 +8215,7 @@ fn proxy_argv_precedes_end_of_options() {
         newest_codecs: true,
         cookies_browser: "none".into(),
         login_config: None,
+        login_password: None,
         subtitles: None,
         embed_subs: false,
         sponsorblock_remove: false,

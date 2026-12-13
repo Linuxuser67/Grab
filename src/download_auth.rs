@@ -68,7 +68,10 @@ fn valid_username(username: &str) -> bool {
 }
 
 fn valid_password(password: &str) -> bool {
-    password.len() <= MAX_PASSWORD_LEN && !password.chars().any(|c| matches!(c, '\n' | '\r' | '\0'))
+    // No control characters (config-file/log safety); tab stays allowed —
+    // quoted config values carry it literally.
+    password.len() <= MAX_PASSWORD_LEN
+        && !password.chars().any(|c| c.is_control() && c != '\t')
 }
 
 /// Backend output that means "this download needs sign-in", lowercased.
@@ -122,20 +125,22 @@ pub struct StagedLoginConfig(std::path::PathBuf);
 
 impl StagedLoginConfig {
     /// yt-dlp config (`--config-locations`): `--username`/`--password`
-    /// lines, shell-quoted.
-    pub fn for_ytdlp(login: &LoginCredentials) -> Option<Self> {
+    /// lines, shell-quoted. `Err` when staging fails — callers must not
+    /// silently downgrade a login attempt to anonymous.
+    pub fn for_ytdlp(login: &LoginCredentials) -> Result<Self, String> {
         Self::write_staged("conf", &ytdlp_config_content(login))
     }
 
     /// gallery-dl JSON config (`-c`): `extractor.username/password`.
-    pub fn for_gallery(login: &LoginCredentials) -> Option<Self> {
+    pub fn for_gallery(login: &LoginCredentials) -> Result<Self, String> {
         Self::write_staged("json", &gallery_config_content(login))
     }
 
-    fn write_staged(ext: &str, content: &str) -> Option<Self> {
+    fn write_staged(ext: &str, content: &str) -> Result<Self, String> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = crate::download_net::cookie_staging_dir()?;
+        let dir = crate::download_net::cookie_staging_dir()
+            .ok_or_else(|| "no private staging directory available".to_string())?;
         loop {
             let candidate = dir.join(format!(
                 "grab-login-{}-{}.{}",
@@ -153,14 +158,12 @@ impl StagedLoginConfig {
             match options.open(&candidate) {
                 Ok(mut file) => {
                     use std::io::Write as _;
-                    if file.write_all(content.as_bytes()).is_err() {
-                        let _ = std::fs::remove_file(&candidate);
-                        return None;
-                    }
-                    return Some(Self(candidate));
+                    file.write_all(content.as_bytes())
+                        .map_err(|e| format!("could not write login config: {e}"))?;
+                    return Ok(Self(candidate));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(_) => return None,
+                Err(error) => return Err(format!("could not stage login config: {error}")),
             }
         }
     }
@@ -249,12 +252,28 @@ pub fn gallery_config_args(path: Option<&std::path::Path>) -> Vec<String> {
     }
 }
 
-/// Replace any occurrence of the known password in surfaced backend text.
+/// Replace any occurrence of the known password in surfaced backend text,
+/// including its percent-encoded form (the shape a credentialed URL in
+/// backend stderr would take).
 pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     match secret {
-        Some(secret) if !secret.is_empty() => text.replace(secret, "(redacted)"),
+        Some(secret) if !secret.is_empty() => text
+            .replace(secret, "(redacted)")
+            .replace(&percent_encode(secret), "(redacted)"),
         _ => text.to_string(),
     }
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// Suffix distinguishing a login probe's info-JSON cache key from the

@@ -1160,9 +1160,14 @@ async fn lookup_ytdlp_only_inner(
         proxy.as_ref().map(|proxy| proxy.cli_url.clone()),
         referer.as_deref(),
     );
-    let login_config_guard = login
-        .as_ref()
-        .and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
+    let login_config_guard = match &login {
+        Some(l) => Some(
+            crate::download_auth::StagedLoginConfig::for_ytdlp(l).map_err(|e| {
+                MediaLookupFailure::Failed(format!("Could not stage sign-in credentials: {e}"))
+            })?,
+        ),
+        None => None,
+    };
     let ytdlp_result = crate::video::fetch_video_infos(
         youtube_bin,
         url,
@@ -1305,9 +1310,16 @@ async fn lookup_extractors_inner(
             crate::gallery_probe::ProbeOutcome::None => (ytdlp, gallery_error),
         }
     } else {
-        let login_config_guard = login
-            .as_ref()
-            .and_then(crate::download_auth::StagedLoginConfig::for_ytdlp);
+        let login_config_guard = match &login {
+            Some(l) => Some(
+                crate::download_auth::StagedLoginConfig::for_ytdlp(l).map_err(|e| {
+                    MediaLookupFailure::Failed(format!(
+                        "Could not stage sign-in credentials: {e}"
+                    ))
+                })?,
+            ),
+            None => None,
+        };
         (
             crate::video::fetch_video_infos(
                 youtube_bin,
@@ -4718,6 +4730,8 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             .unwrap_or_else(|| e.to_string());
                         let msg =
                             append_native_fallback_reason(&msg, native_fallback_reason.as_deref());
+                        let pw = step_login(&step_b).map(|l| l.password().to_string());
+                        let msg = crate::download_auth::scrub_secret(&msg, pw.as_deref());
                         tracing::warn!(
                             host = %crate::video_probe::page_host(&url),
                             error = %crate::backend_debug::redact_query_tokens(&msg),
@@ -6229,9 +6243,17 @@ fn make_gallery_picker_opener(
             // sign-in rows mid-enumeration must not diverge the download
             // credentials from the ones that produced the listing.
             let picker_login_for_source = picker_login.clone();
-            let picker_config_guard = picker_login
-                .as_ref()
-                .and_then(crate::download_auth::StagedLoginConfig::for_gallery);
+            let picker_config_guard = match &picker_login {
+                Some(l) => match crate::download_auth::StagedLoginConfig::for_gallery(l) {
+                    Ok(g) => Some(g),
+                    Err(e) => {
+                        restore_btn();
+                        show_error(&format!("Could not stage sign-in credentials: {e}"));
+                        return;
+                    }
+                },
+                None => None,
+            };
             let handle =
                 crate::runtime::tokio_rt().spawn(enumeration_lease_guard.hold(async move {
                     // Unified auth: handoff jar first, browser export as
@@ -6353,9 +6375,13 @@ fn make_gallery_picker_opener(
                     }
                 },
                 Ok(Err(e)) => {
+                    let scrubbed = crate::download_auth::scrub_secret(
+                        &format!("{e:?}"),
+                        picker_login.as_ref().map(|l| l.password()),
+                    );
                     tracing::warn!(
                         "gallery picker: enumeration failed: {}",
-                        crate::backend_debug::redact_query_tokens(&format!("{e:?}"))
+                        crate::backend_debug::redact_query_tokens(&scrubbed)
                     );
                     match page {
                         // Partial list: keep it selectable, surface the
@@ -6370,9 +6396,13 @@ fn make_gallery_picker_opener(
                 Err(e) => {
                     // Aborted or panicked: the abort path returns above
                     // via the generation guard, so this is a real failure.
+                    let scrubbed = crate::download_auth::scrub_secret(
+                        &format!("{e:?}"),
+                        picker_login.as_ref().map(|l| l.password()),
+                    );
                     tracing::warn!(
                         "gallery picker: enumeration task failed: {}",
-                        crate::backend_debug::redact_query_tokens(&format!("{e:?}"))
+                        crate::backend_debug::redact_query_tokens(&scrubbed)
                     );
                     match page {
                         Some(page) => page.show_error(&gettext("Could not list files")),

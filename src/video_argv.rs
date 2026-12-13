@@ -58,6 +58,9 @@ pub struct VideoJob {
     /// Memory-only like `info_json`: never serialized, queue restore
     /// falls back to anonymous.
     pub login_config: Option<std::path::PathBuf>,
+    /// Password copy used only to scrub backend error text before it is
+    /// surfaced or persisted (`LoginPassword` Debug is redacted).
+    pub login_password: Option<crate::download_auth::LoginPassword>,
     /// Subtitle language code for sidecars (`None` = off); missing language warns, never fails.
     pub subtitles: Option<String>,
     /// Mux downloaded subtitles into the finished file; live rows never take it.
@@ -1334,6 +1337,7 @@ mod attempt_subtitle_language_tests {
             audio_only: false,
             cookies_browser: "none".to_string(),
             login_config: None,
+            login_password: None,
             subtitles: Some("fr".to_string()),
             embed_subs: false,
             sponsorblock_remove: false,
@@ -1547,6 +1551,7 @@ mod live_capture_start_tests {
             audio_only: false,
             cookies_browser: "none".to_string(),
             login_config: None,
+            login_password: None,
             subtitles: None,
             embed_subs: false,
             sponsorblock_remove: false,
@@ -1617,6 +1622,7 @@ mod playlist_info_json_argv_tests {
             audio_only: false,
             cookies_browser: "none".to_string(),
             login_config: None,
+            login_password: None,
             subtitles: None,
             embed_subs: false,
             sponsorblock_remove: false,
@@ -1726,6 +1732,7 @@ mod vod_postprocessing_switch_tests {
             audio_only: false,
             cookies_browser: "none".to_string(),
             login_config: None,
+            login_password: None,
             subtitles: Some("en".to_string()),
             embed_subs: false,
             sponsorblock_remove: false,

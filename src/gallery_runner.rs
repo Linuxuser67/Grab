@@ -143,10 +143,13 @@ pub async fn run_gallery_download_with_proxy(
     let event_nonce = crate::event_nonce::new_event_nonce().map_err(|error| {
         GalleryError::runtime(format!("couldn't generate gallery event nonce: {error}"))
     })?;
-    let login_config_guard = job
-        .login
-        .as_ref()
-        .and_then(crate::download_auth::StagedLoginConfig::for_gallery);
+    let login_config_guard = match &job.login {
+        Some(l) => Some(
+            crate::download_auth::StagedLoginConfig::for_gallery(l)
+                .map_err(GalleryError::probe)?,
+        ),
+        None => None,
+    };
     let mut argv = download_argv(
         tool,
         &job.page_url,

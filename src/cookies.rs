@@ -161,10 +161,14 @@ pub(crate) fn sweep_cookie_staging_before(startup_started_at: SystemTime) {
         for entry in entries.filter_map(|e| e.ok()) {
             let name = entry.file_name();
             let name = name.to_str().unwrap_or("");
-            // Only our cookie dumps and extension-handoff cookie files (the
-            // latter are staged here too); never touch anything else.
+            // Only our cookie dumps, extension-handoff cookie files (the
+            // latter are staged here too), and leaked login configs (only
+            // swept under the same owned-by-me + pre-startup guards);
+            // never touch anything else.
             if ((name.starts_with("grab-cookies-") && name.ends_with(".txt"))
-                || name.starts_with("grab-handoff-cookies-"))
+                || name.starts_with("grab-handoff-cookies-")
+                || (name.starts_with("grab-login-")
+                    && (name.ends_with(".conf") || name.ends_with(".json"))))
                 && existed_before_startup(&entry.path())
             {
                 let _ = std::fs::remove_file(entry.path());

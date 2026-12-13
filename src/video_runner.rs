@@ -895,7 +895,11 @@ async fn run_video_download_inner(
                 // No picked entry: the spawner expands the collection into per-item rows instead of failing it.
                 Ok(FetchedVideo::Playlist(pl)) => return Ok(VideoOutcome::Expand(pl.into())),
                 Err(e) if attempt + 1 < 3 && e.is_retryable_fetch() => {
-                    tracing::info!("video resolve failed, retrying: {e}");
+                    let scrubbed = crate::download_auth::scrub_secret(
+                        &e.to_string(),
+                        job.login_password.as_ref().map(|p| p.as_str()),
+                    );
+                    tracing::info!("video resolve failed, retrying: {scrubbed}");
                     if await_video_operation_or_stop(
                         &mut abort,
                         tokio::time::sleep(Duration::from_secs(u64::from(attempt) + 1)),

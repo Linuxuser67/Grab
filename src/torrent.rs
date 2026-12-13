@@ -1538,11 +1538,20 @@ pub(crate) async fn sweep_session_orphans(keep: &std::collections::HashSet<Strin
 }
 
 /// Unpause an adopted persisted handle, then re-check the row's paused flag (a racing pause wins, never silently lost).
-async fn unpause_adopted(session: &Arc<Session>, id: u64, handle: &ManagedTorrentHandle) {
-    let _ = session.unpause(handle).await;
-    if ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused) {
-        let _ = session.pause(handle).await;
+/// Returns false when the unpause did not complete within
+/// [`UNPAUSE_TIMEOUT`] — callers fail the row instead of entering the poll
+/// loop against a still-paused torrent.
+async fn unpause_adopted(session: &Arc<Session>, id: u64, handle: &ManagedTorrentHandle) -> bool {
+    if tokio::time::timeout(UNPAUSE_TIMEOUT, session.unpause(handle))
+        .await
+        .is_err()
+    {
+        return false;
     }
+    if ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused) {
+        let _ = tokio::time::timeout(UNPAUSE_TIMEOUT, session.pause(handle)).await;
+    }
+    true
 }
 
 /// Pause a live torrent (fire-and-forget: the poll loop keeps running, but every later state reads Paused).
@@ -1738,6 +1747,11 @@ const TORRENT_INITIALIZING_STALL_TIMEOUT: std::time::Duration = std::time::Durat
 /// slow swarms, and a retry restarts it from scratch; still well under the
 /// initializing-stall bound it sits beside.
 const TORRENT_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Bound for session unpause on resume/adopt: an unbounded wait here left
+/// the row at "Starting torrent…" indefinitely when the session actor was
+/// busy (e.g. hash-checking the resumed payload) and never answered.
+const UNPAUSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn torrent_initializing_stalled(
     last_progress_at: std::time::Instant,
@@ -2268,7 +2282,11 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                 fail(gettext("Invalid torrent file"));
                 return;
             }
-            unpause_adopted(&session, id, &h).await;
+            if !unpause_adopted(&session, id, &h).await {
+                ACTIVE.lock().await.remove(&id);
+                fail(gettext("Torrent did not resume"));
+                return;
+            }
             let finished =
                 poll_loop(session.clone(), h, &stub, seed, cache_magnet_metadata, &tx).await;
             // Eviction policy (finished rows, unless seeding): `maybe_evict`.
@@ -2391,7 +2409,11 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         // Adopted a persisted handle: session restore re-added it paused, but a
         // spawn always means "run" (fresh adds start live, so this is the
         // persistence path).
-        unpause_adopted(&session, id, &handle).await;
+        if !unpause_adopted(&session, id, &handle).await {
+            ACTIVE.lock().await.remove(&id);
+            fail(gettext("Torrent did not resume"));
+            return;
+        }
     }
     let finished = poll_loop(
         session.clone(),

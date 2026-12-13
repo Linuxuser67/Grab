@@ -2279,8 +2279,9 @@ impl DownloadManager {
         }));
         self.running.borrow_mut().insert(id, handle);
         item.set_status(DownloadStatus::Downloading);
-        // Attempts start indeterminate (see spawn): clear stale fractions through "Starting torrent…".
-        item.set_progress(0.0);
+        // Keep any existing fraction: a resume re-enters at its paused
+        // progress, and the first poll tick replaces this detail within
+        // half a second. Fresh attempts already sit at 0.
         item.set_detail(gettext("Starting torrent…"));
         self.changed();
         self.pump(item, id, generation, rx);

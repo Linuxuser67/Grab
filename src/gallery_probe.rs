@@ -263,9 +263,13 @@ pub async fn probe_gallery(
     cookies_file: Option<&Path>,
     user_agent: Option<&str>,
 ) -> Result<Option<Vec<GalleryItem>>, GalleryError> {
-    probe_gallery_with_proxy(tool, url, cookies_file, None, user_agent, None, None).await
+    probe_gallery_with_proxy(tool, url, cookies_file, None, user_agent, None, None, None).await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "login joined the established probe parameter list; grouping them would churn every caller"
+)]
 pub async fn probe_gallery_with_proxy(
     tool: &Path,
     url: &str,
@@ -274,7 +278,9 @@ pub async fn probe_gallery_with_proxy(
     user_agent: Option<&str>,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
+    login: Option<&crate::download_auth::LoginCredentials>,
 ) -> Result<Option<Vec<GalleryItem>>, GalleryError> {
+    let _ = login;
     let mut cmd = tokio::process::Command::new(tool);
     crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
     // A timed-out probe must not leave gallery-dl running: dropping the
@@ -1869,6 +1875,46 @@ done
         .expect("thread panicked");
         // Should be an Err (couldn't spawn), not a panic.
         assert!(result.is_err());
+    }
+
+    /// Card sign-in credentials must reach the gallery-dl probe argv.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn probe_passes_login_credentials_to_gallery_dl() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("grab-probe-login-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-gallery-dl.sh");
+        let argvfile = dir.join("argv.txt");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n",
+                argvfile.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let login =
+            crate::download_auth::LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        let _ = probe_gallery_with_proxy(
+            &script,
+            "https://example.com/",
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&login),
+        )
+        .await;
+        let argv = std::fs::read_to_string(&argvfile).expect("fake tool never ran");
+        assert!(argv.contains("-u"), "argv missing -u:\n{argv}");
+        assert!(argv.contains("alice"), "argv missing username:\n{argv}");
+        assert!(argv.contains("-p"), "argv missing -p:\n{argv}");
     }
 
     /// Regression: dropping the probe future (as `timeout()` does on expiry)

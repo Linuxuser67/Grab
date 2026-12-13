@@ -174,6 +174,12 @@ mod tests {
     }
 
     #[test]
+    fn hint_matches_instagram_login_wall() {
+        let msg = "[instagram:story] You need to log in to access this content";
+        assert!(auth_failure_hint(msg).is_some(), "{msg}");
+    }
+
+    #[test]
     fn hint_matches_gallery_authentication_error() {
         let msg = "gallery-dl: AuthenticationError: login required";
         assert!(auth_failure_hint(msg).is_some(), "{msg}");

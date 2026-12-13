@@ -290,6 +290,7 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
                 auth.user_agent.as_deref(),
                 ctx.proxy.as_ref(),
                 referer_context,
+                None,
             )
             .await;
             // Errors may be transient and Retry must actually retry. Re-hash

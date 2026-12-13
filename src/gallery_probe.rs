@@ -263,9 +263,13 @@ pub async fn probe_gallery(
     cookies_file: Option<&Path>,
     user_agent: Option<&str>,
 ) -> Result<Option<Vec<GalleryItem>>, GalleryError> {
-    probe_gallery_with_proxy(tool, url, cookies_file, None, user_agent, None, None).await
+    probe_gallery_with_proxy(tool, url, cookies_file, None, user_agent, None, None, None).await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "login joined the established probe parameter list; grouping them would churn every caller"
+)]
 pub async fn probe_gallery_with_proxy(
     tool: &Path,
     url: &str,
@@ -274,6 +278,7 @@ pub async fn probe_gallery_with_proxy(
     user_agent: Option<&str>,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
+    login: Option<&crate::download_auth::LoginCredentials>,
 ) -> Result<Option<Vec<GalleryItem>>, GalleryError> {
     let mut cmd = tokio::process::Command::new(tool);
     crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
@@ -308,6 +313,7 @@ pub async fn probe_gallery_with_proxy(
         crate::video_spawn::apply_configured_proxy_env(&mut cmd, Some(proxy));
     }
     apply_guarded_proxy(&mut cmd, url, proxy.is_some())?;
+    cmd.args(crate::download_auth::gallery_login_args(login));
     // `--` last: guards against URLs starting with `-` being parsed as options.
     cmd.arg("--").arg(url);
     let output = run_to_completion(cmd, PROBE_TIMEOUT, "gallery-dl probe").await?;
@@ -508,6 +514,7 @@ pub(crate) struct GalleryEnumerationOptions<'a> {
     pub(crate) referer_context: Option<crate::referrer::RefererContext<'a>>,
     pub(crate) filter: crate::gallery_argv::GalleryFilter,
     pub(crate) proxy: Option<&'a crate::net_types::ResolvedProxy>,
+    pub(crate) login: Option<&'a crate::download_auth::LoginCredentials>,
 }
 
 /// The enumeration command: base argv, auth, filter, throttle. `jsonl` picks
@@ -549,6 +556,7 @@ fn enumerate_command(
         crate::video_spawn::apply_configured_proxy_env(&mut cmd, Some(proxy));
     }
     apply_guarded_proxy(&mut cmd, url, options.proxy.is_some())?;
+    cmd.args(crate::download_auth::gallery_login_args(options.login));
     cmd.arg("--").arg(url);
     Ok(cmd)
 }
@@ -612,6 +620,7 @@ pub(crate) async fn enumerate_gallery_files_streamed(
             referer_context: None,
             filter,
             proxy: None,
+            login: None,
         },
         items_tx,
     )
@@ -1869,6 +1878,84 @@ done
         .expect("thread panicked");
         // Should be an Err (couldn't spawn), not a panic.
         assert!(result.is_err());
+    }
+
+    /// Card sign-in credentials must reach the gallery-dl probe argv.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn probe_passes_login_credentials_to_gallery_dl() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("grab-probe-login-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-gallery-dl.sh");
+        let argvfile = dir.join("argv.txt");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n",
+                argvfile.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_file(&argvfile);
+
+        let login =
+            crate::download_auth::LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        let _ = probe_gallery_with_proxy(
+            &script,
+            "https://example.com/",
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&login),
+        )
+        .await;
+        let argv = std::fs::read_to_string(&argvfile).expect("fake tool never ran");
+        let lines: Vec<&str> = argv.lines().collect();
+        let cred = lines.iter().position(|l| *l == "-u").expect("-u missing");
+        assert_eq!(lines.get(cred + 1), Some(&"alice"), "argv:\n{argv}");
+        let pass = lines.iter().position(|l| *l == "-p").expect("-p missing");
+        assert_eq!(lines.get(pass + 1), Some(&"s3cret"), "argv:\n{argv}");
+        let sep = lines.iter().position(|l| *l == "--").expect("-- missing");
+        assert!(pass < sep, "credentials must precede --:\n{argv}");
+    }
+
+    /// Picker enumeration must carry the same card credentials as the probe.
+    #[test]
+    fn enumerate_command_carries_login_credentials() {
+        let login =
+            crate::download_auth::LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        let cmd = enumerate_command(
+            std::path::Path::new("/nonexistent/gallery-dl"),
+            "https://example.com/",
+            GalleryEnumerationOptions {
+                cookies_file: None,
+                cookies_browser: None,
+                user_agent: None,
+                referer_context: None,
+                filter: crate::gallery_argv::GalleryFilter::All,
+                proxy: None,
+                login: Some(&login),
+            },
+            true,
+        )
+        .expect("command builds");
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let cred = args.iter().position(|a| a == "-u").expect("-u missing");
+        assert_eq!(args.get(cred + 1).map(String::as_str), Some("alice"));
+        let pass = args.iter().position(|a| a == "-p").expect("-p missing");
+        assert_eq!(args.get(pass + 1).map(String::as_str), Some("s3cret"));
+        let sep = args.iter().position(|a| a == "--").expect("-- missing");
+        assert!(pass < sep, "credentials must precede --: {args:?}");
     }
 
     /// Regression: dropping the probe future (as `timeout()` does on expiry)

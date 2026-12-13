@@ -85,6 +85,7 @@ const AUTH_NEEDLES: &[&str] = &[
     "please log in",
     "sign in to continue",
     "log in to continue",
+    "you need to log in",
     "authentication required",
     "requires authentication",
     "authenticationerror",
@@ -171,6 +172,12 @@ mod tests {
     #[test]
     fn hint_matches_age_gate() {
         assert!(auth_failure_hint("Sign in to confirm your age").is_some());
+    }
+
+    #[test]
+    fn hint_matches_instagram_login_wall() {
+        let msg = "[instagram:story] You need to log in to access this content";
+        assert!(auth_failure_hint(msg).is_some(), "{msg}");
     }
 
     #[test]

@@ -85,6 +85,7 @@ const AUTH_NEEDLES: &[&str] = &[
     "please log in",
     "sign in to continue",
     "log in to continue",
+    "you need to log in",
     "authentication required",
     "requires authentication",
     "authenticationerror",

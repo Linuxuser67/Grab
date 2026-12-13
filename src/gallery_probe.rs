@@ -280,7 +280,6 @@ pub async fn probe_gallery_with_proxy(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     login: Option<&crate::download_auth::LoginCredentials>,
 ) -> Result<Option<Vec<GalleryItem>>, GalleryError> {
-    let _ = login;
     let mut cmd = tokio::process::Command::new(tool);
     crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
     // A timed-out probe must not leave gallery-dl running: dropping the
@@ -314,6 +313,7 @@ pub async fn probe_gallery_with_proxy(
         crate::video_spawn::apply_configured_proxy_env(&mut cmd, Some(proxy));
     }
     apply_guarded_proxy(&mut cmd, url, proxy.is_some())?;
+    cmd.args(crate::download_auth::gallery_login_args(login));
     // `--` last: guards against URLs starting with `-` being parsed as options.
     cmd.arg("--").arg(url);
     let output = run_to_completion(cmd, PROBE_TIMEOUT, "gallery-dl probe").await?;
@@ -514,6 +514,7 @@ pub(crate) struct GalleryEnumerationOptions<'a> {
     pub(crate) referer_context: Option<crate::referrer::RefererContext<'a>>,
     pub(crate) filter: crate::gallery_argv::GalleryFilter,
     pub(crate) proxy: Option<&'a crate::net_types::ResolvedProxy>,
+    pub(crate) login: Option<&'a crate::download_auth::LoginCredentials>,
 }
 
 /// The enumeration command: base argv, auth, filter, throttle. `jsonl` picks
@@ -555,6 +556,7 @@ fn enumerate_command(
         crate::video_spawn::apply_configured_proxy_env(&mut cmd, Some(proxy));
     }
     apply_guarded_proxy(&mut cmd, url, options.proxy.is_some())?;
+    cmd.args(crate::download_auth::gallery_login_args(options.login));
     cmd.arg("--").arg(url);
     Ok(cmd)
 }
@@ -618,6 +620,7 @@ pub(crate) async fn enumerate_gallery_files_streamed(
             referer_context: None,
             filter,
             proxy: None,
+            login: None,
         },
         items_tx,
     )

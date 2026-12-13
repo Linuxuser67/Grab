@@ -103,6 +103,9 @@ pub(crate) struct GalleryAuth {
     pub cookies_path: Option<std::path::PathBuf>,
     pub cookies_browser: Option<String>,
     pub user_agent: Option<String>,
+    /// Card sign-in credentials for this probe, when the user entered them.
+    /// Session-only, like the job fields that carry them into downloads.
+    pub login: Option<crate::download_auth::LoginCredentials>,
 }
 
 /// Resolve auth without spawning a subprocess or staging cookies.
@@ -130,6 +133,7 @@ pub(crate) fn resolve_gallery_auth(url: &str, browser: &str) -> GalleryAuth {
         cookies_path,
         cookies_browser,
         user_agent,
+        login: None,
     }
 }
 
@@ -176,9 +180,19 @@ fn gallery_preview_cache_key(
         Some(path) => Some(crate::extension_server::handoff_cookie_hash(path)?),
         None => None,
     };
+    // A login probe must not reuse (or populate) the anonymous cache slot:
+    // fold the username into the browser component of the key.
+    let cookies_browser = match (&auth.cookies_browser, &auth.login) {
+        (None, None) => None,
+        (browser, login) => Some(format!(
+            "{}{}",
+            browser.as_deref().unwrap_or_default(),
+            crate::download_auth::probe_identity_suffix(login.as_ref())
+        )),
+    };
     Some(GalleryPreviewCacheKey {
         url: url.to_string(),
-        cookies_browser: auth.cookies_browser.clone(),
+        cookies_browser,
         handoff_cookie_hash,
         user_agent: auth.user_agent.clone(),
         referer_hash,
@@ -267,7 +281,8 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
     // process, so gallery-dl and yt-dlp can probe concurrently.
     let gallery_fut = async {
         let gallery_started = Instant::now();
-        let auth = resolve_gallery_auth(&url, &ctx.browser);
+        let mut auth = resolve_gallery_auth(&url, &ctx.browser);
+        auth.login = ctx.login.clone();
         let cache_key =
             gallery_preview_cache_key(&url, &auth, ctx.proxy.as_ref(), ctx.referer.as_deref());
         let cached = cache_key.as_ref().and_then(gallery_preview_cache_get);
@@ -290,7 +305,7 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
                 auth.user_agent.as_deref(),
                 ctx.proxy.as_ref(),
                 referer_context,
-                None,
+                auth.login.as_ref(),
             )
             .await;
             // Errors may be transient and Retry must actually retry. Re-hash
@@ -610,6 +625,7 @@ mod tests {
             cookies_path,
             cookies_browser: cookies_browser.map(str::to_string),
             user_agent: user_agent.map(str::to_string),
+            login: None,
         }
     }
 

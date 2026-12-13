@@ -1064,8 +1064,8 @@ fn media_page(
     video_auth_group.add(&browser_row);
     let cookies_override_row =
         crate::install_help::command_row(&video_auth_group, &gettext("Grant browser access"), "");
-    let override_app_id = std::env::var("FLATPAK_ID")
-        .unwrap_or_else(|_| "io.github.linuxuser67.Grab".to_string());
+    let override_app_id =
+        std::env::var("FLATPAK_ID").unwrap_or_else(|_| "io.github.linuxuser67.Grab".to_string());
     cookies_override_row.set_tooltip_text(Some(&format!(
         "{} flatpak override --user --reset {override_app_id}",
         gettext(

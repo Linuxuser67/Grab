@@ -2149,8 +2149,11 @@ pub(crate) fn browser_override_dirs(browser: &str) -> Vec<String> {
 }
 
 /// `flatpak override` command granting the sandbox read access to every root
-/// [`browser_override_dirs`] lists. Pure and testable; `None` for
-/// unknown/off browsers.
+/// [`browser_override_dirs`] lists, plus Secret Service access: Chromium
+/// browsers keep their cookie-encryption key there (yt-dlp reads it over
+/// D-Bus), and remembered logins live there too. The permission is opt-in
+/// via this command rather than baked into the manifest. Pure and testable;
+/// `None` for unknown/off browsers.
 pub(crate) fn browser_override_command_for(browser: &str, app_id: &str) -> Option<String> {
     let dirs = browser_override_dirs(browser);
     if dirs.is_empty() {
@@ -2160,9 +2163,23 @@ pub(crate) fn browser_override_command_for(browser: &str, app_id: &str) -> Optio
     for dir in &dirs {
         cmd.push_str(&format!(" --filesystem={dir}:ro"));
     }
+    cmd.push_str(" --talk-name=org.freedesktop.secrets");
     cmd.push(' ');
     cmd.push_str(app_id);
     Some(cmd)
+}
+
+/// `flatpak override` command granting only Secret Service access, for
+/// users who remember logins without picking a cookies browser.
+pub(crate) fn secrets_override_command_for(app_id: &str) -> String {
+    format!("flatpak override --user --talk-name=org.freedesktop.secrets {app_id}")
+}
+
+/// [`secrets_override_command_for`] with our own Flatpak app id; `None`
+/// outside the sandbox.
+pub(crate) fn secrets_override_command() -> Option<String> {
+    let app_id = std::env::var("FLATPAK_ID").ok()?;
+    Some(secrets_override_command_for(&app_id))
 }
 
 /// [`browser_override_command_for`] with our own Flatpak app id. `None`

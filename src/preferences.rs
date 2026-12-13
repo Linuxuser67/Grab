@@ -160,7 +160,14 @@ fn sync_cookies_override_row(
         {
             return;
         }
-        let command = if missing_profile {
+        // The Secret Service grant is opt-in too (Chromium cookie keys and
+        // remembered logins live there): an unreachable keyring shows this
+        // same row, whose command now includes the talk-name.
+        let missing_secrets = !missing_profile
+            && flatpak
+            && browser != "none"
+            && !crate::secret_login::available().await;
+        let command = if missing_profile || missing_secrets {
             crate::video_tools::browser_override_command(&browser)
         } else {
             None
@@ -179,6 +186,49 @@ fn sync_cookies_override_row(
                 restart_row.set_visible(false);
             }
         }
+    });
+}
+
+/// Flatpak-only companion for remembering logins without a cookies
+/// browser: with no browser picked (the browser row's command already
+/// covers the grant then) and the Secret Service unreachable, show the
+/// copyable `--talk-name` override command plus the restart row.
+fn sync_secrets_override_row(
+    row: &adw::ActionRow,
+    restart_row: &adw::ActionRow,
+    settings: &gio::Settings,
+) {
+    let browser = settings
+        .string(crate::settings::key::COOKIES_BROWSER)
+        .to_string();
+    let flatpak = crate::video_tools::in_flatpak();
+    let row = row.downgrade();
+    let restart_row = restart_row.downgrade();
+    let settings = settings.clone();
+    gtk4::glib::MainContext::default().spawn_local(async move {
+        let show = flatpak
+            && browser == "none"
+            && !crate::secret_login::available().await;
+        if settings
+            .string(crate::settings::key::COOKIES_BROWSER)
+            .as_str()
+            != browser.as_str()
+        {
+            return;
+        }
+        let (Some(row), Some(restart_row)) = (row.upgrade(), restart_row.upgrade()) else {
+            return;
+        };
+        if show
+            && let Some(command) = crate::video_tools::secrets_override_command()
+        {
+            row.set_subtitle(&command);
+            row.set_visible(true);
+            restart_row.set_visible(true);
+            return;
+        }
+        row.set_visible(false);
+        restart_row.set_visible(false);
     });
 }
 
@@ -1066,13 +1116,32 @@ fn media_page(
         .build();
     cookies_restart_row.set_visible(false);
     video_auth_group.add(&cookies_restart_row);
+    // Keyring-only companion: shown only with no browser picked, where the
+    // browser command above cannot carry the Secret Service grant.
+    let secrets_override_row =
+        crate::install_help::command_row(&video_auth_group, &gettext("Grant keyring access"), "");
+    secrets_override_row.set_visible(false);
+    let secrets_restart_row = adw::ActionRow::builder()
+        .title(gettext("Restart Grab after running the command"))
+        .activatable(false)
+        .build();
+    secrets_restart_row.set_visible(false);
+    video_auth_group.add(&secrets_restart_row);
     sync_cookies_override_row(&cookies_override_row, &cookies_restart_row, settings);
+    sync_secrets_override_row(&secrets_override_row, &secrets_restart_row, settings);
     {
         let grant = cookies_override_row.downgrade();
         let restart = cookies_restart_row.downgrade();
+        let keyring = secrets_override_row.downgrade();
+        let keyring_restart = secrets_restart_row.downgrade();
         settings.connect_changed(Some(crate::settings::key::COOKIES_BROWSER), move |s, _| {
             if let (Some(grant), Some(restart)) = (grant.upgrade(), restart.upgrade()) {
                 sync_cookies_override_row(&grant, &restart, s);
+            }
+            if let (Some(keyring), Some(keyring_restart)) =
+                (keyring.upgrade(), keyring_restart.upgrade())
+            {
+                sync_secrets_override_row(&keyring, &keyring_restart, s);
             }
         });
     }

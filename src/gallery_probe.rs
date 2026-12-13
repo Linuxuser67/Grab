@@ -1900,6 +1900,7 @@ done
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_file(&argvfile);
 
         let login =
             crate::download_auth::LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
@@ -1915,9 +1916,46 @@ done
         )
         .await;
         let argv = std::fs::read_to_string(&argvfile).expect("fake tool never ran");
-        assert!(argv.contains("-u"), "argv missing -u:\n{argv}");
-        assert!(argv.contains("alice"), "argv missing username:\n{argv}");
-        assert!(argv.contains("-p"), "argv missing -p:\n{argv}");
+        let lines: Vec<&str> = argv.lines().collect();
+        let cred = lines.iter().position(|l| *l == "-u").expect("-u missing");
+        assert_eq!(lines.get(cred + 1), Some(&"alice"), "argv:\n{argv}");
+        let pass = lines.iter().position(|l| *l == "-p").expect("-p missing");
+        assert_eq!(lines.get(pass + 1), Some(&"s3cret"), "argv:\n{argv}");
+        let sep = lines.iter().position(|l| *l == "--").expect("-- missing");
+        assert!(pass < sep, "credentials must precede --:\n{argv}");
+    }
+
+    /// Picker enumeration must carry the same card credentials as the probe.
+    #[test]
+    fn enumerate_command_carries_login_credentials() {
+        let login =
+            crate::download_auth::LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        let cmd = enumerate_command(
+            std::path::Path::new("/nonexistent/gallery-dl"),
+            "https://example.com/",
+            GalleryEnumerationOptions {
+                cookies_file: None,
+                cookies_browser: None,
+                user_agent: None,
+                referer_context: None,
+                filter: crate::gallery_argv::GalleryFilter::All,
+                proxy: None,
+                login: Some(&login),
+            },
+            true,
+        )
+        .expect("command builds");
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let cred = args.iter().position(|a| a == "-u").expect("-u missing");
+        assert_eq!(args.get(cred + 1).map(String::as_str), Some("alice"));
+        let pass = args.iter().position(|a| a == "-p").expect("-p missing");
+        assert_eq!(args.get(pass + 1).map(String::as_str), Some("s3cret"));
+        let sep = args.iter().position(|a| a == "--").expect("-- missing");
+        assert!(pass < sep, "credentials must precede --: {args:?}");
     }
 
     /// Regression: dropping the probe future (as `timeout()` does on expiry)

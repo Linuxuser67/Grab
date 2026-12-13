@@ -668,8 +668,41 @@ mod tests {
             no_proxy_env: String::new(),
         };
         assert!(
-            gallery_preview_cache_key(url, &anonymous, Some(&proxy), None) != Some(base),
+            gallery_preview_cache_key(url, &anonymous, Some(&proxy), None) != Some(base.clone()),
             "a proxy can change what the extractor returns"
+        );
+        // A login probe must not reuse the anonymous (or other-user) slot,
+        // and the password must never appear in the key.
+        let mut login_auth = cache_auth(None, Some("firefox"), None);
+        login_auth.login = Some(
+            crate::download_auth::LoginCredentials::new("alice".into(), "wrong-password".into())
+                .unwrap(),
+        );
+        let login_key = gallery_preview_cache_key(url, &login_auth, None, None)
+            .expect("login key");
+        assert_ne!(
+            Some(login_key.clone()),
+            gallery_preview_cache_key(
+                url,
+                &cache_auth(None, Some("firefox"), None),
+                None,
+                None
+            ),
+            "a login probe must not reuse the anonymous slot"
+        );
+        assert!(
+            !format!("{login_key:?}").contains("wrong-password"),
+            "password must never be part of the cache key"
+        );
+        let mut other_user = cache_auth(None, Some("firefox"), None);
+        other_user.login = Some(
+            crate::download_auth::LoginCredentials::new("bob".into(), "wrong-password".into())
+                .unwrap(),
+        );
+        assert_ne!(
+            gallery_preview_cache_key(url, &other_user, None, None),
+            Some(login_key),
+            "different login users must not share a cache slot"
         );
     }
 

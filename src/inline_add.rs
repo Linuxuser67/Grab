@@ -84,6 +84,7 @@ struct PlaylistPickerOwner {
     quality: String,
     audio_only: bool,
     login: Option<crate::download_auth::LoginCredentials>,
+    login_remember: bool,
 }
 
 /// Tokio detaches a task when its JoinHandle is dropped. Own the abort handle
@@ -1385,7 +1386,12 @@ pub(crate) struct VideoStep {
     pub(crate) signin_switch: adw::SwitchRow,
     pub(crate) login_username: adw::EntryRow,
     pub(crate) login_password: adw::PasswordEntryRow,
+    pub(crate) login_remember: adw::SwitchRow,
     pub(crate) login_revealer: gtk4::Revealer,
+    /// Set while the card itself clears the credential rows (close, URL
+    /// edit): switch handlers must not treat those programmatic toggles
+    /// as the user choosing to forget the keyring entry.
+    pub(crate) suppress_login_forget: Cell<bool>,
     /// Media-format selector for one resolved video.
     pub(crate) format: adw::ComboRow,
     /// Collection-wide quality selector for one yt-dlp playlist. Individual
@@ -1467,6 +1473,37 @@ pub(crate) fn step_login(step: &VideoStep) -> Option<crate::download_auth::Login
         step.login_username.text().to_string(),
         step.login_password.text().to_string(),
     )
+}
+
+/// Persist the card's credentials to the keyring when the user opted in
+/// with the Remember switch. Fire-and-forget on the main context:
+/// failures leave the session-only attempt untouched.
+pub(crate) fn remember_step_login(step: &VideoStep) {
+    if !step.signin_switch.is_active() || !step.login_remember.is_active() {
+        return;
+    }
+    let Some(login) = step_login(step) else {
+        return;
+    };
+    let Some(host) = crate::secret_login::host_key(step.url_entry.text().trim()) else {
+        return;
+    };
+    glib::spawn_future_local(async move {
+        crate::secret_login::store(&host, &login).await;
+    });
+}
+
+/// Forget the keyring entry for `host` (default: the URL entry's current
+/// host) and `username`, when a username is known.
+fn forget_step_login(step: &VideoStep, host: Option<String>, username: String) {
+    let Some(host) =
+        host.or_else(|| crate::secret_login::host_key(step.url_entry.text().trim()))
+    else {
+        return;
+    };
+    glib::spawn_future_local(async move {
+        crate::secret_login::forget(&host, &username).await;
+    });
 }
 
 /// Copy captions only when the preview still belongs to the exact URL.
@@ -1848,10 +1885,14 @@ fn reset_video_step(step: &VideoStep) {
     // only hidden; clear them so nothing stale survives.
     step.name.set_text("");
     // Credentials never survive a close: the password must not sit in the
-    // hidden rows waiting for the next card session.
+    // hidden rows waiting for the next card session. Suppressed forgets:
+    // closing the card is not the user asking to un-remember the keyring.
+    step.suppress_login_forget.set(true);
     step.signin_switch.set_active(false);
+    step.login_remember.set_active(false);
     step.login_username.set_text("");
     step.login_password.set_text("");
+    step.suppress_login_forget.set(false);
     step.tools.set_subtitle("");
     step.error.set_subtitle("");
     hide_video_step(step);
@@ -2081,6 +2122,7 @@ fn submit_probed_single(
     // claims its own policy inside the enqueue; keep the lease alive until then.
     let host_lease = step.public_host_leases.borrow().lease_guard();
     let login = step_login(step);
+    remember_step_login(step);
     enqueue_and_close_async(
         dest,
         close_card,
@@ -2184,6 +2226,7 @@ fn submit_probe(
                     quality,
                     audio_only,
                     login: step_login(step),
+                    login_remember: step.login_remember.is_active(),
                 },
                 pl,
                 scheduled_at,
@@ -2246,6 +2289,7 @@ fn submit_gallery_all(
     let enqueue_host_lease_guard = step.public_host_leases.borrow().lease_guard();
 
     let referer = source_referer_for(step, &submitted_url);
+    remember_step_login(step);
     let settings = manager.settings();
     let job = crate::gallery_argv::GalleryJob {
         item_id: 0,
@@ -2415,6 +2459,7 @@ struct PlaylistImportRequest {
     quality: String,
     audio_only: bool,
     login: Option<crate::download_auth::LoginCredentials>,
+    login_remember: bool,
 }
 
 struct PlaylistImportOutcome {
@@ -2509,6 +2554,7 @@ async fn import_playlist_selection(
         quality,
         audio_only,
         login,
+        login_remember,
     } = request;
 
     let dir = prepare_playlist_destination(existing_destination, base_dir, title).await?;
@@ -2586,6 +2632,7 @@ async fn import_playlist_selection(
     }
 
     if !playlist_files.is_empty() {
+        let login_host = crate::secret_login::host_key(&page_url);
         let owner =
             manager.enqueue_video_playlist_staged(crate::download::VideoPlaylistEnqueue {
                 page_url,
@@ -2598,6 +2645,14 @@ async fn import_playlist_selection(
             })?;
         // Attach while the import's batch guard still defers the spawn.
         owner.set_login_credentials(login.clone());
+        if login_remember
+            && let Some(login) = login.clone()
+            && let Some(host) = login_host
+        {
+            glib::spawn_future_local(async move {
+                crate::secret_login::store(&host, &login).await;
+            });
+        }
         apply_scheduled_at(&owner, scheduled_at);
     }
 
@@ -2774,6 +2829,7 @@ fn push_playlist_items_page(
             quality,
             audio_only,
             login: owner.login.clone(),
+            login_remember: owner.login_remember,
         };
 
         // Disable the button while the import is in flight.
@@ -3608,9 +3664,16 @@ fn build_video_preview(
     let login_password = adw::PasswordEntryRow::builder()
         .title(gettext("Password"))
         .build();
+    // Opt-in persistence: off by default, the credentials live only for
+    // this download row unless the user asks the keyring to keep them.
+    let login_remember = adw::SwitchRow::builder()
+        .title(gettext("Remember in keyring"))
+        .subtitle(gettext("Save for this site on this device"))
+        .build();
     let signin_fields = adw::PreferencesGroup::new();
     signin_fields.add(&login_username);
     signin_fields.add(&login_password);
+    signin_fields.add(&login_remember);
     let login_revealer = slide_down_revealer();
     login_revealer.set_child(Some(&signin_fields));
     login_revealer.set_visible(false);
@@ -3636,7 +3699,9 @@ fn build_video_preview(
         signin_switch,
         login_username,
         login_password,
+        login_remember,
         login_revealer,
+        suppress_login_forget: Cell::new(false),
         format: video_format,
         playlist_format,
         manifest: Rc::new(RefCell::new(None)),
@@ -3678,7 +3743,8 @@ fn build_video_preview(
 /// Connect the controls whose behavior is local to the video/gallery preview.
 fn wire_video_preview(step: Rc<VideoStep>) {
     // Sign-in switch reveals the credential rows (schedule-picker pattern);
-    // switching off wipes them so no password lingers in a hidden field.
+    // switching off wipes them so no password lingers in a hidden field,
+    // and forgets the keyring entry for the typed user.
     {
         let step_weak = Rc::downgrade(&step);
         step.signin_switch.connect_active_notify(move |sw| {
@@ -3691,9 +3757,69 @@ fn wire_video_preview(step: Rc<VideoStep>) {
             }
             step.login_revealer.set_reveal_child(active);
             if !active {
+                let username = step.login_username.text().to_string();
                 step.login_username.set_text("");
                 step.login_password.set_text("");
+                if !step.suppress_login_forget.get() {
+                    forget_step_login(&step, None, username);
+                }
             }
+        });
+    }
+    // Remember off means "don't keep this": drop the stored entry for the
+    // current host+user. The fields stay for this attempt either way.
+    {
+        let step_weak = Rc::downgrade(&step);
+        step.login_remember.connect_active_notify(move |sw| {
+            if sw.is_active() {
+                return;
+            }
+            let Some(step) = step_weak.upgrade() else {
+                return;
+            };
+            if step.suppress_login_forget.get() {
+                return;
+            }
+            let username = step.login_username.text().to_string();
+            forget_step_login(&step, None, username);
+        });
+    }
+    // Pre-fill from the keyring once the URL settles (debounced): only into
+    // untouched fields, and cancelled by any later edit.
+    {
+        let step_weak = Rc::downgrade(&step);
+        let generation = Rc::new(Cell::new(0u64));
+        step.url_entry.connect_changed(move |entry| {
+            let my = generation.get().wrapping_add(1);
+            generation.set(my);
+            let Some(step) = step_weak.upgrade() else {
+                return;
+            };
+            if step.signin_switch.is_active() {
+                return;
+            }
+            let Some(host) = crate::secret_login::host_key(entry.text().trim()) else {
+                return;
+            };
+            let generation_c = Rc::clone(&generation);
+            let step_c = Rc::clone(&step);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                glib::spawn_future_local(async move {
+                    let Some(login) = crate::secret_login::lookup(&host).await else {
+                        return;
+                    };
+                    if generation_c.get() != my
+                        || step_c.signin_switch.is_active()
+                        || !step_c.login_username.text().is_empty()
+                    {
+                        return;
+                    }
+                    step_c.login_username.set_text(login.username());
+                    step_c.login_password.set_text(login.password());
+                    step_c.login_remember.set_active(true);
+                    step_c.signin_switch.set_active(true);
+                });
+            });
         });
     }
     // Keep both selections aligned with their ComboRows. Changing video
@@ -4171,6 +4297,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 // Tokio lookup has actually stopped, even when card close
                 // aborts the outer GLib future.
                 let lookup_host_lease_guard = step_b.public_host_leases.borrow().lease_guard();
+                remember_step_login(&step_b);
                 let lookup_task =
                     crate::runtime::tokio_rt().spawn(lookup_host_lease_guard.hold(lookup_media(
                         lookup_url,
@@ -4574,6 +4701,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                             quality: settings_b.video_quality(),
                                             audio_only: false,
                                             login: step_login(&step_b),
+                                            login_remember: step_b.login_remember.is_active(),
                                         },
                                         pl,
                                         scheduled_at_b.get(),
@@ -5222,11 +5350,18 @@ fn wire_url_entry(
                 // read to completion for a URL the user left.
                 probe_sync.borrow_mut().bump_generation();
                 abort_lookup(&step_sync);
-                // Credentials were typed for the previous URL: wipe them so
-                // they can never be sent to a different site.
+                // Credentials were typed for the previous URL: forget the
+                // keyring entry and wipe the fields so they can never be
+                // sent to a different site.
+                let old_username = step_sync.login_username.text().to_string();
+                let old_host = crate::secret_login::host_key(last_text_sync.borrow().as_str());
+                step_sync.suppress_login_forget.set(true);
                 step_sync.signin_switch.set_active(false);
+                step_sync.login_remember.set_active(false);
                 step_sync.login_username.set_text("");
                 step_sync.login_password.set_text("");
+                step_sync.suppress_login_forget.set(false);
+                forget_step_login(&step_sync, old_host, old_username);
                 // The abort drops the task that would clear the lock; reset
                 // here so an edit that settles back to `last_text` can't
                 // leave the spinner up and the entry locked.
@@ -5979,6 +6114,7 @@ fn make_gallery_picker_opener(
                         return;
                     }
                     restore_btn();
+                    remember_step_login(&step3);
                     page = match crate::inline_gallery::push_gallery_picker_page(
                         PickerContext {
                             nav: &nav3,
@@ -6468,6 +6604,7 @@ mod tests {
                 quality: crate::media_types::default_video_quality(),
                 audio_only: false,
                 login: None,
+                login_remember: false,
             },
             crate::media_types::PlaylistInfo {
                 title: "Playlist".into(),

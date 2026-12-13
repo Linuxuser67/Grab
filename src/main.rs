@@ -43,6 +43,7 @@ mod preferences;
 mod referrer;
 mod runtime;
 mod settings;
+mod secret_login;
 mod staged_file;
 mod subprocess_proxy;
 mod torrent;

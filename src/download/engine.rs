@@ -479,24 +479,6 @@ impl DownloadManager {
                 (state.completed_bytes() as f64 / state.total.max(1) as f64).clamp(0.0, 1.0);
             item.set_progress(fraction);
         }
-        let login = item.login_credentials();
-        let login_config_guard = match &login {
-            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
-                Ok(g) => Some(g),
-                Err(e) => {
-                    item.set_detail(format_gettext_template(
-                        &gettext("Could not stage sign-in credentials: {error}"),
-                        &[("error", e.as_str())],
-                    ));
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
-                    return;
-                }
-            },
-            None => None,
-        };
-        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
         let generation = self.epoch.borrow().get(&item.id()).cloned().unwrap_or(0) + 1;
         self.epoch.borrow_mut().insert(item.id(), generation);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2357,6 +2339,24 @@ impl DownloadManager {
             }
         };
 
+        let login = item.login_credentials();
+        let login_config_guard = match &login {
+            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    item.set_detail(format_gettext_template(
+                        &gettext("Could not stage sign-in credentials: {error}"),
+                        &[("error", e.as_str())],
+                    ));
+                    item.set_status(DownloadStatus::Failed);
+                    self.changed();
+                    self.start_next();
+                    return;
+                }
+            },
+            None => None,
+        };
+        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
         let generation = self.epoch.borrow().get(&id).cloned().unwrap_or(0) + 1;
         self.epoch.borrow_mut().insert(id, generation);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();

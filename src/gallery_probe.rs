@@ -500,11 +500,7 @@ fn failure_message(what: &str, status: &std::process::ExitStatus, stderr: &[u8])
     let text = String::from_utf8_lossy(stderr);
     let lines: Vec<String> = text
         .lines()
-        .map(|line| {
-            line.chars()
-                .filter(|c| !c.is_control())
-                .collect::<String>()
-        })
+        .map(|line| line.chars().filter(|c| !c.is_control()).collect::<String>())
         .map(|line| line.trim().to_owned())
         .filter(|line| !line.is_empty())
         .collect();
@@ -2040,7 +2036,11 @@ done
         assert!(msg.contains("line-11"), "{msg}");
         assert!(!msg.contains("line-00"), "{msg}");
         // Control characters are stripped.
-        let msg = failure_message("gallery-dl probe", &status, b"\x1b[31mlogin required\x1b[0m");
+        let msg = failure_message(
+            "gallery-dl probe",
+            &status,
+            b"\x1b[31mlogin required\x1b[0m",
+        );
         assert!(msg.contains("login required"), "{msg}");
         assert!(!msg.contains('\x1b'), "{msg}");
         // Signed URLs are redacted, not surfaced raw.
@@ -2063,10 +2063,8 @@ done
     async fn enumerate_error_surfaces_stderr_login_message() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!(
-            "grab-enumerate-stderr-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("grab-enumerate-stderr-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("fake-gallery-dl.sh");
         std::fs::write(

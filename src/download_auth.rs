@@ -440,6 +440,22 @@ mod tests {
     }
 
     #[test]
+    fn credentials_reject_control_passwords() {
+        assert!(LoginCredentials::new("alice".into(), "p\u{b}w".into()).is_none());
+        assert!(LoginCredentials::new("alice".into(), "p\u{1b}w".into()).is_none());
+        // Tab stays allowed (quoted config values carry it literally).
+        assert!(LoginCredentials::new("alice".into(), "p\tw".into()).is_some());
+    }
+
+    #[test]
+    fn scrub_secret_also_replaces_percent_encoded_form() {
+        assert_eq!(
+            scrub_secret("see https://x.test/?pw=p%40ss%20word", Some("p@ss word")),
+            "see https://x.test/?pw=(redacted)"
+        );
+    }
+
+    #[test]
     fn scrub_secret_replaces_known_password() {
         assert_eq!(
             scrub_secret("failed with s3cret in text", Some("s3cret")),

@@ -1525,10 +1525,7 @@ fn collapse_signin_if_complete(step: &VideoStep) {
     if !step.signin_switch.is_active() || step.login_collapsed.get() {
         return;
     }
-    if signin_complete(
-        &step.login_username.text(),
-        &step.login_password.text(),
-    ) {
+    if signin_complete(&step.login_username.text(), &step.login_password.text()) {
         step.login_collapsed.set(true);
         step.login_revealer.set_reveal_child(false);
         step.login_edit_btn.set_visible(true);
@@ -3755,9 +3752,7 @@ fn build_video_preview(
         .valign(gtk4::Align::Center)
         .visible(false)
         .build();
-    login_edit_btn.update_property(&[gtk4::accessible::Property::Label(&gettext(
-        "Edit sign-in",
-    ))]);
+    login_edit_btn.update_property(&[gtk4::accessible::Property::Label(&gettext("Edit sign-in"))]);
     signin_switch.add_suffix(&login_edit_btn);
     let signin_group = adw::PreferencesGroup::new();
     signin_group.add(&signin_switch);
@@ -3860,8 +3855,7 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                 step.login_revealer.set_visible(true);
                 step.login_revealer
                     .set_reveal_child(!step.login_collapsed.get());
-                step.login_edit_btn
-                    .set_visible(step.login_collapsed.get());
+                step.login_edit_btn.set_visible(step.login_collapsed.get());
             } else {
                 step.login_collapsed.set(false);
                 step.login_edit_btn.set_visible(false);

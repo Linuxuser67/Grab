@@ -1979,6 +1979,15 @@ pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
     v.group_revealer.set_visible(true);
     v.group_revealer.set_reveal_child(true);
     sync_entry_icon(v);
+    // Login-walled pages prompt in place: when the failure says sign-in is
+    // required and the section is still off, reveal it and focus Username
+    // so the user can enter credentials and Retry. (The switch handler
+    // reveals the rows; proactive entry and keyring prefill still work.)
+    if !v.signin_switch.is_active() && crate::download_auth::auth_failure_hint(&message).is_some()
+    {
+        v.signin_switch.set_active(true);
+        v.login_username.grab_focus();
+    }
 }
 
 /// Desensitize the form's Add button while a lookup is in flight (a dead

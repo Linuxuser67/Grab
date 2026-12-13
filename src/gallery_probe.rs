@@ -324,9 +324,10 @@ pub async fn probe_gallery_with_proxy(
         return Ok(None);
     }
     if !output.status.success() {
-        return Err(GalleryError::probe(exit_message(
+        return Err(GalleryError::probe(failure_message(
             "gallery-dl probe",
             &output.status,
+            &output.stderr,
         )));
     }
     let items = parse_document(&output.stdout)?;
@@ -483,6 +484,32 @@ fn exit_message(what: &str, status: &std::process::ExitStatus) -> String {
     format!("{what} failed (exit {})", status.code().unwrap_or(-1))
 }
 
+/// [`exit_message`] plus the backend's last stderr lines (same
+/// `": line | line"` shape as the streamed path's `stderr_summary`), so
+/// login walls and other extractor messages survive into the error text
+/// that auth detection and the failure dialog read. Bounded: last
+/// [`STDERR_TAIL_LINES`] non-empty lines, last 500 chars.
+fn failure_message(what: &str, status: &std::process::ExitStatus, stderr: &[u8]) -> String {
+    let base = exit_message(what, status);
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return base;
+    }
+    let tail = &lines[lines.len().saturating_sub(STDERR_TAIL_LINES)..];
+    let joined = tail.join(" | ");
+    let joined: String = if joined.chars().count() > 500 {
+        joined.chars().skip(joined.chars().count() - 500).collect()
+    } else {
+        joined
+    };
+    format!("{base}: {joined}")
+}
+
 /// Base argv for the file enumeration (before auth, filter, and URL).
 /// `jsonl` selects line-framed streaming output; document mode (jsonl off)
 /// is the fallback that keeps fatal errors visible.
@@ -577,9 +604,10 @@ pub(crate) async fn enumerate_gallery_files_with_proxy(
     let cmd = enumerate_command(tool, url, options, false)?;
     let output = run_to_completion(cmd, ENUMERATE_TIMEOUT, "gallery-dl enumerate").await?;
     if !output.status.success() {
-        return Err(GalleryError::probe(exit_message(
+        return Err(GalleryError::probe(failure_message(
             "gallery-dl enumerate",
             &output.status,
+            &output.stderr,
         )));
     }
     parse_document(&output.stdout)

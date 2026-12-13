@@ -1044,7 +1044,9 @@ fn media_page(
     video_quality_group.add(&subtitle_lang);
     let video_auth_group = adw::PreferencesGroup::builder()
         .title(gettext("Authentication"))
-        .description(gettext("Age gates and member-only pages"))
+        .description(gettext(
+            "Age gates and member-only pages. Chromium cookie keys live in your keyring, so that grant also allows keyring access.",
+        ))
         .build();
     let browser_labels = crate::video::cookies_browser_labels();
     let browser_refs: Vec<&str> = browser_labels.iter().map(String::as_str).collect();

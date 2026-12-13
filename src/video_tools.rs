@@ -2149,11 +2149,14 @@ pub(crate) fn browser_override_dirs(browser: &str) -> Vec<String> {
 }
 
 /// `flatpak override` command granting the sandbox read access to every root
-/// [`browser_override_dirs`] lists, plus Secret Service access: Chromium
-/// browsers keep their cookie-encryption key there (yt-dlp reads it over
-/// D-Bus), and remembered logins live there too. The permission is opt-in
-/// via this command rather than baked into the manifest. Pure and testable;
-/// `None` for unknown/off browsers.
+/// [`browser_override_dirs`] lists. Chromium-family browsers also get
+/// Secret Service access: they keep their cookie-encryption key there
+/// (yt-dlp reads it over D-Bus). Firefox-engine browsers (firefox, zen)
+/// store cookies in plaintext SQLite and need no keyring, so they don't
+/// get the grant (least privilege: it exposes the whole host keyring to
+/// sandbox subprocesses). Remembered logins go through libsecret's portal
+/// backend and need no grant. Pure and testable; `None` for unknown/off
+/// browsers.
 pub(crate) fn browser_override_command_for(browser: &str, app_id: &str) -> Option<String> {
     let dirs = browser_override_dirs(browser);
     if dirs.is_empty() {
@@ -2163,7 +2166,9 @@ pub(crate) fn browser_override_command_for(browser: &str, app_id: &str) -> Optio
     for dir in &dirs {
         cmd.push_str(&format!(" --filesystem={dir}:ro"));
     }
-    cmd.push_str(" --talk-name=org.freedesktop.secrets");
+    if !matches!(browser, "firefox" | "zen") {
+        cmd.push_str(" --talk-name=org.freedesktop.secrets");
+    }
     cmd.push(' ');
     cmd.push_str(app_id);
     Some(cmd)

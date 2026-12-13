@@ -70,8 +70,7 @@ fn valid_username(username: &str) -> bool {
 fn valid_password(password: &str) -> bool {
     // No control characters (config-file/log safety); tab stays allowed —
     // quoted config values carry it literally.
-    password.len() <= MAX_PASSWORD_LEN
-        && !password.chars().any(|c| c.is_control() && c != '\t')
+    password.len() <= MAX_PASSWORD_LEN && !password.chars().any(|c| c.is_control() && c != '\t')
 }
 
 /// Backend output that means "this download needs sign-in", lowercased.

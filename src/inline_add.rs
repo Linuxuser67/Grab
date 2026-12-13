@@ -1313,9 +1313,7 @@ async fn lookup_extractors_inner(
         let login_config_guard = match &login {
             Some(l) => Some(
                 crate::download_auth::StagedLoginConfig::for_ytdlp(l).map_err(|e| {
-                    MediaLookupFailure::Failed(format!(
-                        "Could not stage sign-in credentials: {e}"
-                    ))
+                    MediaLookupFailure::Failed(format!("Could not stage sign-in credentials: {e}"))
                 })?,
             ),
             None => None,
@@ -6243,6 +6241,7 @@ fn make_gallery_picker_opener(
             // sign-in rows mid-enumeration must not diverge the download
             // credentials from the ones that produced the listing.
             let picker_login_for_source = picker_login.clone();
+            let picker_pw = picker_login.as_ref().map(|l| l.password().to_string());
             let picker_config_guard = match &picker_login {
                 Some(l) => match crate::download_auth::StagedLoginConfig::for_gallery(l) {
                     Ok(g) => Some(g),
@@ -6377,7 +6376,7 @@ fn make_gallery_picker_opener(
                 Ok(Err(e)) => {
                     let scrubbed = crate::download_auth::scrub_secret(
                         &format!("{e:?}"),
-                        picker_login.as_ref().map(|l| l.password()),
+                        picker_pw.as_deref(),
                     );
                     tracing::warn!(
                         "gallery picker: enumeration failed: {}",
@@ -6398,7 +6397,7 @@ fn make_gallery_picker_opener(
                     // via the generation guard, so this is a real failure.
                     let scrubbed = crate::download_auth::scrub_secret(
                         &format!("{e:?}"),
-                        picker_login.as_ref().map(|l| l.password()),
+                        picker_pw.as_deref(),
                     );
                     tracing::warn!(
                         "gallery picker: enumeration task failed: {}",

@@ -9,6 +9,7 @@ mod dash_subtitle;
 mod dash_subtitle_stpp;
 mod direct_resource_intake;
 mod download;
+mod download_auth;
 mod download_fetch;
 mod download_intake;
 mod download_net;

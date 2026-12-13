@@ -199,6 +199,20 @@ async fn first_unlocked_collection(conn: &gio::DBusConnection) -> Result<Option<
     Ok(None)
 }
 
+/// Whether the Secret Service answers on this session bus at all (inside
+/// Flatpak: whether the sandbox was granted `org.freedesktop.secrets`).
+/// Used by Preferences to offer the one-time `flatpak override` grant.
+pub async fn available() -> bool {
+    let Ok(conn) = session_bus().await else {
+        return false;
+    };
+    let Ok(session) = open_session(&conn).await else {
+        return false;
+    };
+    close_session(&conn, &session).await;
+    true
+}
+
 /// Stored credentials for `host` (first matching user), if any.
 pub async fn lookup(host: &str) -> Option<LoginCredentials> {
     let found = lookup_inner(host).await;

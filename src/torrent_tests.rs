@@ -330,6 +330,22 @@ fn initializing_stall_requires_a_full_window_without_progress() {
 }
 
 #[test]
+fn init_phase_names_each_startup_stage() {
+    assert_eq!(
+        torrent_init_phase(false, 0),
+        TorrentInitPhase::FetchingMetadata
+    );
+    assert_eq!(
+        torrent_init_phase(false, 5),
+        TorrentInitPhase::FetchingMetadata
+    );
+    assert_eq!(torrent_init_phase(true, 0), TorrentInitPhase::FindingPeers);
+    // Metadata known + peers present but no bytes yet: checking existing
+    // pieces (the resume re-hash window), not a generic start.
+    assert_eq!(torrent_init_phase(true, 3), TorrentInitPhase::CheckingFiles);
+}
+
+#[test]
 fn torrent_net_plan_direct_passthrough() {
     let trackers = Some(vec![
         "udp://tracker.example:80".to_string(),

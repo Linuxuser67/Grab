@@ -1496,8 +1496,7 @@ pub(crate) fn remember_step_login(step: &VideoStep) {
 /// Forget the keyring entry for `host` (default: the URL entry's current
 /// host) and `username`, when a username is known.
 fn forget_step_login(step: &VideoStep, host: Option<String>, username: String) {
-    let Some(host) =
-        host.or_else(|| crate::secret_login::host_key(step.url_entry.text().trim()))
+    let Some(host) = host.or_else(|| crate::secret_login::host_key(step.url_entry.text().trim()))
     else {
         return;
     };

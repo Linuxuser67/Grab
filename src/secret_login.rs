@@ -74,10 +74,8 @@ async fn call(
 /// authenticated Unix session socket, as the Secret Service API allows).
 /// Returns the session object path.
 async fn open_session(conn: &gio::DBusConnection) -> Result<String, String> {
-    let params = Variant::tuple_from_iter([
-        "plain".to_variant(),
-        "".to_variant().new_variant(),
-    ]);
+    let params =
+        Variant::tuple_from_iter(["plain".to_variant(), Variant::from_variant(&"".to_variant())]);
     let reply = call(
         conn,
         SERVICE_PATH,
@@ -125,7 +123,10 @@ async fn search_items(
         Some(&params),
     )
     .await?;
-    Ok(reply.child_value(0).get::<Vec<String>>().unwrap_or_default())
+    Ok(reply
+        .child_value(0)
+        .get::<Vec<String>>()
+        .unwrap_or_default())
 }
 
 /// The password bytes for one item, read through `session`.
@@ -181,9 +182,7 @@ async fn item_attributes(
 
 /// First collection that is not locked. A locked keyring is never prompted
 /// from background lookups: remembering simply stays unavailable.
-async fn first_unlocked_collection(
-    conn: &gio::DBusConnection,
-) -> Result<Option<String>, String> {
+async fn first_unlocked_collection(conn: &gio::DBusConnection) -> Result<Option<String>, String> {
     let collections = property(conn, SERVICE_PATH, SERVICE_IFACE, "Collections").await?;
     for path in collections.get::<Vec<String>>().unwrap_or_default() {
         let locked = property(conn, &path, COLLECTION_IFACE, "Locked")
@@ -308,7 +307,10 @@ mod tests {
     #[test]
     fn attributes_carry_application_host_and_user() {
         let host_only = attributes("example.com", None);
-        assert_eq!(host_only.get("host").map(String::as_str), Some("example.com"));
+        assert_eq!(
+            host_only.get("host").map(String::as_str),
+            Some("example.com")
+        );
         assert!(!host_only.contains_key("username"));
         let with_user = attributes("example.com", Some("alice"));
         assert_eq!(with_user.get("application").map(String::as_str), Some("grab"));

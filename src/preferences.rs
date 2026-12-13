@@ -1045,7 +1045,7 @@ fn media_page(
     let video_auth_group = adw::PreferencesGroup::builder()
         .title(gettext("Authentication"))
         .description(gettext(
-            "Age gates and member-only pages. Chromium cookie keys live in your keyring, so that grant also allows keyring access.",
+            "Age gates and member-only pages.",
         ))
         .build();
     let browser_labels = crate::video::cookies_browser_labels();
@@ -1066,6 +1066,9 @@ fn media_page(
     video_auth_group.add(&browser_row);
     let cookies_override_row =
         crate::install_help::command_row(&video_auth_group, &gettext("Grant browser access"), "");
+    cookies_override_row.set_tooltip_text(Some(&gettext(
+        "The override also grants keyring access, where Chromium browsers store their cookie keys.",
+    )));
     cookies_override_row.set_visible(false);
     // Overrides apply at sandbox startup: a running app can never observe the
     // grant, so no live re-check — the companion row says to restart instead.

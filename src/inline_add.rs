@@ -2098,6 +2098,15 @@ fn show_video_tools_missing(v: &VideoStep, message: &str) {
     sync_entry_icon(v);
 }
 
+/// Whether the sign-in section is shown at all: only once a need is
+/// established (an auth-classified failure or a remembered login) and
+/// for as long as the switch stays on. The common anonymous download
+/// never shows it.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn signin_section_visible(_needed: bool, _switch_on: bool) -> bool {
+    true
+}
+
 /// Whether an error should auto-reveal the sign-in section: the failure
 /// classifies as auth-required and the user has not already opened it.
 fn should_auto_reveal_signin(message: &str, switch_on: bool) -> bool {
@@ -6629,6 +6638,14 @@ mod tests {
             false
         ));
         assert!(!should_auto_reveal_signin("", false));
+    }
+
+    #[test]
+    fn signin_section_shows_only_on_established_need() {
+        assert!(!signin_section_visible(false, false));
+        assert!(!signin_section_visible(false, true));
+        assert!(!signin_section_visible(true, false));
+        assert!(signin_section_visible(true, true));
     }
 
     #[test]

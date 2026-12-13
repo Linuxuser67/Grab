@@ -1527,15 +1527,34 @@ fn signin_summary(username: &str, remember: bool, switch_on: bool) -> String {
 /// sign-in is off (or on but untouched — no intent expressed), `Ok(Some)`
 /// for a valid pair, `Err` naming the rejected rule so callers can show
 /// it instead of silently attempting anonymously.
-#[allow(dead_code)] // stub until the wiring lands in the next commit
 fn validate_step_login(
-    _switch_on: bool,
-    _username: &str,
-    _password: &str,
-) -> Result<Option<crate::download_auth::LoginCredentials>, crate::download_auth::LoginCredentialError>
-{
-    // stub (red phase)
-    Ok(None)
+    switch_on: bool,
+    username: &str,
+    password: &str,
+) -> Result<
+    Option<crate::download_auth::LoginCredentials>,
+    crate::download_auth::LoginCredentialError,
+> {
+    if !switch_on {
+        return Ok(None);
+    }
+    if username.trim().is_empty() && password.is_empty() {
+        return Ok(None);
+    }
+    crate::download_auth::LoginCredentials::try_new(username.to_string(), password.to_string())
+        .map(Some)
+}
+
+/// Localized reason a credential pair was rejected, for the card error row.
+fn login_error_text(error: crate::download_auth::LoginCredentialError) -> String {
+    use crate::download_auth::LoginCredentialError::*;
+    match error {
+        EmptyUsername => gettext("Enter a username to sign in"),
+        UsernameTooLong => gettext("Username is too long"),
+        UsernameChars => gettext("Username can't contain spaces or control characters"),
+        PasswordTooLong => gettext("Password is too long"),
+        PasswordControls => gettext("Password can't contain control characters or newlines"),
+    }
 }
 
 pub(crate) fn step_login(step: &VideoStep) -> Option<crate::download_auth::LoginCredentials> {
@@ -2259,7 +2278,18 @@ fn submit_probed_single(
     // close_card drops the card's guarded-host lease, but the queued row only
     // claims its own policy inside the enqueue; keep the lease alive until then.
     let host_lease = step.public_host_leases.borrow().lease_guard();
-    let login = step_login(step);
+    let login = match validate_step_login(
+        step.signin_switch.is_active(),
+        &step.login_username.text(),
+        &step.login_password.text(),
+    ) {
+        Ok(login) => login,
+        Err(e) => {
+            show_video_error(step, &login_error_text(e));
+            set_lookup_add(lookup_add, true);
+            return;
+        }
+    };
     remember_step_login(step);
     enqueue_and_close_async(
         dest,
@@ -2352,6 +2382,18 @@ fn submit_probe(
             // individual entries in the file picker.
             let (quality, audio_only) =
                 selected_playlist_format(step, &manager.settings().video_quality());
+            let login = match validate_step_login(
+                step.signin_switch.is_active(),
+                &step.login_username.text(),
+                &step.login_password.text(),
+            ) {
+                Ok(login) => login,
+                Err(e) => {
+                    show_video_error(step, &login_error_text(e));
+                    set_lookup_add(lookup_add, true);
+                    return;
+                }
+            };
             push_playlist_items_page(
                 nav,
                 manager.clone(),
@@ -2363,7 +2405,7 @@ fn submit_probe(
                     referer: source_referer_for(step, &submitted_url),
                     quality,
                     audio_only,
-                    login: step_login(step),
+                    login,
                     login_remember: step.login_remember.is_active(),
                 },
                 pl,
@@ -2419,6 +2461,18 @@ fn submit_gallery_all(
 
     // No second extraction pass: reuse a total only when the fast preview
     // completed below its cap; capped previews remain indeterminate.
+    let login = match validate_step_login(
+        step.signin_switch.is_active(),
+        &step.login_username.text(),
+        &step.login_password.text(),
+    ) {
+        Ok(login) => login,
+        Err(e) => {
+            show_video_error(step, &login_error_text(e));
+            set_lookup_add(lookup_add, true);
+            return;
+        }
+    };
     let generation = step.gallery_queue_generation.get().wrapping_add(1);
     step.gallery_queue_generation.set(generation);
     step.gallery_queue_in_flight.set(true);
@@ -2438,7 +2492,7 @@ fn submit_gallery_all(
         dest_dir: std::path::PathBuf::from("."),
         filter,
         cookies_browser: settings.cookies_browser().to_string(),
-        login: step_login(step),
+        login,
         speed_limit: crate::gallery_runner::gallery_speed_limit(settings),
         range: None,
         file_rows: Vec::new(),
@@ -4498,9 +4552,21 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 // Tokio lookup has actually stopped, even when card close
                 // aborts the outer GLib future.
                 let lookup_host_lease_guard = step_b.public_host_leases.borrow().lease_guard();
+                let login = match validate_step_login(
+                    step_b.signin_switch.is_active(),
+                    &step_b.login_username.text(),
+                    &step_b.login_password.text(),
+                ) {
+                    Ok(login) => login,
+                    Err(e) => {
+                        show_video_error(&step_b, &login_error_text(e));
+                        set_lookup_add(&lookup_add_b, true);
+                        return;
+                    }
+                };
                 // Snapshot for error scrubbing: the fields stay editable
                 // during lookup, so the sink must not re-read them.
-                let pw_snapshot = step_login(&step_b).map(|l| l.password().to_string());
+                let pw_snapshot = login.as_ref().map(|l| l.password().to_string());
                 remember_step_login(&step_b);
                 let lookup_task =
                     crate::runtime::tokio_rt().spawn(lookup_host_lease_guard.hold(lookup_media(
@@ -4510,7 +4576,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         proxy,
                         source_referer.clone(),
                         manifest_hint,
-                        step_login(&step_b),
+                        login,
                     )));
                 let _abort_lookup_on_drop = AbortTaskOnDrop(lookup_task.abort_handle());
                 let outcome = match lookup_task.await {
@@ -6259,7 +6325,18 @@ fn make_gallery_picker_opener(
                 crate::gallery_probe::GALLERY_ENUMERATION_CHANNEL_CAPACITY,
             );
             let enumeration_referer = referer.clone();
-            let picker_login = step_login(&step3);
+            let picker_login = match validate_step_login(
+                step3.signin_switch.is_active(),
+                &step3.login_username.text(),
+                &step3.login_password.text(),
+            ) {
+                Ok(login) => login,
+                Err(e) => {
+                    restore_btn();
+                    show_error(&login_error_text(e));
+                    return;
+                }
+            };
             // The picker download job reuses this snapshot: editing the
             // sign-in rows mid-enumeration must not diverge the download
             // credentials from the ones that produced the listing.
@@ -6590,7 +6667,11 @@ mod tests {
     fn validate_step_login_distinguishes_off_untouched_valid_and_invalid() {
         use crate::download_auth::LoginCredentialError;
         // Switch off: never an error, never credentials.
-        assert!(validate_step_login(false, "al ice", "pw").unwrap().is_none());
+        assert!(
+            validate_step_login(false, "al ice", "pw")
+                .unwrap()
+                .is_none()
+        );
         // Switch on but untouched: no intent expressed, anonymous attempt.
         assert!(validate_step_login(true, "", "").unwrap().is_none());
         assert!(validate_step_login(true, "   ", "").unwrap().is_none());

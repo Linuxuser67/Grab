@@ -40,7 +40,6 @@ pub struct LoginCredentials {
 /// Why a username/password pair was rejected, so callers can say which
 /// rule failed instead of silently dropping the credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // wired up in the next commit
 pub enum LoginCredentialError {
     EmptyUsername,
     UsernameTooLong,
@@ -51,13 +50,26 @@ pub enum LoginCredentialError {
 
 impl LoginCredentials {
     /// Validating constructor with the rejection reason.
-    #[allow(dead_code)] // stub until the wiring lands in the next commit
-    pub fn try_new(
-        _username: String,
-        _password: String,
-    ) -> Result<Self, LoginCredentialError> {
-        // stub (red phase)
-        Err(LoginCredentialError::EmptyUsername)
+    pub fn try_new(username: String, password: String) -> Result<Self, LoginCredentialError> {
+        let username = username.trim().to_string();
+        if username.is_empty() {
+            return Err(LoginCredentialError::EmptyUsername);
+        }
+        if username.len() > MAX_USERNAME_LEN {
+            return Err(LoginCredentialError::UsernameTooLong);
+        }
+        if !valid_username(&username) {
+            return Err(LoginCredentialError::UsernameChars);
+        }
+        if password.len() > MAX_PASSWORD_LEN {
+            return Err(LoginCredentialError::PasswordTooLong);
+        }
+        if !valid_password(&password) {
+            return Err(LoginCredentialError::PasswordControls);
+        }
+        LoginPassword::new(password)
+            .map(|password| Self { username, password })
+            .ok_or(LoginCredentialError::PasswordControls)
     }
 
     /// Validate and build. The username is trimmed; the password is taken
@@ -65,11 +77,7 @@ impl LoginCredentials {
     /// would break the config-file formats (embedded newlines) or blow
     /// the length caps are rejected.
     pub fn new(username: String, password: String) -> Option<Self> {
-        let username = username.trim().to_string();
-        valid_username(&username)
-            .then_some(())
-            .and_then(|()| LoginPassword::new(password))
-            .map(|password| Self { username, password })
+        Self::try_new(username, password).ok()
     }
 
     pub fn username(&self) -> &str {

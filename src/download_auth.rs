@@ -118,18 +118,61 @@ pub fn with_auth_hint(message: String) -> String {
     format!("{}\n\n{hint}", message.trim_end())
 }
 
-/// `--username`/`--password` argv for yt-dlp. Empty when `None`; the
-/// password flag is omitted for username-only logins.
-pub fn ytdlp_login_args(login: Option<&LoginCredentials>) -> Vec<String> {
-    let Some(login) = login else {
-        return Vec::new();
-    };
-    let mut args = vec!["--username".to_string(), login.username().to_string()];
-    if !login.password().is_empty() {
-        args.push("--password".to_string());
-        args.push(login.password().to_string());
+/// A staged credential config file for one spawn (`0600`, deleted on
+/// drop). Credentials travel by file, never by argv: `/proc/<pid>/cmdline`
+/// is readable by other local processes for the child's whole lifetime.
+pub struct StagedLoginConfig(std::path::PathBuf);
+
+impl StagedLoginConfig {
+    /// yt-dlp config (`--config-locations`): `--username`/`--password`
+    /// lines, shell-quoted.
+    pub fn for_ytdlp(_login: &LoginCredentials) -> Option<Self> {
+        // stub (red phase)
+        None
     }
-    args
+
+    /// gallery-dl JSON config (`-c`): `extractor.username/password`.
+    pub fn for_gallery(_login: &LoginCredentials) -> Option<Self> {
+        // stub (red phase)
+        None
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+/// yt-dlp config file content for `login` (both lines always present —
+/// an explicit empty password keeps yt-dlp from prompting via getpass).
+pub fn ytdlp_config_content(_login: &LoginCredentials) -> String {
+    // stub (red phase)
+    String::new()
+}
+
+/// gallery-dl JSON config content for `login`. The password key is
+/// omitted when empty (gallery-dl prompts on empty-or-undefined alike;
+/// with no TTY in the sandbox that fails fast instead of hanging).
+pub fn gallery_config_content(_login: &LoginCredentials) -> String {
+    // stub (red phase)
+    String::new()
+}
+
+/// `--config-locations <path>` argv for yt-dlp. Empty when `None`.
+pub fn ytdlp_config_args(_path: Option<&std::path::Path>) -> Vec<String> {
+    // stub (red phase)
+    Vec::new()
+}
+
+/// `-c <path>` argv for gallery-dl. Empty when `None`.
+pub fn gallery_config_args(_path: Option<&std::path::Path>) -> Vec<String> {
+    // stub (red phase)
+    Vec::new()
+}
+
+/// Replace any occurrence of the known password in surfaced backend text.
+pub fn scrub_secret(text: &str, _secret: Option<&str>) -> String {
+    // stub (red phase)
+    text.to_string()
 }
 
 /// Suffix distinguishing a login probe's info-JSON cache key from the
@@ -141,19 +184,7 @@ pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
     }
 }
 
-/// `-u`/`-p` argv for gallery-dl. Empty when `None`; the password flag is
-/// omitted for username-only logins.
-pub fn gallery_login_args(login: Option<&LoginCredentials>) -> Vec<String> {
-    let Some(login) = login else {
-        return Vec::new();
-    };
-    let mut args = vec!["-u".to_string(), login.username().to_string()];
-    if !login.password().is_empty() {
-        args.push("-p".to_string());
-        args.push(login.password().to_string());
-    }
-    args
-}
+
 
 #[cfg(test)]
 mod tests {
@@ -227,15 +258,20 @@ mod tests {
         assert!(LoginCredentials::new(String::new(), "pw".into()).is_none());
         assert!(LoginCredentials::new("  ".into(), "pw".into()).is_none());
         assert!(LoginCredentials::new("al ice".into(), "pw".into()).is_none());
-        assert!(LoginCredentials::new("-alice".into(), "pw".into()).is_none());
         assert!(LoginCredentials::new("a".repeat(129), "pw".into()).is_none());
     }
 
     #[test]
     fn credentials_reject_bad_passwords() {
         assert!(LoginCredentials::new("alice".into(), "p\nw".into()).is_none());
-        assert!(LoginCredentials::new("alice".into(), "-pw".into()).is_none());
         assert!(LoginCredentials::new("alice".into(), "p".repeat(513)).is_none());
+    }
+
+    #[test]
+    fn credentials_allow_leading_dashes() {
+        // Transport is a config file now, not argv: a leading `-` is data.
+        assert!(LoginCredentials::new("-alice".into(), "pw".into()).is_some());
+        assert!(LoginCredentials::new("alice".into(), "-pw".into()).is_some());
     }
 
     #[test]
@@ -253,19 +289,84 @@ mod tests {
     }
 
     #[test]
-    fn ytdlp_args_carry_the_pair() {
-        let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+    fn ytdlp_config_content_quotes_values() {
+        let login = LoginCredentials::new("alice".into(), "s3cret with space".into()).unwrap();
         assert_eq!(
-            ytdlp_login_args(Some(&login)),
-            vec!["--username", "alice", "--password", "s3cret"]
+            ytdlp_config_content(&login),
+            "--username alice\n--password 's3cret with space'\n"
         );
-        assert!(ytdlp_login_args(None).is_empty());
+        // Quotes and backslashes inside single quotes stay literal except
+        // the quote escape itself.
+        let tricky = LoginCredentials::new("alice".into(), "a'b \"c\\".into()).unwrap();
+        assert_eq!(
+            ytdlp_config_content(&tricky),
+            "--username alice\n--password 'a'\"'\"'b \"c\\'\n"
+        );
+        // Empty password is still emitted (keeps yt-dlp from prompting).
+        let bare = LoginCredentials::new("alice".into(), String::new()).unwrap();
+        assert_eq!(
+            ytdlp_config_content(&bare),
+            "--username alice\n--password ''\n"
+        );
     }
 
     #[test]
-    fn ytdlp_args_skip_empty_password() {
-        let login = LoginCredentials::new("alice".into(), String::new()).unwrap();
-        assert_eq!(ytdlp_login_args(Some(&login)), vec!["--username", "alice"]);
+    fn ytdlp_config_args_point_at_the_file() {
+        let path = std::path::Path::new("/tmp/grab-login.conf");
+        assert_eq!(
+            ytdlp_config_args(Some(path)),
+            vec!["--config-locations", "/tmp/grab-login.conf"]
+        );
+        assert!(ytdlp_config_args(None).is_empty());
+    }
+
+    #[test]
+    fn staged_ytdlp_config_writes_then_deletes() {
+        let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        let staged = StagedLoginConfig::for_ytdlp(&login).expect("staged config");
+        let path = staged.path().to_path_buf();
+        assert!(path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            ytdlp_config_content(&login)
+        );
+        drop(staged);
+        assert!(!path.exists(), "staged config must be deleted on drop");
+    }
+
+    #[test]
+    fn gallery_config_content_is_extractor_json() {
+        let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&gallery_config_content(&login)).unwrap();
+        assert_eq!(value["extractor"]["username"], "alice");
+        assert_eq!(value["extractor"]["password"], "s3cret");
+        // Username-only: no password key (gallery-dl prompts on empty too).
+        let bare = LoginCredentials::new("alice".into(), String::new()).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&gallery_config_content(&bare)).unwrap();
+        assert_eq!(value["extractor"]["username"], "alice");
+        assert!(value["extractor"].get("password").is_none(), "{value}");
+    }
+
+    #[test]
+    fn gallery_config_args_point_at_the_file() {
+        let path = std::path::Path::new("/tmp/grab-login.json");
+        assert_eq!(
+            gallery_config_args(Some(path)),
+            vec!["-c", "/tmp/grab-login.json"]
+        );
+        assert!(gallery_config_args(None).is_empty());
+    }
+
+    #[test]
+    fn scrub_secret_replaces_known_password() {
+        assert_eq!(
+            scrub_secret("failed with s3cret in text", Some("s3cret")),
+            "failed with (redacted) in text"
+        );
+        assert_eq!(scrub_secret("s3cret", Some("")), "s3cret");
+        assert_eq!(scrub_secret("s3cret", None), "s3cret");
     }
 
     #[test]
@@ -276,13 +377,4 @@ mod tests {
         assert!(!probe_identity_suffix(Some(&login)).contains("s3cret"));
     }
 
-    #[test]
-    fn gallery_args_carry_the_pair() {
-        let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
-        assert_eq!(
-            gallery_login_args(Some(&login)),
-            vec!["-u", "alice", "-p", "s3cret"]
-        );
-        assert!(gallery_login_args(None).is_empty());
-    }
 }

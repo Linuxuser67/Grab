@@ -155,7 +155,7 @@ pub async fn run_gallery_download_with_proxy(
             range: job.range.as_deref(),
             proxy,
             event_nonce: &event_nonce,
-            login: job.login.as_ref(),
+            login_config: None,
         },
     );
     let source_context_args =

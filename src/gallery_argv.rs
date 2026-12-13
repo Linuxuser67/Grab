@@ -138,7 +138,7 @@ pub(crate) struct GalleryDownloadOptions<'a> {
     pub range: Option<&'a str>,
     pub proxy: Option<&'a crate::net_types::ResolvedProxy>,
     pub event_nonce: &'a str,
-    pub login: Option<&'a crate::download_auth::LoginCredentials>,
+    pub login_config: Option<&'a Path>,
 }
 
 /// Build gallery-dl's source headers for extractors, HTTP downloads and ytdl delegation.
@@ -186,7 +186,7 @@ pub fn download_argv(
         range,
         proxy,
         event_nonce,
-        login,
+        login_config,
     } = options;
     let mut argv = vec![
         tool.to_string_lossy().to_string(),
@@ -241,7 +241,7 @@ pub fn download_argv(
     // Instagram rate-limits aggressively: throttle requests.
     argv.extend(instagram_throttle_args(url, true));
     argv.extend(crate::video_argv::proxy_cli_args(proxy));
-    argv.extend(crate::download_auth::gallery_login_args(login));
+    argv.extend(crate::download_auth::gallery_config_args(login_config));
     // Guarded browser handoffs reject configured proxies rather than bypassing public-address checks.
     // `--` guards against URLs starting with `-` being parsed as options.
     argv.push("--".to_string());
@@ -348,6 +348,25 @@ mod tests {
         PathBuf::from("/tmp/gallery-dl")
     }
 
+    #[test]
+    fn download_argv_carries_login_config_path_not_credentials() {
+        let mut options = test_options(GalleryFilter::All);
+        options.login_config = Some(Path::new("/tmp/grab-login.json"));
+        let argv = download_argv(
+            &tool(),
+            "https://example.com/gallery",
+            Path::new("/tmp/dl"),
+            None,
+            None,
+            options,
+        );
+        let pos = argv.iter().position(|a| a == "-c").expect("-c missing");
+        assert_eq!(argv.get(pos + 1).map(String::as_str), Some("/tmp/grab-login.json"));
+        let sep = argv.iter().position(|a| a == "--").expect("-- missing");
+        assert!(pos < sep, "config must precede --: {argv:?}");
+        assert!(!argv.iter().any(|a| a == "-p"), "password must not be in argv: {argv:?}");
+    }
+
     fn test_options(filter: GalleryFilter) -> GalleryDownloadOptions<'static> {
         GalleryDownloadOptions {
             filter,
@@ -355,7 +374,7 @@ mod tests {
             range: None,
             proxy: None,
             event_nonce: "test-run",
-            login: None,
+            login_config: None,
         }
     }
 
@@ -666,7 +685,7 @@ mod tests {
                 range: None,
                 proxy: Some(&proxy),
                 event_nonce: "test-run",
-                login: None,
+                login_config: None,
             },
         );
         let end = argv.iter().position(|x| x == "--").unwrap();
@@ -730,7 +749,7 @@ mod tests {
                 range: Some("1,3,5-7"),
                 proxy: None,
                 event_nonce: "test-run",
-                login: None,
+                login_config: None,
             },
         );
         let pos = argv

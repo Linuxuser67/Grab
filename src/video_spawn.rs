@@ -129,7 +129,7 @@ fn ytdlp_failure_is_retryable(detail: &str) -> bool {
 /// Options applied to one yt-dlp metadata subprocess.
 pub(crate) struct RawDumpOptions<'a> {
     pub(crate) cookies_browser: &'a str,
-    pub(crate) login: Option<&'a crate::download_auth::LoginCredentials>,
+    pub(crate) login_config: Option<&'a std::path::Path>,
     pub(crate) timeout: Duration,
     pub(crate) fetch_proxy: Option<&'a crate::net_types::ResolvedProxy>,
     pub(crate) flat_playlist: bool,
@@ -165,7 +165,7 @@ fn raw_dump_argv(url: &str, options: &RawDumpOptions<'_>) -> Vec<String> {
         args.push("--add-headers".to_string());
         args.push(format!("Origin:{origin}"));
     }
-    args.extend(crate::download_auth::ytdlp_login_args(options.login));
+    args.extend(crate::download_auth::ytdlp_config_args(options.login_config));
     // Extension handoff (Cloudflare bypass): staged by the handoff receiver,
     // peeked here. The entry outlives the probe — the subtitle probe and the
     // media download spawn yt-dlp separately and need it too; the finished
@@ -285,7 +285,7 @@ pub(crate) async fn fetch_video_page(
     url: &str,
     referer: Option<&str>,
     cookies_browser: &str,
-    login: Option<&crate::download_auth::LoginCredentials>,
+    login_config: Option<&Path>,
     timeout: Duration,
     fetch_proxy: Option<&crate::net_types::ResolvedProxy>,
     playlist_item_id: Option<&str>,
@@ -295,7 +295,7 @@ pub(crate) async fn fetch_video_page(
         url,
         RawDumpOptions {
             cookies_browser,
-            login,
+            login_config,
             timeout,
             fetch_proxy,
             flat_playlist: false,
@@ -358,7 +358,7 @@ pub async fn fetch_video_infos(
     youtube_bin: PathBuf,
     url: String,
     cookies_browser: String,
-    login: Option<crate::download_auth::LoginCredentials>,
+    login_config: Option<PathBuf>,
     newest_first: bool,
     fetch_proxy: Option<crate::net_types::ResolvedProxy>,
     referer: Option<String>,
@@ -451,7 +451,7 @@ pub async fn fetch_video_infos(
             // metadata cache: its result proves access the cache key
             // does not record.
             if let Some(video) = match cache_key.as_deref() {
-                Some(key) if login.is_none() => crate::video_cache::lookup_video(key).await,
+                Some(key) if login_config.is_none() => crate::video_cache::lookup_video(key).await,
                 _ => None,
             } {
                 tracing::info!(
@@ -476,7 +476,7 @@ pub async fn fetch_video_infos(
                 &url,
                 RawDumpOptions {
                     cookies_browser: &cookies_browser,
-                    login: login.as_ref(),
+                    login_config: login_config.as_deref(),
                     timeout: Duration::from_secs(FETCH_TIMEOUT_SECS),
                     fetch_proxy: fetch_proxy.as_ref(),
                     flat_playlist: true,
@@ -491,7 +491,7 @@ pub async fn fetch_video_infos(
             let phase_started = std::time::Instant::now();
             if let Some(mut playlist) = parse_playlist_json(&value, &url) {
                 retarget_story_items(&url, &mut playlist);
-                if login.is_none()
+                if login_config.is_none()
                     && let Some(key) = playlist_cache_key.as_deref()
                 {
                     crate::video_playlist_cache::store(key, &playlist).await;
@@ -503,7 +503,7 @@ pub async fn fetch_video_infos(
             let (raw_json, parsed_video) = split_probe_dump(value);
             parse_ms = phase_started.elapsed().as_millis() as u64;
             let video = parsed_video?;
-            if login.is_none()
+            if login_config.is_none()
                 && let Some(key) = cache_key.as_deref()
             {
                 crate::video_cache::store_video(key, &video).await;
@@ -1554,7 +1554,7 @@ mod raw_dump_tests {
     ) -> RawDumpOptions<'a> {
         RawDumpOptions {
             cookies_browser: "none",
-            login: None,
+            login_config: None,
             timeout: std::time::Duration::from_secs(300),
             fetch_proxy: None,
             flat_playlist,
@@ -1681,7 +1681,7 @@ mod raw_dump_tests {
             "https://example.invalid/playlist",
             RawDumpOptions {
                 cookies_browser: "none",
-                login: None,
+                login_config: None,
                 timeout: Duration::from_secs(2),
                 fetch_proxy: None,
                 flat_playlist: false,

@@ -271,7 +271,7 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
         ctx.youtube_bin,
         url.clone(),
         ctx.browser.clone(),
-        ctx.login.clone(),
+        None,
         ctx.newest_first,
         ctx.proxy.clone(),
         ctx.referer.clone(),
@@ -305,7 +305,7 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
                 auth.user_agent.as_deref(),
                 ctx.proxy.as_ref(),
                 referer_context,
-                auth.login.as_ref(),
+                None,
             )
             .await;
             // Errors may be transient and Retry must actually retry. Re-hash

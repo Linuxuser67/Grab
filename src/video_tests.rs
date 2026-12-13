@@ -2649,9 +2649,10 @@ fn browser_override_command_covers_all_channels() {
     assert_eq!(
         browser_override_command_for("zen", "io.github.linuxuser67.Grab").as_deref(),
         Some(
+            // Firefox-engine browsers store cookies in plaintext SQLite:
+            // no Secret Service grant needed (least privilege).
             "flatpak override --user --filesystem=~/.zen:ro \
-             --filesystem=~/.config/zen:ro --talk-name=org.freedesktop.secrets \
-             io.github.linuxuser67.Grab"
+             --filesystem=~/.config/zen:ro io.github.linuxuser67.Grab"
         )
     );
     assert_eq!(
@@ -2660,7 +2661,7 @@ fn browser_override_command_covers_all_channels() {
             "flatpak override --user --filesystem=~/.mozilla/firefox:ro \
              --filesystem=~/.config/mozilla/firefox:ro \
              --filesystem=~/snap/firefox/common/.mozilla/firefox:ro \
-             --talk-name=org.freedesktop.secrets io.github.linuxuser67.Grab"
+             io.github.linuxuser67.Grab"
         )
     );
     assert_eq!(

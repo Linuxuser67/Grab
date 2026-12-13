@@ -3975,7 +3975,7 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                     step_c.signin_switch.set_active(true);
                     // Never collapse under an active editor: focus-leave or
                     // submit collapses later if the fields stay untouched.
-                    if !step_c.login_revealer.contains_focus() {
+                    if !step_c.login_revealer.is_focus() {
                         collapse_signin_if_complete(&step_c);
                     }
                 });

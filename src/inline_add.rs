@@ -3900,9 +3900,9 @@ fn wire_video_preview(step: Rc<VideoStep>) {
             forget_step_login(&step, None, username);
         });
     }
-    // Edit button reopens the collapsed summary; leaving the password row
-    // with complete credentials collapses it again; typing refreshes the
-    // summary subtitle live.
+    // Edit button reopens the collapsed summary; leaving the whole
+    // revealed section with complete credentials collapses it again;
+    // typing refreshes the summary subtitle live.
     {
         let step_weak = Rc::downgrade(&step);
         step.login_edit_btn.connect_clicked(move |_| {
@@ -3975,9 +3975,7 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                     step_c.signin_switch.set_active(true);
                     // Never collapse under an active editor: focus-leave or
                     // submit collapses later if the fields stay untouched.
-                    if !step_c.login_username.contains_focus()
-                        && !step_c.login_password.contains_focus()
-                    {
+                    if !step_c.login_revealer.contains_focus() {
                         collapse_signin_if_complete(&step_c);
                     }
                 });
@@ -6512,7 +6510,7 @@ mod tests {
         let prompt = signin_summary("", false, false);
         assert!(!prompt.is_empty());
         assert_eq!(signin_summary("alice", false, true), "alice");
-        // Remember is intent, not a completed save: say so.
+        // Wording pin: the summary says "saved in keyring" (maintainer decision).
         assert_eq!(
             signin_summary("alice", true, true),
             "alice · saved in keyring"

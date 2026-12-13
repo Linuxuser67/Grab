@@ -392,6 +392,23 @@ impl DownloadManager {
         }
     }
 
+    /// Attach login credentials to the row (session-memory only: the video
+    /// row's field is not a persisted property and the gallery job's field
+    /// is serde-skipped), then re-queue like `retry`.
+    pub fn retry_with_login(
+        self: &Rc<Self>,
+        id: u64,
+        login: crate::download_auth::LoginCredentials,
+    ) {
+        if let Some(item) = self.find(id) {
+            item.set_login_credentials(Some(login.clone()));
+        }
+        if let Some(job) = self.gallery_jobs.borrow_mut().get_mut(&id) {
+            job.login = Some(login);
+        }
+        self.retry(id);
+    }
+
     /// Remove every row in a collection from the list with one queue update.
     pub fn remove_many(self: &Rc<Self>, ids: &[u64]) -> usize {
         let mut removed = 0;

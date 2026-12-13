@@ -169,6 +169,7 @@ async fn gallery_integration_probe_download_resume() {
         dest_dir: dest.clone(),
         filter: crate::gallery_argv::GalleryFilter::All,
         cookies_browser: "none".to_string(),
+        login: None,
         speed_limit: None,
         range: None,
         file_rows: Vec::new(),
@@ -262,6 +263,7 @@ async fn gallery_integration_filtered_download() {
         dest_dir: dest.clone(),
         filter: crate::gallery_argv::GalleryFilter::ImagesOnly,
         cookies_browser: "none".to_string(),
+        login: None,
         speed_limit: None,
         range: None,
         file_rows: Vec::new(),
@@ -356,6 +358,7 @@ async fn gallery_integration_range_indexes_filtered_files() {
         dest_dir: dest.clone(),
         filter,
         cookies_browser: "none".to_string(),
+        login: None,
         speed_limit: None,
         range: Some(range),
         file_rows: Vec::new(),
@@ -526,6 +529,7 @@ async fn gallery_integration_applies_source_headers_to_extractor_and_http_downlo
             range: None,
             proxy: None,
             event_nonce: "origin-test",
+            login: None,
         },
     );
     let source_args =

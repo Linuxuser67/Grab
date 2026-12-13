@@ -2380,6 +2380,7 @@ impl DownloadManager {
             live_from_start: self.settings.live_from_start(),
             newest_codecs: self.settings.video_codec_newest(),
             cookies_browser,
+            login: item.login_credentials(),
             referer,
             // Audio-only rows never subtitle or remux (no video leg exists): resolve to `None` here rather than gating at every use.
             subtitles: if audio_only {
@@ -2421,7 +2422,10 @@ impl DownloadManager {
                 }
                 Err(e) => {
                     tracing::warn!(item_id = id, error = %crate::backend_debug::redact_query_tokens(&e.to_string()), "video attempt failed");
-                    tx.send(EngineMsg::Failed(e.to_string())).ok();
+                    tx.send(EngineMsg::Failed(crate::download_auth::with_auth_hint(
+                        e.to_string(),
+                    )))
+                    .ok();
                 }
             }
         });
@@ -2497,6 +2501,7 @@ impl DownloadManager {
             live_from_start: false,
             newest_codecs: self.settings.video_codec_newest(),
             cookies_browser: self.settings.cookies_browser(),
+            login: item.login_credentials(),
             referer: item.referer_opt(),
             subtitles: if audio_only {
                 None
@@ -2543,7 +2548,10 @@ impl DownloadManager {
                         error = %error,
                         "yt-dlp playlist collection failed"
                     );
-                    tx.send(EngineMsg::Failed(error.to_string())).ok();
+                    tx.send(EngineMsg::Failed(crate::download_auth::with_auth_hint(
+                        error.to_string(),
+                    )))
+                    .ok();
                 }
             }
         });
@@ -3026,7 +3034,9 @@ impl DownloadManager {
                                     &gettext("Gallery failed: {summary}"),
                                     &[("summary", summary)],
                                 ));
-                                item_c.set_error_log(e.clone());
+                                item_c.set_error_log(crate::download_auth::with_auth_hint(
+                                    e.clone(),
+                                ));
                                 this.finish_gallery_file_rows(item_c.id(), DownloadStatus::Failed);
                                 item_c.set_status(DownloadStatus::Failed);
                                 tracing::error!(error = %e, "gallery download failed");

@@ -129,6 +129,7 @@ fn ytdlp_failure_is_retryable(detail: &str) -> bool {
 /// Options applied to one yt-dlp metadata subprocess.
 pub(crate) struct RawDumpOptions<'a> {
     pub(crate) cookies_browser: &'a str,
+    pub(crate) login: Option<&'a crate::download_auth::LoginCredentials>,
     pub(crate) timeout: Duration,
     pub(crate) fetch_proxy: Option<&'a crate::net_types::ResolvedProxy>,
     pub(crate) flat_playlist: bool,
@@ -164,6 +165,7 @@ fn raw_dump_argv(url: &str, options: &RawDumpOptions<'_>) -> Vec<String> {
         args.push("--add-headers".to_string());
         args.push(format!("Origin:{origin}"));
     }
+    args.extend(crate::download_auth::ytdlp_login_args(options.login));
     // Extension handoff (Cloudflare bypass): staged by the handoff receiver,
     // peeked here. The entry outlives the probe — the subtitle probe and the
     // media download spawn yt-dlp separately and need it too; the finished
@@ -279,6 +281,7 @@ pub(crate) async fn fetch_video_page(
     url: &str,
     referer: Option<&str>,
     cookies_browser: &str,
+    login: Option<&crate::download_auth::LoginCredentials>,
     timeout: Duration,
     fetch_proxy: Option<&crate::net_types::ResolvedProxy>,
     playlist_item_id: Option<&str>,
@@ -288,6 +291,7 @@ pub(crate) async fn fetch_video_page(
         url,
         RawDumpOptions {
             cookies_browser,
+            login,
             timeout,
             fetch_proxy,
             flat_playlist: false,
@@ -460,6 +464,7 @@ pub async fn fetch_video_infos(
                 &url,
                 RawDumpOptions {
                     cookies_browser: &cookies_browser,
+                    login: None,
                     timeout: Duration::from_secs(FETCH_TIMEOUT_SECS),
                     fetch_proxy: fetch_proxy.as_ref(),
                     flat_playlist: true,
@@ -1532,6 +1537,7 @@ mod raw_dump_tests {
     ) -> RawDumpOptions<'a> {
         RawDumpOptions {
             cookies_browser: "none",
+            login: None,
             timeout: std::time::Duration::from_secs(300),
             fetch_proxy: None,
             flat_playlist,
@@ -1658,6 +1664,7 @@ mod raw_dump_tests {
             "https://example.invalid/playlist",
             RawDumpOptions {
                 cookies_browser: "none",
+                login: None,
                 timeout: Duration::from_secs(2),
                 fetch_proxy: None,
                 flat_playlist: false,

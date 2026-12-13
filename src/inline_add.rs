@@ -1858,13 +1858,15 @@ fn show_video_tools_missing(v: &VideoStep, message: &str) {
 }
 
 pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
+    // Auth-demanding probe failures get the sign-in guidance appended.
+    let message = crate::download_auth::with_auth_hint(message.to_string());
     hide_video_step(v);
     set_looking_up(v, false);
     // Lookup failed: nothing to add. Slide the Add button out (the
     // child-revealed handler hides it once the animation finishes); the
     // entry carries no icon — Retry in the error row owns recovery.
     v.action_revealer.set_reveal_child(false);
-    v.error.set_subtitle(message);
+    v.error.set_subtitle(&message);
     v.error.set_visible(true);
     // Reveal after the row is shown: set_visible(true) first so the
     // SlideDown has a mapped widget to animate (see slide_down_revealer).
@@ -2180,6 +2182,7 @@ fn submit_gallery_all(
         dest_dir: std::path::PathBuf::from("."),
         filter,
         cookies_browser: settings.cookies_browser().to_string(),
+        login: None,
         speed_limit: crate::gallery_runner::gallery_speed_limit(settings),
         range: None,
         file_rows: Vec::new(),

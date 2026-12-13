@@ -587,6 +587,7 @@ mod referrer_persistence_tests {
                 ),
                 filter: crate::gallery_argv::GalleryFilter::All,
                 cookies_browser: "none".to_string(),
+                login: None,
                 speed_limit: None,
                 range: None,
                 file_rows: Vec::new(),

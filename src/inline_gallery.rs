@@ -490,6 +490,7 @@ pub(crate) fn push_gallery_picker_page(
                 dest_dir: std::path::PathBuf::from("."),
                 filter,
                 cookies_browser: settings.cookies_browser().to_string(),
+                login: None,
                 speed_limit: crate::gallery_runner::gallery_speed_limit(settings),
                 range: Some(range),
                 file_rows: Vec::new(),

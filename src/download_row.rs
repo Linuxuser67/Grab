@@ -87,6 +87,12 @@ mod imp {
         /// Session-only external caption candidates supplied for this exact queue row.
         /// Deliberately not a GLib property or part of queue persistence.
         pub(crate) handoff_captions: RefCell<Vec<crate::extension_server::Caption>>,
+        /// Session-only login credentials from the retry prompt. Deliberately
+        /// not a GLib property or part of queue persistence; cleared when the
+        /// row finishes or is cancelled, kept across a failed attempt so a
+        /// plain Retry reuses them.
+        pub(crate) login_credentials:
+            RefCell<Option<crate::download_auth::LoginCredentials>>,
         /// Cumulative active seeding time, persisted independently from the runtime clock.
         pub(crate) seed_elapsed_seconds: Cell<u64>,
         /// Cumulative uploaded bytes used for the seeding ratio limit.
@@ -109,6 +115,9 @@ mod imp {
                 DownloadStatus::Done | DownloadStatus::Cancelled | DownloadStatus::Failed
             ) {
                 self.handoff_captions.borrow_mut().clear();
+            }
+            if matches!(value, DownloadStatus::Done | DownloadStatus::Cancelled) {
+                self.login_credentials.borrow_mut().take();
             }
         }
     }
@@ -137,6 +146,20 @@ impl DownloadItem {
     /// Copy the row's transient caption candidates into a new attempt.
     pub(crate) fn handoff_captions(&self) -> Vec<crate::extension_server::Caption> {
         self.imp().handoff_captions.borrow().clone()
+    }
+
+    /// Attach session-only login credentials to this exact queue row.
+    /// Never persisted; see the field note in `imp`.
+    pub(crate) fn set_login_credentials(
+        &self,
+        login: Option<crate::download_auth::LoginCredentials>,
+    ) {
+        self.imp().login_credentials.replace(login);
+    }
+
+    /// Copy this row's session-only login credentials into a new attempt.
+    pub(crate) fn login_credentials(&self) -> Option<crate::download_auth::LoginCredentials> {
+        self.imp().login_credentials.borrow().clone()
     }
 
     /// Exact language-format suffixes of browser caption sidecars owned by this row.

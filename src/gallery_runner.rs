@@ -145,7 +145,12 @@ pub async fn run_gallery_download_with_proxy(
     })?;
     let login_config_guard = match &job.login {
         Some(l) => Some(
-            crate::download_auth::StagedLoginConfig::for_gallery(l).map_err(GalleryError::probe)?,
+            crate::download_auth::StagedLoginConfig::for_gallery(l).map_err(|e| {
+                GalleryError::probe(format!(
+                    "{}: {e}",
+                    gettextrs::gettext("Could not stage sign-in credentials")
+                ))
+            })?,
         ),
         None => None,
     };

@@ -276,8 +276,14 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
                 (Ok(y), Ok(g)) => (Some(y), Some(g)),
                 (Err(e), _) | (_, Err(e)) => {
                     return DualProbeOutcome::Complete {
-                        gallery: Err(crate::gallery_tools::GalleryError::probe(e.clone())),
-                        ytdlp: Err(crate::video_tools::VideoError::staging(e)),
+                        gallery: Err(crate::gallery_tools::GalleryError::probe(format!(
+                            "{}: {e}",
+                            gettext("Could not stage sign-in credentials")
+                        ))),
+                        ytdlp: Err(crate::video_tools::VideoError::staging(format!(
+                            "{}: {e}",
+                            gettext("Could not stage sign-in credentials")
+                        ))),
                     };
                 }
             }

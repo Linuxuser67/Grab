@@ -1163,7 +1163,7 @@ async fn lookup_ytdlp_only_inner(
     let login_config_guard = match &login {
         Some(l) => Some(
             crate::download_auth::StagedLoginConfig::for_ytdlp(l).map_err(|e| {
-                MediaLookupFailure::Failed(format!("Could not stage sign-in credentials: {e}"))
+                MediaLookupFailure::Failed(format!("{}: {e}", gettext("Could not stage sign-in credentials")))
             })?,
         ),
         None => None,
@@ -1313,7 +1313,7 @@ async fn lookup_extractors_inner(
         let login_config_guard = match &login {
             Some(l) => Some(
                 crate::download_auth::StagedLoginConfig::for_ytdlp(l).map_err(|e| {
-                    MediaLookupFailure::Failed(format!("Could not stage sign-in credentials: {e}"))
+                    MediaLookupFailure::Failed(format!("{}: {e}", gettext("Could not stage sign-in credentials")))
                 })?,
             ),
             None => None,
@@ -4477,6 +4477,9 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 // Tokio lookup has actually stopped, even when card close
                 // aborts the outer GLib future.
                 let lookup_host_lease_guard = step_b.public_host_leases.borrow().lease_guard();
+                // Snapshot for error scrubbing: the fields stay editable
+                // during lookup, so the sink must not re-read them.
+                let pw_snapshot = step_login(&step_b).map(|l| l.password().to_string());
                 remember_step_login(&step_b);
                 let lookup_task =
                     crate::runtime::tokio_rt().spawn(lookup_host_lease_guard.hold(lookup_media(
@@ -4728,8 +4731,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             .unwrap_or_else(|| e.to_string());
                         let msg =
                             append_native_fallback_reason(&msg, native_fallback_reason.as_deref());
-                        let pw = step_login(&step_b).map(|l| l.password().to_string());
-                        let msg = crate::download_auth::scrub_secret(&msg, pw.as_deref());
+                        let msg = crate::download_auth::scrub_secret(&msg, pw_snapshot.as_deref());
                         tracing::warn!(
                             host = %crate::video_probe::page_host(&url),
                             error = %crate::backend_debug::redact_query_tokens(&msg),
@@ -6247,7 +6249,7 @@ fn make_gallery_picker_opener(
                     Ok(g) => Some(g),
                     Err(e) => {
                         restore_btn();
-                        show_error(&format!("Could not stage sign-in credentials: {e}"));
+                        show_error(&format!("{}: {e}", gettext("Could not stage sign-in credentials")));
                         return;
                     }
                 },

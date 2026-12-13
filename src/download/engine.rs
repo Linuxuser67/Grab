@@ -479,6 +479,24 @@ impl DownloadManager {
                 (state.completed_bytes() as f64 / state.total.max(1) as f64).clamp(0.0, 1.0);
             item.set_progress(fraction);
         }
+        let login = item.login_credentials();
+        let login_config_guard = match &login {
+            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    item.set_detail(format_gettext_template(
+                        &gettext("Could not stage sign-in credentials: {error}"),
+                        &[("error", e.as_str())],
+                    ));
+                    item.set_status(DownloadStatus::Failed);
+                    self.changed();
+                    self.start_next();
+                    return;
+                }
+            },
+            None => None,
+        };
+        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
         let generation = self.epoch.borrow().get(&item.id()).cloned().unwrap_or(0) + 1;
         self.epoch.borrow_mut().insert(item.id(), generation);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2358,21 +2376,6 @@ impl DownloadManager {
         // Probe JSON is reusable only under the same page, authentication,
         // proxy, and source-page context used for the preview.
         let cookies_browser = self.settings.cookies_browser();
-        let login = item.login_credentials();
-        let login_config_guard = match &login {
-            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
-                Ok(g) => Some(g),
-                Err(e) => {
-                    item.set_detail(e);
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
-                    return;
-                }
-            },
-            None => None,
-        };
-        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
         let referer = item.referer_opt();
         let probe_json_key = crate::download::probe_json_key(
             page_url.clone(),
@@ -2506,6 +2509,24 @@ impl DownloadManager {
             }
         };
 
+        let login = item.login_credentials();
+        let login_config_guard = match &login {
+            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    item.set_detail(format_gettext_template(
+                        &gettext("Could not stage sign-in credentials: {error}"),
+                        &[("error", e.as_str())],
+                    ));
+                    item.set_status(DownloadStatus::Failed);
+                    self.changed();
+                    self.start_next();
+                    return;
+                }
+            },
+            None => None,
+        };
+        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
         self.prepare_video_playlist_file_rows_for_attempt(&item);
         let generation = self.epoch.borrow().get(&id).copied().unwrap_or(0) + 1;
         self.epoch.borrow_mut().insert(id, generation);
@@ -2516,21 +2537,6 @@ impl DownloadManager {
         self.video_abort.borrow_mut().insert(id, abort_tx);
         self.live_rows.borrow_mut().remove(&id);
 
-        let login = item.login_credentials();
-        let login_config_guard = match &login {
-            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
-                Ok(g) => Some(g),
-                Err(e) => {
-                    item.set_detail(e);
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
-                    return;
-                }
-            },
-            None => None,
-        };
-        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
         let job = crate::video::VideoJob {
             item_id: id,
             page_url: page_url.clone(),

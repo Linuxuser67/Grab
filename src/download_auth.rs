@@ -157,8 +157,11 @@ impl StagedLoginConfig {
             match options.open(&candidate) {
                 Ok(mut file) => {
                     use std::io::Write as _;
-                    file.write_all(content.as_bytes())
-                        .map_err(|e| format!("could not write login config: {e}"))?;
+                    if let Err(e) = file.write_all(content.as_bytes()) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&candidate);
+                        return Err(format!("could not write login config: {e}"));
+                    }
                     return Ok(Self(candidate));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -252,8 +255,8 @@ pub fn gallery_config_args(path: Option<&std::path::Path>) -> Vec<String> {
 }
 
 /// Replace any occurrence of the known password in surfaced backend text,
-/// including its percent-encoded form (the shape a credentialed URL in
-/// backend stderr would take).
+/// including its common uppercase percent-encoded form (the shape a
+/// credentialed URL in backend stderr would take).
 pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     match secret {
         Some(secret) if !secret.is_empty() => text

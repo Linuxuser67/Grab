@@ -266,8 +266,6 @@ pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
     }
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use super::*;

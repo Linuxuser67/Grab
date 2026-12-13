@@ -1142,7 +1142,7 @@ async fn attempt_once(
                 claim.verify(&ctx.dest).await?;
                 if total.is_none()
                     && free_space_at(&ctx.dest)
-                        .is_some_and(|free| free < UNKNOWN_TOTAL_RESERVE_BYTES)
+                        .is_some_and(|free| free < unknown_total_reserve(downloaded))
                 {
                     return Err(AttemptFail::Retryable(gettext(
                         "Not enough free space to finish the download",

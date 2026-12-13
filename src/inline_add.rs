@@ -6676,7 +6676,9 @@ mod tests {
         assert!(validate_step_login(true, "", "").unwrap().is_none());
         assert!(validate_step_login(true, "   ", "").unwrap().is_none());
         // Valid pair (incl. username-only) passes through.
-        let some = validate_step_login(true, "alice", "s3cret").unwrap().unwrap();
+        let some = validate_step_login(true, "alice", "s3cret")
+            .unwrap()
+            .unwrap();
         assert_eq!(some.username(), "alice");
         assert!(validate_step_login(true, "alice", "").unwrap().is_some());
         // Invalid input is named, never silently dropped to anonymous.

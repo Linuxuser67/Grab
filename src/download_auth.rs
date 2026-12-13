@@ -14,6 +14,12 @@ const MAX_PASSWORD_LEN: usize = 512;
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginPassword(String);
 
+fn valid_password(password: &str) -> bool {
+    password.len() <= MAX_PASSWORD_LEN
+        && !password.starts_with('-')
+        && !password.chars().any(|c| matches!(c, '\n' | '\r' | '\0'))
+}
+
 impl LoginPassword {
     pub fn new(value: String) -> Option<Self> {
         valid_password(&value).then_some(Self(value))

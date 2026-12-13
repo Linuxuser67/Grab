@@ -73,9 +73,12 @@ impl LoginCredentials {
         if !valid_password(&password) {
             return Err(LoginCredentialError::PasswordControls);
         }
-        LoginPassword::new(password)
-            .map(|password| Self { username, password })
-            .ok_or(LoginCredentialError::PasswordControls)
+        // Already validated above; construct directly (no second check
+        // with a mislabeled fallback error).
+        Ok(Self {
+            username,
+            password: LoginPassword(password),
+        })
     }
 
     /// Validate and build. The username is trimmed; the password is taken
@@ -168,8 +171,20 @@ impl StagedLoginConfig {
     fn write_staged(ext: &str, content: &str) -> Result<Self, String> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
+        // Plaintext credentials must never land on the disk fallback
+        // (~/.cache via cookie_staging_dir): tmpfs runtime dir or fail.
+        // Derive the check from the resolved dir: cookie_staging_dir
+        // reads the var as UTF-8, so a non-UTF-8 value would otherwise
+        // pass this guard and still resolve to the disk fallback.
+        let runtime_missing =
+            gettext("Sign-in needs a private runtime directory (XDG_RUNTIME_DIR is not set)");
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| runtime_missing.clone())?;
         let dir = crate::download_net::cookie_staging_dir()
-            .ok_or_else(|| "no private staging directory available".to_string())?;
+            .filter(|d| d.starts_with(&runtime))
+            .ok_or(runtime_missing)?;
         loop {
             let candidate = dir.join(format!(
                 "grab-login-{}-{}.{}",
@@ -262,7 +277,10 @@ pub fn gallery_config_content(login: &LoginCredentials) -> String {
             serde_json::Value::String(login.password().to_string()),
         );
     }
-    serde_json::json!({ "extractor": extractor }).to_string()
+    // Root `input: false`: gallery-dl checks the root key first, so a
+    // username-only login aborts instead of prompting — getpass could
+    // otherwise reach /dev/tty even with null stdin (terminal launch).
+    serde_json::json!({ "input": false, "extractor": extractor }).to_string()
 }
 
 /// `--config-locations <path>` argv for yt-dlp. Empty when `None`.
@@ -485,6 +503,10 @@ mod tests {
 
     #[test]
     fn staged_ytdlp_config_writes_then_deletes() {
+        let runtime =
+            std::env::temp_dir().join(format!("grab-login-staging-test-{}", std::process::id()));
+        std::fs::create_dir_all(&runtime).unwrap();
+        let _env = ScopedRuntimeDir::apply(Some(&runtime));
         let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
         let staged = StagedLoginConfig::for_ytdlp(&login).expect("staged config");
         let path = staged.path().to_path_buf();
@@ -495,6 +517,85 @@ mod tests {
         );
         drop(staged);
         assert!(!path.exists(), "staged config must be deleted on drop");
+        let _ = std::fs::remove_dir_all(&runtime);
+    }
+
+    /// Scoped `XDG_RUNTIME_DIR` override, restored on drop. The guard is
+    /// held until drop so these tests serialize even under a plain
+    /// parallel `cargo test` (CI already runs --test-threads=1).
+    struct ScopedRuntimeDir {
+        saved: Option<std::ffi::OsString>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    impl ScopedRuntimeDir {
+        fn apply(runtime: Option<&std::path::Path>) -> Self {
+            Self::apply_os(runtime.map(|p| p.as_os_str().to_os_string()))
+        }
+
+        fn apply_os(runtime: Option<std::ffi::OsString>) -> Self {
+            let guard = ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let saved = std::env::var_os("XDG_RUNTIME_DIR");
+            // SAFETY: guard held until drop; env restored there.
+            unsafe {
+                match &runtime {
+                    Some(dir) => std::env::set_var("XDG_RUNTIME_DIR", dir),
+                    None => std::env::remove_var("XDG_RUNTIME_DIR"),
+                }
+            }
+            Self {
+                saved,
+                _guard: guard,
+            }
+        }
+    }
+
+    impl Drop for ScopedRuntimeDir {
+        fn drop(&mut self) {
+            // SAFETY: guard still held (dropped after this); restored here.
+            unsafe {
+                match &self.saved {
+                    Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+                    None => std::env::remove_var("XDG_RUNTIME_DIR"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn staged_login_refuses_disk_fallback_without_runtime_dir() {
+        // Without XDG_RUNTIME_DIR the cookie staging dir falls back to
+        // ~/.cache on disk — login configs must refuse that rather than
+        // persist plaintext there.
+        let _env = ScopedRuntimeDir::apply(None);
+        let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        assert!(
+            StagedLoginConfig::for_ytdlp(&login).is_err(),
+            "login staging must refuse the disk fallback"
+        );
+        assert!(
+            StagedLoginConfig::for_gallery(&login).is_err(),
+            "login staging must refuse the disk fallback"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_login_refuses_non_utf8_runtime_dir() {
+        // cookie_staging_dir() reads the var as UTF-8 and falls back to
+        // ~/.cache on a non-UTF-8 value; the guard must not let that
+        // through just because the raw OsString is non-empty.
+        use std::os::unix::ffi::OsStringExt;
+        let _env = ScopedRuntimeDir::apply_os(Some(std::ffi::OsString::from_vec(vec![0xff])));
+        let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        assert!(
+            StagedLoginConfig::for_ytdlp(&login).is_err(),
+            "login staging must refuse the disk fallback"
+        );
     }
 
     #[test]
@@ -504,12 +605,16 @@ mod tests {
             serde_json::from_str(&gallery_config_content(&login)).unwrap();
         assert_eq!(value["extractor"]["username"], "alice");
         assert_eq!(value["extractor"]["password"], "s3cret");
+        // Root switch: gallery-dl must never prompt (getpass can reach
+        // /dev/tty even with null stdin when launched from a terminal).
+        assert_eq!(value["input"], false, "{value}");
         // Username-only: no password key (gallery-dl prompts on empty too).
         let bare = LoginCredentials::new("alice".into(), String::new()).unwrap();
         let value: serde_json::Value =
             serde_json::from_str(&gallery_config_content(&bare)).unwrap();
         assert_eq!(value["extractor"]["username"], "alice");
         assert!(value["extractor"].get("password").is_none(), "{value}");
+        assert_eq!(value["input"], false, "{value}");
     }
 
     #[test]

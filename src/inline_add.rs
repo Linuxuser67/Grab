@@ -1466,6 +1466,21 @@ pub(crate) struct VideoStep {
     pub(crate) add_btn: gtk4::Button,
 }
 
+/// Whether the entered credentials count as complete enough to collapse
+/// the sign-in rows behind their summary. Username-only logins count.
+fn signin_complete(username: &str, _password: &str) -> bool {
+    // stub (red phase)
+    let _ = username;
+    false
+}
+
+/// One-line state summary for the Site sign-in switch row.
+fn signin_summary(username: &str, remember: bool, switch_on: bool) -> String {
+    // stub (red phase)
+    let _ = (username, remember, switch_on);
+    String::new()
+}
+
 /// Credentials typed in the card's sign-in rows, when the switch is on and
 /// the pair validates. `None` keeps the anonymous attempt. Session-only:
 /// callers attach the result to the queued row, never to persisted state.
@@ -6351,6 +6366,28 @@ mod tests {
             false
         ));
         assert!(!should_auto_reveal_signin("", false));
+    }
+
+    #[test]
+    fn signin_complete_needs_a_username() {
+        assert!(signin_complete("alice", "s3cret"));
+        assert!(signin_complete("alice", ""));
+        assert!(signin_complete("  alice  ", "s3cret"));
+        assert!(!signin_complete("", "s3cret"));
+        assert!(!signin_complete("   ", ""));
+    }
+
+    #[test]
+    fn signin_summary_describes_state() {
+        let prompt = signin_summary("", false, false);
+        assert!(!prompt.is_empty());
+        assert_eq!(signin_summary("alice", false, true), "alice");
+        assert_eq!(
+            signin_summary("alice", true, true),
+            "alice · saved in keyring"
+        );
+        assert_eq!(signin_summary("alice", true, false), prompt);
+        assert_eq!(signin_summary("  alice ", false, true), "alice");
     }
 
     #[test]

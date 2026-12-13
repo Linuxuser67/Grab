@@ -37,7 +37,7 @@ fn schema() -> libsecret::Schema {
     )
 }
 
-fn attributes<'a>(host: &'a str) -> HashMap<&'a str, &'a str> {
+fn attributes(host: &str) -> HashMap<&str, &str> {
     HashMap::from([("application", APPLICATION), ("host", host)])
 }
 

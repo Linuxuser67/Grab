@@ -1746,7 +1746,7 @@ pub(crate) fn build_row(
                     .find(id)
                     .and_then(|item| item.login_credentials())
                     .map(|login| login.username().to_string());
-                show_login_prompt(&retry_parent, &m, &t, id, prefill);
+                show_login_prompt(retry_parent.upcast_ref(), &m, &t, id, prefill);
             } else {
                 m.retry(id);
             }

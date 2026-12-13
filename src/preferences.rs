@@ -160,12 +160,12 @@ fn sync_cookies_override_row(
         {
             return;
         }
-        // The Secret Service grant is opt-in too (Chromium cookie keys and
-        // remembered logins live there): an unreachable keyring shows this
-        // same row, whose command now includes the talk-name.
+        // The Secret Service grant is opt-in too (only Chromium-family
+        // cookie keys need it): an unreachable keyring shows this same
+        // row, whose command now includes the talk-name.
         let missing_secrets = !missing_profile
             && flatpak
-            && browser != "none"
+            && crate::video_tools::browser_needs_secret_service(&browser)
             && !crate::secret_login::direct_service_available().await;
         let command = if missing_profile || missing_secrets {
             crate::video_tools::browser_override_command(&browser)
@@ -1064,8 +1064,13 @@ fn media_page(
     video_auth_group.add(&browser_row);
     let cookies_override_row =
         crate::install_help::command_row(&video_auth_group, &gettext("Grant browser access"), "");
-    cookies_override_row.set_tooltip_text(Some(&gettext(
-        "The override also grants keyring access, where Chromium browsers store their cookie keys.",
+    let override_app_id = std::env::var("FLATPAK_ID")
+        .unwrap_or_else(|_| "io.github.linuxuser67.Grab".to_string());
+    cookies_override_row.set_tooltip_text(Some(&format!(
+        "{} flatpak override --user --reset {override_app_id}",
+        gettext(
+            "For Chromium browsers, the override also grants keyring access, where they store their cookie keys. Remove overrides later with:"
+        )
     )));
     cookies_override_row.set_visible(false);
     // Overrides apply at sandbox startup: a running app can never observe the

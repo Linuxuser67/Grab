@@ -37,7 +37,29 @@ pub struct LoginCredentials {
     password: LoginPassword,
 }
 
+/// Why a username/password pair was rejected, so callers can say which
+/// rule failed instead of silently dropping the credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // wired up in the next commit
+pub enum LoginCredentialError {
+    EmptyUsername,
+    UsernameTooLong,
+    UsernameChars,
+    PasswordTooLong,
+    PasswordControls,
+}
+
 impl LoginCredentials {
+    /// Validating constructor with the rejection reason.
+    #[allow(dead_code)] // stub until the wiring lands in the next commit
+    pub fn try_new(
+        _username: String,
+        _password: String,
+    ) -> Result<Self, LoginCredentialError> {
+        // stub (red phase)
+        Err(LoginCredentialError::EmptyUsername)
+    }
+
     /// Validate and build. The username is trimmed; the password is taken
     /// verbatim (it may be empty for username-only logins). Values that
     /// would break the config-file formats (embedded newlines) or blow
@@ -373,6 +395,38 @@ mod tests {
         // Transport is a config file now, not argv: a leading `-` is data.
         assert!(LoginCredentials::new("-alice".into(), "pw".into()).is_some());
         assert!(LoginCredentials::new("alice".into(), "-pw".into()).is_some());
+    }
+
+    #[test]
+    fn try_new_names_the_rejected_rule() {
+        use LoginCredentialError::*;
+        assert_eq!(
+            LoginCredentials::try_new(String::new(), "pw".into()).unwrap_err(),
+            EmptyUsername
+        );
+        assert_eq!(
+            LoginCredentials::try_new("  ".into(), "pw".into()).unwrap_err(),
+            EmptyUsername
+        );
+        assert_eq!(
+            LoginCredentials::try_new("a".repeat(129), "pw".into()).unwrap_err(),
+            UsernameTooLong
+        );
+        assert_eq!(
+            LoginCredentials::try_new("al ice".into(), "pw".into()).unwrap_err(),
+            UsernameChars
+        );
+        assert_eq!(
+            LoginCredentials::try_new("alice".into(), "p".repeat(513)).unwrap_err(),
+            PasswordTooLong
+        );
+        assert_eq!(
+            LoginCredentials::try_new("alice".into(), "p\nw".into()).unwrap_err(),
+            PasswordControls
+        );
+        let ok = LoginCredentials::try_new("alice".into(), String::new()).unwrap();
+        assert_eq!(ok.username(), "alice");
+        assert_eq!(ok.password(), "");
     }
 
     #[test]

@@ -1523,6 +1523,21 @@ fn signin_summary(username: &str, remember: bool, switch_on: bool) -> String {
 /// Credentials typed in the card's sign-in rows, when the switch is on and
 /// the pair validates. `None` keeps the anonymous attempt. Session-only:
 /// callers attach the result to the queued row, never to persisted state.
+/// Validate the card's sign-in rows for an attempt: `Ok(None)` when
+/// sign-in is off (or on but untouched — no intent expressed), `Ok(Some)`
+/// for a valid pair, `Err` naming the rejected rule so callers can show
+/// it instead of silently attempting anonymously.
+#[allow(dead_code)] // stub until the wiring lands in the next commit
+fn validate_step_login(
+    _switch_on: bool,
+    _username: &str,
+    _password: &str,
+) -> Result<Option<crate::download_auth::LoginCredentials>, crate::download_auth::LoginCredentialError>
+{
+    // stub (red phase)
+    Ok(None)
+}
+
 pub(crate) fn step_login(step: &VideoStep) -> Option<crate::download_auth::LoginCredentials> {
     if !step.signin_switch.is_active() {
         return None;
@@ -6569,6 +6584,29 @@ mod tests {
         assert_eq!(signin_summary("  alice ", false, true), "alice");
         assert_eq!(signin_summary("   ", true, true), prompt);
         assert_eq!(signin_summary("", true, true), prompt);
+    }
+
+    #[test]
+    fn validate_step_login_distinguishes_off_untouched_valid_and_invalid() {
+        use crate::download_auth::LoginCredentialError;
+        // Switch off: never an error, never credentials.
+        assert!(validate_step_login(false, "al ice", "pw").unwrap().is_none());
+        // Switch on but untouched: no intent expressed, anonymous attempt.
+        assert!(validate_step_login(true, "", "").unwrap().is_none());
+        assert!(validate_step_login(true, "   ", "").unwrap().is_none());
+        // Valid pair (incl. username-only) passes through.
+        let some = validate_step_login(true, "alice", "s3cret").unwrap().unwrap();
+        assert_eq!(some.username(), "alice");
+        assert!(validate_step_login(true, "alice", "").unwrap().is_some());
+        // Invalid input is named, never silently dropped to anonymous.
+        assert_eq!(
+            validate_step_login(true, "al ice", "pw").unwrap_err(),
+            LoginCredentialError::UsernameChars
+        );
+        assert_eq!(
+            validate_step_login(true, "", "pw").unwrap_err(),
+            LoginCredentialError::EmptyUsername
+        );
     }
 
     #[test]

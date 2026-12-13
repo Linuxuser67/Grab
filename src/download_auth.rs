@@ -498,6 +498,29 @@ mod tests {
     }
 
     #[test]
+    fn staged_login_refuses_disk_fallback_without_runtime_dir() {
+        // Serial suite only: the environment is process-global (see the
+        // ScopedEnv helper in video_tests). Without XDG_RUNTIME_DIR the
+        // cookie staging dir falls back to ~/.cache on disk — login
+        // configs must refuse that rather than persist plaintext there.
+        let saved = std::env::var_os("XDG_RUNTIME_DIR");
+        // SAFETY: serial suite; restored below on every path.
+        unsafe { std::env::remove_var("XDG_RUNTIME_DIR") };
+        let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        let yt = StagedLoginConfig::for_ytdlp(&login);
+        let ga = StagedLoginConfig::for_gallery(&login);
+        // SAFETY: same serial-suite context as above.
+        unsafe {
+            match saved {
+                Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+                None => std::env::remove_var("XDG_RUNTIME_DIR"),
+            }
+        }
+        assert!(yt.is_err(), "login staging must refuse the disk fallback");
+        assert!(ga.is_err(), "login staging must refuse the disk fallback");
+    }
+
+    #[test]
     fn gallery_config_content_is_extractor_json() {
         let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
         let value: serde_json::Value =

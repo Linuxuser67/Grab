@@ -57,8 +57,8 @@ use crate::video_tools::{
     COOKIES_BROWSERS, MIN_YTDLP_VERSION, browser_override_command_for, browser_override_dirs,
     browser_profile_dir_in, chromium_subdirs, cookies_browser_spec, deno_arch_supported,
     deno_download_url_for_arch, distro_packages, ensure_tool_versions, ffmpeg_version_token,
-    find_in_dirs, is_youtube_url, parse_dotted_version, resolve_libraries,
-    secrets_override_command_for, tool_update_available, toolchain_dir_in, user_lib_dir,
+    find_in_dirs, is_youtube_url, parse_dotted_version, resolve_libraries, tool_update_available,
+    toolchain_dir_in, user_lib_dir,
     ytdlp_identity_args, ytdlp_supports_impersonation,
 };
 use crate::video_types::FetchedVideo;
@@ -2671,11 +2671,6 @@ fn browser_override_command_covers_all_channels() {
     assert_eq!(
         browser_override_command_for("mystery", "io.github.linuxuser67.Grab"),
         None
-    );
-    assert_eq!(
-        secrets_override_command_for("io.github.linuxuser67.Grab"),
-        "flatpak override --user --talk-name=org.freedesktop.secrets \
-         io.github.linuxuser67.Grab"
     );
 }
 

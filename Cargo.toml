@@ -22,6 +22,8 @@ libadwaita = { version = "0.9", features = ["v1_4", "v1_5", "v1_6", "v1_7", "v1_
 # pins pulled in by gtk4/libadwaita.
 glib = "0.22"
 gio = "0.22"
+# Remembered download logins (libsecret picks the Secret portal file backend inside Flatpak, the Secret Service outside).
+libsecret = "0.9"
 url = "2"
 # Convert broadcast-hls's typed PDT timestamps into m3u8-rs's output date-time type.
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }

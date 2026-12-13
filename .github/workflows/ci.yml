@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Install system dependencies
-        run: dnf install -y git gcc pkg-config gtk4-devel libadwaita-devel gettext meson ninja-build appstream desktop-file-utils python3 python3-pip python3-requests ffmpeg-free xorg-x11-server-Xvfb
+        run: dnf install -y git gcc pkg-config gtk4-devel libadwaita-devel libsecret-devel gettext meson ninja-build appstream desktop-file-utils python3 python3-pip python3-requests ffmpeg-free xorg-x11-server-Xvfb
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job pushes or fetches; don't persist the token in git config.
@@ -134,7 +134,7 @@ jobs:
     container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
     steps:
       - name: Install system dependencies
-        run: dnf install -y git gcc pkg-config gtk4-devel libadwaita-devel gettext
+        run: dnf install -y git gcc pkg-config gtk4-devel libadwaita-devel libsecret-devel gettext
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job pushes or fetches; don't persist the token in git config.

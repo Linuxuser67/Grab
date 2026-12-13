@@ -2169,19 +2169,6 @@ pub(crate) fn browser_override_command_for(browser: &str, app_id: &str) -> Optio
     Some(cmd)
 }
 
-/// `flatpak override` command granting only Secret Service access, for
-/// users who remember logins without picking a cookies browser.
-pub(crate) fn secrets_override_command_for(app_id: &str) -> String {
-    format!("flatpak override --user --talk-name=org.freedesktop.secrets {app_id}")
-}
-
-/// [`secrets_override_command_for`] with our own Flatpak app id; `None`
-/// outside the sandbox.
-pub(crate) fn secrets_override_command() -> Option<String> {
-    let app_id = std::env::var("FLATPAK_ID").ok()?;
-    Some(secrets_override_command_for(&app_id))
-}
-
 /// [`browser_override_command_for`] with our own Flatpak app id. `None`
 /// outside the sandbox (`FLATPAK_ID` is always set inside it) — without the id
 /// the command would be wrong, so show nothing instead.

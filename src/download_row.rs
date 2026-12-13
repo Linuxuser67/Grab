@@ -91,8 +91,7 @@ mod imp {
         /// not a GLib property or part of queue persistence; cleared when the
         /// row finishes or is cancelled, kept across a failed attempt so a
         /// plain Retry reuses them.
-        pub(crate) login_credentials:
-            RefCell<Option<crate::download_auth::LoginCredentials>>,
+        pub(crate) login_credentials: RefCell<Option<crate::download_auth::LoginCredentials>>,
         /// Cumulative active seeding time, persisted independently from the runtime clock.
         pub(crate) seed_elapsed_seconds: Cell<u64>,
         /// Cumulative uploaded bytes used for the seeding ratio limit.

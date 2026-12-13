@@ -3034,9 +3034,8 @@ impl DownloadManager {
                                     &gettext("Gallery failed: {summary}"),
                                     &[("summary", summary)],
                                 ));
-                                item_c.set_error_log(crate::download_auth::with_auth_hint(
-                                    e.clone(),
-                                ));
+                                item_c
+                                    .set_error_log(crate::download_auth::with_auth_hint(e.clone()));
                                 this.finish_gallery_file_rows(item_c.id(), DownloadStatus::Failed);
                                 item_c.set_status(DownloadStatus::Failed);
                                 tracing::error!(error = %e, "gallery download failed");

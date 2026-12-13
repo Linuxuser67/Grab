@@ -207,13 +207,27 @@ mod tests {
 
     #[test]
     fn password_arg_values_are_redacted() {
-        let args: Vec<String> = ["--username", "alice", "--password", "s3cret", "--", "https://x.example/v"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let args: Vec<String> = [
+            "--username",
+            "alice",
+            "--password",
+            "s3cret",
+            "--",
+            "https://x.example/v",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         assert_eq!(
             redact_command_args(&args),
-            vec!["--username", "alice", "--password", "(redacted)", "--", "https://x.example/v"]
+            vec![
+                "--username",
+                "alice",
+                "--password",
+                "(redacted)",
+                "--",
+                "https://x.example/v"
+            ]
         );
         let gallery: Vec<String> = ["-u", "alice", "-p", "s3cret"]
             .iter()

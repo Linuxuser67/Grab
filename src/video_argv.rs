@@ -53,10 +53,14 @@ pub struct VideoJob {
     pub audio_only: bool,
     /// Raw browser-auth setting (`none` = off), resolved to `--cookies-from-browser` in the worker.
     pub cookies_browser: String,
-    /// Session-only login credentials from the add card's sign-in rows; `None` =
-    /// anonymous attempt. Memory-only like `info_json`: the struct is never
-    /// serialized, and queue restore falls back to anonymous.
-    pub login: Option<crate::download_auth::LoginCredentials>,
+    /// Staged yt-dlp config file carrying the card's sign-in credentials
+    /// (owner lives in the spawning task; `None` = anonymous attempt).
+    /// Memory-only like `info_json`: never serialized, queue restore
+    /// falls back to anonymous.
+    pub login_config: Option<std::path::PathBuf>,
+    /// Password copy used only to scrub backend error text before it is
+    /// surfaced or persisted (`LoginPassword` Debug is redacted).
+    pub login_password: Option<crate::download_auth::LoginPassword>,
     /// Subtitle language code for sidecars (`None` = off); missing language warns, never fails.
     pub subtitles: Option<String>,
     /// Mux downloaded subtitles into the finished file; live rows never take it.
@@ -209,7 +213,9 @@ fn push_vod_tail_args(args: &mut Vec<String>, job: &VideoJob, subtitle_language:
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
     push_ytdlp_source_headers(args, job);
-    args.extend(crate::download_auth::ytdlp_login_args(job.login.as_ref()));
+    args.extend(crate::download_auth::ytdlp_config_args(
+        job.login_config.as_deref(),
+    ));
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.
     args.extend(crate::extension_server::ytdlp_spawn_identity(
@@ -624,7 +630,9 @@ pub(crate) fn live_capture_argv_with_mode(
     }
     args.extend(proxy_cli_args(job.proxy.as_ref()));
     push_ytdlp_source_headers(&mut args, job);
-    args.extend(crate::download_auth::ytdlp_login_args(job.login.as_ref()));
+    args.extend(crate::download_auth::ytdlp_config_args(
+        job.login_config.as_deref(),
+    ));
     // Fresh handoff jar (or the configured browser) plus the shared identity
     // tail, which ends with `-- <url>`.
     args.extend(crate::extension_server::ytdlp_spawn_identity(
@@ -1283,6 +1291,35 @@ mod playlist_argv_builder_tests {
 mod attempt_subtitle_language_tests {
     use super::*;
 
+    #[test]
+    fn unified_argv_carries_login_config_path_not_credentials() {
+        let mut job = video_job();
+        job.login_config = Some(PathBuf::from("/tmp/grab-login.conf"));
+        let argv = unified_download_argv(
+            &job,
+            "bv*+ba/b",
+            true,
+            "mp4",
+            Path::new("/usr/bin/ffmpeg"),
+            Path::new("/tmp/out"),
+            None,
+        );
+        let pos = argv
+            .iter()
+            .position(|a| a == "--config-locations")
+            .expect("--config-locations missing");
+        assert_eq!(
+            argv.get(pos + 1).map(String::as_str),
+            Some("/tmp/grab-login.conf")
+        );
+        let sep = argv.iter().position(|a| a == "--").expect("-- missing");
+        assert!(pos < sep, "config must precede --: {argv:?}");
+        assert!(
+            !argv.iter().any(|a| a == "--password"),
+            "password must not be in argv: {argv:?}"
+        );
+    }
+
     fn video_job() -> VideoJob {
         VideoJob {
             referer: None,
@@ -1299,7 +1336,8 @@ mod attempt_subtitle_language_tests {
             newest_codecs: false,
             audio_only: false,
             cookies_browser: "none".to_string(),
-            login: None,
+            login_config: None,
+            login_password: None,
             subtitles: Some("fr".to_string()),
             embed_subs: false,
             sponsorblock_remove: false,
@@ -1512,7 +1550,8 @@ mod live_capture_start_tests {
             newest_codecs: false,
             audio_only: false,
             cookies_browser: "none".to_string(),
-            login: None,
+            login_config: None,
+            login_password: None,
             subtitles: None,
             embed_subs: false,
             sponsorblock_remove: false,
@@ -1582,7 +1621,8 @@ mod playlist_info_json_argv_tests {
             newest_codecs: true,
             audio_only: false,
             cookies_browser: "none".to_string(),
-            login: None,
+            login_config: None,
+            login_password: None,
             subtitles: None,
             embed_subs: false,
             sponsorblock_remove: false,
@@ -1691,7 +1731,8 @@ mod vod_postprocessing_switch_tests {
             newest_codecs: false,
             audio_only: false,
             cookies_browser: "none".to_string(),
-            login: None,
+            login_config: None,
+            login_password: None,
             subtitles: Some("en".to_string()),
             embed_subs: false,
             sponsorblock_remove: false,

@@ -14,6 +14,7 @@ src/download_store.rs
 src/install_help.rs
 src/install_progress.rs
 src/inline_add.rs
+src/gallery_runner.rs
 src/inline_gallery.rs
 src/manifest_intake.rs
 src/manifest_plan.rs

@@ -529,7 +529,7 @@ async fn gallery_integration_applies_source_headers_to_extractor_and_http_downlo
             range: None,
             proxy: None,
             event_nonce: "origin-test",
-            login: None,
+            login_config: None,
         },
     );
     let source_args =

@@ -143,6 +143,17 @@ pub async fn run_gallery_download_with_proxy(
     let event_nonce = crate::event_nonce::new_event_nonce().map_err(|error| {
         GalleryError::runtime(format!("couldn't generate gallery event nonce: {error}"))
     })?;
+    let login_config_guard = match &job.login {
+        Some(l) => Some(
+            crate::download_auth::StagedLoginConfig::for_gallery(l).map_err(|e| {
+                GalleryError::probe(format!(
+                    "{}: {e}",
+                    gettextrs::gettext("Could not stage sign-in credentials")
+                ))
+            })?,
+        ),
+        None => None,
+    };
     let mut argv = download_argv(
         tool,
         &job.page_url,
@@ -155,7 +166,7 @@ pub async fn run_gallery_download_with_proxy(
             range: job.range.as_deref(),
             proxy,
             event_nonce: &event_nonce,
-            login: job.login.as_ref(),
+            login_config: login_config_guard.as_ref().map(|guard| guard.path()),
         },
     );
     let source_context_args =

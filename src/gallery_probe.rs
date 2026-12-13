@@ -278,7 +278,7 @@ pub async fn probe_gallery_with_proxy(
     user_agent: Option<&str>,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
-    login: Option<&crate::download_auth::LoginCredentials>,
+    login_config: Option<&Path>,
 ) -> Result<Option<Vec<GalleryItem>>, GalleryError> {
     let mut cmd = tokio::process::Command::new(tool);
     crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
@@ -313,7 +313,7 @@ pub async fn probe_gallery_with_proxy(
         crate::video_spawn::apply_configured_proxy_env(&mut cmd, Some(proxy));
     }
     apply_guarded_proxy(&mut cmd, url, proxy.is_some())?;
-    cmd.args(crate::download_auth::gallery_login_args(login));
+    cmd.args(crate::download_auth::gallery_config_args(login_config));
     // `--` last: guards against URLs starting with `-` being parsed as options.
     cmd.arg("--").arg(url);
     let output = run_to_completion(cmd, PROBE_TIMEOUT, "gallery-dl probe").await?;
@@ -552,7 +552,7 @@ pub(crate) struct GalleryEnumerationOptions<'a> {
     pub(crate) referer_context: Option<crate::referrer::RefererContext<'a>>,
     pub(crate) filter: crate::gallery_argv::GalleryFilter,
     pub(crate) proxy: Option<&'a crate::net_types::ResolvedProxy>,
-    pub(crate) login: Option<&'a crate::download_auth::LoginCredentials>,
+    pub(crate) login_config: Option<&'a Path>,
 }
 
 /// The enumeration command: base argv, auth, filter, throttle. `jsonl` picks
@@ -594,7 +594,9 @@ fn enumerate_command(
         crate::video_spawn::apply_configured_proxy_env(&mut cmd, Some(proxy));
     }
     apply_guarded_proxy(&mut cmd, url, options.proxy.is_some())?;
-    cmd.args(crate::download_auth::gallery_login_args(options.login));
+    cmd.args(crate::download_auth::gallery_config_args(
+        options.login_config,
+    ));
     cmd.arg("--").arg(url);
     Ok(cmd)
 }
@@ -659,7 +661,7 @@ pub(crate) async fn enumerate_gallery_files_streamed(
             referer_context: None,
             filter,
             proxy: None,
-            login: None,
+            login_config: None,
         },
         items_tx,
     )
@@ -1944,8 +1946,7 @@ done
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_file(&argvfile);
 
-        let login =
-            crate::download_auth::LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        let config = std::path::Path::new("/tmp/grab-login.json");
         let _ = probe_gallery_with_proxy(
             &script,
             "https://example.com/",
@@ -1954,17 +1955,23 @@ done
             None,
             None,
             None,
-            Some(&login),
+            Some(config),
         )
         .await;
         let argv = std::fs::read_to_string(&argvfile).expect("fake tool never ran");
         let lines: Vec<&str> = argv.lines().collect();
-        let cred = lines.iter().position(|l| *l == "-u").expect("-u missing");
-        assert_eq!(lines.get(cred + 1), Some(&"alice"), "argv:\n{argv}");
-        let pass = lines.iter().position(|l| *l == "-p").expect("-p missing");
-        assert_eq!(lines.get(pass + 1), Some(&"s3cret"), "argv:\n{argv}");
+        let cred = lines.iter().position(|l| *l == "-c").expect("-c missing");
+        assert_eq!(
+            lines.get(cred + 1),
+            Some(&"/tmp/grab-login.json"),
+            "argv:\n{argv}"
+        );
+        assert!(
+            !lines.contains(&"-p"),
+            "password must not be in argv:\n{argv}"
+        );
         let sep = lines.iter().position(|l| *l == "--").expect("-- missing");
-        assert!(pass < sep, "credentials must precede --:\n{argv}");
+        assert!(cred < sep, "config must precede --:\n{argv}");
     }
 
     /// A login-walled probe must surface the backend's own words (stderr),
@@ -2084,7 +2091,7 @@ done
                 referer_context: None,
                 filter: crate::gallery_argv::GalleryFilter::All,
                 proxy: None,
-                login: None,
+                login_config: None,
             },
         )
         .await
@@ -2098,9 +2105,8 @@ done
 
     /// Picker enumeration must carry the same card credentials as the probe.
     #[test]
-    fn enumerate_command_carries_login_credentials() {
-        let login =
-            crate::download_auth::LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+    fn enumerate_command_carries_login_config() {
+        let config = std::path::Path::new("/tmp/grab-login.json");
         let cmd = enumerate_command(
             std::path::Path::new("/nonexistent/gallery-dl"),
             "https://example.com/",
@@ -2111,7 +2117,7 @@ done
                 referer_context: None,
                 filter: crate::gallery_argv::GalleryFilter::All,
                 proxy: None,
-                login: Some(&login),
+                login_config: Some(config),
             },
             true,
         )
@@ -2121,12 +2127,17 @@ done
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let cred = args.iter().position(|a| a == "-u").expect("-u missing");
-        assert_eq!(args.get(cred + 1).map(String::as_str), Some("alice"));
-        let pass = args.iter().position(|a| a == "-p").expect("-p missing");
-        assert_eq!(args.get(pass + 1).map(String::as_str), Some("s3cret"));
+        let cred = args.iter().position(|a| a == "-c").expect("-c missing");
+        assert_eq!(
+            args.get(cred + 1).map(String::as_str),
+            Some("/tmp/grab-login.json")
+        );
+        assert!(
+            !args.iter().any(|a| a == "-p"),
+            "password must not be in argv: {args:?}"
+        );
         let sep = args.iter().position(|a| a == "--").expect("-- missing");
-        assert!(pass < sep, "credentials must precede --: {args:?}");
+        assert!(cred < sep, "config must precede --: {args:?}");
     }
 
     /// Regression: dropping the probe future (as `timeout()` does on expiry)

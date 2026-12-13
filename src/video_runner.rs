@@ -328,7 +328,7 @@ async fn run_video_playlist_download_inner(
             &job.page_url,
             RawDumpOptions {
                 cookies_browser: &job.cookies_browser,
-                login: job.login.as_ref(),
+                login_config: job.login_config.as_deref(),
                 timeout: Duration::from_secs(300),
                 fetch_proxy: job.proxy.as_ref(),
                 flat_playlist: true,
@@ -861,7 +861,7 @@ async fn run_video_download_inner(
                     &job.page_url,
                     job.referer.as_deref(),
                     &job.cookies_browser,
-                    job.login.as_ref(),
+                    job.login_config.as_deref(),
                     Duration::from_secs(300),
                     job.proxy.as_ref(),
                     job.playlist_item_id.as_deref(),
@@ -895,7 +895,13 @@ async fn run_video_download_inner(
                 // No picked entry: the spawner expands the collection into per-item rows instead of failing it.
                 Ok(FetchedVideo::Playlist(pl)) => return Ok(VideoOutcome::Expand(pl.into())),
                 Err(e) if attempt + 1 < 3 && e.is_retryable_fetch() => {
-                    tracing::info!("video resolve failed, retrying: {e}");
+                    let scrubbed = crate::backend_debug::redact_query_tokens(
+                        &crate::download_auth::scrub_secret(
+                            &e.to_string(),
+                            job.login_password.as_ref().map(|p| p.as_str()),
+                        ),
+                    );
+                    tracing::info!("video resolve failed, retrying: {scrubbed}");
                     if await_video_operation_or_stop(
                         &mut abort,
                         tokio::time::sleep(Duration::from_secs(u64::from(attempt) + 1)),
@@ -2560,7 +2566,9 @@ pub(crate) async fn resolve_subtitle_lang(
     argv.extend(["--skip-download".to_string(), "--dump-json".to_string()]);
     argv.extend(proxy_cli_args(job.proxy.as_ref()));
     crate::video_argv::push_ytdlp_source_headers(&mut argv, job);
-    argv.extend(crate::download_auth::ytdlp_login_args(job.login.as_ref()));
+    argv.extend(crate::download_auth::ytdlp_config_args(
+        job.login_config.as_deref(),
+    ));
     // The subtitle probe extracts too, so it uses the same handoff jar (or
     // configured browser) plus the shared identity tail ending in `-- <url>`.
     argv.extend(crate::extension_server::ytdlp_spawn_identity(

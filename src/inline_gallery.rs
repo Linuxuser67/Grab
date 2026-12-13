@@ -265,13 +265,40 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
     let total_started = std::time::Instant::now();
     let url = ctx.url.to_string();
     let host = crate::video_probe::page_host(&url);
+    // Staging failure is a hard error, never a silent anonymous probe
+    // (which would also poison the anonymous metadata cache slots).
+    let (ytdlp_config_guard, gallery_config_guard) = match &ctx.login {
+        Some(l) => {
+            match (
+                crate::download_auth::StagedLoginConfig::for_ytdlp(l),
+                crate::download_auth::StagedLoginConfig::for_gallery(l),
+            ) {
+                (Ok(y), Ok(g)) => (Some(y), Some(g)),
+                (Err(e), _) | (_, Err(e)) => {
+                    return DualProbeOutcome::Complete {
+                        gallery: Err(crate::gallery_tools::GalleryError::probe(format!(
+                            "{}: {e}",
+                            gettext("Could not stage sign-in credentials")
+                        ))),
+                        ytdlp: Err(crate::video_tools::VideoError::staging(format!(
+                            "{}: {e}",
+                            gettext("Could not stage sign-in credentials")
+                        ))),
+                    };
+                }
+            }
+        }
+        None => (None, None),
+    };
     // yt-dlp starts immediately: it uses the handoff jar or
     // --cookies-from-browser, not the exported file below.
     let ytdlp_fut = crate::video::fetch_video_infos(
         ctx.youtube_bin,
         url.clone(),
         ctx.browser.clone(),
-        ctx.login.clone(),
+        ytdlp_config_guard
+            .as_ref()
+            .map(|guard| guard.path().to_path_buf()),
         ctx.newest_first,
         ctx.proxy.clone(),
         ctx.referer.clone(),
@@ -305,9 +332,15 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
                 auth.user_agent.as_deref(),
                 ctx.proxy.as_ref(),
                 referer_context,
-                auth.login.as_ref(),
+                gallery_config_guard.as_ref().map(|guard| guard.path()),
             )
-            .await;
+            .await
+            .map_err(|e| {
+                crate::gallery_tools::GalleryError::probe(crate::download_auth::scrub_secret(
+                    &e.to_string(),
+                    ctx.login.as_ref().map(|l| l.password()),
+                ))
+            });
             // Errors may be transient and Retry must actually retry. Re-hash
             // after the probe: a replaced or removed jar must not store its
             // result under the old credentials' key.

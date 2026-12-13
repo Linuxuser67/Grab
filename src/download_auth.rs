@@ -103,12 +103,6 @@ fn valid_username(username: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn valid_password(password: &str) -> bool {
-    // No control characters (config-file/log safety); tab stays allowed —
-    // quoted config values carry it literally.
-    password.len() <= MAX_PASSWORD_LEN && !password.chars().any(|c| c.is_control() && c != '\t')
-}
-
 /// Backend output that means "this download needs sign-in", lowercased.
 /// Deliberately phrase-based: a bare 403 is usually hotlink protection, not
 /// a solvable login prompt, so it stays out.

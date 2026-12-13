@@ -1142,7 +1142,7 @@ async fn attempt_once(
                 claim.verify(&ctx.dest).await?;
                 if total.is_none()
                     && free_space_at(&ctx.dest)
-                        .is_some_and(|free| free < UNKNOWN_TOTAL_RESERVE_BYTES)
+                        .is_some_and(|free| free < unknown_total_reserve(downloaded))
                 {
                     return Err(AttemptFail::Retryable(gettext(
                         "Not enough free space to finish the download",
@@ -1980,6 +1980,17 @@ fn free_space_at(path: &std::path::Path) -> Option<u64> {
 
 /// Reserve kept free on unknown-length single-stream downloads.
 const UNKNOWN_TOTAL_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Floor for the unknown-total reserve, so a tiny download on a nearly
+/// full disk is not failed by the full reserve before it proves its size.
+const MIN_UNKNOWN_TOTAL_RESERVE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Free-space reserve for an unknown-length download that already has
+/// `downloaded` bytes: scales with progress (a small early download is
+/// not failed by the full reserve), capped at the fixed reserve above.
+pub(crate) fn unknown_total_reserve(downloaded: u64) -> u64 {
+    downloaded.clamp(MIN_UNKNOWN_TOTAL_RESERVE_BYTES, UNKNOWN_TOTAL_RESERVE_BYTES)
+}
 
 /// Extract the validator from a response: strong ETag preferred, Last-Modified
 /// fallback. Weak ETags are skipped (never valid for If-Range).

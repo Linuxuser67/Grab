@@ -10788,6 +10788,19 @@ fn exceeds_declared_total_caps_the_write_loop() {
 }
 
 #[test]
+fn unknown_total_reserve_scales_with_downloaded() {
+    use crate::download_fetch::unknown_total_reserve;
+    // Tiny/early downloads are not failed by the full 256 MiB floor.
+    assert_eq!(unknown_total_reserve(0), 8 * 1024 * 1024);
+    assert_eq!(unknown_total_reserve(1024), 8 * 1024 * 1024);
+    // Mid-download: reserve tracks progress.
+    assert_eq!(unknown_total_reserve(64 * 1024 * 1024), 64 * 1024 * 1024);
+    // Large downloads keep the full fixed reserve.
+    assert_eq!(unknown_total_reserve(1024 * 1024 * 1024), 256 * 1024 * 1024);
+    assert_eq!(unknown_total_reserve(u64::MAX), 256 * 1024 * 1024);
+}
+
+#[test]
 fn validator_changed_compares_same_kind_only() {
     use crate::download_fetch::validator_changed;
     let lm = "Wed, 21 Oct 2026 07:28:00 GMT";

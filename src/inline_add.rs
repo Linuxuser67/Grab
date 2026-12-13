@@ -1474,8 +1474,10 @@ pub(crate) struct VideoStep {
 
 /// Whether the entered credentials count as complete enough to collapse
 /// the sign-in rows behind their summary. Username-only logins count.
-fn signin_complete(username: &str, _password: &str) -> bool {
-    !username.trim().is_empty()
+fn signin_complete(username: &str, password: &str) -> bool {
+    // Single completeness definition: exactly what an attempt requires.
+    crate::download_auth::LoginCredentials::new(username.to_string(), password.to_string())
+        .is_some()
 }
 
 /// One-line state summary for the Site sign-in switch row: the prompt
@@ -1505,9 +1507,6 @@ pub(crate) fn step_login(step: &VideoStep) -> Option<crate::download_auth::Login
     )
 }
 
-/// Persist the card's credentials to the keyring when the user opted in
-/// with the Remember switch. Fire-and-forget on the main context:
-/// failures leave the session-only attempt untouched.
 /// Refresh the Site sign-in row subtitle from the current field state.
 fn sync_signin_summary(step: &VideoStep) {
     let summary = signin_summary(
@@ -1535,6 +1534,11 @@ fn collapse_signin_if_complete(step: &VideoStep) {
 
 /// Reopen the credential rows from their collapsed summary state.
 fn expand_signin(step: &VideoStep) {
+    if !step.signin_switch.is_active() {
+        step.login_collapsed.set(false);
+        step.login_edit_btn.set_visible(false);
+        return;
+    }
     step.login_collapsed.set(false);
     step.login_revealer.set_visible(true);
     step.login_revealer.set_reveal_child(true);
@@ -1542,6 +1546,9 @@ fn expand_signin(step: &VideoStep) {
     step.login_username.grab_focus();
 }
 
+/// Persist the card's credentials to the keyring when the user opted in
+/// with the Remember switch. Fire-and-forget on the main context:
+/// failures leave the session-only attempt untouched.
 pub(crate) fn remember_step_login(step: &VideoStep) {
     collapse_signin_if_complete(step);
     if !step.signin_switch.is_active() || !step.login_remember.is_active() {
@@ -2040,6 +2047,7 @@ fn should_auto_reveal_signin(message: &str, switch_on: bool) -> bool {
 pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
     // Classify on the original text (the appended hint contains no needle).
     let reveal_signin = should_auto_reveal_signin(message, v.signin_switch.is_active());
+    let auth_required = crate::download_auth::auth_failure_hint(message).is_some();
     // Auth-demanding probe failures get the sign-in guidance appended.
     let message = crate::download_auth::with_auth_hint(message.to_string());
     hide_video_step(v);
@@ -2064,6 +2072,10 @@ pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
     if v.card_open.get() && reveal_signin {
         v.signin_switch.set_active(true);
         v.login_username.grab_focus();
+    } else if v.card_open.get() && v.login_collapsed.get() && auth_required {
+        // Wrong credentials behind the summary: reopen for correction
+        // instead of silently replaying them on Retry.
+        expand_signin(v);
     }
 }
 
@@ -3888,9 +3900,9 @@ fn wire_video_preview(step: Rc<VideoStep>) {
             forget_step_login(&step, None, username);
         });
     }
-    // Edit button reopens the collapsed summary; leaving the password row
-    // with complete credentials collapses it again; typing refreshes the
-    // summary subtitle live.
+    // Edit button reopens the collapsed summary; leaving the whole
+    // revealed section with complete credentials collapses it again;
+    // typing refreshes the summary subtitle live.
     {
         let step_weak = Rc::downgrade(&step);
         step.login_edit_btn.connect_clicked(move |_| {
@@ -3907,7 +3919,9 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                 collapse_signin_if_complete(&step);
             }
         });
-        step.login_password.add_controller(focus);
+        // On the whole revealed section, not the password row: leaving for
+        // the Remember switch inside the section must not collapse it.
+        step.login_revealer.add_controller(focus);
     }
     {
         let step_weak = Rc::downgrade(&step);
@@ -3959,7 +3973,11 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                     step_c.login_password.set_text(login.password());
                     step_c.login_remember.set_active(true);
                     step_c.signin_switch.set_active(true);
-                    collapse_signin_if_complete(&step_c);
+                    // Never collapse under an active editor: focus-leave or
+                    // submit collapses later if the fields stay untouched.
+                    if !step_c.login_revealer.is_focus() {
+                        collapse_signin_if_complete(&step_c);
+                    }
                 });
             });
         });
@@ -6473,12 +6491,18 @@ mod tests {
     }
 
     #[test]
-    fn signin_complete_needs_a_username() {
+    fn signin_complete_matches_credential_validity() {
         assert!(signin_complete("alice", "s3cret"));
         assert!(signin_complete("alice", ""));
         assert!(signin_complete("  alice  ", "s3cret"));
         assert!(!signin_complete("", "s3cret"));
         assert!(!signin_complete("   ", ""));
+        // Same validity rules as the attempt itself: anything step_login
+        // would reject must not collapse behind a "signed in" summary.
+        assert!(!signin_complete("al ice", "pw"));
+        assert!(!signin_complete("-alice", "pw"));
+        assert!(!signin_complete("alice", "-pw"));
+        assert!(!signin_complete("alice", "p\nw"));
     }
 
     #[test]
@@ -6486,12 +6510,15 @@ mod tests {
         let prompt = signin_summary("", false, false);
         assert!(!prompt.is_empty());
         assert_eq!(signin_summary("alice", false, true), "alice");
+        // Wording pin: the summary says "saved in keyring" (maintainer decision).
         assert_eq!(
             signin_summary("alice", true, true),
             "alice · saved in keyring"
         );
         assert_eq!(signin_summary("alice", true, false), prompt);
         assert_eq!(signin_summary("  alice ", false, true), "alice");
+        assert_eq!(signin_summary("   ", true, true), prompt);
+        assert_eq!(signin_summary("", true, true), prompt);
     }
 
     #[test]

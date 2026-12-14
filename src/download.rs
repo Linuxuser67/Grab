@@ -2,7 +2,7 @@ use crate::file_names::{
     dedupe_filename, filename_from_url, fmt_bytes, name_stem, restrict_filename_ascii,
     sane_filename, shorten_filename,
 };
-use crate::runtime::{lock_recover, tokio_rt};
+use crate::runtime::{lock_strict, tokio_rt};
 use gettextrs::gettext;
 use gtk4::gio::prelude::*;
 use gtk4::{gio, glib};
@@ -418,7 +418,7 @@ impl FinalNameReservations {
     /// Leave one reservation alive for a discard finalizer to release after it
     /// has swept the moved file and row-owned staging.
     fn retain_path(&mut self, retained: &std::path::Path) {
-        let mut reservations = lock_recover(&self.reservations);
+        let mut reservations = lock_strict(&self.reservations);
         for path in self.paths.drain(..) {
             if path.as_path() != retained {
                 reservations.remove(&path);
@@ -429,7 +429,7 @@ impl FinalNameReservations {
 
 impl Drop for FinalNameReservations {
     fn drop(&mut self) {
-        let mut reservations = lock_recover(&self.reservations);
+        let mut reservations = lock_strict(&self.reservations);
         for path in &self.paths {
             reservations.remove(path);
         }
@@ -449,7 +449,7 @@ impl RenameReservation {
         reservations: &std::sync::Arc<std::sync::Mutex<Reservations>>,
         path: std::path::PathBuf,
     ) -> Self {
-        lock_recover(reservations).rename_insert(&path);
+        lock_strict(reservations).rename_insert(&path);
         Self {
             reservations: std::sync::Arc::clone(reservations),
             path,
@@ -459,7 +459,7 @@ impl RenameReservation {
 
 impl Drop for RenameReservation {
     fn drop(&mut self) {
-        lock_recover(&self.reservations).rename_remove(&self.path);
+        lock_strict(&self.reservations).rename_remove(&self.path);
         wake_queue();
     }
 }
@@ -1226,26 +1226,26 @@ impl DownloadManager {
 
     /// Whether `dest` has a row removal still tearing down (exact path and stem-wide sweep key).
     pub(crate) fn dest_reserved(&self, dest: &std::path::Path) -> bool {
-        lock_recover(&self.reservations).contains(dest)
+        lock_strict(&self.reservations).contains(dest)
     }
 
     /// Whether a rename currently holds `dest`. Undo refuses these claims, but
     /// may wait out a discard reservation.
     fn rename_reserved(&self, dest: &std::path::Path) -> bool {
-        lock_recover(&self.reservations).rename_contains(dest)
+        lock_strict(&self.reservations).rename_contains(dest)
     }
 
     /// Whether a discard still owns `dest` while its finalizer runs.
     fn discard_reserved(&self, dest: &std::path::Path) -> bool {
-        lock_recover(&self.reservations).discard_contains(dest)
+        lock_strict(&self.reservations).discard_contains(dest)
     }
 
     fn reserve_dest(&self, dest: &std::path::Path) {
-        lock_recover(&self.reservations).insert(dest);
+        lock_strict(&self.reservations).insert(dest);
     }
 
     fn release_dest(&self, dest: &std::path::Path) {
-        lock_recover(&self.reservations).remove(dest);
+        lock_strict(&self.reservations).remove(dest);
     }
 
     /// Whether the row is currently capturing a live stream.

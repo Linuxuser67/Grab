@@ -447,7 +447,7 @@ impl DownloadManager {
                 // Serialize renames and drop stale generations: a sync
                 // write must never be rolled back by an older snapshot
                 // whose async write landed later.
-                let _write_guard = crate::runtime::lock_recover(&QUEUE_WRITE_LOCK);
+                let _write_guard = crate::runtime::lock_strict(&QUEUE_WRITE_LOCK);
                 if seq <= QUEUE_LAST_WRITTEN_SEQ.load(Ordering::Relaxed) {
                     // A newer generation already landed: this snapshot is
                     // durable by supersession, so report success.

@@ -21,3 +21,11 @@ pub(crate) fn lock_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         e.into_inner()
     })
 }
+
+/// Lock an invariant-bearing mutex (destination reservations, queue-write
+/// ordering): poison means the invariant may already be broken, so fail
+/// loudly instead of handing inconsistent state to the next locker.
+/// Cache-class locks keep `lock_recover` (safe to drop/rebuild).
+pub(crate) fn lock_strict<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().expect("lock poisoned: invariant-bearing mutex")
+}

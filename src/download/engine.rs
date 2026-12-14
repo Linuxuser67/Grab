@@ -15,7 +15,7 @@ use crate::download_row::DownloadItem;
 use crate::download_store::DownloadStatus;
 use crate::engine_msg::{DEST_EXISTS, EngineMsg};
 use crate::file_names::{dedupe_filename, fmt_bytes, name_stem, sane_filename};
-use crate::runtime::{lock_recover, tokio_rt};
+use crate::runtime::{lock_strict, tokio_rt};
 use crate::video::AttemptGate;
 use gettextrs::{gettext, ngettext};
 use gtk4::gio::prelude::*;
@@ -648,7 +648,7 @@ impl DownloadManager {
             .map(|item| (item.dest_dir().to_string(), item.filename().to_string()))
             .collect::<Vec<_>>();
         let reservations = std::sync::Arc::clone(&self.reservations);
-        let mut reserved = lock_recover(&reservations);
+        let mut reserved = lock_strict(&reservations);
         let mut candidates = Vec::with_capacity(8);
         let directory = std::path::Path::new(dir);
 

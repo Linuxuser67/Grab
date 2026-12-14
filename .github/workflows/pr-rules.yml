@@ -1,0 +1,53 @@
+name: PR rules
+
+# Non-bypassable PR-body gate: a pull request cannot pass CI until its
+# body follows .github/pull_request_template.md — all three sections
+# present and every mandatory checklist box ticked (or N/A justified
+# in the Verification evidence line). Runs on open/edit/synchronize so
+# ticking boxes in the web UI re-validates immediately.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-rules:
+    name: PR rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate PR body against the mandatory template
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          fail=0
+
+          for heading in '## What' '## Why' '## Verification'; do
+            if ! printf '%s\n' "$PR_BODY" | grep -qF "$heading"; then
+              echo "::error::PR body is missing the '$heading' section (see .github/pull_request_template.md)"
+              fail=1
+            fi
+          done
+
+          unchecked=$(printf '%s\n' "$PR_BODY" | grep -c '^- \[ \]' || true)
+          checked=$(printf '%s\n' "$PR_BODY" | grep -ci '^- \[x\]' || true)
+
+          if [ "$unchecked" != "0" ]; then
+            echo "::error::$unchecked mandatory checklist box(es) are unticked. Tick each only when done, or write N/A with a reason in the Verification evidence line."
+            printf '%s\n' "$PR_BODY" | grep '^- \[ \]' || true
+            fail=1
+          fi
+          if [ "$checked" -lt 5 ]; then
+            echo "::error::Only $checked mandatory box(es) ticked; all 5 must be ticked (or N/A-justified in the evidence line)."
+            fail=1
+          fi
+
+          if [ "$fail" != "0" ]; then
+            echo "PR rules gate: FAILED. Fix the PR body per .github/pull_request_template.md and push/edit — this check cannot be skipped."
+            exit 1
+          fi
+          echo "PR rules gate: OK ($checked boxes ticked, all sections present)."

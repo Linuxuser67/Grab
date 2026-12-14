@@ -32,6 +32,23 @@ next Flatpak build skips the ~10 min re-download.
 
 CI (`.github/workflows/ci.yml`) runs all three on push/PR.
 
+## Pull request rules (mandatory, gated)
+
+PRs must follow `.github/pull_request_template.md`: `## What`,
+`## Why`, and `## Verification` with every checklist box ticked.
+The `pr-rules` workflow (`.github/workflows/pr-rules.yml`) fails any
+PR whose body is missing a section or leaves a box unticked — tick a
+box only when done; where an item truly cannot apply, write N/A with
+a reason in the Verification evidence line instead of ticking it.
+The gate cannot be skipped: edit the body until it passes.
+
+The checklist codifies how this repo’s PRs are actually verified:
+tests first (CI red by name before the fix), all CI green on the
+final tip, Rust best-practice basics (short lock scopes — never hold
+a guard across `.await` or a callback that re-locks; no new
+`unwrap()` outside tests), no secrets in argv/logs, gettext for
+user-visible strings, and one finding/cluster per PR.
+
 ## UI changes
 
 Follow the GNOME HIG: `AdwApplicationWindow` + `HeaderBar`, `AdwPreferencesDialog`

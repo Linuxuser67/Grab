@@ -58,6 +58,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.10~beta.11" type="development" date="2026-12-14">
+      <description>
+        <ul>
+          <li>Fixed torrent rows not being durably marked as started after a successful add, so reopening Grab-owned torrent files after a restart no longer needs the retry confirmation.</li>
+          <li>Fixed a race where cancelling a torrent and immediately re-adding it could adopt a handle that was still being deleted from the session.</li>
+          <li>OAuth and API key hints now name the gallery-dl config file for the install Grab is running as (Flatpak or native).</li>
+          <li>Cookie imports now accept single-label host cookies such as localhost while still rejecting cookies scoped to a whole public suffix, and large exports count accepted cookies faster.</li>
+          <li>Hardened downloads against overflowing Content-Range values, and malformed configured proxies now log a warning instead of falling through silently.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.10~beta.10" type="development" date="2026-12-14">
       <description>
         <ul>

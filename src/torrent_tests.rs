@@ -212,12 +212,11 @@ async fn resumed_handle_releases_the_active_lock() {
     assert!(found.is_none());
     // The lock must be free again immediately: re-acquiring it (as
     // unpause_adopted does) must not block.
-    let relocked = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        ACTIVE.lock(),
-    )
-    .await;
-    assert!(relocked.is_ok(), "ACTIVE lock still held after resumed_handle");
+    let relocked = tokio::time::timeout(std::time::Duration::from_secs(2), ACTIVE.lock()).await;
+    assert!(
+        relocked.is_ok(),
+        "ACTIVE lock still held after resumed_handle"
+    );
     ACTIVE.lock().await.remove(&id);
 }
 

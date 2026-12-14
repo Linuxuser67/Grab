@@ -17,7 +17,10 @@ pub(crate) struct BoundedReader<'reader, R> {
 
 impl<'reader, R> BoundedReader<'reader, R> {
     pub(crate) fn new(inner: &'reader mut R, start: u64, end: u64) -> Self {
-        debug_assert!(start <= end, "BoundedReader range start {start} exceeds end {end}");
+        debug_assert!(
+            start <= end,
+            "BoundedReader range start {start} exceeds end {end}"
+        );
         Self { inner, start, end }
     }
 }

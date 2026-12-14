@@ -1590,7 +1590,7 @@ async fn unpause_adopted(session: &Arc<Session>, id: u64, handle: &ManagedTorren
 /// Pause a torrent, logging failure with context instead of swallowing
 /// it (a failed terminal pause leaves the torrent live behind a
 /// finished/failed row, invisibly, without this).
-async fn pause_logged(session: &Arc<Session>, handle: &ManagedTorrentHandle, context: &str) {
+async fn pause_logged(session: &Session, handle: &ManagedTorrentHandle, context: &str) {
     if let Err(error) = session.pause(handle).await {
         tracing::warn!(
             info_hash = %handle.info_hash().as_string(),
@@ -1602,7 +1602,7 @@ async fn pause_logged(session: &Arc<Session>, handle: &ManagedTorrentHandle, con
 }
 
 /// Delete a torrent from the session, logging failure with context.
-async fn delete_logged(session: &Arc<Session>, id: TorrentIdOrHash, context: &str) {
+async fn delete_logged(session: &Session, id: TorrentIdOrHash, context: &str) {
     if let Err(error) = session.delete(id, false).await {
         tracing::warn!(%context, error = %error, "torrent session delete failed");
     }
@@ -2431,7 +2431,12 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                 // that never arrived (slow load) keeps the entry for
                 // the next spawn instead of deleting a good torrent.
                 if should_delete_hostile_entry(metadata_hostile) {
-                    delete_logged(&session, TorrentIdOrHash::Hash(hash_id), "hostile metadata evict").await;
+                    delete_logged(
+                        &session,
+                        TorrentIdOrHash::Hash(hash_id),
+                        "hostile metadata evict",
+                    )
+                    .await;
                 }
                 fail(gettext("Invalid torrent file"));
                 return;

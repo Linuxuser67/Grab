@@ -378,12 +378,20 @@ fn torrent_socks_url_accepts_only_socks() {
 
 #[test]
 fn torrent_session_proxy_changes_require_restart() {
-    let direct = SessionNetworkConfig { socks_proxy: None };
+    let direct = SessionNetworkConfig {
+        socks_proxy: None,
+        dht: false,
+        lsd: false,
+    };
     let socks = SessionNetworkConfig {
         socks_proxy: Some("socks5://127.0.0.1:9050".to_string()),
+        dht: false,
+        lsd: false,
     };
     let other_socks = SessionNetworkConfig {
         socks_proxy: Some("socks5://127.0.0.1:9051".to_string()),
+        dht: false,
+        lsd: false,
     };
 
     assert!(direct.ensure_matches(&direct).is_ok());

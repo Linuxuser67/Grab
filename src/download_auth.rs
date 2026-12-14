@@ -146,10 +146,12 @@ fn explicit_auth_kind(lower: &str) -> Option<SigninKind> {
     if lower.contains("oauth") || lower.contains("refresh-token") || lower.contains("access-token")
     {
         Some(SigninKind::OAuth)
-    } else if lower.contains("cookies") && !lower.contains("--username") {
-        // yt-dlp's "any" hint offers cookies *and* --username: that
-        // site accepts a password, so only a cookies-only hint (no
-        // --username offered) classifies as Cookies.
+    } else if lower.contains("--username") {
+        // yt-dlp's password/"any" hints name --username explicitly;
+        // the "any" hint also names cookies, so treat an offered
+        // --username as UsernamePassword before the cookies rule.
+        Some(SigninKind::UsernamePassword)
+    } else if lower.contains("cookies") {
         Some(SigninKind::Cookies)
     } else if lower.contains("api key") || lower.contains("api-key") || lower.contains("apikey") {
         Some(SigninKind::ApiKey)
@@ -203,8 +205,22 @@ pub fn auth_failure_hint(message: &str) -> Option<String> {
     signin_kind_for(message).map(signin_hint)
 }
 
-/// Append the auth guidance to `message` when it matches, once.
+/// Append the auth guidance to `message` when it matches, once. Any
+/// already-appended guidance counts for dedupe: the username/password
+/// hint itself mentions cookies, so reclassifying the combined text
+/// would otherwise append a second, different hint.
 pub fn with_auth_hint(message: String) -> String {
+    if [
+        SigninKind::UsernamePassword,
+        SigninKind::Cookies,
+        SigninKind::OAuth,
+        SigninKind::ApiKey,
+    ]
+    .iter()
+    .any(|kind| message.contains(&signin_hint(*kind)))
+    {
+        return message;
+    }
     let Some(hint) = auth_failure_hint(&message) else {
         return message;
     };

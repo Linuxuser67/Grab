@@ -3879,7 +3879,7 @@ fn build_video_preview(
     // Reopen affordance for the collapsed summary state (see
     // `collapse_signin_if_complete`); hidden until credentials complete.
     let login_edit_btn = gtk4::Button::builder()
-        .icon_name("edit-symbolic")
+        .icon_name("document-edit-symbolic")
         .css_classes(["flat"])
         .tooltip_text(gettext("Edit sign-in"))
         .valign(gtk4::Align::Center)

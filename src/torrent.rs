@@ -1691,7 +1691,7 @@ async fn maybe_evict(session: &Session, id: TorrentIdOrHash, finished: bool, see
         if let TorrentIdOrHash::Hash(hash) = &id {
             mark_resume_hint(&hash.as_string());
         }
-        delete_logged(&session, id, "evict finished torrent").await;
+        delete_logged(session, id, "evict finished torrent").await;
     }
 }
 
@@ -1928,7 +1928,7 @@ async fn poll_loop(
             }
         }
         let known_name = handle.name();
-        if should_suggest_name(suggested, known_name.as_deref(), &stub) {
+        if should_suggest_name(suggested, known_name.as_deref(), stub) {
             suggested = true;
             let name = known_name.expect("predicate saw a name");
             let short = shorten_filename(&name);

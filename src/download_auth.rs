@@ -144,8 +144,7 @@ fn explicit_auth_kind(lower: &str) -> Option<SigninKind> {
         Some(SigninKind::OAuth)
     } else if lower.contains("cookies") {
         Some(SigninKind::Cookies)
-    } else if lower.contains("api key") || lower.contains("api-key") || lower.contains("apikey")
-    {
+    } else if lower.contains("api key") || lower.contains("api-key") || lower.contains("apikey") {
         Some(SigninKind::ApiKey)
     } else {
         None

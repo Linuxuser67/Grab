@@ -58,6 +58,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.10~beta.10" type="development" date="2026-12-14">
+      <description>
+        <ul>
+          <li>Fixed torrent pause then resume in the same session wedging on Starting with no progress: a lock-scope deadlock in the resumed path is fixed, and pausing a resumed torrent works again too.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.10~beta.9" type="development" date="2026-12-14">
       <description>
         <ul>

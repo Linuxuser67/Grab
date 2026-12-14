@@ -1127,15 +1127,15 @@ fn late_older_handoff_cannot_replace_a_newer_same_url_jar() {
         newer_path.clone(),
         Some("New-UA".into()),
         started + Duration::from_secs(1),
-    ));
         pairing_generation(),
+    ));
     assert!(!store_handoff_cookies_at_gen(
         url,
         older_path.clone(),
         Some("Old-UA".into()),
         started,
-    ));
         pairing_generation(),
+    ));
 
     assert!(
         !older_path.exists(),
@@ -1166,15 +1166,15 @@ fn failed_older_handoff_cleanup_cannot_remove_a_newer_jar() {
         older_path.clone(),
         None,
         started,
-    ));
         pairing_generation(),
+    ));
     assert!(store_handoff_cookies_at_gen(
         url,
         newer_path.clone(),
         None,
         started + Duration::from_secs(1),
-    ));
         pairing_generation(),
+    ));
 
     discard_handoff_cookies_if_path_async(url, &older_path);
     assert_eq!(
@@ -1196,8 +1196,8 @@ fn finished_discard_removes_the_resolved_same_host_fallback_entry() {
         jar.clone(),
         None,
         Instant::now(),
-    ));
         pairing_generation(),
+    ));
 
     discard_handoff_cookies("https://discard-host.example/items/1.m3u8");
 
@@ -1224,15 +1224,15 @@ fn same_host_fallback_uses_request_order_not_staging_completion_order() {
         newer_path.clone(),
         None,
         started + Duration::from_secs(2),
-    ));
         pairing_generation(),
+    ));
     assert!(store_handoff_cookies_at_gen(
         older_url,
         older_path.clone(),
         None,
         started,
-    ));
         pairing_generation(),
+    ));
 
     let fallback_url = "https://ordered-host.example/playlist-item";
     assert_eq!(
@@ -1269,8 +1269,8 @@ fn approved_cookieless_handoff_hides_an_older_inflight_cookie_stage() {
         late_old_path.clone(),
         None,
         started
-    ));
         pairing_generation(),
+    ));
     assert!(
         late_old_path.exists(),
         "approved suppression hides but retains the old jar"
@@ -1302,8 +1302,8 @@ fn declined_cookieless_handoff_restores_an_older_inflight_cookie_stage() {
         late_old_path.clone(),
         None,
         started
-    ));
         pairing_generation(),
+    ));
     drop(pending);
     assert_eq!(
         handoff_cookie_args(url).get(1).map(String::as_str),
@@ -2344,8 +2344,8 @@ fn regenerate_purges_staged_handoff_cookies_and_replay_caches() {
         jar_path.clone(),
         None,
         Instant::now(),
-    ));
         pairing_generation(),
+    ));
     HANDOFF_REPLAY_CACHE
         .lock()
         .unwrap()

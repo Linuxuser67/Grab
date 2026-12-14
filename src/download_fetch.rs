@@ -2118,7 +2118,7 @@ pub(crate) fn accepts_content_range(
             last_byte,
             complete_length: Some(total),
         }) if first_byte == start
-            && last_byte + 1 == total
+            && last_byte.checked_add(1) == Some(total)
             && expected_total.is_none_or(|expected| expected == total)
     )
 }

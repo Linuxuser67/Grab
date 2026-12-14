@@ -679,6 +679,9 @@ pub(crate) fn spawn_piped_ytdlp(
     // Debug: log the full argv before spawning. as_std() gives the program
     // and args that were built via ytdlp_command() + cmd.args(argv).
     crate::backend_debug::log_command(&cmd);
+    // Belt-and-braces alongside the caller's process-group guard: if a
+    // pipe take() fails below, the child must not be orphaned alive.
+    cmd.kill_on_drop(true);
     let mut child = cmd.spawn().map_err(VideoError::runtime)?;
     let stdout = child
         .stdout

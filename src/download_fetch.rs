@@ -987,7 +987,7 @@ async fn attempt_once(
             // the old version, silently splicing two different files together.
             if let Some(session) = session_validator {
                 let (_, etag, last_modified) = response_validators(&resp);
-                if validator_changed(&session, etag.as_deref(), last_modified.as_deref()) {
+                if validator_changed(session, etag.as_deref(), last_modified.as_deref()) {
                     return Err(AttemptFail::Changed(gettext("File changed on server")));
                 }
             }

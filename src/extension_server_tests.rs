@@ -1122,17 +1122,19 @@ fn late_older_handoff_cannot_replace_a_newer_same_url_jar() {
     let older_path = write_handoff_cookies(url, &[cookie("c", "old")]).expect("older jar");
     let newer_path = write_handoff_cookies(url, &[cookie("c", "new")]).expect("newer jar");
 
-    assert!(store_handoff_cookies_at(
+    assert!(store_handoff_cookies_at_gen(
         url,
         newer_path.clone(),
         Some("New-UA".into()),
         started + Duration::from_secs(1),
+        pairing_generation(),
     ));
-    assert!(!store_handoff_cookies_at(
+    assert!(!store_handoff_cookies_at_gen(
         url,
         older_path.clone(),
         Some("Old-UA".into()),
         started,
+        pairing_generation(),
     ));
 
     assert!(
@@ -1159,17 +1161,19 @@ fn failed_older_handoff_cleanup_cannot_remove_a_newer_jar() {
     let older_path = write_handoff_cookies(url, &[cookie("c", "old")]).expect("older jar");
     let newer_path = write_handoff_cookies(url, &[cookie("c", "new")]).expect("newer jar");
 
-    assert!(store_handoff_cookies_at(
+    assert!(store_handoff_cookies_at_gen(
         url,
         older_path.clone(),
         None,
         started,
+        pairing_generation(),
     ));
-    assert!(store_handoff_cookies_at(
+    assert!(store_handoff_cookies_at_gen(
         url,
         newer_path.clone(),
         None,
         started + Duration::from_secs(1),
+        pairing_generation(),
     ));
 
     discard_handoff_cookies_if_path_async(url, &older_path);
@@ -1187,11 +1191,12 @@ fn finished_discard_removes_the_resolved_same_host_fallback_entry() {
     clear_handoff_cookies();
     let collection_url = "https://discard-host.example/collection";
     let jar = write_handoff_cookies(collection_url, &[cookie("c", "v")]).expect("jar");
-    assert!(store_handoff_cookies_at(
+    assert!(store_handoff_cookies_at_gen(
         collection_url,
         jar.clone(),
         None,
         Instant::now(),
+        pairing_generation(),
     ));
 
     discard_handoff_cookies("https://discard-host.example/items/1.m3u8");
@@ -1214,17 +1219,19 @@ fn same_host_fallback_uses_request_order_not_staging_completion_order() {
     // The newer request finishes staging first.
     let newer_path = write_handoff_cookies(newer_url, &[cookie("c", "new")]).expect("newer jar");
     let older_path = write_handoff_cookies(older_url, &[cookie("c", "old")]).expect("older jar");
-    assert!(store_handoff_cookies_at(
+    assert!(store_handoff_cookies_at_gen(
         newer_url,
         newer_path.clone(),
         None,
         started + Duration::from_secs(2),
+        pairing_generation(),
     ));
-    assert!(store_handoff_cookies_at(
+    assert!(store_handoff_cookies_at_gen(
         older_url,
         older_path.clone(),
         None,
         started,
+        pairing_generation(),
     ));
 
     let fallback_url = "https://ordered-host.example/playlist-item";
@@ -1257,11 +1264,12 @@ fn approved_cookieless_handoff_hides_an_older_inflight_cookie_stage() {
     suppression.keep();
 
     let late_old_path = write_handoff_cookies(url, &[cookie("c", "old")]).expect("late old jar");
-    assert!(store_handoff_cookies_at(
+    assert!(store_handoff_cookies_at_gen(
         url,
         late_old_path.clone(),
         None,
-        started
+        started,
+        pairing_generation(),
     ));
     assert!(
         late_old_path.exists(),
@@ -1289,11 +1297,12 @@ fn declined_cookieless_handoff_restores_an_older_inflight_cookie_stage() {
     suppression.release();
 
     let late_old_path = write_handoff_cookies(url, &[cookie("c", "old")]).expect("late old jar");
-    assert!(store_handoff_cookies_at(
+    assert!(store_handoff_cookies_at_gen(
         url,
         late_old_path.clone(),
         None,
-        started
+        started,
+        pairing_generation(),
     ));
     drop(pending);
     assert_eq!(
@@ -1311,6 +1320,7 @@ fn handoff_jar_usable_only_while_fresh() {
         user_agent: None,
         staged_at: SystemTime::now(),
         request_instant: Instant::now(),
+        pairing_generation: pairing_generation(),
     };
     assert!(handoff_jar_usable_at(&entry, entry.staged_at));
     assert!(!handoff_jar_usable_at(
@@ -2329,11 +2339,12 @@ fn regenerate_purges_staged_handoff_cookies_and_replay_caches() {
     let pairing = Pairing::load_or_create(&path).unwrap();
     let jar_path = write_handoff_cookies("https://example.com/collection", &[cookie("c", "v")])
         .expect("staged jar");
-    assert!(store_handoff_cookies_at(
+    assert!(store_handoff_cookies_at_gen(
         "https://example.com/collection",
         jar_path.clone(),
         None,
         Instant::now(),
+        pairing_generation(),
     ));
     HANDOFF_REPLAY_CACHE
         .lock()

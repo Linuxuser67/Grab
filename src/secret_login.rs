@@ -92,25 +92,39 @@ pub async fn store(host: &str, login: &LoginCredentials) {
     }
 }
 
-/// Forget remembered logins for this host+user. Clearing removes one
-/// (newest) match per call and duplicates per host are possible, so loop
-/// until the remembered user is gone (bounded).
+/// Forget remembered logins for this host+user. Duplicates per host are
+/// possible and lookup surfaces one at a time in no guaranteed order, so
+/// stopping at the first non-matching entry would bury the target under
+/// another user's newer entry. Instead: collect every other user's
+/// login (clearing as we go), then re-store the survivors. Bounded;
+/// best-effort like the rest of this module.
 pub async fn forget(host: &str, username: &str) {
     if username.is_empty() {
         return;
     }
+    let mut keep: Vec<LoginCredentials> = Vec::new();
     for _ in 0..8 {
-        match lookup(host).await {
-            Some(current) if current.username() == username => {
-                if libsecret::password_clear_future(Some(&schema()), attributes(host))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            _ => break,
+        let Some(current) = lookup(host).await else {
+            break;
+        };
+        let is_target = current.username() == username;
+        if libsecret::password_clear_future(Some(&schema()), attributes(host))
+            .await
+            .is_err()
+        {
+            // Restore what we already collected below, then stop.
+            break;
         }
+        if !is_target
+            && !keep
+                .iter()
+                .any(|k| k.username() == current.username() && k.password() == current.password())
+        {
+            keep.push(current);
+        }
+    }
+    for login in &keep {
+        store(host, login).await;
     }
 }
 

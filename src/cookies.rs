@@ -61,6 +61,12 @@ fn parse_netscape_line(line: &str) -> Option<(String, String)> {
     if url::Host::parse(domain.trim_start_matches('.')).is_err() {
         return None;
     }
+    // A Domain cookie scoped to an entire public suffix must not be
+    // adopted (parity with extension-cookie intake).
+    let undotted = domain.trim_start_matches('.');
+    if psl::suffix_str(undotted).is_some_and(|suffix| suffix.eq_ignore_ascii_case(undotted)) {
+        return None;
+    }
     // Set-Cookie shape; skip `;` values rather than truncating, keep Secure https-only.
     if value.contains(';') {
         return None;
@@ -108,6 +114,7 @@ fn url_for_domain(domain: &str) -> Option<url::Url> {
 
 /// Adopt exported cookies; one bad line can't poison the profile.
 pub(crate) fn jar_from_export(text: &str) -> (Arc<reqwest::cookie::Jar>, usize) {
+    use reqwest::cookie::CookieStore as _;
     let jar = Arc::new(reqwest::cookie::Jar::default());
     let mut count = 0;
     for line in text.lines() {
@@ -118,7 +125,19 @@ pub(crate) fn jar_from_export(text: &str) -> (Arc<reqwest::cookie::Jar>, usize) 
             continue;
         };
         jar.add_cookie_str(&cookie, &url);
-        count += 1;
+        // add_cookie_str returns () in this reqwest version: count the
+        // cookie only if the jar now actually serves it for this URL.
+        let name = cookie.split('=').next().unwrap_or_default();
+        if jar
+            .cookies(&url)
+            .and_then(|header| header.to_str().ok().map(|text| text.to_string()))
+            .is_some_and(|text| {
+                text.split(';')
+                    .any(|pair| pair.trim().starts_with(&format!("{name}=")))
+            })
+        {
+            count += 1;
+        }
     }
     (jar, count)
 }
@@ -577,6 +596,22 @@ mod tests {
             !cookie.contains("Secure"),
             "non-secure omits Secure: {cookie}"
         );
+    }
+
+    #[test]
+    fn netscape_public_suffix_domain_is_rejected() {
+        // A Domain cookie scoped to an entire public suffix must not
+        // be adopted from browser-cookie imports (extension cookies
+        // already reject these via the PSL check).
+        for line in [
+            ".co.uk\tTRUE\t/\tFALSE\t1893456000\tsid\tabc123",
+            ".com\tTRUE\t/\tFALSE\t1893456000\tsid\tabc123",
+        ] {
+            assert!(
+                parse_netscape_line(line).is_none(),
+                "public-suffix domain must be rejected: {line:?}"
+            );
+        }
     }
 
     #[test]

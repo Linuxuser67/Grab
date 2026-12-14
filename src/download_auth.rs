@@ -317,15 +317,12 @@ impl StagedLoginConfig {
 
 impl Drop for StagedLoginConfig {
     fn drop(&mut self) {
+        // Synchronous: staging is guaranteed tmpfs (the XDG_RUNTIME_DIR
+        // gate at write time), so unlink cannot stall on a slow disk —
+        // and a detached spawn_blocking could be skipped entirely when
+        // drop races process exit, leaving plaintext credentials behind.
         let path = std::mem::take(&mut self.0);
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => {
-                drop(runtime.spawn_blocking(move || std::fs::remove_file(path)));
-            }
-            Err(_) => {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -401,12 +398,96 @@ pub fn gallery_config_args(path: Option<&std::path::Path>) -> Vec<String> {
 /// including its common uppercase percent-encoded form (the shape a
 /// credentialed URL in backend stderr would take).
 pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
-    match secret {
-        Some(secret) if !secret.is_empty() => text
-            .replace(secret, "(redacted)")
-            .replace(&percent_encode(secret), "(redacted)"),
-        _ => text.to_string(),
+    let Some(secret) = secret.filter(|secret| !secret.is_empty()) else {
+        return text.to_string();
+    };
+    // Variant set, longest first: backends echo credentials back in
+    // several encodings (URL quoting styles, the shell-quoted config
+    // form, JSON unicode escapes, base64 Basic-auth). Longest-first
+    // keeps a shorter variant from corrupting a longer match.
+    let mut variants = vec![
+        secret.to_string(),
+        percent_encode(secret),
+        percent_encode_lower(secret),
+        form_encode(secret),
+        slash_safe_encode(secret),
+        config_quote(secret),
+        json_escape(secret),
+        base64_encode(secret.as_bytes()),
+    ];
+    variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
+    variants.dedup();
+    variants.iter().fold(text.to_string(), |text, variant| {
+        text.replace(variant.as_str(), "(redacted)")
+    })
+}
+
+fn percent_encode_lower(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02x}"));
+        }
     }
+    out
+}
+
+/// Python `quote_plus` shape: space as `+`, everything else percent-encoded.
+fn form_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else if byte == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// `quote` shape with `/` left literal.
+fn slash_safe_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// JSON string escaping as `ensure_ascii` dumps produce (`\uXXXX` for
+/// non-ASCII, short escapes for the usual controls).
+fn json_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            character if character.is_ascii() && !character.is_control() => out.push(character),
+            character => {
+                let mut units = [0u16; 2];
+                for unit in character.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 fn percent_encode(value: &str) -> String {
@@ -829,6 +910,49 @@ mod tests {
         assert_eq!(
             scrub_secret("see https://x.test/?pw=p%40ss%20word", Some("p@ss word")),
             "see https://x.test/?pw=(redacted)"
+        );
+    }
+
+    #[test]
+    fn scrub_secret_replaces_common_encodings() {
+        // Lowercase-hex percent encoding and quote_plus ('+' for
+        // space) are the forms Python-based backends emit in URLs.
+        assert_eq!(
+            scrub_secret(
+                "see https://x.test/?pw=p%40ss%20word%2fx",
+                Some("p@ss word/x")
+            ),
+            "see https://x.test/?pw=(redacted)"
+        );
+        assert_eq!(
+            scrub_secret(
+                "see https://x.test/?pw=p%40ss+word%2Fx",
+                Some("p@ss word/x")
+            ),
+            "see https://x.test/?pw=(redacted)"
+        );
+        // Slash-preserving quoting leaves '/' literal.
+        assert_eq!(
+            scrub_secret(
+                "see https://x.test/?pw=p%40ss%20word/x",
+                Some("p@ss word/x")
+            ),
+            "see https://x.test/?pw=(redacted)"
+        );
+        // The shell-quoted config form yt-dlp may echo back.
+        assert_eq!(
+            scrub_secret("config said 'p@ss word/x' twice", Some("p@ss word/x")),
+            "config said (redacted) twice"
+        );
+        // JSON unicode-escaped form (ensure_ascii dumps).
+        assert_eq!(
+            scrub_secret("json pw=p\\u00e4 ss end", Some("pä ss")),
+            "json pw=(redacted) end"
+        );
+        // Base64 (Basic-auth headers).
+        assert_eq!(
+            scrub_secret("Authorization: Basic cEBzcyB3b3JkL3g=", Some("p@ss word/x")),
+            "Authorization: Basic (redacted)"
         );
     }
 

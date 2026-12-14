@@ -911,6 +911,15 @@ impl DownloadManager {
                         }
                         PumpStep::Next
                     }
+                    EngineMsg::Owned => {
+                        // Torrent add succeeded: the row owns the data at
+                        // its destination from here, durably (HTTP/manifest
+                        // insert at spawn; torrents only know after add).
+                        if this.started.borrow_mut().insert(id) {
+                            this.persist_queue();
+                        }
+                        PumpStep::Next
+                    }
                     EngineMsg::TruncatePrefix { expected, ack } => {
                         this.pump_truncate_prefix(&item, id, generation, &mut st, expected, ack)
                             .await

@@ -32,6 +32,38 @@ next Flatpak build skips the ~10 min re-download.
 
 CI (`.github/workflows/ci.yml`) runs all three on push/PR.
 
+## Pull request rules (mandatory, gated)
+
+PRs must follow `.github/pull_request_template.md`: `## What`,
+`## Why`, and `## Verification` with every checklist box ticked.
+The `pr-rules` workflow (`.github/workflows/pr-rules.yml`) fails any
+PR whose body is missing a section or leaves a box unticked — tick a
+box only when done; where an item truly cannot apply, write N/A with
+a reason in the Verification evidence line instead of ticking it.
+The gate cannot be skipped: edit the body until it passes.
+
+The checklist codifies how this repo’s PRs are actually verified:
+
+| Stage | Skill / gate | When |
+|-------|--------------|------|
+| Writing | `rust-best-practices` | all Rust changes |
+| Review (before pushing) | `rust-review` + `code-review-and-quality` | self-review on every PR; findings fixed or listed in the PR |
+| Testing | `test-driven-development` | logic changes: tests first, CI red by name before the fix |
+| Security | `security-auditor` / `security-reviewer` | mandatory for auth/secrets/network/cookies changes |
+| UI | `designing-gnome-ui` | UI changes (HIG) |
+| Verification | `verification-before-completion` + all CI green | every PR, final tip |
+
+Short lock scopes are part of the writing rules: never hold a guard
+across `.await` or a callback that re-locks (tokio mutexes are not
+reentrant — that deadlock wedged torrent resume once).
+
+**Exceptions:** docs-only, workflow-only, release-prep, and
+formatting-only PRs may skip the skills/testing checklist by
+declaring it in the PR body (`Rules exception: <type> — <reason>`,
+types listed in the template). Sections are still required, the
+gate waives the boxes, and the reviewer confirms the exception is
+legitimate. Code-logic changes can never use it.
+
 ## UI changes
 
 Follow the GNOME HIG: `AdwApplicationWindow` + `HeaderBar`, `AdwPreferencesDialog`

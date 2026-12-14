@@ -125,6 +125,20 @@ impl PumpState {
     }
 }
 
+/// Whether a pump iteration changed the row's visible state enough to
+/// log it: first sighting, a status change, or a detail-text change.
+/// Diagnosis aid (`RUST_LOG=grab=debug`): the log then shows exactly
+/// what the row displayed (e.g. stuck on "Starting torrent…") and when.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+pub(crate) fn ui_state_should_log(
+    _last_status: Option<DownloadStatus>,
+    _last_detail: &str,
+    _status: DownloadStatus,
+    _detail: &str,
+) -> bool {
+    false
+}
+
 /// What a pump message handler decided: keep draining, or stop the pump.
 enum PumpStep {
     Next,

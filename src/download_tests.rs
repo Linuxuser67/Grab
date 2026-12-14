@@ -7351,6 +7351,38 @@ fn retryable_hinted_manifest_keeps_staging_and_retries_natively() {
 }
 
 #[test]
+fn ui_state_logging_follows_visible_changes() {
+    use crate::download_store::DownloadStatus;
+    // First sighting always logs (captures the spawn-time detail).
+    assert!(ui_state_should_log(
+        None,
+        "",
+        DownloadStatus::Downloading,
+        "Starting torrent…"
+    ));
+    // Detail change logs; identical state does not.
+    assert!(ui_state_should_log(
+        Some(DownloadStatus::Downloading),
+        "Starting torrent…",
+        DownloadStatus::Downloading,
+        "Fetching metadata…"
+    ));
+    assert!(!ui_state_should_log(
+        Some(DownloadStatus::Downloading),
+        "Fetching metadata…",
+        DownloadStatus::Downloading,
+        "Fetching metadata…"
+    ));
+    // Status change logs even with the same detail text.
+    assert!(ui_state_should_log(
+        Some(DownloadStatus::Downloading),
+        "Checking existing files…",
+        DownloadStatus::Paused,
+        "Checking existing files…"
+    ));
+}
+
+#[test]
 fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("torrent-seeding-phase");

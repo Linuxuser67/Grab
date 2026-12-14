@@ -1,0 +1,35 @@
+name: gen-deps (temporary)
+
+# One-off: regenerate Cargo.lock (cargo update within existing constraints)
+# and build-aux/cargo-sources.json on this branch, then push the result.
+# This workflow is deleted before the PR is opened.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: chore/deps-gen-ci
+      - name: Ensure cargo
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          cargo --version
+      - run: cargo update
+      - run: python3 build-aux/gen-cargo-sources.py
+      - name: Commit and push generated files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41808221+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock build-aux/cargo-sources.json
+          git commit -m "chore(deps): cargo update within existing constraints (CI-generated)"
+          git push

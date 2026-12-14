@@ -291,13 +291,27 @@ pub async fn run_gallery_download_with_proxy(
         }
     };
 
+    let mut last_activity = tokio::time::Instant::now();
     loop {
-        let read = reader.read(&mut chunk).await.map_err(|error| {
-            GalleryError::runtime(format!("couldn't read gallery-dl output: {error}"))
-        })?;
+        let deadline = last_activity + GALLERY_STALL_TIMEOUT;
+        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
+            Ok(read) => read.map_err(|error| {
+                GalleryError::runtime(format!("couldn't read gallery-dl output: {error}"))
+            })?,
+            Err(_) => {
+                if gallery_read_stalled(last_activity, tokio::time::Instant::now()) {
+                    return Err(GalleryError::runtime(format!(
+                        "gallery-dl stalled: no output for {}s",
+                        GALLERY_STALL_TIMEOUT.as_secs()
+                    )));
+                }
+                continue;
+            }
+        };
         if read == 0 {
             break;
         }
+        last_activity = tokio::time::Instant::now();
 
         for &byte in &chunk[..read] {
             if matches!(byte, b'\r' | b'\n') {
@@ -381,6 +395,18 @@ pub async fn run_gallery_download_with_proxy(
 
 /// Classify a gallery-dl run result for the UI.
 /// A non-clean exit with completed or skipped files remains a partial success.
+/// Silence budget for gallery-dl output: progress records arrive at
+/// sub-second intervals when healthy, so minutes of silence mean wedged.
+pub(crate) const GALLERY_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Whether gallery-dl output has been silent past the stall budget.
+pub(crate) fn gallery_read_stalled(
+    last_activity: tokio::time::Instant,
+    now: tokio::time::Instant,
+) -> bool {
+    now.saturating_duration_since(last_activity) > GALLERY_STALL_TIMEOUT
+}
+
 pub(crate) fn classify_result(
     files_completed: u32,
     skipped: u32,
@@ -404,6 +430,19 @@ mod tests {
     use super::*;
     use crate::gallery_argv::GalleryFilter;
     use std::path::PathBuf;
+
+    #[test]
+    fn gallery_stall_only_after_the_silence_budget() {
+        let last = tokio::time::Instant::now();
+        assert!(!gallery_read_stalled(
+            last,
+            last + std::time::Duration::from_secs(10)
+        ));
+        assert!(gallery_read_stalled(
+            last,
+            last + GALLERY_STALL_TIMEOUT + std::time::Duration::from_secs(1)
+        ));
+    }
 
     #[test]
     fn classify_result_clean_no_files_is_failure() {

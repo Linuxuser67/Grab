@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use yt_dlp::model::Video;
 
+pub(crate) use crate::runtime::{MAX_STDERR_BYTES, MAX_STDOUT_BYTES, read_bounded};
+
 /// Prepend Grab-managed tools to PATH without hiding system tools. gallery-dl may
 /// delegate HLS/DASH transfers to yt-dlp, which otherwise is invisible in Flatpak.
 pub(crate) fn prepend_user_lib_to_path(cmd: &mut tokio::process::Command) {
@@ -61,32 +63,6 @@ pub(crate) fn apply_configured_proxy_env(
 }
 
 const FETCH_TIMEOUT_SECS: u64 = 60;
-
-/// Byte ceilings for drained child pipes (the timeout bounds time, not memory; stdout carries the JSON document).
-pub(crate) const MAX_STDOUT_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_STDERR_BYTES: u64 = 1024 * 1024;
-
-/// Drain one child pipe with a hard byte ceiling (overflow fails as QuotaExceeded, never a bigger buffer).
-/// Always drains to EOF into a discard buffer so the child can never block on a full pipe.
-/// Shared with the gallery probe (same bounded-drain policy).
-pub(crate) async fn read_bounded(
-    stream: impl tokio::io::AsyncRead + Unpin,
-    limit: u64,
-) -> std::io::Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt as _;
-    let mut buf = Vec::new();
-    let mut reader = tokio::io::BufReader::new(stream);
-    (&mut reader).take(limit + 1).read_to_end(&mut buf).await?;
-    if buf.len() as u64 <= limit {
-        return Ok(buf);
-    }
-    let mut discard = [0u8; 8192];
-    while reader.read(&mut discard).await? != 0 {}
-    Err(std::io::Error::new(
-        std::io::ErrorKind::QuotaExceeded,
-        "child output exceeded the size limit",
-    ))
-}
 
 /// Whether yt-dlp's final diagnostic identifies a transient network/server failure.
 fn ytdlp_failure_is_retryable(detail: &str) -> bool {

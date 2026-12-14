@@ -135,6 +135,8 @@ struct Active {
 #[derive(Clone, PartialEq, Eq)]
 struct SessionNetworkConfig {
     socks_proxy: Option<String>,
+    dht: bool,
+    lsd: bool,
 }
 
 impl SessionNetworkConfig {
@@ -143,7 +145,7 @@ impl SessionNetworkConfig {
             Ok(())
         } else {
             Err(TorrentError::SessionProxyMismatch(gettext(
-                "The torrent engine is already running with different SOCKS5 proxy settings. Restart Grab to apply the new proxy.",
+                "The torrent engine is already running with different torrent network settings (proxy, DHT, or local discovery). Restart Grab to apply the new settings.",
             )))
         }
     }
@@ -1424,7 +1426,11 @@ async fn ensure_session(cfg: SessionConfig) -> Result<Arc<Session>, TorrentError
         blocklist_url,
         lsd,
     } = cfg;
-    let requested_network = SessionNetworkConfig { socks_proxy };
+    let requested_network = SessionNetworkConfig {
+        socks_proxy,
+        dht,
+        lsd,
+    };
 
     let state = SESSION
         .get_or_try_init(|| async {
@@ -1455,8 +1461,8 @@ async fn ensure_session(cfg: SessionConfig) -> Result<Arc<Session>, TorrentError
                     ..Default::default()
                 });
             }
-            // No live setter: applies here and per add. 0 = disabled; positive ports bind dual-stack.
-            if listen_port > 0 {
+            // No live setter: applies here and per add. 0 = disabled; any other value (incl. negative, a dconf-bypass attempt) goes through the clamp and fails loudly.
+            if listen_port != 0 {
                 let port = clamp_listen_port(listen_port)?;
                 opts.listen = Some(ListenerOptions {
                     listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, port).into(),
@@ -1553,7 +1559,7 @@ pub(crate) async fn sweep_session_orphans(keep: &std::collections::HashSet<Strin
             continue;
         }
         tracing::debug!(info_hash = %t.info_hash, "dropping orphaned session torrent");
-        let _ = session.delete(TorrentIdOrHash::Id(id), false).await;
+        delete_logged(&session, TorrentIdOrHash::Id(id), "orphan sweep").await;
     }
 }
 
@@ -1577,7 +1583,28 @@ async fn unpause_adopted(session: &Arc<Session>, id: u64, handle: &ManagedTorren
     // Scoped read: the guard must not span the pause await below.
     let paused = ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused);
     if paused {
-        let _ = session.pause(handle).await;
+        pause_logged(session, handle, "unpause re-check").await;
+    }
+}
+
+/// Pause a torrent, logging failure with context instead of swallowing
+/// it (a failed terminal pause leaves the torrent live behind a
+/// finished/failed row, invisibly, without this).
+async fn pause_logged(session: &Arc<Session>, handle: &ManagedTorrentHandle, context: &str) {
+    if let Err(error) = session.pause(handle).await {
+        tracing::warn!(
+            info_hash = %handle.info_hash().as_string(),
+            %context,
+            error = %error,
+            "torrent pause failed"
+        );
+    }
+}
+
+/// Delete a torrent from the session, logging failure with context.
+async fn delete_logged(session: &Arc<Session>, id: TorrentIdOrHash, context: &str) {
+    if let Err(error) = session.delete(id, false).await {
+        tracing::warn!(%context, error = %error, "torrent session delete failed");
     }
 }
 
@@ -1595,7 +1622,7 @@ pub(crate) fn pause_download(id: u64) {
             }
         };
         if let (Some(h), Some(session)) = (handle, session_handle()) {
-            let _ = session.pause(&h).await;
+            pause_logged(&session, &h, "pause_download").await;
         }
     });
 }
@@ -1664,7 +1691,7 @@ async fn maybe_evict(session: &Session, id: TorrentIdOrHash, finished: bool, see
         if let TorrentIdOrHash::Hash(hash) = &id {
             mark_resume_hint(&hash.as_string());
         }
-        let _ = session.delete(id, false).await;
+        delete_logged(&session, id, "evict finished torrent").await;
     }
 }
 
@@ -1829,9 +1856,8 @@ fn torrent_init_phase(metadata_known: bool) -> TorrentInitPhase {
 /// Whether the poll loop should send the torrent's real name now: only
 /// once, and only once a name different from the stub is known. The
 /// latch must not be spent on ticks where the name is not yet known.
-#[allow(dead_code)] // stub: wiring lands in the next commit
-fn should_suggest_name(_already_suggested: bool, _name: Option<&str>, _stub: &str) -> bool {
-    false
+fn should_suggest_name(already_suggested: bool, name: Option<&str>, stub: &str) -> bool {
+    !already_suggested && name.is_some_and(|name| name != stub)
 }
 
 fn torrent_initializing_stalled(
@@ -1901,16 +1927,13 @@ async fn poll_loop(
                 Err(_) => {}
             }
         }
-        if !suggested {
+        let known_name = handle.name();
+        if should_suggest_name(suggested, known_name.as_deref(), &stub) {
             suggested = true;
-            if let Some(name) = handle.name() {
-                let short = shorten_filename(&name);
-                if name != stub
-                    && sane_filename(&short)
-                    && tx.send(EngineMsg::SuggestName(short)).is_err()
-                {
-                    break;
-                }
+            let name = known_name.expect("predicate saw a name");
+            let short = shorten_filename(&name);
+            if sane_filename(&short) && tx.send(EngineMsg::SuggestName(short)).is_err() {
+                break;
             }
         }
         // Initializing stall bound: fail instead of holding the slot
@@ -1930,7 +1953,7 @@ async fn poll_loop(
                 // Pause before failing: an unpaused torrent stays live in
                 // the session (hash-checking/downloading) behind a Failed
                 // row, since eviction only acts on finished torrents.
-                let _ = session.pause(&handle).await;
+                pause_logged(&session, &handle, "stall fail").await;
                 let message = if metadata_seen {
                     gettext("Torrent stalled: no progress while checking completed pieces")
                 } else {
@@ -2056,7 +2079,7 @@ async fn poll_loop(
         }
         if stats.finished {
             if !seed.enabled {
-                let _ = session.pause(&handle).await;
+                pause_logged(&session, &handle, "finished (no seeding)").await;
                 let _ = tx.send(EngineMsg::Finished {
                     size: stats.total_bytes,
                     caption_sidecars: Vec::new(),
@@ -2072,10 +2095,13 @@ async fn poll_loop(
                 stats.total_bytes,
                 seed_uploaded_total,
             ) {
-                let _ = session.pause(&handle).await;
-                let _ = session
-                    .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
-                    .await;
+                pause_logged(&session, &handle, "seed limit reached").await;
+                delete_logged(
+                    &session,
+                    TorrentIdOrHash::Hash(handle.info_hash()),
+                    "seed limit reached",
+                )
+                .await;
                 let _ = tx.send(EngineMsg::Finished {
                     size: stats.total_bytes,
                     caption_sidecars: Vec::new(),
@@ -2405,7 +2431,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                 // that never arrived (slow load) keeps the entry for
                 // the next spawn instead of deleting a good torrent.
                 if should_delete_hostile_entry(metadata_hostile) {
-                    let _ = session.delete(TorrentIdOrHash::Hash(hash_id), false).await;
+                    delete_logged(&session, TorrentIdOrHash::Hash(hash_id), "hostile metadata evict").await;
                 }
                 fail(gettext("Invalid torrent file"));
                 return;
@@ -2542,7 +2568,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     // Scoped: `unpause_adopted` below re-locks ACTIVE.
     let paused_flag = ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused);
     if paused_flag {
-        let _ = session.pause(&handle).await;
+        pause_logged(&session, &handle, "terminal pause").await;
     } else if handle.is_paused() {
         // Adopted a persisted handle: session restore re-added it paused, but a
         // spawn always means "run" (fresh adds start live, so this is the

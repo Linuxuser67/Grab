@@ -23,7 +23,10 @@ pub(crate) fn aggregate(bits: &[bool], n: usize) -> Vec<bool> {
     }
     (0..n)
         .map(|i| {
-            let (lo, hi) = (i * bits.len() / n, (i + 1) * bits.len() / n);
+            let (lo, hi) = (
+                (i as u128 * bits.len() as u128 / n as u128) as usize,
+                ((i as u128 + 1) * bits.len() as u128 / n as u128) as usize,
+            );
             let span = hi.saturating_sub(lo).max(1);
             let done = bits[lo..hi.max(lo + 1)].iter().filter(|b| **b).count();
             2 * done >= span
@@ -68,13 +71,25 @@ impl SegmentState {
     }
 
     /// Missing `(piece index, start, end)` ranges, in order.
+    /// Tolerates misshapen deserialized state (total=0, surplus bitmap
+    /// entries): no ranges are invented past EOF and nothing underflows.
     pub(crate) fn missing(&self) -> Vec<(u64, u64, u64)> {
+        if self.total == 0 {
+            return Vec::new();
+        }
         let piece = piece_len(self.total);
         let mut out = Vec::new();
         for (i, done) in self.done.iter().enumerate() {
             if !done {
-                let start = i as u64 * piece;
-                out.push((i as u64, start, (start + piece).min(self.total) - 1));
+                let start = (i as u64).saturating_mul(piece);
+                if start >= self.total {
+                    continue;
+                }
+                out.push((
+                    i as u64,
+                    start,
+                    start.saturating_add(piece).min(self.total) - 1,
+                ));
             }
         }
         out

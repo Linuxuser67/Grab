@@ -67,8 +67,15 @@ impl AttemptGate {
     }
 
     /// Signal that one registered filesystem rollback has completed.
+    /// Saturates at zero: an unmatched finish must not wrap the counter
+    /// and wedge every later waiter.
     pub(crate) fn finish_rollback(&self) {
-        let previous = self.pending_rollbacks.fetch_sub(1, Ordering::AcqRel);
+        let previous = self
+            .pending_rollbacks
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                Some(count.saturating_sub(1))
+            })
+            .unwrap_or(0);
         debug_assert!(
             previous > 0,
             "rollback completion must have a matching registration"

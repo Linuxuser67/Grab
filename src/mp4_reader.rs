@@ -7,7 +7,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 pub(crate) const MAX_PARSER_READ_BYTES: u64 = 256 * 1024;
 
 /// Restrict parser reads and seeks to one resource, even when the underlying
-/// file contains adjacent resources or unrelated data.
+/// file contains adjacent resources or unrelated data. Seek positions are
+/// absolute file offsets (`SeekFrom::Start` is not relative to `start`).
 pub(crate) struct BoundedReader<'reader, R> {
     inner: &'reader mut R,
     start: u64,
@@ -16,6 +17,7 @@ pub(crate) struct BoundedReader<'reader, R> {
 
 impl<'reader, R> BoundedReader<'reader, R> {
     pub(crate) fn new(inner: &'reader mut R, start: u64, end: u64) -> Self {
+        debug_assert!(start <= end, "BoundedReader range start {start} exceeds end {end}");
         Self { inner, start, end }
     }
 }

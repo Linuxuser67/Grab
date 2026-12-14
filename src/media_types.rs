@@ -10,7 +10,10 @@ pub fn default_video_quality() -> String {
 
 /// Combo index for stored value; unknown falls back so hand-edited dconf can't desync combo. Pure.
 pub(crate) fn combo_index(values: &[&str], value: &str, fallback: usize) -> usize {
-    values.iter().position(|v| *v == value).unwrap_or(fallback)
+    values
+        .iter()
+        .position(|v| *v == value)
+        .unwrap_or_else(|| fallback.min(values.len().saturating_sub(1)))
 }
 
 /// Stored value for index; out-of-range falls back instead of panicking. Pure.

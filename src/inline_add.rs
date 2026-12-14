@@ -2117,8 +2117,7 @@ fn signin_section_visible(needed: bool, switch_on: bool) -> bool {
 
 /// Apply `signin_section_visible` to the section box.
 fn sync_signin_section_visibility(step: &VideoStep) {
-    let visible =
-        signin_section_visible(step.signin_needed.get(), step.signin_switch.is_active());
+    let visible = signin_section_visible(step.signin_needed.get(), step.signin_switch.is_active());
     step.signin_box.set_visible(visible);
 }
 

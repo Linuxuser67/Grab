@@ -964,17 +964,17 @@ async fn probe_ffmpeg_hls_extension_picky(ffmpeg_bin: &Path) -> Result<bool, Too
         match crate::runtime::wait_with_bounded_drains(child, std::time::Duration::from_secs(5))
             .await
         {
-        Ok(output) => {
-            group.disarm();
-            output
-        }
-        Err(crate::runtime::BoundedWaitError::Timeout) => {
-            return Err(ToolProbeError::Timeout);
-        }
-        Err(crate::runtime::BoundedWaitError::Io(error)) => {
-            return Err(ToolProbeError::Wait(error.to_string()));
-        }
-    };
+            Ok(output) => {
+                group.disarm();
+                output
+            }
+            Err(crate::runtime::BoundedWaitError::Timeout) => {
+                return Err(ToolProbeError::Timeout);
+            }
+            Err(crate::runtime::BoundedWaitError::Io(error)) => {
+                return Err(ToolProbeError::Wait(error.to_string()));
+            }
+        };
     if !status.success() {
         return Err(ToolProbeError::FailedExit);
     }

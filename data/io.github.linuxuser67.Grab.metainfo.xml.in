@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.10~beta.8" type="development" date="2026-12-14">
+      <description>
+        <ul>
+          <li>Magnet downloads now say Fetching metadata while the torrent metadata resolves, instead of sitting on Starting.</li>
+          <li>The username and password sign-in prompt now appears only when a site actually authenticates that way, classified from the backend output: cookies-only and OAuth sites get matching guidance (browser cookies in Preferences, or connecting via gallery-dl OAuth) instead of a password form they cannot use.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.10~beta.7" type="development" date="2026-12-14">
       <description>
         <ul>

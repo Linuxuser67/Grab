@@ -1,5 +1,5 @@
 project('grab', 'rust',
-  version: '6.6.10-beta.6',
+  version: '6.6.10-beta.7',
   meson_version: '>= 0.59.0',
   license: 'GPL-3.0-only',
 )

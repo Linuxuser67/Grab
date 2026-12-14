@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.6.10~beta.7" type="development" date="2026-12-14">
+      <description>
+        <ul>
+          <li>The Site sign-in section now appears only when a download actually needs it (an auth prompt from the backend or a remembered login for the site) instead of on every new download, and stays reachable once shown.</li>
+          <li>Torrent and magnet resume now reports the file-check honestly: a Checking existing files phase with the examined percentage, holding the resumed progress bar steady instead of sweeping to a fake complete and snapping back.</li>
+          <li>Small polish: the Edit sign-in button uses the standard Adwaita edit icon, and sign-in staging errors now say exactly what is unavailable.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.10~beta.6" type="development" date="2026-12-13">
       <description>
         <ul>

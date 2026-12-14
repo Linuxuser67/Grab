@@ -7352,6 +7352,7 @@ fn retryable_hinted_manifest_keeps_staging_and_retries_natively() {
 
 #[test]
 fn ui_state_logging_follows_visible_changes() {
+    use super::engine::ui_state_should_log;
     use crate::download_store::DownloadStatus;
     // First sighting always logs (captures the spawn-time detail).
     assert!(ui_state_should_log(

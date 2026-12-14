@@ -193,6 +193,19 @@ pub fn signin_kind_for(message: &str) -> Option<SigninKind> {
     auth_failure_kind(message)
 }
 
+/// gallery-dl config sentence for OAuth/API-key hints: the Flatpak
+/// sandbox path is wrong advice for native installs, so name the path
+/// that applies to how Grab is running.
+fn gallery_dl_config_sentence_for(_flatpak: bool) -> String {
+    gettext(
+        "Under Flatpak its config is ~/.var/app/io.github.linuxuser67.Grab/config/gallery-dl/config.json.",
+    )
+}
+
+fn gallery_dl_config_sentence() -> String {
+    gallery_dl_config_sentence_for(crate::video_tools::in_flatpak())
+}
+
 fn signin_hint(kind: SigninKind) -> String {
     match kind {
         SigninKind::UsernamePassword => gettext(
@@ -201,11 +214,19 @@ fn signin_hint(kind: SigninKind) -> String {
         SigninKind::Cookies => gettext(
             "This download needs sign-in. Log in to the site in your browser, then set browser cookies in Preferences and retry.",
         ),
-        SigninKind::OAuth => gettext(
-            "This download needs OAuth sign-in. Connect the site using gallery-dl's OAuth flow and retry. Under Flatpak its config is ~/.var/app/io.github.linuxuser67.Grab/config/gallery-dl/config.json.",
+        SigninKind::OAuth => format!(
+            "{} {}",
+            gettext(
+                "This download needs OAuth sign-in. Connect the site using gallery-dl's OAuth flow and retry."
+            ),
+            gallery_dl_config_sentence()
         ),
-        SigninKind::ApiKey => gettext(
-            "This download needs an API key. Add the site's API key to its gallery-dl configuration and retry. Under Flatpak that file is ~/.var/app/io.github.linuxuser67.Grab/config/gallery-dl/config.json.",
+        SigninKind::ApiKey => format!(
+            "{} {}",
+            gettext(
+                "This download needs an API key. Add the site's API key to its gallery-dl configuration and retry."
+            ),
+            gallery_dl_config_sentence()
         ),
     }
 }
@@ -597,6 +618,21 @@ mod tests {
         assert_eq!(
             auth_failure_kind("This site requires an API key"),
             Some(ApiKey)
+        );
+    }
+
+    #[test]
+    fn gallery_dl_config_hint_names_the_running_installs_path() {
+        let native = gallery_dl_config_sentence_for(false);
+        assert!(
+            native.contains(".config/gallery-dl/config.json"),
+            "{native}"
+        );
+        assert!(!native.contains(".var/app"), "{native}");
+        let flatpak = gallery_dl_config_sentence_for(true);
+        assert!(
+            flatpak.contains(".var/app/io.github.linuxuser67.Grab/config/gallery-dl/config.json"),
+            "{flatpak}"
         );
     }
 

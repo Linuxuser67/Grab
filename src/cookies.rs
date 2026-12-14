@@ -61,6 +61,12 @@ fn parse_netscape_line(line: &str) -> Option<(String, String)> {
     if url::Host::parse(domain.trim_start_matches('.')).is_err() {
         return None;
     }
+    // A Domain cookie scoped to an entire public suffix must not be
+    // adopted (parity with extension-cookie intake).
+    let undotted = domain.trim_start_matches('.');
+    if psl::suffix_str(undotted).is_some_and(|suffix| suffix.eq_ignore_ascii_case(undotted)) {
+        return None;
+    }
     // Set-Cookie shape; skip `;` values rather than truncating, keep Secure https-only.
     if value.contains(';') {
         return None;
@@ -117,8 +123,9 @@ pub(crate) fn jar_from_export(text: &str) -> (Arc<reqwest::cookie::Jar>, usize) 
         let Some(url) = url_for_domain(&domain) else {
             continue;
         };
-        jar.add_cookie_str(&cookie, &url);
-        count += 1;
+        if jar.add_cookie_str(&cookie, &url) {
+            count += 1;
+        }
     }
     (jar, count)
 }

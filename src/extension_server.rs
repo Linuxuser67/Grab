@@ -700,6 +700,9 @@ struct HandoffCookies {
     /// Monotonic request-order marker captured before async staging, so a
     /// slow old request cannot overtake a newer handoff.
     request_instant: Instant,
+    /// Pairing generation the staging request was verified under.
+    /// Rotation revokes older jars at lookup (mirrors caption stamps).
+    pairing_generation: u64,
 }
 
 #[derive(Clone)]
@@ -1085,7 +1088,13 @@ impl Drop for HandoffCookieCleanup<'_> {
 /// Test helper that stores a cookie file with the current request time.
 #[cfg(test)]
 pub(crate) fn store_handoff_cookies(url: &str, path: PathBuf, user_agent: Option<String>) {
-    let _ = store_handoff_cookies_at(url, path, user_agent, Instant::now());
+    let _ = store_handoff_cookies_at(
+        url,
+        path,
+        user_agent,
+        Instant::now(),
+        pairing_generation(),
+    );
 }
 
 /// Store a jar using the request's start time, not the time its async staging
@@ -1096,6 +1105,22 @@ fn store_handoff_cookies_at(
     path: PathBuf,
     user_agent: Option<String>,
     request_instant: Instant,
+) -> bool {
+    store_handoff_cookies_at_gen(
+        url,
+        path,
+        user_agent,
+        request_instant,
+        pairing_generation(),
+    )
+}
+
+fn store_handoff_cookies_at_gen(
+    url: &str,
+    path: PathBuf,
+    user_agent: Option<String>,
+    request_instant: Instant,
+    pairing_generation: u64,
 ) -> bool {
     let Some(key) = handoff_key(url) else {
         let _ = std::fs::remove_file(path);
@@ -1128,9 +1153,13 @@ fn store_handoff_cookies_at(
         user_agent,
         staged_at: SystemTime::now(),
         request_instant,
+        pairing_generation,
     };
+    // Unlinks are collected and executed after the guard drops: no
+    // filesystem I/O under the global handoff lock.
+    let mut stale_paths: Vec<PathBuf> = Vec::new();
     if let Some(old) = store.by_key.insert(key.clone(), entry) {
-        let _ = std::fs::remove_file(old.path);
+        stale_paths.push(old.path);
     }
     store.order.retain(|candidate| candidate != &key);
     let insert_at = store
@@ -1149,12 +1178,16 @@ fn store_handoff_cookies_at(
             break;
         };
         if let Some(old) = store.by_key.remove(&oldest) {
-            let _ = std::fs::remove_file(old.path);
+            stale_paths.push(old.path);
         }
     }
     let hosts: Vec<String> = store.suppressed_hosts.keys().cloned().collect();
     for host in hosts {
         prune_suppression(&mut store, &host);
+    }
+    drop(store);
+    for stale in stale_paths {
+        let _ = std::fs::remove_file(stale);
     }
     true
 }
@@ -1172,10 +1205,11 @@ fn handoff_entry(url: &str) -> Option<HandoffCookies> {
     let store = lock_handoff_cookies();
     let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
     let current = |entry: &HandoffCookies| {
-        store
-            .suppressed_hosts
-            .get(&host)
-            .is_none_or(|suppressed| entry.request_instant >= suppressed.at)
+        entry.pairing_generation == pairing_generation()
+            && store
+                .suppressed_hosts
+                .get(&host)
+                .is_none_or(|suppressed| entry.request_instant >= suppressed.at)
     };
     store
         .by_key
@@ -2557,7 +2591,7 @@ async fn handle_add(
     } else {
         (None, None)
     };
-    let handoff = Handoff {
+    let mut handoff = Handoff {
         url: req.url.clone(),
         referer: validated_referer(req.referer),
         decision,
@@ -2571,12 +2605,17 @@ async fn handle_add(
     // An authenticated handoff with no usable cookies discards the stale
     // exact entry, and every cookieless handoff suppresses older same-host
     // jars so the fallback cannot resurrect an earlier browser session.
-    let (staged_path, accepted_cookie_count) = if authenticated {
+    let (mut staged_path, accepted_cookie_count) = if authenticated {
         match stage_handoff_cookies(&req.url, &req.cookies).await {
             Some((staged_file, accepted)) => {
                 let path = staged_file.into_path();
-                if store_handoff_cookies_at(&req.url, path.clone(), req.user_agent, request_instant)
-                {
+                if store_handoff_cookies_at_gen(
+                    &req.url,
+                    path.clone(),
+                    req.user_agent,
+                    request_instant,
+                    generation_at_add,
+                ) {
                     (Some(path), accepted)
                 } else {
                     (None, 0)
@@ -2591,6 +2630,16 @@ async fn handle_add(
         (None, 0)
     };
     drop(cookie_stage_registration);
+    // Rotation landed mid-request: the staged jar was authenticated
+    // under the old secret — discard it and queue unauthenticated
+    // (captions already drop via their generation stamp at publish).
+    if generation_at_add != pairing_generation() {
+        if let Some(path) = staged_path.take() {
+            discard_handoff_cookies_if_path_async(&req.url, &path);
+        }
+        handoff.authenticated = false;
+        handoff.captions.clear();
+    }
     let mut suppression = if staged_path.is_none() {
         suppress_handoff_host_at(&req.url, request_instant)
     } else {

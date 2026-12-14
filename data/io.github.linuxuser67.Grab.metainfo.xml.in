@@ -58,6 +58,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.0" date="2026-12-14">
+      <description>
+        <ul>
+          <li>Sign-in: the download dialog now asks for a username and password only on sites that actually authenticate that way, with remembered logins stored in your system keyring; cookies-only, OAuth and API-key sites get matching guidance instead of a password form.</li>
+          <li>Torrents: fixed pausing then resuming in the same session wedging on Starting, fixed resume rows reporting the wrong progress while checking existing files, and Grab-owned torrent files now reopen after a restart without a retry prompt.</li>
+          <li>Captions: embedded subtitles now follow your subtitle language preference instead of whichever track arrived first.</li>
+          <li>Downloads are stricter about stalled, changed or malformed responses and manifests, and errors no longer leak sign-in secrets.</li>
+          <li>Dependency updates within existing constraints (yt-dlp held at 2.11.0 pending an upstream stable fix).</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.6.10~beta.11" type="development" date="2026-12-14">
       <description>
         <ul>

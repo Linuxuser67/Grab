@@ -580,6 +580,22 @@ mod tests {
     }
 
     #[test]
+    fn netscape_public_suffix_domain_is_rejected() {
+        // A Domain cookie scoped to an entire public suffix must not
+        // be adopted from browser-cookie imports (extension cookies
+        // already reject these via the PSL check).
+        for line in [
+            ".co.uk\tTRUE\t/\tFALSE\t1893456000\tsid\tabc123",
+            ".com\tTRUE\t/\tFALSE\t1893456000\tsid\tabc123",
+        ] {
+            assert!(
+                parse_netscape_line(line).is_none(),
+                "public-suffix domain must be rejected: {line:?}"
+            );
+        }
+    }
+
+    #[test]
     fn netscape_session_cookie_omits_expires() {
         // Expiry 0 = session cookie: no Expires attribute.
         let line = "example.com\tFALSE\t/\tFALSE\t0\tsid\tabc123";

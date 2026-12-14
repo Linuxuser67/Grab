@@ -833,6 +833,40 @@ mod tests {
     }
 
     #[test]
+    fn scrub_secret_replaces_common_encodings() {
+        // Lowercase-hex percent encoding and quote_plus ('+' for
+        // space) are the forms Python-based backends emit in URLs.
+        assert_eq!(
+            scrub_secret("see https://x.test/?pw=p%40ss%20word%2fx", Some("p@ss word/x")),
+            "see https://x.test/?pw=(redacted)"
+        );
+        assert_eq!(
+            scrub_secret("see https://x.test/?pw=p%40ss+word%2Fx", Some("p@ss word/x")),
+            "see https://x.test/?pw=(redacted)"
+        );
+        // Slash-preserving quoting leaves '/' literal.
+        assert_eq!(
+            scrub_secret("see https://x.test/?pw=p%40ss%20word/x", Some("p@ss word/x")),
+            "see https://x.test/?pw=(redacted)"
+        );
+        // The shell-quoted config form yt-dlp may echo back.
+        assert_eq!(
+            scrub_secret("config said 'p@ss word/x' twice", Some("p@ss word/x")),
+            "config said (redacted) twice"
+        );
+        // JSON unicode-escaped form (ensure_ascii dumps).
+        assert_eq!(
+            scrub_secret("json pw=p\\u00e4 ss end", Some("pä ss")),
+            "json pw=(redacted) end"
+        );
+        // Base64 (Basic-auth headers).
+        assert_eq!(
+            scrub_secret("Authorization: Basic cEBzcyB3b3JkL3g=", Some("p@ss word/x")),
+            "Authorization: Basic (redacted)"
+        );
+    }
+
+    #[test]
     fn scrub_secret_replaces_known_password() {
         assert_eq!(
             scrub_secret("failed with s3cret in text", Some("s3cret")),

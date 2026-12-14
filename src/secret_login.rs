@@ -126,6 +126,16 @@ pub async fn forget(host: &str, username: &str) {
     for login in &keep {
         store(host, login).await;
     }
+    if !keep.is_empty() && lookup(host).await.is_none() {
+        // The collect-clear-restore above is not atomic: if every re-store
+        // failed, the survivors are gone from the keyring. Surface it at
+        // warn rather than losing them silently.
+        tracing::warn!(
+            host,
+            kept = keep.len(),
+            "restoring logins after forget failed; entries may be lost"
+        );
+    }
 }
 
 /// Whether the host Secret Service answers directly on this session bus.

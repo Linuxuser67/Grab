@@ -244,9 +244,7 @@ fn system_proxy() -> Option<ResolvedProxy> {
     }
     if proxies.is_empty() {
         if malformed {
-            tracing::warn!(
-                "configured system proxy could not be parsed; traffic will go direct"
-            );
+            tracing::warn!("configured system proxy could not be parsed; traffic will go direct");
         }
         return None;
     }

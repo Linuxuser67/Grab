@@ -1268,7 +1268,7 @@ fn approved_cookieless_handoff_hides_an_older_inflight_cookie_stage() {
         url,
         late_old_path.clone(),
         None,
-        started
+        started,
         pairing_generation(),
     ));
     assert!(
@@ -1301,7 +1301,7 @@ fn declined_cookieless_handoff_restores_an_older_inflight_cookie_stage() {
         url,
         late_old_path.clone(),
         None,
-        started
+        started,
         pairing_generation(),
     ));
     drop(pending);

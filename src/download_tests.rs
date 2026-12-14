@@ -1,7 +1,6 @@
 use super::*;
 use crate::download_fetch::{
     AttemptFail, FetchCtx, StartMode, accepts_content_range, backoff_delay, fetch_piece,
-    response_total,
     filename_from_content_disposition, has_holes, open_partial, rejects_unexpected_restart,
     response_total, run_download, stamp_request, truncate_to_prefix,
 };

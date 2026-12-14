@@ -123,7 +123,18 @@ pub(crate) fn jar_from_export(text: &str) -> (Arc<reqwest::cookie::Jar>, usize) 
         let Some(url) = url_for_domain(&domain) else {
             continue;
         };
-        if jar.add_cookie_str(&cookie, &url) {
+        jar.add_cookie_str(&cookie, &url);
+        // add_cookie_str returns () in this reqwest version: count the
+        // cookie only if the jar now actually serves it for this URL.
+        let name = cookie.split('=').next().unwrap_or_default();
+        if jar
+            .cookies(&url)
+            .and_then(|header| header.to_str().ok().map(|text| text.to_string()))
+            .is_some_and(|text| {
+                text.split(';')
+                    .any(|pair| pair.trim().starts_with(&format!("{name}=")))
+            })
+        {
             count += 1;
         }
     }

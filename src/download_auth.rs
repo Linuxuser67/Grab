@@ -417,11 +417,9 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     ];
     variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
     variants.dedup();
-    variants
-        .iter()
-        .fold(text.to_string(), |text, variant| {
-            text.replace(variant.as_str(), "(redacted)")
-        })
+    variants.iter().fold(text.to_string(), |text, variant| {
+        text.replace(variant.as_str(), "(redacted)")
+    })
 }
 
 fn percent_encode_lower(value: &str) -> String {
@@ -475,9 +473,7 @@ fn json_escape(value: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            character if character.is_ascii() && !character.is_control() => {
-                out.push(character)
-            }
+            character if character.is_ascii() && !character.is_control() => out.push(character),
             character => {
                 let mut units = [0u16; 2];
                 for unit in character.encode_utf16(&mut units) {
@@ -922,7 +918,10 @@ mod tests {
         // Lowercase-hex percent encoding and quote_plus ('+' for
         // space) are the forms Python-based backends emit in URLs.
         assert_eq!(
-            scrub_secret("see https://x.test/?pw=p%40ss%20word%2fx", Some("p@ss word/x")),
+            scrub_secret(
+                "see https://x.test/?pw=p%40ss%20word%2fx",
+                Some("p@ss word/x")
+            ),
             "see https://x.test/?pw=(redacted)"
         );
         assert_eq!(

@@ -137,47 +137,136 @@ pub enum SigninKind {
     ApiKey,
 }
 
+/// The method explicitly named in backend output, if any. Checked on
+/// the lowercased message.
+fn explicit_auth_kind(lower: &str) -> Option<SigninKind> {
+    if lower.contains("oauth") || lower.contains("refresh-token") || lower.contains("access-token")
+    {
+        Some(SigninKind::OAuth)
+    } else if lower.contains("cookies") {
+        Some(SigninKind::Cookies)
+    } else if lower.contains("api key") || lower.contains("api-key") || lower.contains("apikey")
+    {
+        Some(SigninKind::ApiKey)
+    } else {
+        None
+    }
+}
+
 /// Classify an auth failure by the method the backend output names.
 /// Explicit method mentions (cookies/OAuth/API key) win over the
 /// generic login needles: e.g. YouTube's bot-check says "sign in to
 /// confirm" *and* "use --cookies-from-browser" — that is a cookies
 /// site, not a username/password one.
-#[allow(dead_code)] // stub: wiring lands in the next commit
-pub fn auth_failure_kind(_message: &str) -> Option<SigninKind> {
-    None
+pub fn auth_failure_kind(message: &str) -> Option<SigninKind> {
+    let lower = message.to_ascii_lowercase();
+    if let Some(kind) = explicit_auth_kind(&lower) {
+        return Some(kind);
+    }
+    AUTH_NEEDLES
+        .iter()
+        .any(|needle| lower.contains(needle))
+        .then_some(SigninKind::UsernamePassword)
 }
 
 /// gallery-dl sites whose supported-sites table lists Cookies, OAuth,
-/// or API Key authentication (never username/password).
-#[allow(dead_code)] // stub: wiring lands in the next commit
-pub fn host_signin_kind(_host: &str) -> Option<SigninKind> {
-    None
+/// or API Key authentication (never username/password), by bare domain
+/// (subdomains included). Mastodon instances are arbitrary hosts and
+/// are covered by the message rules instead.
+const HOST_SIGNIN_KINDS: &[(&str, SigninKind)] = &[
+    ("boosty.to", SigninKind::Cookies),
+    ("facebook.com", SigninKind::Cookies),
+    ("fantia.jp", SigninKind::Cookies),
+    ("furaffinity.net", SigninKind::Cookies),
+    ("instagram.com", SigninKind::Cookies),
+    ("patreon.com", SigninKind::Cookies),
+    ("pinterest.com", SigninKind::Cookies),
+    ("fanbox.cc", SigninKind::Cookies),
+    ("poipiku.com", SigninKind::Cookies),
+    ("tiktok.com", SigninKind::Cookies),
+    ("x.com", SigninKind::Cookies),
+    ("deviantart.com", SigninKind::OAuth),
+    ("flickr.com", SigninKind::OAuth),
+    ("pixiv.net", SigninKind::OAuth),
+    ("reddit.com", SigninKind::OAuth),
+    ("smugmug.com", SigninKind::OAuth),
+    ("tumblr.com", SigninKind::OAuth),
+    ("mastodon.social", SigninKind::OAuth),
+    ("pawoo.net", SigninKind::OAuth),
+    ("baraag.net", SigninKind::OAuth),
+    ("wallhaven.cc", SigninKind::ApiKey),
+    ("weasyl.com", SigninKind::ApiKey),
+    ("derpibooru.org", SigninKind::ApiKey),
+    ("ponybooru.org", SigninKind::ApiKey),
+    ("furbooru.org", SigninKind::ApiKey),
+];
+
+pub fn host_signin_kind(host: &str) -> Option<SigninKind> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    HOST_SIGNIN_KINDS
+        .iter()
+        .find(|(domain, _)| {
+            host == *domain
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
+        .map(|(_, kind)| *kind)
 }
 
 /// Combined classification for a failure on a known host: backend
 /// wording first, then the host table, then the generic needles.
-#[allow(dead_code)] // stub: wiring lands in the next commit
-pub fn signin_kind_for(message: &str, _host: Option<&str>) -> Option<SigninKind> {
-    auth_failure_kind(message)
+pub fn signin_kind_for(message: &str, host: Option<&str>) -> Option<SigninKind> {
+    let lower = message.to_ascii_lowercase();
+    if let Some(kind) = explicit_auth_kind(&lower) {
+        return Some(kind);
+    }
+    if let Some(kind) = host.and_then(host_signin_kind) {
+        return Some(kind);
+    }
+    AUTH_NEEDLES
+        .iter()
+        .any(|needle| lower.contains(needle))
+        .then_some(SigninKind::UsernamePassword)
+}
+
+fn signin_hint(kind: SigninKind) -> String {
+    match kind {
+        SigninKind::UsernamePassword => gettext(
+            "This download needs sign-in. Enter the username and password in the new-download form, or set browser cookies in Preferences.",
+        ),
+        SigninKind::Cookies => gettext(
+            "This download needs sign-in. Log in to the site in your browser, then set browser cookies in Preferences and retry.",
+        ),
+        SigninKind::OAuth => gettext(
+            "This download needs OAuth sign-in. Connect the site using gallery-dl's OAuth flow and retry.",
+        ),
+        SigninKind::ApiKey => gettext(
+            "This download needs an API key. Add the site's API key to its gallery-dl configuration and retry.",
+        ),
+    }
 }
 
 /// Guidance appended to a failure whose backend output says the download
 /// needs sign-in. `None` when the message shows no auth demand.
 pub fn auth_failure_hint(message: &str) -> Option<String> {
-    let lower = message.to_ascii_lowercase();
-    AUTH_NEEDLES
-        .iter()
-        .any(|needle| lower.contains(needle))
-        .then(|| {
-            gettext(
-                "This download needs sign-in. Enter the username and password in the new-download form, or set browser cookies in Preferences.",
-            )
-        })
+    signin_kind_for(message, None).map(signin_hint)
+}
+
+/// Host-aware guidance: a known cookies/OAuth/API-key host gets that
+/// method's guidance even when the backend wording is generic.
+pub fn auth_failure_hint_for(message: &str, host: Option<&str>) -> Option<String> {
+    signin_kind_for(message, host).map(signin_hint)
 }
 
 /// Append the auth guidance to `message` when it matches, once.
 pub fn with_auth_hint(message: String) -> String {
-    let Some(hint) = auth_failure_hint(&message) else {
+    with_auth_hint_for(message, None)
+}
+
+/// Host-aware variant of `with_auth_hint`.
+pub fn with_auth_hint_for(message: String, host: Option<&str>) -> String {
+    let Some(hint) = auth_failure_hint_for(&message, host) else {
         return message;
     };
     if message.contains(&hint) {

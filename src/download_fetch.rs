@@ -4,7 +4,7 @@
 use crate::content_range::{ParsedContentRange, parse_content_range};
 use crate::download_net::DownloadOptions;
 use crate::download_pieces::{SegmentState, plan_pieces};
-use crate::download_rate::{live_rate_limit, pace_chunk, parse_rate, progress_msg};
+use crate::download_rate::{PaceState, parse_rate, progress_msg};
 use crate::engine_msg::{DEST_EXISTS, EngineMsg};
 use crate::file_names::{PIECE_MIN, piece_len, sane_filename};
 use crate::runtime::lock_recover;
@@ -668,18 +668,15 @@ async fn attempt_multi(
             let mut file = output_file;
             let mut downloaded = st.completed_bytes();
             ctx.tx.send(progress_msg(downloaded, Some(total))).ok();
-            let pace_start = Instant::now();
-            let mut paced: u64 = 0;
+            let mut pace_state = PaceState::new();
             let mut written: u64 = 0;
             let mut completed_indices = Vec::new();
             let mut unsynced_bytes = 0_u64;
-            let mut last_rate_update = Instant::now();
             // Checkpoint four bitmap pieces at a time. Larger downloads use
             // larger pieces, avoiding a fixed 4 MiB sync cadence on huge files.
             // Progress is published only after a durable batch, so a pause
             // triggered by visible progress has a safe bitmap.
             let durable_batch_bytes = piece_len(total).saturating_mul(4);
-            let mut rate = live_rate_limit();
             let mut destination_check = tokio::time::interval(DESTINATION_CHECK_INTERVAL);
             destination_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             // Consume interval's immediate first tick; subsequent checks are spaced
@@ -710,7 +707,7 @@ async fn attempt_multi(
                 written += bytes.len() as u64;
                 unsynced_bytes = unsynced_bytes.saturating_add(bytes.len() as u64);
                 completed_indices.push(idx);
-                let pacing = pace_chunk(&mut paced, pace_start, rate, bytes.len());
+                let pacing = pace_state.pace(bytes.len());
                 tokio::pin!(pacing);
                 loop {
                     tokio::select! {
@@ -720,10 +717,6 @@ async fn attempt_multi(
                         }
                         () = &mut pacing => break,
                     }
-                }
-                if last_rate_update.elapsed() >= Duration::from_millis(50) {
-                    rate = live_rate_limit();
-                    last_rate_update = Instant::now();
                 }
                 if unsynced_bytes >= durable_batch_bytes {
                     file.flush().await.map_err(|error| {
@@ -972,7 +965,9 @@ async fn attempt_once(
             restarted = true;
             continue;
         }
-        if !status.is_success() {
+        // Only a full (200) or partial (206) body can be accepted here:
+        // any other 2xx (e.g. 204) would truncate/complete wrongly.
+        if !matches!(status.as_u16(), 200 | 206) {
             return Err(AttemptFail::Retryable(format!(
                 "HTTP {}: {}",
                 status.as_u16(),
@@ -980,23 +975,17 @@ async fn attempt_once(
             )));
         }
         send_last_modified(&ctx.tx, &resp);
-        // Keep one validator per transfer generation: a matching If-Range response
-        // must not replace it with metadata from a later response.
-        let if_range_matched =
-            ctx.if_range.get().is_some() && status == reqwest::StatusCode::PARTIAL_CONTENT;
-        if !if_range_matched {
-            send_validator(&ctx.tx, &resp);
-        }
-        if ctx.if_range.get().is_none() {
-            response_validator(&resp).map(|v| ctx.if_range.set(v));
-        }
-
-        let partial = start > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
+        // Capture the request's validator before any binding: the
+        // response validator is bound/sent only after status, range,
+        // and size validation pass, so error or ignored-range
+        // responses cannot poison the session validator.
+        let session_validator = ctx.if_range.get();
+        let partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
         if partial {
             // A server may ignore If-Range and serve 206 for a changed object.
             // Without this check the response would be appended to bytes from
             // the old version, silently splicing two different files together.
-            if let Some(session) = ctx.if_range.get() {
+            if let Some(session) = session_validator {
                 let (_, etag, last_modified) = response_validators(&resp);
                 if validator_changed(session, etag.as_deref(), last_modified.as_deref()) {
                     return Err(AttemptFail::Changed(gettext("File changed on server")));
@@ -1036,6 +1025,16 @@ async fn attempt_once(
                 "Server restarted the download with a smaller file",
             )));
         }
+        // Bind/send the response validator only now that status, range,
+        // and size validation passed. A matching If-Range 206 keeps the
+        // session validator (one per transfer generation).
+        let if_range_matched = session_validator.is_some() && partial;
+        if !if_range_matched {
+            send_validator(&ctx.tx, &resp);
+        }
+        if ctx.if_range.get().is_none() {
+            response_validator(&resp).map(|v| ctx.if_range.set(v));
+        }
 
         let mut file = if partial {
             claim.open_partial(&ctx.dest, start).await?
@@ -1062,15 +1061,13 @@ async fn attempt_once(
         let mut downloaded = if partial { start } else { 0 };
         ctx.tx.send(progress_msg(downloaded, total)).ok();
         let mut stream = resp.bytes_stream();
-        let pace_start = Instant::now();
-        let mut paced: u64 = 0;
+        let mut pace_state = PaceState::new();
         let mut last_sent = Instant::now();
         let mut last_destination_check = Instant::now();
         // Keep the read-inactivity deadline separate from pacing and writes:
         // a quiet response must not postpone destination ownership checks,
         // while throttling must not count as a stalled network read.
         let mut read_wait_started = Instant::now();
-        let mut rate = live_rate_limit();
         let mut empty_streak: u32 = 0;
         use tokio::io::AsyncWriteExt as _;
         loop {
@@ -1150,9 +1147,8 @@ async fn attempt_once(
                 }
                 last_destination_check = Instant::now();
             }
-            pace_chunk(&mut paced, pace_start, rate, chunk.len()).await;
+            pace_state.pace(chunk.len()).await;
             if last_sent.elapsed() >= Duration::from_millis(50) {
-                rate = live_rate_limit();
                 ctx.tx.send(progress_msg(downloaded, total)).ok();
                 last_sent = Instant::now();
             }
@@ -2073,29 +2069,28 @@ pub(crate) fn response_total(
     partial: bool,
     start: u64,
 ) -> Option<u64> {
-    content_length
-        .and_then(|t| {
-            if partial {
-                t.checked_add(start)
-            } else {
-                Some(t)
-            }
-        })
-        .or_else(|| {
-            if !partial {
-                return None;
-            }
-            match content_range.and_then(parse_content_range) {
-                Some(ParsedContentRange::Satisfied {
-                    first_byte,
-                    complete_length,
-                    ..
-                }) if first_byte == start => complete_length,
-                Some(ParsedContentRange::Satisfied { .. })
-                | Some(ParsedContentRange::Unsatisfied { .. })
-                | None => None,
-            }
-        })
+    // For partials the parsed complete_length wins over
+    // Content-Length + start: a lying/short Content-Length must not
+    // shrink the known total.
+    if partial
+        && let Some(complete_length) = match content_range.and_then(parse_content_range) {
+            Some(ParsedContentRange::Satisfied {
+                first_byte,
+                complete_length,
+                ..
+            }) if first_byte == start => complete_length,
+            _ => None,
+        }
+    {
+        return Some(complete_length);
+    }
+    content_length.and_then(|t| {
+        if partial {
+            t.checked_add(start)
+        } else {
+            Some(t)
+        }
+    })
 }
 
 /// A resumed range answered with a full 200 must still be the same object (a disagreeing length means login wall, not our file).
@@ -2120,9 +2115,11 @@ pub(crate) fn accepts_content_range(
         content_range.and_then(parse_content_range),
         Some(ParsedContentRange::Satisfied {
             first_byte,
+            last_byte,
             complete_length: Some(total),
-            ..
-        }) if first_byte == start && expected_total.is_none_or(|expected| expected == total)
+        }) if first_byte == start
+            && last_byte + 1 == total
+            && expected_total.is_none_or(|expected| expected == total)
     )
 }
 
@@ -2161,7 +2158,8 @@ pub(crate) async fn fetch_piece(
             .header("Range", format!("bytes={start}-{end}"));
         // If-Range: a changed object returns 200 instead of 206, which the
         // Content-Range check below turns into a Changed failure.
-        if let Some(v) = ctx.if_range.get() {
+        let session_validator = ctx.if_range.get();
+        if let Some(v) = session_validator {
             builder = builder.header("If-Range", v);
         }
         let req = stamp_request(builder, &ctx.user_agent, ctx.referer_context());
@@ -2173,25 +2171,13 @@ pub(crate) async fn fetch_piece(
             }
         };
         send_last_modified(&ctx.tx, &resp);
-        // First-wins binding (mirrors attempt_once): the first piece binds
-        // the session validator so later pieces are checked against it and
-        // the stored validator is reported once instead of being rebound
-        // by every piece. Responses without a usable validator keep the
-        // legacy report-only behavior.
-        if ctx.if_range.get().is_none() {
-            match response_validator(&resp) {
-                Some(validator) => {
-                    if ctx.if_range.set(validator).is_ok() {
-                        send_validator(&ctx.tx, &resp);
-                    }
-                }
-                None => send_validator(&ctx.tx, &resp),
-            }
-        }
+        // Validator binding is deferred until the 206 + Content-Range
+        // validation below passes (see bind site after the range match):
+        // binding here would let a rejected response poison the session.
         if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             let code = resp.status().as_u16();
             // If-Range mismatch: the object changed → fail terminally, never retry a dead version.
-            if code == 200 && ctx.if_range.get().is_some() {
+            if code == 200 && session_validator.is_some() {
                 return Err(Changed(gettext("File changed on server")));
             }
             // Per-IP limits speak 403/429/503 (509 on some hosts): downgrade at once instead of burning retries.
@@ -2231,11 +2217,31 @@ pub(crate) async fn fetch_piece(
                 return Err(Throttled(gettext("Server ignored range request")));
             }
         }
+        // First-wins binding, only after validation passed: the first
+        // piece binds the session validator so later pieces are checked
+        // against it and reported once. No usable validator keeps the
+        // legacy report-only behavior.
+        if ctx.if_range.get().is_none() {
+            match response_validator(&resp) {
+                Some(validator) => {
+                    if ctx.if_range.set(validator).is_ok() {
+                        send_validator(&ctx.tx, &resp);
+                    }
+                }
+                None => send_validator(&ctx.tx, &resp),
+            }
+        }
         let mut body = Vec::with_capacity((end - start + 1).min(2 * piece_len(total)) as usize);
         let mut stream = resp.bytes_stream();
         // Silence deadline, not a total one: slow-but-progressing pieces survive, stalled ones fail after 10x timeout.
         let quiet_limit = timeout.saturating_mul(10);
         let mut last_progress = Instant::now();
+        // One pinned next() future across timer wake-ups: the inner
+        // per-read timeout only re-checks the quiet deadline, so a
+        // trickling server (chunk every timeout+ε) survives to the
+        // documented 10x silence budget instead of failing each poll.
+        let next_chunk = stream.next();
+        tokio::pin!(next_chunk);
         let failed: Option<AttemptFail> = loop {
             if last_progress.elapsed() >= quiet_limit {
                 break Some(Retryable(gettext("Piece stalled")));
@@ -2246,7 +2252,7 @@ pub(crate) async fn fetch_piece(
                 _ = &mut idle => {
                     break Some(Retryable(gettext("Piece stalled")))
                 }
-                next = tokio::time::timeout(timeout, stream.next()) => match next {
+                next = tokio::time::timeout(timeout, &mut next_chunk) => match next {
                     Ok(Some(Ok(c))) => {
                         if body.len() + c.len() > (end - start + 1) as usize {
                             break Some(Retryable(gettext("Server sent too much data")));
@@ -2261,9 +2267,9 @@ pub(crate) async fn fetch_piece(
                         break Some(Retryable(format!("Download interrupted: {e}")))
                     }
                     Ok(None) => break None,
-                    Err(_) => {
-                        break Some(Retryable(gettext("Stalled connection timed out")))
-                    }
+                    // Per-read poll elapsed: the quiet deadline above
+                    // governs; the pinned future is preserved.
+                    Err(_) => continue,
                 },
             }
         };

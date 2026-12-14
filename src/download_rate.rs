@@ -77,13 +77,38 @@ pub(crate) fn progress_msg(downloaded: u64, total: Option<u64>) -> EngineMsg {
     }
 }
 
-/// Throttle one chunk; limit passed per call so preference edits apply mid-download.
-pub(crate) async fn pace_chunk(paced: &mut u64, pace_start: Instant, rate: Option<u64>, n: usize) {
-    if let Some(r) = rate {
-        *paced += n as u64;
-        let wait = *paced as f64 / r as f64 - pace_start.elapsed().as_secs_f64();
-        if wait > 0.0 {
-            tokio::time::sleep(Duration::from_secs_f64(wait)).await;
+/// Pacing state with a rate epoch: when the live limit changes
+/// mid-download the epoch resets, so bytes sent under the old limit
+/// create neither debt nor credit under the new one.
+pub(crate) struct PaceState {
+    paced: u64,
+    start: Instant,
+    rate: Option<u64>,
+}
+
+impl PaceState {
+    pub(crate) fn new() -> Self {
+        Self {
+            paced: 0,
+            start: Instant::now(),
+            rate: live_rate_limit(),
+        }
+    }
+
+    /// Throttle one chunk against the current live limit.
+    pub(crate) async fn pace(&mut self, n: usize) {
+        let rate = live_rate_limit();
+        if self.rate != rate {
+            self.rate = rate;
+            self.paced = 0;
+            self.start = Instant::now();
+        }
+        if let Some(r) = rate {
+            self.paced += n as u64;
+            let wait = self.paced as f64 / r as f64 - self.start.elapsed().as_secs_f64();
+            if wait > 0.0 {
+                tokio::time::sleep(Duration::from_secs_f64(wait)).await;
+            }
         }
     }
 }

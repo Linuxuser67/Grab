@@ -5533,8 +5533,7 @@ async fn fetch_resource_once(
         .map_err(|error| manifest_storage_error("Could not create a segment file", error))?;
     let mut stream = response.bytes_stream();
     let mut size = 0_u64;
-    let pace_start = Instant::now();
-    let mut paced = 0_u64;
+    let mut pace_state = crate::download_rate::PaceState::new();
     let mut last_progress = Instant::now();
     let mut transfer_deadline = Instant::now() + limits.total;
     let mut pace_extension_used = Duration::ZERO;
@@ -5591,13 +5590,7 @@ async fn fetch_resource_once(
             .await
             .map_err(|error| manifest_storage_error("Could not save a stream segment", error))?;
         let pace_started = Instant::now();
-        crate::download_rate::pace_chunk(
-            &mut paced,
-            pace_start,
-            crate::download_rate::live_rate_limit(),
-            chunk.len(),
-        )
-        .await;
+        pace_state.pace(chunk.len()).await;
         transfer_deadline = pace_extended_deadline(
             transfer_deadline,
             pace_started.elapsed(),
@@ -6083,8 +6076,7 @@ async fn fetch_hls_resource_to_writer(
         let mut size = 0_u64;
         let mut response_prefix = Vec::with_capacity(hls_live::LIVE_HLS_RESPONSE_PREFIX_BYTES);
         let mut response_prefix_checked = false;
-        let pace_start = Instant::now();
-        let mut paced = 0_u64;
+        let mut pace_state = crate::download_rate::PaceState::new();
         let mut last_progress = Instant::now();
         let mut transfer_deadline = Instant::now() + limits.total;
         let mut pace_extension_used = Duration::ZERO;
@@ -6182,12 +6174,7 @@ async fn fetch_hls_resource_to_writer(
                 last_progress = Instant::now();
             }
             let pace_started = Instant::now();
-            let pacing = crate::download_rate::pace_chunk(
-                &mut paced,
-                pace_start,
-                crate::download_rate::live_rate_limit(),
-                chunk.len(),
-            );
+            let pacing = pace_state.pace(chunk.len());
             tokio::pin!(pacing);
             tokio::select! {
                 biased;

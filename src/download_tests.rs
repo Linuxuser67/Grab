@@ -930,6 +930,28 @@ fn accepts_content_range_validates_206_start() {
 }
 
 #[test]
+fn accepts_content_range_requires_open_ended_to_eof() {
+    // Single-stream resume must reach EOF: a mid-range segment
+    // (500-500 of 1000) is not a complete resume body.
+    assert!(!accepts_content_range(
+        Some("bytes 500-500/1000"),
+        500,
+        None
+    ));
+    assert!(accepts_content_range(Some("bytes 500-999/1000"), 500, None));
+}
+
+#[test]
+fn response_total_prefers_complete_length_for_partial() {
+    // Content-Length here lies (400 for a 500-byte tail): the parsed
+    // complete_length (1000) wins over content_length + start (900).
+    assert_eq!(
+        response_total(Some(400), Some("bytes 500-999/1000"), true, 500),
+        Some(1000)
+    );
+}
+
+#[test]
 fn partial_resume_rejects_a_file_that_changed_after_stat() {
     let dir = std::env::temp_dir().join(format!(
         "grab-resume-race-{}-{}",

@@ -2442,6 +2442,8 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                 return;
             }
             unpause_adopted(&session, id, &h).await;
+            // Adopted handle: the row owns its data; mark durable ownership.
+            let _ = tx.send(EngineMsg::Owned);
             let finished =
                 poll_loop(session.clone(), h, &stub, seed, cache_magnet_metadata, &tx).await;
             // Eviction policy (finished rows, unless seeding): `maybe_evict`.
@@ -2570,6 +2572,10 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             .await;
         return;
     }
+    // Add succeeded and the handle is ours: durable ownership from here.
+    // (Not at spawn: a first add failing on existing foreign files must
+    // not gain reopen rights without the user's Retry confirmation.)
+    let _ = tx.send(EngineMsg::Owned);
     // Scoped: `unpause_adopted` below re-locks ACTIVE.
     let paused_flag = ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused);
     if paused_flag {

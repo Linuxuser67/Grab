@@ -4301,8 +4301,7 @@ fn torrent_owned_message_marks_started_and_persists() {
         "Owned must mark the row started"
     );
     let queue_text = std::fs::read_to_string(&queue_file).expect("read persisted queue");
-    let persisted: StoredQueue =
-        serde_json::from_str(&queue_text).expect("parse persisted queue");
+    let persisted: StoredQueue = serde_json::from_str(&queue_text).expect("parse persisted queue");
     assert_eq!(
         persisted
             .items

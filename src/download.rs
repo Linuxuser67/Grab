@@ -2327,8 +2327,10 @@ impl DownloadManager {
         }
         // A row the engine started in a past session resumes its own
         // partial; only a never-started row refuses an existing dest.
-        // Legacy queue files (started == None) keep the old resume behavior.
-        if stored.started.unwrap_or(true) {
+        // Legacy queue files (started == None) keep the old resume behavior,
+        // except torrent rows: they carry no ownership evidence, and the
+        // session/resume-hint paths still reopen their data explicitly.
+        if stored.started.unwrap_or_else(|| !crate::torrent::is_torrent(&url)) {
             self.started.borrow_mut().insert(item.id());
         }
         let batch = self.batch_guard();

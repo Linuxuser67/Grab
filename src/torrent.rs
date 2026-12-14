@@ -200,11 +200,8 @@ static FORGOTTEN_HASHES: std::sync::LazyLock<
 
 const FORGOTTEN_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn lock_forgotten_hashes()
--> std::sync::MutexGuard<'static, HashMap<String, std::time::Instant>> {
-    FORGOTTEN_HASHES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+fn lock_forgotten_hashes() -> std::sync::MutexGuard<'static, HashMap<String, std::time::Instant>> {
+    FORGOTTEN_HASHES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn prune_forgotten_hashes(map: &mut HashMap<String, std::time::Instant>) {

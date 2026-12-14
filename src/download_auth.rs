@@ -521,11 +521,9 @@ mod tests {
 
     #[test]
     fn oauth_and_api_key_hints_name_the_flatpak_config_path() {
-        let oauth = auth_failure_hint("gallery-dl oauth:pixiv is required")
-            .expect("oauth hint");
+        let oauth = auth_failure_hint("gallery-dl oauth:pixiv is required").expect("oauth hint");
         assert!(oauth.contains(".var/app"), "{oauth}");
-        let apikey = auth_failure_hint("This site requires an API key")
-            .expect("api key hint");
+        let apikey = auth_failure_hint("This site requires an API key").expect("api key hint");
         assert!(apikey.contains(".var/app"), "{apikey}");
     }
 

@@ -485,6 +485,40 @@ mod tests {
     }
 
     #[test]
+    fn auth_kind_ignores_method_words_inside_urls() {
+        use SigninKind::*;
+        // "oauth"/"apikey" inside a URL or query string is not a
+        // method mention: generic login wording stays userpass.
+        assert_eq!(
+            auth_failure_kind("ERROR: https://example.com/oauth/callback You need to log in"),
+            Some(UsernamePassword)
+        );
+        assert_eq!(
+            auth_failure_kind("login required ?apikey=SECRET123"),
+            Some(UsernamePassword)
+        );
+        // Token forms still classify.
+        assert_eq!(
+            auth_failure_kind("gallery-dl oauth:pixiv is required"),
+            Some(OAuth)
+        );
+        assert_eq!(
+            auth_failure_kind("This site requires an API key"),
+            Some(ApiKey)
+        );
+    }
+
+    #[test]
+    fn oauth_and_api_key_hints_name_the_flatpak_config_path() {
+        let oauth = auth_failure_hint("gallery-dl oauth:pixiv is required")
+            .expect("oauth hint");
+        assert!(oauth.contains(".var/app"), "{oauth}");
+        let apikey = auth_failure_hint("This site requires an API key")
+            .expect("api key hint");
+        assert!(apikey.contains(".var/app"), "{apikey}");
+    }
+
+    #[test]
     fn hint_matches_age_gate() {
         assert!(auth_failure_hint("Sign in to confirm your age").is_some());
     }

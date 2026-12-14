@@ -191,6 +191,14 @@ fn resume_hint_is_consumed_once() {
     assert!(!take_resume_hint(hash));
 }
 
+#[test]
+fn suggest_name_waits_until_a_real_name_is_known() {
+    assert!(should_suggest_name(false, Some("Real Name"), "stub-name"));
+    assert!(!should_suggest_name(false, None, "stub-name"));
+    assert!(!should_suggest_name(false, Some("stub-name"), "stub-name"));
+    assert!(!should_suggest_name(true, Some("Real Name"), "stub-name"));
+}
+
 #[tokio::test]
 async fn resumed_handle_releases_the_active_lock() {
     // Regression: the resumed branch used to clone the handle via

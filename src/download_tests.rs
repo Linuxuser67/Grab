@@ -900,6 +900,29 @@ fn rejects_size_mismatched_restarts() {
 }
 
 #[test]
+fn segment_state_missing_tolerates_misshapen_state() {
+    // Deserialized queue state is untrusted-shaped: total=0 with a
+    // non-empty bitmap, or surplus bitmap entries past the total,
+    // must not underflow/panic or invent ranges past EOF.
+    let zero = SegmentState {
+        total: 0,
+        done: vec![false],
+    };
+    assert!(zero.missing().is_empty());
+    let surplus = SegmentState {
+        total: 10,
+        done: vec![false; 100],
+    };
+    for (_, start, end) in surplus.missing() {
+        assert!(
+            start <= end && end < surplus.total,
+            "range {start}..={end} escapes total {}",
+            surplus.total
+        );
+    }
+}
+
+#[test]
 fn accepts_content_range_validates_206_start() {
     // Correct start and total: accept.
     assert!(accepts_content_range(

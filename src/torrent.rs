@@ -1826,6 +1826,14 @@ fn torrent_init_phase(metadata_known: bool) -> TorrentInitPhase {
     }
 }
 
+/// Whether the poll loop should send the torrent's real name now: only
+/// once, and only once a name different from the stub is known. The
+/// latch must not be spent on ticks where the name is not yet known.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn should_suggest_name(_already_suggested: bool, _name: Option<&str>, _stub: &str) -> bool {
+    false
+}
+
 fn torrent_initializing_stalled(
     last_progress_at: std::time::Instant,
     now: std::time::Instant,

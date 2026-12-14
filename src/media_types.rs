@@ -266,6 +266,21 @@ pub struct PlaylistItem {
     pub playlist_index: u32,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combo_index_clamps_out_of_range_fallback() {
+        // A stale/hardcoded fallback past the end must clamp into
+        // range instead of selecting a nonexistent row.
+        assert_eq!(combo_index(&["a", "b"], "missing", 99), 1);
+        assert_eq!(combo_index(&["a", "b"], "missing", 0), 0);
+        assert_eq!(combo_index(&["a", "b"], "b", 99), 1);
+        assert_eq!(combo_index(&[], "missing", 3), 0);
+    }
+}
+
 /// Probed collection: picker lists items, queue gets one row per choice.
 /// Boxed strings/slice: built once at probe, never grown afterwards.
 #[derive(Clone, Debug)]

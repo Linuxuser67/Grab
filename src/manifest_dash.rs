@@ -21,6 +21,12 @@ const MAX_SEGMENTS: usize = crate::manifest_types::MAX_MANIFEST_SEGMENTS;
 /// representation: one oversized value must not amplify a capped manifest
 /// into gigabytes of retained strings.
 const MAX_TEMPLATE_STRING_BYTES: usize = 4 * 1024;
+/// Cap on one substituted segment URL: the template string is capped,
+/// but token expansion (long RepresentationID, wide %0Nd repeats) is
+/// not, and every segment retains its resolved URL.
+const MAX_SUBSTITUTED_TEMPLATE_BYTES: usize = 8 * 1024;
+/// Aggregate cap on retained substituted URLs across one expansion.
+const MAX_EXPANDED_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LIST_MEDIA_TOTAL_BYTES: usize = 256 * 1024;
 const MAX_ADAPTATION_MIME_BYTES: usize = 256;
 const MAX_ADAPTATION_CODECS_BYTES: usize = 2 * 1024;
@@ -2365,9 +2371,14 @@ fn expand_dynamic_template(
         });
     }
 
+    let mut retained_bytes = 0usize;
     for (number, time) in segments {
         let uri = substitute_template(media_template, representation, number, time, true)?;
         let url = resolve_resource(&representation.source.base_url, &uri)?;
+        retained_bytes = retained_bytes
+            .checked_add(url.as_str().len())
+            .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
+            .ok_or(DashError::InvalidSegment)?;
         // URL identity is stable across sliding MPD windows and includes the
         // Number/Time-expanded URI; do not include the window-relative index.
         let filename = super::resource_filename("dash-live-segment", None, &url, None);
@@ -2649,9 +2660,14 @@ fn expand_template(
         });
     }
 
+    let mut retained_bytes = 0usize;
     for (index, (number, time, _duration)) in segments.into_iter().enumerate() {
         let uri = substitute_template(media_template, representation, number, time, true)?;
         let url = resolve_resource(&representation.source.base_url, &uri)?;
+        retained_bytes = retained_bytes
+            .checked_add(url.as_str().len())
+            .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
+            .ok_or(DashError::InvalidSegment)?;
         let filename = super::resource_filename("dash-segment", Some(index), &url, None);
         resources.push(DashResource {
             url,
@@ -2939,6 +2955,7 @@ fn substitute_template(
                     .as_deref()
                     .filter(|id| !id.is_empty())
                     .filter(|id| !matches!(*id, "." | ".."))
+                    .filter(|id| id.len() <= MAX_ADAPTATION_ID_BYTES)
                     .filter(|id| {
                         id.chars().all(|character| {
                             character.is_ascii_alphanumeric()
@@ -2957,6 +2974,9 @@ fn substitute_template(
             _ => return Err(DashError::UnsupportedAddressing),
         };
         output.push_str(&value);
+        if output.len() > MAX_SUBSTITUTED_TEMPLATE_BYTES {
+            return Err(DashError::InvalidSegment);
+        }
     }
 
     Ok(output)

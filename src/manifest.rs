@@ -109,6 +109,9 @@ fn hls_keyformatversions_include_1(versions: &str) -> bool {
 /// An IV is 16 bytes; anything far past that is not a real IV and must not
 /// be retained in every segment's cloned key.
 const MAX_KEY_IV_BYTES: usize = 128;
+/// Key/MAP URIs are cloned per segment during expansion; bound them
+/// like the IV so one huge URI cannot amplify across segments.
+const MAX_KEY_URI_BYTES: usize = 4096;
 
 /// m3u8-rs matches playlist types case-sensitively. Real playlists mix case,
 /// and some emit `LIVE`, which RFC 8216 leaves to ENDLIST semantics.
@@ -559,6 +562,10 @@ impl HlsPlan {
                             .iv
                             .as_deref()
                             .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
+                        || key
+                            .uri
+                            .as_deref()
+                            .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
                     {
                         return false;
                     }
@@ -1039,6 +1046,10 @@ impl HlsLiveAccumulator {
                             .iv
                             .as_deref()
                             .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
+                        || key
+                            .uri
+                            .as_deref()
+                            .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
                     {
                         return Err(ManifestError::UnsupportedEncryption);
                     }
@@ -2223,6 +2234,7 @@ pub(crate) fn parse_hls_master_playlist(
     }
 
     let mut expanded_variant_count = 0usize;
+    let mut expanded_variant_bytes = 0usize;
     for variant in master.variants.iter().filter(|variant| !variant.is_i_frame) {
         // Variants skipped downstream (zero BANDWIDTH, HDCP-restricted)
         // do not count toward the expanded-variant bound.
@@ -2243,6 +2255,19 @@ pub(crate) fn parse_hls_master_playlist(
                 "HLS master contains too many video variants".to_string(),
             ));
         }
+        // Byte budget beside the count cap: each expanded choice clones
+        // the base variant's URL/codecs/group strings, so one huge
+        // variant times many renditions must not retain gigabytes.
+        let base_bytes = variant.uri.len()
+            + variant.codecs.as_deref().map_or(0, str::len)
+            + variant.video.as_deref().map_or(0, str::len)
+            + variant.audio.as_deref().map_or(0, str::len);
+        expanded_variant_bytes = expanded_variant_bytes
+            .checked_add(base_bytes.saturating_mul(additional_variants))
+            .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES)
+            .ok_or_else(|| {
+                ManifestError::Parse("HLS master expands past its size limit".to_string())
+            })?;
     }
 
     let mut variants = master

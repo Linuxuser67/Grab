@@ -143,7 +143,18 @@ pub enum SigninKind {
 /// gallery-dl's cookies/OAuth extractors name theirs, and anything
 /// generic falls back to the login needles below.
 fn explicit_auth_kind(lower: &str) -> Option<SigninKind> {
-    if lower.contains("oauth") || lower.contains("refresh-token") || lower.contains("access-token")
+    // Strip URL tokens first: method words inside a URL or query
+    // string (`/oauth/callback`, `?apikey=…`) are not method mentions.
+    let stripped: String = lower
+        .split_whitespace()
+        .filter(|token| !token.contains("://"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let lower = stripped.as_str();
+    if lower.contains("oauth:")
+        || lower.contains("oauth ")
+        || lower.contains("refresh-token")
+        || lower.contains("access-token")
     {
         Some(SigninKind::OAuth)
     } else if lower.contains("--username") {
@@ -153,7 +164,7 @@ fn explicit_auth_kind(lower: &str) -> Option<SigninKind> {
         Some(SigninKind::UsernamePassword)
     } else if lower.contains("cookies") {
         Some(SigninKind::Cookies)
-    } else if lower.contains("api key") || lower.contains("api-key") || lower.contains("apikey") {
+    } else if lower.contains("api key") || lower.contains("api-key") {
         Some(SigninKind::ApiKey)
     } else {
         None
@@ -191,10 +202,10 @@ fn signin_hint(kind: SigninKind) -> String {
             "This download needs sign-in. Log in to the site in your browser, then set browser cookies in Preferences and retry.",
         ),
         SigninKind::OAuth => gettext(
-            "This download needs OAuth sign-in. Connect the site using gallery-dl's OAuth flow and retry.",
+            "This download needs OAuth sign-in. Connect the site using gallery-dl's OAuth flow and retry. Under Flatpak its config is ~/.var/app/io.github.linuxuser67.Grab/config/gallery-dl/config.json.",
         ),
         SigninKind::ApiKey => gettext(
-            "This download needs an API key. Add the site's API key to its gallery-dl configuration and retry.",
+            "This download needs an API key. Add the site's API key to its gallery-dl configuration and retry. Under Flatpak that file is ~/.var/app/io.github.linuxuser67.Grab/config/gallery-dl/config.json.",
         ),
     }
 }
@@ -482,6 +493,38 @@ mod tests {
             signin_kind_for("Use --cookies-from-browser or --cookies for the authentication"),
             Some(Cookies)
         );
+    }
+
+    #[test]
+    fn auth_kind_ignores_method_words_inside_urls() {
+        use SigninKind::*;
+        // "oauth"/"apikey" inside a URL or query string is not a
+        // method mention: generic login wording stays userpass.
+        assert_eq!(
+            auth_failure_kind("ERROR: https://example.com/oauth/callback You need to log in"),
+            Some(UsernamePassword)
+        );
+        assert_eq!(
+            auth_failure_kind("login required ?apikey=SECRET123"),
+            Some(UsernamePassword)
+        );
+        // Token forms still classify.
+        assert_eq!(
+            auth_failure_kind("gallery-dl oauth:pixiv is required"),
+            Some(OAuth)
+        );
+        assert_eq!(
+            auth_failure_kind("This site requires an API key"),
+            Some(ApiKey)
+        );
+    }
+
+    #[test]
+    fn oauth_and_api_key_hints_name_the_flatpak_config_path() {
+        let oauth = auth_failure_hint("gallery-dl oauth:pixiv is required").expect("oauth hint");
+        assert!(oauth.contains(".var/app"), "{oauth}");
+        let apikey = auth_failure_hint("This site requires an API key").expect("api key hint");
+        assert!(apikey.contains(".var/app"), "{apikey}");
     }
 
     #[test]

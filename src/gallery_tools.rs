@@ -193,7 +193,20 @@ async fn latest_gallerydl_asset() -> Option<(String, Option<String>, String)> {
 
 /// Install (or update) gallery-dl from the latest stable Codeberg release.
 /// Fails closed when its published SHA256SUMS file lacks a valid binary digest.
+/// Serialized like the yt-dlp/Deno installers: concurrent installs would
+/// share one `.part` file and could rename another writer’s partial over
+/// the executable.
 pub async fn install_gallerydl() -> Result<PathBuf, GalleryError> {
+    let _guard = gallerydl_install_lock().lock().await;
+    install_gallerydl_locked().await
+}
+
+fn gallerydl_install_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn install_gallerydl_locked() -> Result<PathBuf, GalleryError> {
     let (url, digest, _) = latest_gallerydl_asset()
         .await
         .ok_or_else(|| GalleryError::install("couldn't determine the latest gallery-dl release"))?;

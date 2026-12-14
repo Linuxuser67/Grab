@@ -310,8 +310,9 @@ pub async fn probe_gallery_with_proxy(
     }
     if let Some(proxy) = proxy {
         cmd.arg("--proxy").arg(&proxy.cli_url);
-        crate::video_spawn::apply_configured_proxy_env(&mut cmd, Some(proxy));
     }
+    // Always strip ambient proxy env (direct path must not inherit it).
+    crate::video_spawn::apply_configured_proxy_env(&mut cmd, proxy);
     apply_guarded_proxy(&mut cmd, url, proxy.is_some())?;
     cmd.args(crate::download_auth::gallery_config_args(login_config));
     // `--` last: guards against URLs starting with `-` being parsed as options.
@@ -566,7 +567,7 @@ fn enumerate_command(
     let mut cmd = tokio::process::Command::new(tool);
     crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
     // See probe_gallery: a dropped enumeration future must kill the child.
-    cmd.kill_on_drop(true);
+    cmd.kill_on_drop(true).stdin(std::process::Stdio::null());
     for arg in enumerate_base_argv(jsonl) {
         cmd.arg(arg);
     }
@@ -591,8 +592,9 @@ fn enumerate_command(
     }
     if let Some(proxy) = options.proxy {
         cmd.arg("--proxy").arg(&proxy.cli_url);
-        crate::video_spawn::apply_configured_proxy_env(&mut cmd, Some(proxy));
     }
+    // Always strip ambient proxy env (direct path must not inherit it).
+    crate::video_spawn::apply_configured_proxy_env(&mut cmd, options.proxy);
     apply_guarded_proxy(&mut cmd, url, options.proxy.is_some())?;
     cmd.args(crate::download_auth::gallery_config_args(
         options.login_config,

@@ -938,11 +938,7 @@ fn accepts_content_range_requires_open_ended_to_eof() {
         500,
         None
     ));
-    assert!(accepts_content_range(
-        Some("bytes 500-999/1000"),
-        500,
-        None
-    ));
+    assert!(accepts_content_range(Some("bytes 500-999/1000"), 500, None));
 }
 
 #[test]

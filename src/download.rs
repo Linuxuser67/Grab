@@ -2330,7 +2330,10 @@ impl DownloadManager {
         // Legacy queue files (started == None) keep the old resume behavior,
         // except torrent rows: they carry no ownership evidence, and the
         // session/resume-hint paths still reopen their data explicitly.
-        if stored.started.unwrap_or_else(|| !crate::torrent::is_torrent(&url)) {
+        if stored
+            .started
+            .unwrap_or_else(|| !crate::torrent::is_torrent(&url))
+        {
             self.started.borrow_mut().insert(item.id());
         }
         let batch = self.batch_guard();

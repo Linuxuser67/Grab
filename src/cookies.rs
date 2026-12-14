@@ -23,6 +23,15 @@ fn jar_cache() -> &'static Mutex<std::collections::HashMap<String, CachedJar>> {
     CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+/// Whether `domain` is itself a public suffix (a cookie scoped to it
+/// would be served to every host under that suffix). Leading dots are
+/// registry noise. Unlisted single-label hosts (localhost, intranet
+/// names) fall under the prevailing `*` rule and are hosts, not suffixes.
+pub(crate) fn is_public_suffix_domain(domain: &str) -> bool {
+    let undotted = domain.trim_start_matches('.');
+    psl::suffix_str(undotted).is_some_and(|suffix| suffix.eq_ignore_ascii_case(undotted))
+}
+
 /// One parsed Netscape line; `None` for comments, blanks and malformed lines.
 /// Returns (domain, Set-Cookie value) preserving the browser's scope:
 /// host-only cookies (subdomain flag FALSE) omit `Domain`, path and expiry
@@ -63,8 +72,7 @@ fn parse_netscape_line(line: &str) -> Option<(String, String)> {
     }
     // A Domain cookie scoped to an entire public suffix must not be
     // adopted (parity with extension-cookie intake).
-    let undotted = domain.trim_start_matches('.');
-    if psl::suffix_str(undotted).is_some_and(|suffix| suffix.eq_ignore_ascii_case(undotted)) {
+    if is_public_suffix_domain(domain) {
         return None;
     }
     // Set-Cookie shape; skip `;` values rather than truncating, keep Secure https-only.
@@ -596,6 +604,22 @@ mod tests {
             !cookie.contains("Secure"),
             "non-secure omits Secure: {cookie}"
         );
+    }
+
+    #[test]
+    fn netscape_single_label_host_domain_is_adopted() {
+        // Unlisted single-label hosts (localhost, intranet names) are
+        // treated as suffixes by the prevailing-rule fallback, but they
+        // are hosts: their cookies must survive import.
+        for line in [
+            "localhost\tFALSE\t/\tFALSE\t0\tsid\tabc123",
+            ".localhost\tTRUE\t/\tFALSE\t0\tsid\tabc123",
+        ] {
+            assert!(
+                parse_netscape_line(line).is_some(),
+                "single-label host domain must parse: {line:?}"
+            );
+        }
     }
 
     #[test]

@@ -3511,6 +3511,31 @@ mod tests {
 </MPD>"#;
 
     #[test]
+    fn oversized_substituted_segment_urls_are_rejected() {
+        // A ~100 KB RepresentationID (charset-valid) repeated by the
+        // media template must not expand into unbounded retained URLs.
+        let huge_id = "a".repeat(100_000);
+        let body = TEMPLATE_MPD.replace("id=\"v1\"", &format!("id=\"{huge_id}\""));
+        let plan = parse_dash_manifest(BASE_URL, &body).expect("MPD parses");
+        let key = plan.video_representations[0].key.clone();
+        assert!(
+            plan_dash_representation(&plan, &key).is_err(),
+            "oversized substituted segment URL must be rejected"
+        );
+
+        // Repeated wide $Number$ tokens amplify a <4 KiB template past
+        // any sane URL size: also rejected.
+        let repeated = "$Number%032d$".repeat(300);
+        let body = TEMPLATE_MPD.replace("$RepresentationID$/$Number%03d$-$Time$.m4s", &repeated);
+        let plan = parse_dash_manifest(BASE_URL, &body).expect("MPD parses");
+        let key = plan.video_representations[0].key.clone();
+        assert!(
+            plan_dash_representation(&plan, &key).is_err(),
+            "amplified substituted segment URL must be rejected"
+        );
+    }
+
+    #[test]
     fn parses_supported_mp4_subtitle_representations_only() {
         let body = TEMPLATE_MPD.replace(
             "</Period>",

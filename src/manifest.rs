@@ -3529,6 +3529,21 @@ mod tests {
     const BASE_URL: &str = "https://cdn.example.test/path/master.m3u8";
 
     #[test]
+    fn oversized_key_uri_is_rejected_before_per_segment_cloning() {
+        // One EXT-X-KEY URI is cloned+resolved per segment during
+        // expansion (up to 100k segments): a huge URI must be rejected
+        // at planning time, not multiplied.
+        let huge_uri = format!("https://cdn.example.test/{}", "a".repeat(5000));
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"{huge_uri}\",IV=0x00000000000000000000000000000001\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n"
+        );
+        assert!(
+            plan_hls_media_playlist(BASE_URL, body.as_bytes()).is_err(),
+            "oversized KEY URI must be rejected"
+        );
+    }
+
+    #[test]
     fn media_playlist_probe_preserves_expected_master_classification() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

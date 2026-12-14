@@ -109,6 +109,9 @@ struct PumpState {
     url: String,
     sel_suffix: String,
     last_playlist_progress_refresh: Option<Instant>,
+    // Last UI state emitted to the debug log (see `ui_state_should_log`).
+    last_logged_status: Option<DownloadStatus>,
+    last_logged_detail: String,
 }
 
 impl PumpState {
@@ -121,6 +124,8 @@ impl PumpState {
             url: String::new(),
             sel_suffix: String::new(),
             last_playlist_progress_refresh: None,
+            last_logged_status: None,
+            last_logged_detail: String::new(),
         }
     }
 }
@@ -129,14 +134,13 @@ impl PumpState {
 /// log it: first sighting, a status change, or a detail-text change.
 /// Diagnosis aid (`RUST_LOG=grab=debug`): the log then shows exactly
 /// what the row displayed (e.g. stuck on "Starting torrent…") and when.
-#[allow(dead_code)] // stub: wiring lands in the next commit
 pub(crate) fn ui_state_should_log(
-    _last_status: Option<DownloadStatus>,
-    _last_detail: &str,
-    _status: DownloadStatus,
-    _detail: &str,
+    last_status: Option<DownloadStatus>,
+    last_detail: &str,
+    status: DownloadStatus,
+    detail: &str,
 ) -> bool {
-    false
+    last_status != Some(status) || last_detail != detail
 }
 
 /// What a pump message handler decided: keep draining, or stop the pump.
@@ -778,6 +782,13 @@ impl DownloadManager {
                 };
                 // Stale spawn: its reports would drag the bar backwards and its tail would fail the row or steal the new engine's handle.
                 if !this.is_current(id, generation) {
+                    tracing::debug!(
+                        id,
+                        status = ?item.status(),
+                        progress = item.progress(),
+                        detail = %item.detail(),
+                        "download pump superseded; row state at handoff"
+                    );
                     break;
                 }
                 let step = match msg {
@@ -924,6 +935,29 @@ impl DownloadManager {
                         PumpStep::Next
                     }
                 };
+                // Log visible-state transitions so `RUST_LOG=grab=debug`
+                // captures exactly what the row showed and when (stuck
+                // "Starting…" reports become timeline-readable).
+                {
+                    let status = item.status();
+                    let detail = item.detail();
+                    if ui_state_should_log(
+                        st.last_logged_status,
+                        &st.last_logged_detail,
+                        status,
+                        &detail,
+                    ) {
+                        tracing::debug!(
+                            id,
+                            status = ?status,
+                            progress = item.progress(),
+                            detail = %detail,
+                            "download row UI state"
+                        );
+                        st.last_logged_status = Some(status);
+                        st.last_logged_detail = detail;
+                    }
+                }
                 if matches!(step, PumpStep::Stop) {
                     break;
                 }

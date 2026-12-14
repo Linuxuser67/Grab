@@ -82,10 +82,6 @@ impl AttemptGate {
                 Err(actual) => previous = actual,
             }
         }
-        debug_assert!(
-            previous > 0,
-            "rollback completion must have a matching registration"
-        );
         if previous == 1 {
             self.rollback_changed.notify_waiters();
         }

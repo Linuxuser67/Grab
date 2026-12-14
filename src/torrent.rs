@@ -121,6 +121,9 @@ pub enum TorrentError {
 /// A live torrent row: registered at spawn, removed on terminal/cancel.
 struct Active {
     hash_hex: String,
+    /// Spawn generation: incremented on every (re)claim so a stale
+    /// spawn’s terminal cleanup can only remove its own registration.
+    generation: u64,
     handle: Option<ManagedTorrentHandle>,
     /// Pause arrived while the torrent was still being added.
     paused: bool,
@@ -2134,6 +2137,7 @@ fn claim_slot(active: &mut HashMap<u64, Active>, id: u64, hash_hex: &str) -> Res
             id,
             Active {
                 hash_hex: hash_hex.to_string(),
+                generation: 1,
                 handle: None,
                 paused: false,
                 resume_once: false,
@@ -2141,6 +2145,18 @@ fn claim_slot(active: &mut HashMap<u64, Active>, id: u64, hash_hex: &str) -> Res
         );
         Ok(false)
     }
+}
+
+/// Remove `id`’s registration only if it is still the claim identified
+/// by `generation` (a stale spawn’s cleanup must not delete a newer
+/// spawn’s registration). Returns whether anything was removed.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn remove_if_generation(
+    _active: &mut std::collections::HashMap<u64, Active>,
+    _id: u64,
+    _generation: u64,
+) -> bool {
+    false
 }
 
 /// Whether the add may overwrite files already in the output folder.

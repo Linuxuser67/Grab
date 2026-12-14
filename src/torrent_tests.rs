@@ -207,6 +207,7 @@ async fn resumed_handle_releases_the_active_lock() {
             id,
             Active {
                 hash_hex: "aa".to_string(),
+                generation: 1,
                 handle: None,
                 paused: false,
                 resume_once: false,
@@ -249,12 +250,32 @@ fn hostile_session_entry_deleted_only_when_actually_hostile() {
 }
 
 #[test]
+fn remove_if_generation_only_removes_the_matching_claim() {
+    let sorted = |generation: u64| Active {
+        hash_hex: "aa".to_string(),
+        generation,
+        handle: None,
+        paused: false,
+        resume_once: false,
+    };
+    let mut active = std::collections::HashMap::new();
+    active.insert(7, sorted(2));
+    // A stale spawn’s cleanup (older generation) must not remove the
+    // newer registration.
+    assert!(!remove_if_generation(&mut active, 7, 1));
+    assert!(active.contains_key(&7));
+    assert!(remove_if_generation(&mut active, 7, 2));
+    assert!(!active.contains_key(&7));
+}
+
+#[test]
 fn claim_slot_drops_a_stale_resume_hint_when_the_hash_changes() {
     let mut active = std::collections::HashMap::new();
     active.insert(
         7,
         Active {
             hash_hex: "aa".to_string(),
+            generation: 1,
             handle: None,
             paused: false,
             resume_once: true,

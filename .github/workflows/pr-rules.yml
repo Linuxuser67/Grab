@@ -23,8 +23,18 @@ jobs:
       - name: Validate PR body against the mandatory template
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           fail=0
+
+          # Bot PRs (dependabot/renovate/github-actions) carry no
+          # template body by design; exempt them explicitly.
+          case "$PR_AUTHOR" in
+            *dependabot*|*renovate*|*github-actions*)
+              echo "PR rules gate: bot author ($PR_AUTHOR) exempt."
+              exit 0
+              ;;
+          esac
 
           for heading in '## What' '## Why' '## Verification'; do
             if ! printf '%s\n' "$PR_BODY" | grep -qF "$heading"; then
@@ -33,8 +43,12 @@ jobs:
             fi
           done
 
-          unchecked=$(printf '%s\n' "$PR_BODY" | grep -c '^- \[ \]' || true)
-          checked=$(printf '%s\n' "$PR_BODY" | grep -ci '^- \[x\]' || true)
+          # Count boxes only inside ## Verification: ticked boxes
+          # elsewhere in the body (e.g. quoted in Evidence) must not
+          # satisfy the mandatory checklist.
+          verification=$(printf '%s\n' "$PR_BODY" | awk '/^## Verification/{found=1} found')
+          unchecked=$(printf '%s\n' "$verification" | grep -c '^- \[ \]' || true)
+          checked=$(printf '%s\n' "$verification" | grep -ci '^- \[x\]' || true)
 
           # Declared exception path: docs/workflow/release/formatting-only
           # PRs waive the checklist (sections still required; the human
@@ -47,7 +61,7 @@ jobs:
           else
             if [ "$unchecked" != "0" ]; then
               echo "::error::$unchecked mandatory checklist box(es) are unticked. Tick each only when done, or N/A-justify in the Verification evidence line, or declare a valid Rules exception."
-              printf '%s\n' "$PR_BODY" | grep '^- \[ \]' || true
+              printf '%s\n' "$verification" | grep '^- \[ \]' || true
               fail=1
             fi
             if [ "$checked" -lt 6 ]; then

@@ -965,6 +965,17 @@ fn accepts_content_range_requires_open_ended_to_eof() {
 }
 
 #[test]
+fn accepts_content_range_rejects_overflowing_last_byte() {
+    // last_byte == u64::MAX: `last + 1` would overflow (panic in debug
+    // builds); a range ending at MAX cannot complete a total of MAX.
+    assert!(!accepts_content_range(
+        Some("bytes 0-18446744073709551615/18446744073709551615"),
+        0,
+        Some(u64::MAX)
+    ));
+}
+
+#[test]
 fn response_total_prefers_complete_length_for_partial() {
     // Content-Length here lies (400 for a 500-byte tail): the parsed
     // complete_length (1000) wins over content_length + start (900).

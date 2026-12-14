@@ -171,47 +171,81 @@ fn system_proxy() -> Option<ResolvedProxy> {
                 c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']')
             })
     };
+    // Legs that were configured but failed to parse: falling through to
+    // the next leg (and ultimately to direct) must not be silent.
+    let mut malformed = false;
     // SOCKS first: one remote-resolving tunnel covers every scheme (also the Tor shape).
     let socks = host(&socks_settings, "host");
     if valid(&socks, port(&socks_settings, "port")) {
         let url = proxy_url("socks5h", &socks, port(&socks_settings, "port"));
-        if let Ok(proxy) = reqwest::Proxy::all(url.clone()) {
-            return Some(ResolvedProxy {
-                proxies: vec![proxy.no_proxy(no_proxy)],
-                cli_url: url,
-                no_proxy_env,
-            });
+        match reqwest::Proxy::all(url.clone()) {
+            Ok(proxy) => {
+                return Some(ResolvedProxy {
+                    proxies: vec![proxy.no_proxy(no_proxy)],
+                    cli_url: url,
+                    no_proxy_env,
+                });
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "configured SOCKS proxy is malformed; falling through to HTTP proxies"
+                );
+                malformed = true;
+            }
         }
-        // Malformed leg: fall through to the http(s) legs below rather
-        // than abandoning the whole resolution.
     }
     let http = host(&http_settings, "host");
     let https = host(&https_settings, "host");
     if s.boolean("use-same-proxy") && valid(&http, port(&http_settings, "port")) {
         let url = proxy_url("http", &http, port(&http_settings, "port"));
-        if let Ok(proxies) = http_proxies(&url, &no_proxy_env) {
-            return Some(ResolvedProxy {
-                proxies,
-                cli_url: url,
-                no_proxy_env,
-            });
+        match http_proxies(&url, &no_proxy_env) {
+            Ok(proxies) => {
+                return Some(ResolvedProxy {
+                    proxies,
+                    cli_url: url,
+                    no_proxy_env,
+                });
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "configured proxy is malformed; falling through to per-scheme proxies"
+                );
+                malformed = true;
+            }
         }
     }
     // Split proxies: cover each scheme present; CLI gets the secure leg.
     let mut proxies = Vec::new();
     if valid(&http, port(&http_settings, "port")) {
         let url = proxy_url("http", &http, port(&http_settings, "port"));
-        if let Ok(proxy) = reqwest::Proxy::http(url) {
-            proxies.push(proxy.no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)));
+        match reqwest::Proxy::http(url) {
+            Ok(proxy) => {
+                proxies.push(proxy.no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "configured HTTP proxy is malformed; skipping it");
+                malformed = true;
+            }
         }
     }
     if valid(&https, port(&https_settings, "port")) {
         let url = proxy_url("https", &https, port(&https_settings, "port"));
-        if let Ok(proxy) = reqwest::Proxy::https(url) {
-            proxies.push(proxy.no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)));
+        match reqwest::Proxy::https(url) {
+            Ok(proxy) => {
+                proxies.push(proxy.no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "configured HTTPS proxy is malformed; skipping it");
+                malformed = true;
+            }
         }
     }
     if proxies.is_empty() {
+        if malformed {
+            tracing::warn!("configured system proxy could not be parsed; traffic will go direct");
+        }
         return None;
     }
     let cli_url = if valid(&https, port(&https_settings, "port")) {
@@ -1081,14 +1115,11 @@ fn proxy_url(scheme: &str, host: &str, port: i32) -> String {
 }
 
 /// Whether a redirect hop must be registered for public-only DNS
-/// filtering: every hop from a non-private origin to a non-private
-/// target — including same-host hops, where `Connection: close`
-/// forces a fresh (filterable-or-not) resolution.
-fn redirect_needs_dns_filter(_from_private: bool, to_private: bool, _same_host: bool) -> bool {
-    // Every hop to a non-private-literal target registers: same-host
-    // hops re-resolve after `Connection: close`, and a public name
-    // from a private-literal origin can still rebind to loopback.
-    // Private-literal targets keep the LAN allowance via `to_private`.
+/// filtering. Every hop to a non-private-literal target registers:
+/// same-host hops re-resolve after `Connection: close`, and a public
+/// name from a private-literal origin can still rebind to loopback.
+/// Private-literal targets keep the LAN allowance.
+fn redirect_needs_dns_filter(to_private: bool) -> bool {
     !to_private
 }
 
@@ -1290,10 +1321,8 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
             // A server-chosen hop must not resolve into local space
             // either — including same-host hops: `Connection: close`
             // forces a fresh resolution that could rebind.
-            let same_host =
-                attempt.previous().last().and_then(|u| u.host_str()) == attempt.url().host_str();
             if let Some(target) = attempt.url().host_str()
-                && redirect_needs_dns_filter(from_private, to_private, same_host)
+                && redirect_needs_dns_filter(to_private)
                 && !require_public_dns_filter(&public_dns_hosts, target)
             {
                 // A changed public-host redirect is untrusted. Stop rather
@@ -1602,10 +1631,8 @@ mod tests {
         // rebindable re-resolution). A public name from a private
         // origin also registers (it can still rebind); only
         // private-literal targets keep the LAN allowance.
-        assert!(redirect_needs_dns_filter(false, false, true));
-        assert!(redirect_needs_dns_filter(false, false, false));
-        assert!(redirect_needs_dns_filter(true, false, true));
-        assert!(!redirect_needs_dns_filter(false, true, true));
+        assert!(redirect_needs_dns_filter(false));
+        assert!(!redirect_needs_dns_filter(true));
     }
 
     #[test]

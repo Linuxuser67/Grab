@@ -5,7 +5,9 @@ name: gen-deps (temporary)
 # This workflow is deleted before the PR is opened.
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - chore/deps-gen-ci
 
 permissions:
   contents: write

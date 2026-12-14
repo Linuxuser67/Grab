@@ -1776,9 +1776,8 @@ fn checked_percent(examined: u64, total: u64) -> Option<u64> {
 /// sits on the spawn-time "Starting torrent…" for the whole resolution
 /// (up to the add timeout). File torrents carry their metadata inline,
 /// so their add returns promptly and needs no pre-phase.
-#[allow(dead_code)] // stub: wiring lands in the next commit
-fn pre_add_phase(_is_magnet: bool) -> Option<String> {
-    None
+fn pre_add_phase(is_magnet: bool) -> Option<String> {
+    is_magnet.then(|| gettext("Fetching metadata…"))
 }
 
 fn torrent_init_phase(metadata_known: bool) -> TorrentInitPhase {
@@ -2362,10 +2361,17 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         only_files,
         ..Default::default()
     };
+    let add_is_magnet = matches!(adder, Adder::Magnet(_));
     let add = match adder {
         Adder::Magnet(magnet) => AddTorrent::from_url(magnet),
         Adder::File(bytes) => AddTorrent::from_bytes(bytes),
     };
+    // Announce the metadata wait before the add call blocks on it (see
+    // `pre_add_phase`): until the add returns there is no poll loop to
+    // send phases, and the row would sit on "Starting torrent…".
+    if let Some(phase) = pre_add_phase(add_is_magnet) {
+        let _ = tx.send(EngineMsg::Phase(phase));
+    }
     let handle =
         match tokio::time::timeout(TORRENT_ADD_TIMEOUT, session.add_torrent(add, Some(opts))).await
         {

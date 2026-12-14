@@ -1,5 +1,19 @@
 use crate::attempt_gate::AttemptGate;
 
+#[tokio::test]
+async fn unmatched_finish_rollback_does_not_wedge_waiters() {
+    // An unmatched finish must saturate at zero, not wrap to
+    // usize::MAX and hang every later waiter forever.
+    let gate = AttemptGate::new();
+    gate.finish_rollback();
+    tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        gate.wait_for_rollbacks(),
+    )
+    .await
+    .expect("waiter must not hang on a wrapped rollback counter");
+}
+
 #[test]
 fn a_fresh_gate_is_active_until_commit_or_discard() {
     let gate = AttemptGate::new();

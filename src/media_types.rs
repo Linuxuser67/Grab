@@ -10,7 +10,10 @@ pub fn default_video_quality() -> String {
 
 /// Combo index for stored value; unknown falls back so hand-edited dconf can't desync combo. Pure.
 pub(crate) fn combo_index(values: &[&str], value: &str, fallback: usize) -> usize {
-    values.iter().position(|v| *v == value).unwrap_or(fallback)
+    values
+        .iter()
+        .position(|v| *v == value)
+        .unwrap_or_else(|| fallback.min(values.len().saturating_sub(1)))
 }
 
 /// Stored value for index; out-of-range falls back instead of panicking. Pure.
@@ -264,6 +267,21 @@ pub struct PlaylistItem {
     /// Original 1-based playlist position from yt-dlp, retained even when
     /// invalid entries are filtered out of the visible picker list.
     pub playlist_index: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combo_index_clamps_out_of_range_fallback() {
+        // A stale/hardcoded fallback past the end must clamp into
+        // range instead of selecting a nonexistent row.
+        assert_eq!(combo_index(&["a", "b"], "missing", 99), 1);
+        assert_eq!(combo_index(&["a", "b"], "missing", 0), 0);
+        assert_eq!(combo_index(&["a", "b"], "b", 99), 1);
+        assert_eq!(combo_index(&[], "missing", 3), 0);
+    }
 }
 
 /// Probed collection: picker lists items, queue gets one row per choice.

@@ -1414,6 +1414,12 @@ pub(crate) struct VideoStep {
     pub(crate) login_password: adw::PasswordEntryRow,
     pub(crate) login_remember: adw::SwitchRow,
     pub(crate) login_revealer: gtk4::Revealer,
+    /// The whole sign-in section box; hidden until a need is established
+    /// (see `signin_section_visible`).
+    pub(crate) signin_box: gtk4::Box,
+    /// A sign-in need has been established for the current URL (auth
+    /// failure or keyring prefill); cleared on close and URL edits.
+    pub(crate) signin_needed: Cell<bool>,
     /// Set while the card itself clears the credential rows (close, URL
     /// edit): switch handlers must not treat those programmatic toggles
     /// as the user choosing to forget the keyring entry.
@@ -1599,6 +1605,7 @@ fn expand_signin(step: &VideoStep) {
         step.login_edit_btn.set_visible(false);
         return;
     }
+    sync_signin_section_visibility(step);
     step.login_collapsed.set(false);
     step.login_revealer.set_visible(true);
     step.login_revealer.set_reveal_child(true);
@@ -2022,7 +2029,9 @@ fn reset_video_step(step: &VideoStep) {
     step.card_open.set(false);
     step.login_collapsed.set(false);
     step.login_edit_btn.set_visible(false);
+    step.signin_needed.set(false);
     step.signin_switch.set_active(false);
+    sync_signin_section_visibility(step);
     step.login_remember.set_active(false);
     step.login_username.set_text("");
     step.login_password.set_text("");
@@ -2098,6 +2107,20 @@ fn show_video_tools_missing(v: &VideoStep, message: &str) {
     sync_entry_icon(v);
 }
 
+/// Whether the sign-in section is shown at all: only once a need is
+/// established (an auth-classified failure or a remembered login) and
+/// for as long as the switch stays on. The common anonymous download
+/// never shows it.
+fn signin_section_visible(needed: bool, switch_on: bool) -> bool {
+    needed && switch_on
+}
+
+/// Apply `signin_section_visible` to the section box.
+fn sync_signin_section_visibility(step: &VideoStep) {
+    let visible = signin_section_visible(step.signin_needed.get(), step.signin_switch.is_active());
+    step.signin_box.set_visible(visible);
+}
+
 /// Whether an error should auto-reveal the sign-in section: the failure
 /// classifies as auth-required and the user has not already opened it.
 fn should_auto_reveal_signin(message: &str, switch_on: bool) -> bool {
@@ -2126,11 +2149,13 @@ pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
     // Login-walled pages prompt in place: when the failure says sign-in is
     // required and the section is still off, reveal it and focus Username
     // so the user can enter credentials and Retry. (The switch handler
-    // reveals the rows; proactive entry and keyring prefill still work.)
+    // reveals the rows; keyring prefill establishes the same need.)
     // Gated on the card being open: a late error landing after close must
     // not flip switch state into the next open.
     if v.card_open.get() && reveal_signin {
+        v.signin_needed.set(true);
         v.signin_switch.set_active(true);
+        sync_signin_section_visibility(v);
         v.login_username.grab_focus();
     } else if v.card_open.get() && v.login_collapsed.get() && auth_required {
         // Wrong credentials behind the summary: reopen for correction
@@ -3843,9 +3868,10 @@ fn build_video_preview(
     collection_group.add(&gallery_info);
     collection_group.set_visible(false);
     // Optional per-download sign-in, in the form itself (HIG: labeled entry
-    // rows grouped by purpose). The switch reveals the credential rows the
-    // way the schedule switch reveals its pickers; the common case stays
-    // one row: switch off, anonymous attempt.
+    // rows grouped by purpose). The whole section stays hidden until a
+    // need is established (auth failure or a remembered login); the
+    // switch then reveals the credential rows the way the schedule
+    // switch reveals its pickers.
     let signin_switch = adw::SwitchRow::builder()
         .title(gettext("Site sign-in"))
         .subtitle(gettext("Username and password for this download"))
@@ -3883,6 +3909,7 @@ fn build_video_preview(
     let signin_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     signin_box.append(&signin_group);
     signin_box.append(&login_revealer);
+    signin_box.set_visible(false);
     // The preview block slides down like the options section: the revealer
     // owns show/hide.
     let video_revealer = slide_down_revealer();
@@ -3904,6 +3931,8 @@ fn build_video_preview(
         login_password,
         login_remember,
         login_revealer,
+        signin_box: signin_box.clone(),
+        signin_needed: Cell::new(false),
         suppress_login_forget: Cell::new(false),
         login_edit_btn,
         login_collapsed: Cell::new(false),
@@ -3968,6 +3997,7 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                 step.login_edit_btn.set_visible(false);
                 step.login_revealer.set_reveal_child(false);
             }
+            sync_signin_section_visibility(&step);
             sync_signin_summary(&step);
             if !active {
                 let username = step.login_username.text().to_string();
@@ -4067,7 +4097,9 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                     step_c.login_username.set_text(login.username());
                     step_c.login_password.set_text(login.password());
                     step_c.login_remember.set_active(true);
+                    step_c.signin_needed.set(true);
                     step_c.signin_switch.set_active(true);
+                    sync_signin_section_visibility(&step_c);
                     // Never collapse under an active editor: focus-leave or
                     // submit collapses later if the fields stay untouched.
                     if !step_c.login_revealer.is_focus() {
@@ -5627,7 +5659,9 @@ fn wire_url_entry(
                 let old_username = step_sync.login_username.text().to_string();
                 let old_host = crate::secret_login::host_key(last_text_sync.borrow().as_str());
                 step_sync.suppress_login_forget.set(true);
+                step_sync.signin_needed.set(false);
                 step_sync.signin_switch.set_active(false);
+                sync_signin_section_visibility(&step_sync);
                 step_sync.login_remember.set_active(false);
                 step_sync.login_username.set_text("");
                 step_sync.login_password.set_text("");
@@ -6629,6 +6663,14 @@ mod tests {
             false
         ));
         assert!(!should_auto_reveal_signin("", false));
+    }
+
+    #[test]
+    fn signin_section_shows_only_on_established_need() {
+        assert!(!signin_section_visible(false, false));
+        assert!(!signin_section_visible(false, true));
+        assert!(!signin_section_visible(true, false));
+        assert!(signin_section_visible(true, true));
     }
 
     #[test]

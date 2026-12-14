@@ -960,12 +960,10 @@ async fn probe_ffmpeg_hls_extension_picky(ffmpeg_bin: &Path) -> Result<bool, Too
         .map_err(|error| ToolProbeError::Spawn(error.to_string()))?;
     let pid = child.id().unwrap_or_default();
     let mut group = ProbeProcessGroup::new(pid);
-    let (status, stdout, stderr) = match crate::runtime::wait_with_bounded_drains(
-        child,
-        std::time::Duration::from_secs(5),
-    )
-    .await
-    {
+    let (status, stdout, stderr) =
+        match crate::runtime::wait_with_bounded_drains(child, std::time::Duration::from_secs(5))
+            .await
+        {
         Ok(output) => {
             group.disarm();
             output

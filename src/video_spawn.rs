@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use yt_dlp::model::Video;
 
-pub(crate) use crate::runtime::{MAX_STDOUT_BYTES, read_bounded};
+pub(crate) use crate::runtime::{MAX_STDERR_BYTES, MAX_STDOUT_BYTES, read_bounded};
 
 /// Prepend Grab-managed tools to PATH without hiding system tools. gallery-dl may
 /// delegate HLS/DASH transfers to yt-dlp, which otherwise is invisible in Flatpak.

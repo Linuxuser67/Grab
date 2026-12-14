@@ -381,6 +381,20 @@ pub async fn run_gallery_download_with_proxy(
 
 /// Classify a gallery-dl run result for the UI.
 /// A non-clean exit with completed or skipped files remains a partial success.
+/// Silence budget for gallery-dl output: progress records arrive at
+/// sub-second intervals when healthy, so minutes of silence mean wedged.
+pub(crate) const GALLERY_STALL_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(300);
+
+/// Whether gallery-dl output has been silent past the stall budget.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+pub(crate) fn gallery_read_stalled(
+    _last_activity: tokio::time::Instant,
+    _now: tokio::time::Instant,
+) -> bool {
+    false
+}
+
 pub(crate) fn classify_result(
     files_completed: u32,
     skipped: u32,
@@ -404,6 +418,19 @@ mod tests {
     use super::*;
     use crate::gallery_argv::GalleryFilter;
     use std::path::PathBuf;
+
+    #[test]
+    fn gallery_stall_only_after_the_silence_budget() {
+        let last = tokio::time::Instant::now();
+        assert!(!gallery_read_stalled(
+            last,
+            last + std::time::Duration::from_secs(10)
+        ));
+        assert!(gallery_read_stalled(
+            last,
+            last + GALLERY_STALL_TIMEOUT + std::time::Duration::from_secs(1)
+        ));
+    }
 
     #[test]
     fn classify_result_clean_no_files_is_failure() {

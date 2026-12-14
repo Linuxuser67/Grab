@@ -7384,6 +7384,55 @@ fn ui_state_logging_follows_visible_changes() {
 }
 
 #[test]
+fn phase_end_clears_phase_owned_so_zero_progress_renders() {
+    // Regression (#1499 display): pre_add_phase sends
+    // "Fetching metadata…" before the add; phase_owned then blocks
+    // every Progress(0) tick until the first byte lands, so a fresh
+    // magnet (or 0-verified-byte resume) sat on the phase text long
+    // after going live. The poll loop's empty Phase (phase-end) must
+    // release it so the 0% progress text renders.
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("torrent-phase-end");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_222_000 + std::process::id() as u64;
+    let item = DownloadItem::new(
+        id,
+        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+        "Torrent",
+        "/tmp/dl",
+    );
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Phase("Fetching metadata…".to_string()))
+        .expect("send fetch phase");
+    tx.send(EngineMsg::Phase(String::new()))
+        .expect("send phase end");
+    tx.send(EngineMsg::Progress {
+        downloaded: 0,
+        total: Some(100),
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send zero progress");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("0%") && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        item.detail().contains("0%"),
+        "phase-end must release phase-owned so progress renders, got: {}",
+        item.detail()
+    );
+}
+
+#[test]
 fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("torrent-seeding-phase");

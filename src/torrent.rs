@@ -1832,6 +1832,7 @@ async fn poll_loop(
     // Per-piece haves borrow the session only, polled on the same 500ms tick (a failed poll just skips a frame).
     let api = Api::new(session.clone(), None);
     let mut last_phase: Option<String> = None;
+    let mut was_initializing = false;
     let mut last_progress_at = std::time::Instant::now();
     let mut last_progress_bytes = 0u64;
     let mut metadata_seen = false;
@@ -1913,6 +1914,16 @@ async fn poll_loop(
         // 0 downloaded, leaving the bar at its kept fraction until the
         // torrent goes live (see `torrent_display_progress`).
         let initializing = matches!(stats.state, TorrentStatsState::Initializing { .. });
+        if was_initializing && !initializing {
+            // Phase-end: release the pump's phase-owned rendering so
+            // live Progress ticks (even at 0 downloaded) own the
+            // detail text again instead of the last phase label
+            // sticking until the first verified piece.
+            if tx.send(EngineMsg::Phase(String::new())).is_err() {
+                break;
+            }
+        }
+        was_initializing = initializing;
         if initializing {
             let phase = match torrent_init_phase(piece_selection.is_some()) {
                 TorrentInitPhase::FetchingMetadata => gettext("Fetching metadata…"),

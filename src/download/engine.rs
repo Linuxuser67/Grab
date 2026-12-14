@@ -893,8 +893,15 @@ impl DownloadManager {
                     }
                     EngineMsg::Phase(detail) => {
                         if item.status() == DownloadStatus::Downloading {
-                            item.set_detail(detail);
-                            st.phase_owned = true;
+                            if detail.is_empty() {
+                                // Phase-end: release phase-owned so the
+                                // next Progress tick (even at 0 bytes)
+                                // renders its own detail text.
+                                st.phase_owned = false;
+                            } else {
+                                item.set_detail(detail);
+                                st.phase_owned = true;
+                            }
                         }
                         PumpStep::Next
                     }
@@ -937,8 +944,9 @@ impl DownloadManager {
                 };
                 // Log visible-state transitions so `RUST_LOG=grab=debug`
                 // captures exactly what the row showed and when (stuck
-                // "Starting…" reports become timeline-readable).
-                {
+                // "Starting…" reports become timeline-readable). Guarded
+                // so disabled logging costs no per-tick snapshot/clone.
+                if tracing::enabled!(tracing::Level::DEBUG) {
                     let status = item.status();
                     let detail = item.detail();
                     if ui_state_should_log(

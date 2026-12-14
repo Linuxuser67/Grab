@@ -1134,6 +1134,25 @@ fn resumed_metadata_hostile(metadata_hostile: Option<bool>) -> bool {
     metadata_hostile.unwrap_or(true)
 }
 
+/// Whether a persisted ownership claim (the queue item's `started`
+/// flag, restored across restarts) means files at the destination are
+/// this row's own earlier attempt and may be reopened on add. The
+/// in-memory resume hint alone is lost across restarts, which made
+/// retry-after-restart hit the existing-files conflict again.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn owns_existing_data(_started: bool, _resume_hint: bool, _session_owns: bool) -> bool {
+    false
+}
+
+/// Whether the session entry should be deleted after the resumed-path
+/// hostile-metadata poll: only when metadata actually arrived and is
+/// hostile. Metadata that never arrived (slow load) fails the row
+/// closed but keeps the entry for the next spawn.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn should_delete_hostile_entry(_metadata_hostile: Option<bool>) -> bool {
+    false
+}
+
 /// Whether a torrent entry path may escape its folder (hostile entries are never joined).
 fn is_hostile_entry(path: &str) -> bool {
     path.split('/')

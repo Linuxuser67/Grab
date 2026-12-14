@@ -121,6 +121,9 @@ pub enum TorrentError {
 /// A live torrent row: registered at spawn, removed on terminal/cancel.
 struct Active {
     hash_hex: String,
+    /// Spawn generation: incremented on every (re)claim so a stale
+    /// spawn’s terminal cleanup can only remove its own registration.
+    generation: u64,
     handle: Option<ManagedTorrentHandle>,
     /// Pause arrived while the torrent was still being added.
     paused: bool,
@@ -1571,7 +1574,9 @@ async fn unpause_adopted(session: &Arc<Session>, id: u64, handle: &ManagedTorren
         // anything else is worth a debug trace, never silent.
         tracing::debug!(%error, "unpause adopted torrent failed");
     }
-    if ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused) {
+    // Scoped read: the guard must not span the pause await below.
+    let paused = ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused);
+    if paused {
         let _ = session.pause(handle).await;
     }
 }
@@ -2114,18 +2119,24 @@ pub(crate) struct TorrentJob {
 }
 
 /// Claim the registry slot for a spawn (resume when this row owns it; reject when a different row holds the same torrent).
-fn claim_slot(active: &mut HashMap<u64, Active>, id: u64, hash_hex: &str) -> Result<bool, ()> {
+fn claim_slot(
+    active: &mut HashMap<u64, Active>,
+    id: u64,
+    hash_hex: &str,
+) -> Result<(bool, u64), ()> {
     if let Some(a) = active.get_mut(&id) {
+        a.generation = a.generation.saturating_add(1).max(1);
+        let generation = a.generation;
         if a.hash_hex != hash_hex {
             a.hash_hex = hash_hex.to_string();
             a.handle = None;
             a.paused = false;
             // A hint belongs to the previous payload, never to this one.
             a.resume_once = false;
-            Ok(false)
+            Ok((false, generation))
         } else {
             a.paused = false;
-            Ok(a.handle.is_some())
+            Ok((a.handle.is_some(), generation))
         }
     } else if active.values().any(|a| a.hash_hex == hash_hex) {
         Err(())
@@ -2134,13 +2145,37 @@ fn claim_slot(active: &mut HashMap<u64, Active>, id: u64, hash_hex: &str) -> Res
             id,
             Active {
                 hash_hex: hash_hex.to_string(),
+                generation: 1,
                 handle: None,
                 paused: false,
                 resume_once: false,
             },
         );
-        Ok(false)
+        Ok((false, 1))
     }
+}
+
+/// Remove `id`’s registration only if it is still the claim identified
+/// by `generation` (a stale spawn’s cleanup must not delete a newer
+/// spawn’s registration). Returns whether anything was removed.
+fn remove_if_generation(
+    active: &mut std::collections::HashMap<u64, Active>,
+    id: u64,
+    generation: u64,
+) -> bool {
+    if active.get(&id).is_some_and(|a| a.generation == generation) {
+        active.remove(&id);
+        true
+    } else {
+        false
+    }
+}
+
+/// Remove this spawn’s own `ACTIVE` registration (generation-guarded);
+/// returns whether the entry was still ours.
+async fn remove_claimed(id: u64, generation: u64) -> bool {
+    let mut active = ACTIVE.lock().await;
+    remove_if_generation(&mut active, id, generation)
 }
 
 /// Whether the add may overwrite files already in the output folder.
@@ -2294,10 +2329,10 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         }
     };
     // Slot policy (resume ours, reject another row's hash): `claim_slot`.
-    let resumed = {
+    let (resumed, generation) = {
         let mut active = ACTIVE.lock().await;
         match claim_slot(&mut active, id, &hash_hex) {
-            Ok(resumed) => resumed,
+            Ok(claim) => claim,
             Err(()) => {
                 drop(active);
                 fail(gettext("Torrent is already in the queue"));
@@ -2327,7 +2362,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     {
         Ok(s) => s,
         Err(e) => {
-            ACTIVE.lock().await.remove(&id);
+            remove_claimed(id, generation).await;
             fail(e.to_string());
             return;
         }
@@ -2355,7 +2390,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
             if resumed_metadata_hostile(metadata_hostile) {
-                ACTIVE.lock().await.remove(&id);
+                remove_claimed(id, generation).await;
                 // Evict from the librqbit session only when metadata
                 // actually arrived hostile, or the hostile torrent is
                 // re-adopted and re-fails on every launch. Metadata
@@ -2381,7 +2416,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         } else {
             fail(gettext("Torrent is no longer managed"));
         }
-        ACTIVE.lock().await.remove(&id);
+        remove_claimed(id, generation).await;
         return;
     }
     // A just-forgotten session entry vanishes asynchronously (forget is
@@ -2437,13 +2472,13 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             Ok(Ok(AddTorrentResponse::AlreadyManaged(_, handle)))
                 if handle.only_files() != want_files =>
             {
-                ACTIVE.lock().await.remove(&id);
+                remove_claimed(id, generation).await;
                 fail(gettext("Torrent is already in the queue"));
                 return;
             }
             Ok(Ok(resp)) => resp.into_handle(),
             Err(_elapsed) => {
-                ACTIVE.lock().await.remove(&id);
+                remove_claimed(id, generation).await;
                 fail(gettext("Timed out while resolving torrent metadata"));
                 return;
             }
@@ -2463,18 +2498,18 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                             "Existing files found. Retry to resume, or remove them to start over.",
                         ));
                     } else {
-                        ACTIVE.lock().await.remove(&id);
+                        remove_claimed(id, generation).await;
                         fail(format!("Cannot add torrent: {e}"));
                     }
                 } else {
-                    ACTIVE.lock().await.remove(&id);
+                    remove_claimed(id, generation).await;
                     fail(format!("Cannot add torrent: {e}"));
                 }
                 return;
             }
         };
     let Some(handle) = handle else {
-        ACTIVE.lock().await.remove(&id);
+        remove_claimed(id, generation).await;
         fail(gettext("Torrent produced no files"));
         return;
     };
@@ -2516,15 +2551,17 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     )
     .await;
     // Finished rows leave the session unless still seeding (see
-    // `maybe_evict`). Files stay on disk.
-    maybe_evict(
-        &session,
-        TorrentIdOrHash::Hash(hash_id),
-        finished,
-        seed_finished,
-    )
-    .await;
-    ACTIVE.lock().await.remove(&id);
+    // `maybe_evict`), and only while this spawn still owns the slot.
+    // Files stay on disk.
+    if remove_claimed(id, generation).await {
+        maybe_evict(
+            &session,
+            TorrentIdOrHash::Hash(hash_id),
+            finished,
+            seed_finished,
+        )
+        .await;
+    }
     // Archives live as long as their rows: delete_download() drops them,
     // remove() keeps them for Undo, sweep_archives() cleans orphans.
     // (Deleting on finish would break trash for Done rows, which need the

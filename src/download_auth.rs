@@ -581,6 +581,13 @@ mod tests {
             StagedLoginConfig::for_gallery(&login).is_err(),
             "login staging must refuse the disk fallback"
         );
+        // The unset case names the missing variable. (Match, not
+        // unwrap_err: StagedLoginConfig has no Debug impl.)
+        let err = match StagedLoginConfig::for_ytdlp(&login) {
+            Ok(_) => panic!("login staging must refuse the disk fallback"),
+            Err(e) => e,
+        };
+        assert!(err.contains("is not set"), "{err}");
     }
 
     #[cfg(unix)]
@@ -592,9 +599,13 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         let _env = ScopedRuntimeDir::apply_os(Some(std::ffi::OsString::from_vec(vec![0xff])));
         let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
+        let err = match StagedLoginConfig::for_ytdlp(&login) {
+            Ok(_) => panic!("login staging must refuse the disk fallback"),
+            Err(e) => e,
+        };
         assert!(
-            StagedLoginConfig::for_ytdlp(&login).is_err(),
-            "login staging must refuse the disk fallback"
+            err.contains("unavailable") && !err.contains("is not set"),
+            "{err}"
         );
     }
 

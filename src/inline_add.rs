@@ -6669,7 +6669,10 @@ mod tests {
     fn signin_section_shows_only_on_established_need() {
         assert!(!signin_section_visible(false, false));
         assert!(!signin_section_visible(false, true));
-        assert!(!signin_section_visible(true, false));
+        // The switch lives inside the section box: turning it off must
+        // leave the box (and the switch) visible so it can be turned
+        // back on; only the credential rows hide.
+        assert!(signin_section_visible(true, false));
         assert!(signin_section_visible(true, true));
     }
 

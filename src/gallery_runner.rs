@@ -397,8 +397,7 @@ pub async fn run_gallery_download_with_proxy(
 /// A non-clean exit with completed or skipped files remains a partial success.
 /// Silence budget for gallery-dl output: progress records arrive at
 /// sub-second intervals when healthy, so minutes of silence mean wedged.
-pub(crate) const GALLERY_STALL_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_secs(300);
+pub(crate) const GALLERY_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Whether gallery-dl output has been silent past the stall budget.
 pub(crate) fn gallery_read_stalled(

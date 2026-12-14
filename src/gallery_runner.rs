@@ -291,13 +291,27 @@ pub async fn run_gallery_download_with_proxy(
         }
     };
 
+    let mut last_activity = tokio::time::Instant::now();
     loop {
-        let read = reader.read(&mut chunk).await.map_err(|error| {
-            GalleryError::runtime(format!("couldn't read gallery-dl output: {error}"))
-        })?;
+        let deadline = last_activity + GALLERY_STALL_TIMEOUT;
+        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
+            Ok(read) => read.map_err(|error| {
+                GalleryError::runtime(format!("couldn't read gallery-dl output: {error}"))
+            })?,
+            Err(_) => {
+                if gallery_read_stalled(last_activity, tokio::time::Instant::now()) {
+                    return Err(GalleryError::runtime(format!(
+                        "gallery-dl stalled: no output for {}s",
+                        GALLERY_STALL_TIMEOUT.as_secs()
+                    )));
+                }
+                continue;
+            }
+        };
         if read == 0 {
             break;
         }
+        last_activity = tokio::time::Instant::now();
 
         for &byte in &chunk[..read] {
             if matches!(byte, b'\r' | b'\n') {
@@ -387,12 +401,11 @@ pub(crate) const GALLERY_STALL_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(300);
 
 /// Whether gallery-dl output has been silent past the stall budget.
-#[allow(dead_code)] // stub: wiring lands in the next commit
 pub(crate) fn gallery_read_stalled(
-    _last_activity: tokio::time::Instant,
-    _now: tokio::time::Instant,
+    last_activity: tokio::time::Instant,
+    now: tokio::time::Instant,
 ) -> bool {
-    false
+    now.saturating_duration_since(last_activity) > GALLERY_STALL_TIMEOUT
 }
 
 pub(crate) fn classify_result(

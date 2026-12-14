@@ -1411,36 +1411,40 @@ impl ProbedStreams {
 async fn probe_stream_kinds(ffmpeg_bin: &Path, input: &Path) -> Option<ProbedStreams> {
     let ffprobe = ffmpeg_bin.with_file_name("ffprobe");
     let mut cmd = tokio::process::Command::new(&ffprobe);
-    cmd.kill_on_drop(true);
-    let output = tokio::time::timeout(
-        Duration::from_secs(15),
-        cmd.args([
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=codec_type",
-            "-of",
-            "default=nw=1:nk=1",
-            "-protocol_whitelist",
-            "file",
-        ])
-        .arg(input)
-        .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if !output.status.success() {
+    cmd.kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.as_std_mut().process_group(0);
+    }
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type",
+        "-of",
+        "default=nw=1:nk=1",
+        "-protocol_whitelist",
+        "file",
+    ])
+    .arg(input);
+    let child = cmd.spawn().ok()?;
+    let (status, stdout, stderr) =
+        crate::video_spawn::wait_with_bounded_drains(child, Duration::from_secs(15))
+            .await
+            .ok()?;
+    if !status.success() {
         tracing::warn!(
             input = %input.display(),
-            error = %String::from_utf8_lossy(&output.stderr).trim(),
+            error = %String::from_utf8_lossy(&stderr).trim(),
             "ffprobe could not inspect a DASH partial"
         );
         return None;
     }
-    Some(ProbedStreams::parse(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    Some(ProbedStreams::parse(&String::from_utf8_lossy(&stdout)))
 }
 
 /// One direct download through a single yt-dlp invocation: Grab claims the output into place (EXDEV-safe, no clobber) and wipes staging.

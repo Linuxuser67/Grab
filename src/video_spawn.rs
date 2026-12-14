@@ -64,7 +64,7 @@ const FETCH_TIMEOUT_SECS: u64 = 60;
 
 /// Byte ceilings for drained child pipes (the timeout bounds time, not memory; stdout carries the JSON document).
 pub(crate) const MAX_STDOUT_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_STDERR_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_STDERR_BYTES: u64 = 1024 * 1024;
 
 /// Drain one child pipe with a hard byte ceiling (overflow fails as QuotaExceeded, never a bigger buffer).
 /// Always drains to EOF into a discard buffer so the child can never block on a full pipe.
@@ -86,6 +86,49 @@ pub(crate) async fn read_bounded(
         std::io::ErrorKind::QuotaExceeded,
         "child output exceeded the size limit",
     ))
+}
+
+/// Failure modes of `wait_with_bounded_drains`.
+#[derive(Debug)]
+pub(crate) enum BoundedWaitError {
+    Timeout,
+    Io(std::io::Error),
+}
+
+/// Wait for `child` (which must have `kill_on_drop` set) while draining its
+/// piped stdout/stderr through `read_bounded` ceilings, all inside one
+/// deadline. Stdout/stderr not piped drains as empty. On timeout the child
+/// is dropped (killed) and `Timeout` is returned; a quota overflow surfaces
+/// as `Io` with `QuotaExceeded` kind from `read_bounded`.
+pub(crate) async fn wait_with_bounded_drains(
+    mut child: tokio::process::Child,
+    timeout: std::time::Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), BoundedWaitError> {
+    let stdout_drain = match child.stdout.take() {
+        Some(stdout) => tokio::spawn(read_bounded(stdout, MAX_STDOUT_BYTES)),
+        None => tokio::spawn(async { Ok(Vec::new()) }),
+    };
+    let stderr_drain = match child.stderr.take() {
+        Some(stderr) => tokio::spawn(read_bounded(stderr, MAX_STDERR_BYTES)),
+        None => tokio::spawn(async { Ok(Vec::new()) }),
+    };
+    let waited = tokio::time::timeout(timeout, async {
+        let status = child.wait().await;
+        let stdout = stdout_drain.await;
+        let stderr = stderr_drain.await;
+        (status, stdout, stderr)
+    })
+    .await
+    .map_err(|_| BoundedWaitError::Timeout)?;
+    let (status, stdout, stderr) = waited;
+    let status = status.map_err(BoundedWaitError::Io)?;
+    let stdout = stdout
+        .map_err(|e| BoundedWaitError::Io(std::io::Error::other(e)))?
+        .map_err(BoundedWaitError::Io)?;
+    let stderr = stderr
+        .map_err(|e| BoundedWaitError::Io(std::io::Error::other(e)))?
+        .map_err(BoundedWaitError::Io)?;
+    Ok((status, stdout, stderr))
 }
 
 /// Whether yt-dlp's final diagnostic identifies a transient network/server failure.

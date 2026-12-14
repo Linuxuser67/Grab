@@ -960,24 +960,30 @@ async fn probe_ffmpeg_hls_extension_picky(ffmpeg_bin: &Path) -> Result<bool, Too
         .map_err(|error| ToolProbeError::Spawn(error.to_string()))?;
     let pid = child.id().unwrap_or_default();
     let mut group = ProbeProcessGroup::new(pid);
-    let output =
-        match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait_with_output())
-            .await
-        {
-            Ok(Ok(output)) => {
-                group.disarm();
-                output
-            }
-            Ok(Err(error)) => return Err(ToolProbeError::Wait(error.to_string())),
-            Err(_) => return Err(ToolProbeError::Timeout),
-        };
-    if !output.status.success() {
+    let (status, stdout, stderr) = match crate::video_spawn::wait_with_bounded_drains(
+        child,
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    {
+        Ok(output) => {
+            group.disarm();
+            output
+        }
+        Err(crate::video_spawn::BoundedWaitError::Timeout) => {
+            return Err(ToolProbeError::Timeout);
+        }
+        Err(crate::video_spawn::BoundedWaitError::Io(error)) => {
+            return Err(ToolProbeError::Wait(error.to_string()));
+        }
+    };
+    if !status.success() {
         return Err(ToolProbeError::FailedExit);
     }
     let help = format!(
         "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
     );
     Ok(help.contains("extension_picky"))
 }
@@ -2729,18 +2735,23 @@ async fn run_version_probe_uncached(
         .map_err(|error| ToolProbeError::Spawn(error.to_string()))?;
     let pid = child.id().unwrap_or_default();
     let mut group = ProbeProcessGroup::new(pid);
-    let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => {
-            group.disarm();
-            output
-        }
-        Ok(Err(error)) => return Err(ToolProbeError::Wait(error.to_string())),
-        Err(_) => return Err(ToolProbeError::Timeout),
-    };
-    if !output.status.success() {
+    let (status, stdout, _stderr) =
+        match crate::video_spawn::wait_with_bounded_drains(child, timeout).await {
+            Ok(output) => {
+                group.disarm();
+                output
+            }
+            Err(crate::video_spawn::BoundedWaitError::Timeout) => {
+                return Err(ToolProbeError::Timeout);
+            }
+            Err(crate::video_spawn::BoundedWaitError::Io(error)) => {
+                return Err(ToolProbeError::Wait(error.to_string()));
+            }
+        };
+    if !status.success() {
         return Err(ToolProbeError::FailedExit);
     }
-    let text = String::from_utf8(output.stdout).map_err(|_| ToolProbeError::InvalidOutput)?;
+    let text = String::from_utf8(stdout).map_err(|_| ToolProbeError::InvalidOutput)?;
     let first = text
         .lines()
         .next()

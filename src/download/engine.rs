@@ -911,6 +911,7 @@ impl DownloadManager {
                         }
                         PumpStep::Next
                     }
+                    EngineMsg::Owned => PumpStep::Next,
                     EngineMsg::TruncatePrefix { expected, ack } => {
                         this.pump_truncate_prefix(&item, id, generation, &mut st, expected, ack)
                             .await

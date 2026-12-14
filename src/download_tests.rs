@@ -4270,6 +4270,78 @@ fn legacy_queue_row_without_started_resumes_partial() {
 }
 
 #[test]
+fn torrent_owned_message_marks_started_and_persists() {
+    // A successful torrent add reports ownership over the channel; the pump
+    // must durably mark the row started so a restart resumes its own files
+    // instead of failing on the existing-files conflict.
+    let (_q, _l) = test_locks();
+    let queue_file = test_queue_file("torrent-owned-pump");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 990_002;
+    let item = DownloadItem::new(
+        id,
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+        "payload",
+        "/tmp/grab-torrent-owned-pump",
+    );
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+    assert!(!manager.started.borrow().contains(&id));
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(crate::engine_msg::EngineMsg::Owned)
+        .expect("send owned event");
+    drop(tx);
+    drain_engine(&manager, id);
+
+    assert!(
+        manager.started.borrow().contains(&id),
+        "Owned must mark the row started"
+    );
+    let queue_text = std::fs::read_to_string(&queue_file).expect("read persisted queue");
+    let persisted: StoredQueue =
+        serde_json::from_str(&queue_text).expect("parse persisted queue");
+    assert_eq!(
+        persisted
+            .items
+            .iter()
+            .find(|stored| stored.id == Some(id))
+            .and_then(|stored| stored.started),
+        Some(true),
+        "ownership must persist in the queue file"
+    );
+}
+
+#[test]
+fn legacy_torrent_row_without_started_does_not_claim_ownership() {
+    // Legacy torrent rows carry no ownership evidence: `started == None`
+    // must not grant reopen rights (session ownership, or an explicit Retry
+    // after the existing-files conflict, still can).
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("legacy-torrent-no-started");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let dest = std::env::temp_dir().join(format!("grab-legacytorrent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::create_dir_all(&dest).unwrap();
+    let dest_s = dest.to_string_lossy().into_owned();
+    let stored = stored_row(
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+        &dest_s,
+        "payload",
+        DownloadStatus::Paused,
+    );
+    assert!(stored.started.is_none());
+    let item = manager.restore_existing(&stored).expect("restore");
+    assert!(
+        !manager.started.borrow().contains(&item.id()),
+        "legacy torrent row must not claim ownership without evidence"
+    );
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
 fn unremove_restores_started_for_single_connection_partial() {
     // Undo of a removed single-connection partial must keep the row's
     // `started` mark under its new id: the bytes at dest are its own

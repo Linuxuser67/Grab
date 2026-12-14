@@ -117,6 +117,9 @@ pub(crate) enum EngineMsg {
     /// An empty string is phase-end: clears phase-owned rendering
     /// without touching the detail text (the next Progress tick owns it).
     Phase(String),
+    /// Torrent add succeeded and the row owns the data at its destination;
+    /// the pump durably marks the row started.
+    Owned,
 }
 
 /// Fresh run found someone else's file at our path: the row fails instead of renaming (Parabolic-style).

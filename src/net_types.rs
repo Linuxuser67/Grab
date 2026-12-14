@@ -17,7 +17,7 @@ pub(crate) struct ResolvedProxy {
 /// names) fall under the prevailing `*` rule and are hosts, not suffixes.
 pub(crate) fn is_public_suffix_domain(domain: &str) -> bool {
     let undotted = domain.trim_start_matches('.');
-    let Some(suffix) = psl::suffix(undotted) else {
+    let Some(suffix) = psl::suffix(undotted.as_bytes()) else {
         return false;
     };
     // Only explicitly listed suffixes count: unlisted single labels are

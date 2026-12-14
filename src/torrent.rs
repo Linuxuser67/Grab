@@ -1537,6 +1537,16 @@ pub(crate) async fn sweep_session_orphans(keep: &std::collections::HashSet<Strin
     }
 }
 
+/// Clone the resumed row's handle, releasing the `ACTIVE` lock before
+/// returning. Callers must not hold the lock across the hostile-metadata
+/// poll / unpause / poll loop: `unpause_adopted` re-locks `ACTIVE`
+/// (self-deadlock) and `pause_download` would block for the whole
+/// download (tokio Mutex is not reentrant; guards in `if let`
+/// scrutinees live for the whole block).
+async fn resumed_handle(id: u64) -> Option<ManagedTorrentHandle> {
+    ACTIVE.lock().await.get(&id).and_then(|a| a.handle.clone())
+}
+
 /// Unpause an adopted persisted handle, then re-check the row's paused flag (a racing pause wins, never silently lost).
 async fn unpause_adopted(session: &Arc<Session>, id: u64, handle: &ManagedTorrentHandle) {
     let _ = session.unpause(handle).await;
@@ -1567,7 +1577,9 @@ pub(crate) fn pause_download(id: u64) {
 /// Drop a torrent row from the session, keeping partial files on disk (cancel/retry resumes; explicit delete discards).
 pub(crate) fn forget_download(id: u64) {
     tokio_rt().spawn(async move {
-        let Some(active) = ACTIVE.lock().await.remove(&id) else {
+        // Scoped: the guard must not span the session.delete await below.
+        let removed = { ACTIVE.lock().await.remove(&id) };
+        let Some(active) = removed else {
             return;
         };
         // Files stay on disk (cancel/retry, eviction, remove/Undo), so a
@@ -2284,7 +2296,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         }
     };
     if resumed {
-        if let Some(h) = ACTIVE.lock().await.get(&id).and_then(|a| a.handle.clone()) {
+        if let Some(h) = resumed_handle(id).await {
             // Session-restored handles bypass intake entirely: refuse to
             // unpause one whose metadata names paths outside its folder.
             // Metadata may still be loading after a restart, so poll
@@ -2437,7 +2449,9 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             .await;
         return;
     }
-    if ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused) {
+    // Scoped: `unpause_adopted` below re-locks ACTIVE.
+    let paused_flag = ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused);
+    if paused_flag {
         let _ = session.pause(&handle).await;
     } else if handle.is_paused() {
         // Adopted a persisted handle: session restore re-added it paused, but a

@@ -1433,7 +1433,7 @@ async fn probe_stream_kinds(ffmpeg_bin: &Path, input: &Path) -> Option<ProbedStr
     .arg(input);
     let child = cmd.spawn().ok()?;
     let (status, stdout, stderr) =
-        crate::video_spawn::wait_with_bounded_drains(child, Duration::from_secs(15))
+        crate::runtime::wait_with_bounded_drains(child, Duration::from_secs(15))
             .await
             .ok()?;
     if !status.success() {

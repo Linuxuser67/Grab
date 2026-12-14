@@ -960,7 +960,7 @@ async fn probe_ffmpeg_hls_extension_picky(ffmpeg_bin: &Path) -> Result<bool, Too
         .map_err(|error| ToolProbeError::Spawn(error.to_string()))?;
     let pid = child.id().unwrap_or_default();
     let mut group = ProbeProcessGroup::new(pid);
-    let (status, stdout, stderr) = match crate::video_spawn::wait_with_bounded_drains(
+    let (status, stdout, stderr) = match crate::runtime::wait_with_bounded_drains(
         child,
         std::time::Duration::from_secs(5),
     )
@@ -970,10 +970,10 @@ async fn probe_ffmpeg_hls_extension_picky(ffmpeg_bin: &Path) -> Result<bool, Too
             group.disarm();
             output
         }
-        Err(crate::video_spawn::BoundedWaitError::Timeout) => {
+        Err(crate::runtime::BoundedWaitError::Timeout) => {
             return Err(ToolProbeError::Timeout);
         }
-        Err(crate::video_spawn::BoundedWaitError::Io(error)) => {
+        Err(crate::runtime::BoundedWaitError::Io(error)) => {
             return Err(ToolProbeError::Wait(error.to_string()));
         }
     };
@@ -2736,15 +2736,15 @@ async fn run_version_probe_uncached(
     let pid = child.id().unwrap_or_default();
     let mut group = ProbeProcessGroup::new(pid);
     let (status, stdout, _stderr) =
-        match crate::video_spawn::wait_with_bounded_drains(child, timeout).await {
+        match crate::runtime::wait_with_bounded_drains(child, timeout).await {
             Ok(output) => {
                 group.disarm();
                 output
             }
-            Err(crate::video_spawn::BoundedWaitError::Timeout) => {
+            Err(crate::runtime::BoundedWaitError::Timeout) => {
                 return Err(ToolProbeError::Timeout);
             }
-            Err(crate::video_spawn::BoundedWaitError::Io(error)) => {
+            Err(crate::runtime::BoundedWaitError::Io(error)) => {
                 return Err(ToolProbeError::Wait(error.to_string()));
             }
         };

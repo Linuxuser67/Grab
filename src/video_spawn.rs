@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use yt_dlp::model::Video;
 
+pub(crate) use crate::runtime::{MAX_STDOUT_BYTES, read_bounded};
+
 /// Prepend Grab-managed tools to PATH without hiding system tools. gallery-dl may
 /// delegate HLS/DASH transfers to yt-dlp, which otherwise is invisible in Flatpak.
 pub(crate) fn prepend_user_lib_to_path(cmd: &mut tokio::process::Command) {
@@ -61,75 +63,6 @@ pub(crate) fn apply_configured_proxy_env(
 }
 
 const FETCH_TIMEOUT_SECS: u64 = 60;
-
-/// Byte ceilings for drained child pipes (the timeout bounds time, not memory; stdout carries the JSON document).
-pub(crate) const MAX_STDOUT_BYTES: u64 = 32 * 1024 * 1024;
-pub(crate) const MAX_STDERR_BYTES: u64 = 1024 * 1024;
-
-/// Drain one child pipe with a hard byte ceiling (overflow fails as QuotaExceeded, never a bigger buffer).
-/// Always drains to EOF into a discard buffer so the child can never block on a full pipe.
-/// Shared with the gallery probe (same bounded-drain policy).
-pub(crate) async fn read_bounded(
-    stream: impl tokio::io::AsyncRead + Unpin,
-    limit: u64,
-) -> std::io::Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt as _;
-    let mut buf = Vec::new();
-    let mut reader = tokio::io::BufReader::new(stream);
-    (&mut reader).take(limit + 1).read_to_end(&mut buf).await?;
-    if buf.len() as u64 <= limit {
-        return Ok(buf);
-    }
-    let mut discard = [0u8; 8192];
-    while reader.read(&mut discard).await? != 0 {}
-    Err(std::io::Error::new(
-        std::io::ErrorKind::QuotaExceeded,
-        "child output exceeded the size limit",
-    ))
-}
-
-/// Failure modes of `wait_with_bounded_drains`.
-#[derive(Debug)]
-pub(crate) enum BoundedWaitError {
-    Timeout,
-    Io(std::io::Error),
-}
-
-/// Wait for `child` (which must have `kill_on_drop` set) while draining its
-/// piped stdout/stderr through `read_bounded` ceilings, all inside one
-/// deadline. Stdout/stderr not piped drains as empty. On timeout the child
-/// is dropped (killed) and `Timeout` is returned; a quota overflow surfaces
-/// as `Io` with `QuotaExceeded` kind from `read_bounded`.
-pub(crate) async fn wait_with_bounded_drains(
-    mut child: tokio::process::Child,
-    timeout: std::time::Duration,
-) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), BoundedWaitError> {
-    let stdout_drain = match child.stdout.take() {
-        Some(stdout) => tokio::spawn(read_bounded(stdout, MAX_STDOUT_BYTES)),
-        None => tokio::spawn(async { Ok(Vec::new()) }),
-    };
-    let stderr_drain = match child.stderr.take() {
-        Some(stderr) => tokio::spawn(read_bounded(stderr, MAX_STDERR_BYTES)),
-        None => tokio::spawn(async { Ok(Vec::new()) }),
-    };
-    let waited = tokio::time::timeout(timeout, async {
-        let status = child.wait().await;
-        let stdout = stdout_drain.await;
-        let stderr = stderr_drain.await;
-        (status, stdout, stderr)
-    })
-    .await
-    .map_err(|_| BoundedWaitError::Timeout)?;
-    let (status, stdout, stderr) = waited;
-    let status = status.map_err(BoundedWaitError::Io)?;
-    let stdout = stdout
-        .map_err(|e| BoundedWaitError::Io(std::io::Error::other(e)))?
-        .map_err(BoundedWaitError::Io)?;
-    let stderr = stderr
-        .map_err(|e| BoundedWaitError::Io(std::io::Error::other(e)))?
-        .map_err(BoundedWaitError::Io)?;
-    Ok((status, stdout, stderr))
-}
 
 /// Whether yt-dlp's final diagnostic identifies a transient network/server failure.
 fn ytdlp_failure_is_retryable(detail: &str) -> bool {

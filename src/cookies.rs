@@ -63,8 +63,7 @@ fn parse_netscape_line(line: &str) -> Option<(String, String)> {
     }
     // A Domain cookie scoped to an entire public suffix must not be
     // adopted (parity with extension-cookie intake).
-    let undotted = domain.trim_start_matches('.');
-    if psl::suffix_str(undotted).is_some_and(|suffix| suffix.eq_ignore_ascii_case(undotted)) {
+    if crate::net_types::is_public_suffix_domain(domain) {
         return None;
     }
     // Set-Cookie shape; skip `;` values rather than truncating, keep Secure https-only.
@@ -116,7 +115,10 @@ fn url_for_domain(domain: &str) -> Option<url::Url> {
 pub(crate) fn jar_from_export(text: &str) -> (Arc<reqwest::cookie::Jar>, usize) {
     use reqwest::cookie::CookieStore as _;
     let jar = Arc::new(reqwest::cookie::Jar::default());
-    let mut count = 0;
+    // Accepted candidates in line order, counted once the jar is built so
+    // each URL's served header is computed a single time (checking
+    // serve-back per line rebuilt it per cookie — O(n^2) on large exports).
+    let mut candidates: Vec<(url::Url, String)> = Vec::new();
     for line in text.lines() {
         let Some((domain, cookie)) = parse_netscape_line(line) else {
             continue;
@@ -125,17 +127,36 @@ pub(crate) fn jar_from_export(text: &str) -> (Arc<reqwest::cookie::Jar>, usize) 
             continue;
         };
         jar.add_cookie_str(&cookie, &url);
-        // add_cookie_str returns () in this reqwest version: count the
-        // cookie only if the jar now actually serves it for this URL.
-        let name = cookie.split('=').next().unwrap_or_default();
-        if jar
-            .cookies(&url)
-            .and_then(|header| header.to_str().ok().map(|text| text.to_string()))
-            .is_some_and(|text| {
-                text.split(';')
-                    .any(|pair| pair.trim().starts_with(&format!("{name}=")))
-            })
-        {
+        candidates.push((
+            url,
+            cookie.split('=').next().unwrap_or_default().to_string(),
+        ));
+    }
+    // add_cookie_str returns () in this reqwest version: a candidate counts
+    // only if the jar actually serves its name for that URL.
+    let mut served: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    let mut count = 0;
+    for (url, name) in &candidates {
+        let names = served.entry(url.to_string()).or_insert_with(|| {
+            let mut names = std::collections::HashSet::new();
+            if let Some(text) = jar
+                .cookies(url)
+                .and_then(|header| header.to_str().ok().map(str::to_string))
+            {
+                for pair in text.split(';') {
+                    names.insert(
+                        pair.trim()
+                            .split('=')
+                            .next()
+                            .unwrap_or_default()
+                            .to_string(),
+                    );
+                }
+            }
+            names
+        });
+        if names.contains(name) {
             count += 1;
         }
     }
@@ -596,6 +617,22 @@ mod tests {
             !cookie.contains("Secure"),
             "non-secure omits Secure: {cookie}"
         );
+    }
+
+    #[test]
+    fn netscape_single_label_host_domain_is_adopted() {
+        // Unlisted single-label hosts (localhost, intranet names) are
+        // treated as suffixes by the prevailing-rule fallback, but they
+        // are hosts: their cookies must survive import.
+        for line in [
+            "localhost\tFALSE\t/\tFALSE\t0\tsid\tabc123",
+            ".localhost\tTRUE\t/\tFALSE\t0\tsid\tabc123",
+        ] {
+            assert!(
+                parse_netscape_line(line).is_some(),
+                "single-label host domain must parse: {line:?}"
+            );
+        }
     }
 
     #[test]

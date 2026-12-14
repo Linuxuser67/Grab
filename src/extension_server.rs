@@ -796,7 +796,7 @@ fn valid_cookie_domain(domain: &str) -> bool {
 /// table, including private and wildcard rules.
 fn domain_covers_host(domain: &str, host: &str) -> bool {
     let (domain, host) = (domain.to_ascii_lowercase(), host.to_ascii_lowercase());
-    if psl::suffix_str(&domain).is_some_and(|suffix| suffix.eq_ignore_ascii_case(&domain)) {
+    if crate::net_types::is_public_suffix_domain(&domain) {
         return false;
     }
     host == domain || host.ends_with(&format!(".{domain}"))

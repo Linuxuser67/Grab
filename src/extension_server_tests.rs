@@ -1089,6 +1089,8 @@ fn cookie_domain_must_not_be_a_public_suffix() {
     assert!(!domain_covers_host("github.io", "user.github.io"));
     assert!(domain_covers_host("example.co.uk", "www.example.co.uk"));
     assert!(domain_covers_host("example.com", "example.com"));
+    // Unlisted single-label hosts are hosts, not suffixes.
+    assert!(domain_covers_host("localhost", "localhost"));
 }
 
 #[test]

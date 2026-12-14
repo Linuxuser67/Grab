@@ -1,4 +1,5 @@
 //! Resolved proxy shared by HTTP, yt-dlp spawns, and torrent sessions.
+//! Also home of leaf cookie-domain helpers used by both intake sites.
 
 /// Proxy for one attempt: reqwest interceptors plus CLI form for yt-dlp spawns.
 #[derive(Clone, Debug)]
@@ -8,6 +9,21 @@ pub(crate) struct ResolvedProxy {
     pub cli_url: String,
     /// Comma list for NO_PROXY env on yt-dlp spawns.
     pub no_proxy_env: String,
+}
+
+/// Whether `domain` is itself a public suffix (a cookie scoped to it
+/// would be served to every host under that suffix). Leading dots are
+/// registry noise. Unlisted single-label hosts (localhost, intranet
+/// names) fall under the prevailing `*` rule and are hosts, not suffixes.
+pub(crate) fn is_public_suffix_domain(domain: &str) -> bool {
+    let undotted = domain.trim_start_matches('.');
+    let Some(suffix) = psl::suffix(undotted.as_bytes()) else {
+        return false;
+    };
+    // Only explicitly listed suffixes count: unlisted single labels are
+    // suffixes by prevailing-rule fiat even though they are hosts.
+    suffix.is_known()
+        && psl::suffix_str(undotted).is_some_and(|known| known.eq_ignore_ascii_case(undotted))
 }
 
 impl ResolvedProxy {

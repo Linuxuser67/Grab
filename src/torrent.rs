@@ -189,6 +189,58 @@ fn take_resume_hint(hash_hex: &str) -> bool {
     lock_resume_hints().remove(hash_hex)
 }
 
+/// Hashes whose session delete is still in flight (`forget_download` is
+/// fire-and-forget). A re-add of such a hash must wait for the entry to
+/// actually vanish instead of adopting it via the metadata early-break,
+/// only for the pending delete to land underneath the new spawn.
+/// Timestamped and pruned on use so the set stays short-lived.
+static FORGOTTEN_HASHES: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<String, std::time::Instant>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+const FORGOTTEN_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn lock_forgotten_hashes()
+-> std::sync::MutexGuard<'static, HashMap<String, std::time::Instant>> {
+    FORGOTTEN_HASHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn prune_forgotten_hashes(map: &mut HashMap<String, std::time::Instant>) {
+    let now = std::time::Instant::now();
+    map.retain(|_, marked| now.duration_since(*marked) < FORGOTTEN_TTL);
+}
+
+fn mark_forgotten(hash_hex: &str) {
+    let mut hashes = lock_forgotten_hashes();
+    prune_forgotten_hashes(&mut hashes);
+    hashes.insert(hash_hex.to_string(), std::time::Instant::now());
+}
+
+fn take_forgotten(hash_hex: &str) {
+    let mut hashes = lock_forgotten_hashes();
+    prune_forgotten_hashes(&mut hashes);
+    hashes.remove(hash_hex);
+}
+
+fn forgotten_recent(hash_hex: &str) -> bool {
+    let mut hashes = lock_forgotten_hashes();
+    prune_forgotten_hashes(&mut hashes);
+    hashes.contains_key(hash_hex)
+}
+
+/// Whether the pre-add session-clear wait may stop: the entry is gone, or
+/// it is a live/persisted entry we can `AlreadyManaged` against. An entry
+/// whose forget-delete is still in flight never stops the wait early.
+fn should_stop_clear_wait(
+    entry_present: bool,
+    metadata_loaded: bool,
+    _forgotten: bool,
+) -> bool {
+    !entry_present || metadata_loaded
+}
+
 /// Stage a file selection for the next spawn of `pseudo_url`.
 pub fn stage_selection(pseudo_url: &str, only_files: Vec<usize>) {
     lock_pending().insert(pseudo_url.to_string(), only_files);
@@ -1641,6 +1693,7 @@ pub(crate) fn forget_download(id: u64) {
         if let (Some(session), Some(h)) = (session_handle(), active.handle) {
             // Same skip-guard as the orphan sweep: Session::delete panics on metadata-less magnets.
             if h.metadata.load().is_some() {
+                mark_forgotten(&active.hash_hex);
                 let _ = session
                     .delete(TorrentIdOrHash::Hash(h.info_hash()), false)
                     .await;
@@ -2461,16 +2514,22 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     // A just-forgotten session entry vanishes asynchronously (forget is
     // fire-and-forget): wait for our hash to clear instead of tripping the
     // duplicate guard on our own deletion (worst case ~3s).
+    let forgotten = forgotten_recent(&hash_hex);
     for _ in 0..12 {
-        match session.get(TorrentIdOrHash::Hash(hash_id)) {
-            None => break,
-            // An entry whose metadata already loaded is a live or
-            // persisted torrent we can AlreadyManaged against — no
-            // need to wait out the full ~3s for it to vanish.
-            Some(handle) if handle.metadata.load().is_some() => break,
-            Some(_) => {}
+        let entry = session.get(TorrentIdOrHash::Hash(hash_id));
+        let present = entry.is_some();
+        let metadata_loaded = entry.is_some_and(|h| h.metadata.load().is_some());
+        // An entry whose metadata already loaded is a live or persisted
+        // torrent we can AlreadyManaged against — no need to wait out the
+        // full ~3s for it to vanish, unless its forget-delete is still in
+        // flight (adopting it would lose it when the delete lands).
+        if should_stop_clear_wait(present, metadata_loaded, forgotten) {
+            break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    if forgotten {
+        take_forgotten(&hash_hex);
     }
     // Cloned before opts takes ownership (see the filter-match arm below).
     let want_files = only_files.clone();

@@ -251,6 +251,23 @@ fn durable_started_flag_owns_existing_data_across_restarts() {
 }
 
 #[test]
+fn clear_wait_ignores_metadata_of_forgotten_entry() {
+    // Cancel (forget deletes asynchronously) followed by an immediate
+    // re-add: a metadata-loaded entry whose delete is still in flight
+    // must not early-break the wait, or the new spawn adopts a handle
+    // that the pending delete then removes underneath it.
+    assert!(!should_stop_clear_wait(true, true, true));
+    // A genuinely live/persisted entry still early-breaks (no ~3s wait).
+    assert!(should_stop_clear_wait(true, true, false));
+    // Absent entry: done waiting either way.
+    assert!(should_stop_clear_wait(false, false, true));
+    assert!(should_stop_clear_wait(false, false, false));
+    // Metadata not loaded yet: keep waiting.
+    assert!(!should_stop_clear_wait(true, false, false));
+    assert!(!should_stop_clear_wait(true, false, true));
+}
+
+#[test]
 fn hostile_session_entry_deleted_only_when_actually_hostile() {
     assert!(should_delete_hostile_entry(Some(true)));
     assert!(!should_delete_hostile_entry(Some(false)));

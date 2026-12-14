@@ -342,6 +342,15 @@ fn init_phase_names_each_startup_stage() {
 }
 
 #[test]
+fn magnet_add_announces_metadata_fetch_up_front() {
+    // Magnet metadata resolves inside librqbit's add call, before any
+    // poll tick exists: the row must say so instead of sitting on the
+    // spawn-time "Starting torrent…". File torrents need no pre-phase.
+    assert_eq!(pre_add_phase(true).as_deref(), Some("Fetching metadata…"));
+    assert_eq!(pre_add_phase(false), None);
+}
+
+#[test]
 fn initializing_progress_is_examined_bytes_not_downloaded() {
     // While initializing, librqbit progress_bytes counts examined bytes;
     // the pump must see 0 so the phase text owns the row and the resumed

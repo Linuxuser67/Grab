@@ -1769,6 +1769,18 @@ fn checked_percent(examined: u64, total: u64) -> Option<u64> {
 /// then the hash-check sweep. There is no separate peer-discovery phase
 /// here: librqbit reports no live stats until the torrent goes live, and
 /// peer discovery runs concurrently with the metadata fetch.
+/// Phase to announce while `add_torrent` is still resolving a magnet's
+/// metadata. librqbit resolves magnet metadata inside the add call (and
+/// only inserts the torrent into the session afterwards), so the poll
+/// loop cannot report anything until it returns — without this, the row
+/// sits on the spawn-time "Starting torrent…" for the whole resolution
+/// (up to the add timeout). File torrents carry their metadata inline,
+/// so their add returns promptly and needs no pre-phase.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn pre_add_phase(_is_magnet: bool) -> Option<String> {
+    None
+}
+
 fn torrent_init_phase(metadata_known: bool) -> TorrentInitPhase {
     if metadata_known {
         TorrentInitPhase::CheckingFiles

@@ -191,6 +191,36 @@ fn resume_hint_is_consumed_once() {
     assert!(!take_resume_hint(hash));
 }
 
+#[tokio::test]
+async fn resumed_handle_releases_the_active_lock() {
+    // Regression: the resumed branch used to clone the handle via
+    // `if let Some(h) = ACTIVE.lock()...`, whose guard lives across the
+    // whole block — including `unpause_adopted`, which locks ACTIVE
+    // again. Self-deadlock: resume sat on "Starting…" forever while
+    // librqbit finished underneath (live-reproduced on beta.9).
+    let id = 7_777_000 + std::process::id() as u64;
+    ACTIVE.lock().await.insert(
+        id,
+        Active {
+            hash_hex: "aa".to_string(),
+            handle: None,
+            paused: false,
+            resume_once: false,
+        },
+    );
+    let found = resumed_handle(id).await;
+    assert!(found.is_none());
+    // The lock must be free again immediately: re-acquiring it (as
+    // unpause_adopted does) must not block.
+    let relocked = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        ACTIVE.lock(),
+    )
+    .await;
+    assert!(relocked.is_ok(), "ACTIVE lock still held after resumed_handle");
+    ACTIVE.lock().await.remove(&id);
+}
+
 #[test]
 fn claim_slot_drops_a_stale_resume_hint_when_the_hash_changes() {
     let mut active = std::collections::HashMap::new();

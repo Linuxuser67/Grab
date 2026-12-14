@@ -199,16 +199,28 @@ async fn resumed_handle_releases_the_active_lock() {
     // again. Self-deadlock: resume sat on "Starting…" forever while
     // librqbit finished underneath (live-reproduced on beta.9).
     let id = 7_777_000 + std::process::id() as u64;
-    ACTIVE.lock().await.insert(
-        id,
-        Active {
-            hash_hex: "aa".to_string(),
-            handle: None,
-            paused: false,
-            resume_once: false,
+    // Every acquisition is timeout-guarded: if an earlier test leaked a
+    // task still holding ACTIVE, fail fast (naming the contention)
+    // instead of hanging the whole serial suite.
+    let inserted = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        async {
+            ACTIVE.lock().await.insert(
+                id,
+                Active {
+                    hash_hex: "aa".to_string(),
+                    handle: None,
+                    paused: false,
+                    resume_once: false,
+                },
+            )
         },
-    );
-    let found = resumed_handle(id).await;
+    )
+    .await;
+    assert!(inserted.is_ok(), "ACTIVE lock contended before insert");
+    let found = tokio::time::timeout(std::time::Duration::from_secs(2), resumed_handle(id))
+        .await
+        .expect("resumed_handle timed out (ACTIVE lock not released)");
     assert!(found.is_none());
     // The lock must be free again immediately: re-acquiring it (as
     // unpause_adopted does) must not block.
@@ -217,7 +229,10 @@ async fn resumed_handle_releases_the_active_lock() {
         relocked.is_ok(),
         "ACTIVE lock still held after resumed_handle"
     );
-    ACTIVE.lock().await.remove(&id);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        ACTIVE.lock().await.remove(&id)
+    })
+    .await;
 }
 
 #[test]

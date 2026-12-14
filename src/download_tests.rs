@@ -1,6 +1,7 @@
 use super::*;
 use crate::download_fetch::{
     AttemptFail, FetchCtx, StartMode, accepts_content_range, backoff_delay, fetch_piece,
+    response_total,
     filename_from_content_disposition, has_holes, open_partial, rejects_unexpected_restart,
     response_total, run_download, stamp_request, truncate_to_prefix,
 };
@@ -927,6 +928,32 @@ fn accepts_content_range_validates_206_start() {
     // Missing or unparseable: reject (206 without valid Content-Range is non-compliant).
     assert!(!accepts_content_range(None, 40, Some(100)));
     assert!(!accepts_content_range(Some("garbage"), 40, Some(100)));
+}
+
+#[test]
+fn accepts_content_range_requires_open_ended_to_eof() {
+    // Single-stream resume must reach EOF: a mid-range segment
+    // (500-500 of 1000) is not a complete resume body.
+    assert!(!accepts_content_range(
+        Some("bytes 500-500/1000"),
+        500,
+        None
+    ));
+    assert!(accepts_content_range(
+        Some("bytes 500-999/1000"),
+        500,
+        None
+    ));
+}
+
+#[test]
+fn response_total_prefers_complete_length_for_partial() {
+    // Content-Length here lies (400 for a 500-byte tail): the parsed
+    // complete_length (1000) wins over content_length + start (900).
+    assert_eq!(
+        response_total(Some(400), Some("bytes 500-999/1000"), true, 500),
+        Some(1000)
+    );
 }
 
 #[test]

@@ -1088,13 +1088,7 @@ impl Drop for HandoffCookieCleanup<'_> {
 /// Test helper that stores a cookie file with the current request time.
 #[cfg(test)]
 pub(crate) fn store_handoff_cookies(url: &str, path: PathBuf, user_agent: Option<String>) {
-    let _ = store_handoff_cookies_at(
-        url,
-        path,
-        user_agent,
-        Instant::now(),
-        pairing_generation(),
-    );
+    let _ = store_handoff_cookies_at_gen(url, path, user_agent, Instant::now(), pairing_generation());
 }
 
 /// Store a jar using the request's start time, not the time its async staging
@@ -1106,13 +1100,7 @@ fn store_handoff_cookies_at(
     user_agent: Option<String>,
     request_instant: Instant,
 ) -> bool {
-    store_handoff_cookies_at_gen(
-        url,
-        path,
-        user_agent,
-        request_instant,
-        pairing_generation(),
-    )
+    store_handoff_cookies_at_gen(url, path, user_agent, request_instant, pairing_generation())
 }
 
 fn store_handoff_cookies_at_gen(

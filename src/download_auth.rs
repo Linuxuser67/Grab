@@ -925,12 +925,18 @@ mod tests {
             "see https://x.test/?pw=(redacted)"
         );
         assert_eq!(
-            scrub_secret("see https://x.test/?pw=p%40ss+word%2Fx", Some("p@ss word/x")),
+            scrub_secret(
+                "see https://x.test/?pw=p%40ss+word%2Fx",
+                Some("p@ss word/x")
+            ),
             "see https://x.test/?pw=(redacted)"
         );
         // Slash-preserving quoting leaves '/' literal.
         assert_eq!(
-            scrub_secret("see https://x.test/?pw=p%40ss%20word/x", Some("p@ss word/x")),
+            scrub_secret(
+                "see https://x.test/?pw=p%40ss%20word/x",
+                Some("p@ss word/x")
+            ),
             "see https://x.test/?pw=(redacted)"
         );
         // The shell-quoted config form yt-dlp may echo back.

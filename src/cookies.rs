@@ -114,6 +114,7 @@ fn url_for_domain(domain: &str) -> Option<url::Url> {
 
 /// Adopt exported cookies; one bad line can't poison the profile.
 pub(crate) fn jar_from_export(text: &str) -> (Arc<reqwest::cookie::Jar>, usize) {
+    use reqwest::cookie::CookieStore as _;
     let jar = Arc::new(reqwest::cookie::Jar::default());
     let mut count = 0;
     for line in text.lines() {

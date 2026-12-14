@@ -114,6 +114,8 @@ pub(crate) enum EngineMsg {
     /// Torrent per-piece haves (500ms tick); replaces bitfield, redraws off progress ticks.
     TorrentPieces(Vec<bool>),
     /// Free-form phase label (resolve/merge stages byte counters miss); next Progress tick renders over it.
+    /// An empty string is phase-end: clears phase-owned rendering
+    /// without touching the detail text (the next Progress tick owns it).
     Phase(String),
 }
 

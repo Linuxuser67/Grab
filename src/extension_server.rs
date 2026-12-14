@@ -1095,15 +1095,6 @@ pub(crate) fn store_handoff_cookies(url: &str, path: PathBuf, user_agent: Option
 /// Store a jar using the request's start time, not the time its async staging
 /// write completed. Older requests cannot replace newer jars or outrank them
 /// in same-host fallback ordering.
-fn store_handoff_cookies_at(
-    url: &str,
-    path: PathBuf,
-    user_agent: Option<String>,
-    request_instant: Instant,
-) -> bool {
-    store_handoff_cookies_at_gen(url, path, user_agent, request_instant, pairing_generation())
-}
-
 fn store_handoff_cookies_at_gen(
     url: &str,
     path: PathBuf,

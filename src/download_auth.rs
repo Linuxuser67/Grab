@@ -196,10 +196,14 @@ pub fn signin_kind_for(message: &str) -> Option<SigninKind> {
 /// gallery-dl config sentence for OAuth/API-key hints: the Flatpak
 /// sandbox path is wrong advice for native installs, so name the path
 /// that applies to how Grab is running.
-fn gallery_dl_config_sentence_for(_flatpak: bool) -> String {
-    gettext(
-        "Under Flatpak its config is ~/.var/app/io.github.linuxuser67.Grab/config/gallery-dl/config.json.",
-    )
+fn gallery_dl_config_sentence_for(flatpak: bool) -> String {
+    if flatpak {
+        gettext(
+            "Under Flatpak its config is ~/.var/app/io.github.linuxuser67.Grab/config/gallery-dl/config.json.",
+        )
+    } else {
+        gettext("Its config file is ~/.config/gallery-dl/config.json.")
+    }
 }
 
 fn gallery_dl_config_sentence() -> String {
@@ -637,11 +641,16 @@ mod tests {
     }
 
     #[test]
-    fn oauth_and_api_key_hints_name_the_flatpak_config_path() {
+    fn oauth_and_api_key_hints_name_the_running_installs_config_path() {
+        let expected = if crate::video_tools::in_flatpak() {
+            ".var/app/io.github.linuxuser67.Grab/config/gallery-dl/config.json"
+        } else {
+            ".config/gallery-dl/config.json"
+        };
         let oauth = auth_failure_hint("gallery-dl oauth:pixiv is required").expect("oauth hint");
-        assert!(oauth.contains(".var/app"), "{oauth}");
+        assert!(oauth.contains(expected), "{oauth}");
         let apikey = auth_failure_hint("This site requires an API key").expect("api key hint");
-        assert!(apikey.contains(".var/app"), "{apikey}");
+        assert!(apikey.contains(expected), "{apikey}");
     }
 
     #[test]

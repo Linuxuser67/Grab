@@ -1544,11 +1544,7 @@ pub(crate) async fn sweep_session_orphans(keep: &std::collections::HashSet<Strin
 /// download (tokio Mutex is not reentrant; guards in `if let`
 /// scrutinees live for the whole block).
 async fn resumed_handle(id: u64) -> Option<ManagedTorrentHandle> {
-    ACTIVE
-        .lock()
-        .await
-        .get(&id)
-        .and_then(|a| a.handle.clone())
+    ACTIVE.lock().await.get(&id).and_then(|a| a.handle.clone())
 }
 
 /// Unpause an adopted persisted handle, then re-check the row's paused flag (a racing pause wins, never silently lost).
@@ -2454,11 +2450,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         return;
     }
     // Scoped: `unpause_adopted` below re-locks ACTIVE.
-    let paused_flag = ACTIVE
-        .lock()
-        .await
-        .get(&id)
-        .is_some_and(|a| a.paused);
+    let paused_flag = ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused);
     if paused_flag {
         let _ = session.pause(&handle).await;
     } else if handle.is_paused() {

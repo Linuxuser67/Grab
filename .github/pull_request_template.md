@@ -6,17 +6,30 @@
 
 <!-- The bug/request/evidence behind it. Link issues or prior PRs. -->
 
+Rules exception: <type> — <reason>
+
+<!-- Leave the line above exactly as-is for normal PRs. For PRs that
+     legitimately skip the skills/testing rules below (docs-only,
+     workflow-only, release-prep, formatting-only), replace <type>
+     with one of: docs, workflow, release, formatting — and give the
+     reason after the dash. The pr-rules gate then waives the
+     checklist (sections are still required) and the reviewer
+     confirms the exception is legitimate. Never use it for code-logic
+     changes. -->
+
 ## Verification
 
-<!-- Every box below is mandatory: the `pr-rules` CI job fails the PR
-     while any box is unticked or any section above is missing.
-     Replace [ ] with [x] only when actually done; write N/A with a
-     reason instead of ticking where an item truly cannot apply. -->
+<!-- Every box below is mandatory unless a valid Rules exception
+     above applies: the `pr-rules` CI job fails the PR while any box
+     is unticked or any section above is missing. Tick a box only
+     when actually done. Where an item truly cannot apply, tick it
+     and say N/A + why in the Evidence line. -->
 
-- [ ] Tests first: the new/changed tests were observed failing by name in CI before the fix (or N/A: pure docs/packaging/no-logic change, say which)
-- [ ] CI green: fmt, clippy, tests, structure, vendor-sync, audit all pass on the final tip
-- [ ] Rust best practices: short lock scopes (never hold a guard across `.await` or a callback that re-locks), no new `unwrap()` outside tests, `expect`/`assert!` messages name the values, minimal visibility
-- [ ] Security: no credentials/secrets in argv, env, or logs; error paths scrub secrets; user-visible strings go through gettext
-- [ ] Scope: one finding/cluster only; unrelated drive-by fixes split out (say so in What if bundled residuals are deliberate)
+- [ ] Writing: followed rust-best-practices (fmt/clippy clean, minimal visibility, no new `unwrap()` outside tests, no lock guard held across `.await` or a callback that re-locks, errors/messages carry context)
+- [ ] Review before pushing: self-reviewed per rust-review (idiom, API design, error handling, safety) and code-review-and-quality (correctness, readability, architecture, security, performance); findings fixed or listed in Evidence
+- [ ] Testing (TDD): tests committed first and observed failing by name in CI before the fix
+- [ ] CI green on the final tip: fmt, clippy, tests, msrv, structure, vendor-sync, audit, and this pr-rules gate all pass
+- [ ] Security/privacy: no credentials/secrets in argv, env, or logs; error paths scrub secrets; user-visible strings via gettext (or N/A-justified in Evidence)
+- [ ] Scope: one finding/cluster only; any bundled residuals are listed in What
 
-Evidence (CI run links, red-by-name test names, before/after notes):
+Evidence (CI run links, red-by-name test names, review notes, N/A justifications):

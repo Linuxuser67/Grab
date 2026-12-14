@@ -36,14 +36,24 @@ jobs:
           unchecked=$(printf '%s\n' "$PR_BODY" | grep -c '^- \[ \]' || true)
           checked=$(printf '%s\n' "$PR_BODY" | grep -ci '^- \[x\]' || true)
 
-          if [ "$unchecked" != "0" ]; then
-            echo "::error::$unchecked mandatory checklist box(es) are unticked. Tick each only when done, or write N/A with a reason in the Verification evidence line."
-            printf '%s\n' "$PR_BODY" | grep '^- \[ \]' || true
-            fail=1
-          fi
-          if [ "$checked" -lt 5 ]; then
-            echo "::error::Only $checked mandatory box(es) ticked; all 5 must be ticked (or N/A-justified in the evidence line)."
-            fail=1
+          # Declared exception path: docs/workflow/release/formatting-only
+          # PRs waive the checklist (sections still required; the human
+          # reviewer confirms legitimacy). The template placeholder
+          # (`<type>`) must not match — a real type word is required.
+          exception=$(printf '%s\n' "$PR_BODY" | grep -ciE '^Rules exception:[[:space:]]*(docs|workflow|release|formatting)([[:space:]]|—|-)' || true)
+
+          if [ "$exception" -ge 1 ]; then
+            echo "PR rules gate: declared exception present — checklist waived (reviewer must confirm legitimacy)."
+          else
+            if [ "$unchecked" != "0" ]; then
+              echo "::error::$unchecked mandatory checklist box(es) are unticked. Tick each only when done, or N/A-justify in the Verification evidence line, or declare a valid Rules exception."
+              printf '%s\n' "$PR_BODY" | grep '^- \[ \]' || true
+              fail=1
+            fi
+            if [ "$checked" -lt 6 ]; then
+              echo "::error::Only $checked mandatory box(es) ticked; all 6 must be ticked (or N/A-justified in the evidence line)."
+              fail=1
+            fi
           fi
 
           if [ "$fail" != "0" ]; then

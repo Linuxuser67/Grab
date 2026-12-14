@@ -125,6 +125,42 @@ const AUTH_NEEDLES: &[&str] = &[
     "401 unauthorized",
 ];
 
+/// How a site wants downloads authenticated. The username/password
+/// form is only warranted for `UsernamePassword`; Cookies/OAuth/API-key
+/// sites must not be prompted for a password they cannot use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // variants constructed only by the wiring commit
+pub enum SigninKind {
+    UsernamePassword,
+    Cookies,
+    OAuth,
+    ApiKey,
+}
+
+/// Classify an auth failure by the method the backend output names.
+/// Explicit method mentions (cookies/OAuth/API key) win over the
+/// generic login needles: e.g. YouTube's bot-check says "sign in to
+/// confirm" *and* "use --cookies-from-browser" — that is a cookies
+/// site, not a username/password one.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+pub fn auth_failure_kind(_message: &str) -> Option<SigninKind> {
+    None
+}
+
+/// gallery-dl sites whose supported-sites table lists Cookies, OAuth,
+/// or API Key authentication (never username/password).
+#[allow(dead_code)] // stub: wiring lands in the next commit
+pub fn host_signin_kind(_host: &str) -> Option<SigninKind> {
+    None
+}
+
+/// Combined classification for a failure on a known host: backend
+/// wording first, then the host table, then the generic needles.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+pub fn signin_kind_for(message: &str, _host: Option<&str>) -> Option<SigninKind> {
+    auth_failure_kind(message)
+}
+
 /// Guidance appended to a failure whose backend output says the download
 /// needs sign-in. `None` when the message shows no auth demand.
 pub fn auth_failure_hint(message: &str) -> Option<String> {
@@ -351,6 +387,68 @@ mod tests {
         )
         .expect("bot-check message should surface an auth hint");
         assert!(hint.contains("sign-in"), "{hint}");
+    }
+
+    #[test]
+    fn auth_kind_follows_the_method_the_backend_names() {
+        use SigninKind::*;
+        // YouTube bot-check names cookies as the remedy: cookies site,
+        // even though it also says "sign in to confirm".
+        assert_eq!(
+            auth_failure_kind(
+                "Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies"
+            ),
+            Some(Cookies)
+        );
+        // gallery-dl Instagram rejects username/password outright.
+        assert_eq!(
+            auth_failure_kind(
+                "Login with username & password is no longer supported. Use browser cookies instead."
+            ),
+            Some(Cookies)
+        );
+        assert_eq!(
+            auth_failure_kind("gallery-dl oauth:pixiv is required (missing refresh-token)"),
+            Some(OAuth)
+        );
+        assert_eq!(
+            auth_failure_kind("This site requires an API key"),
+            Some(ApiKey)
+        );
+        // Generic login demand with no method named: username/password.
+        assert_eq!(
+            auth_failure_kind("[instagram:story] You need to log in to access this content"),
+            Some(UsernamePassword)
+        );
+        assert_eq!(auth_failure_kind("ERROR: Video unavailable"), None);
+    }
+
+    #[test]
+    fn host_table_covers_cookies_oauth_and_api_key_sites() {
+        use SigninKind::*;
+        assert_eq!(host_signin_kind("www.instagram.com"), Some(Cookies));
+        assert_eq!(host_signin_kind("m.instagram.com"), Some(Cookies));
+        assert_eq!(host_signin_kind("x.com"), Some(Cookies));
+        assert_eq!(host_signin_kind("www.pixiv.net"), Some(OAuth));
+        assert_eq!(host_signin_kind("www.reddit.com"), Some(OAuth));
+        assert_eq!(host_signin_kind("wallhaven.cc"), Some(ApiKey));
+        assert_eq!(host_signin_kind("example.com"), None);
+    }
+
+    #[test]
+    fn combined_kind_lets_a_known_host_override_generic_wording() {
+        use SigninKind::*;
+        let generic = "[instagram:story] You need to log in to access this content";
+        assert_eq!(
+            signin_kind_for(generic, Some("www.instagram.com")),
+            Some(Cookies)
+        );
+        assert_eq!(
+            signin_kind_for(generic, Some("www.pixiv.net")),
+            Some(OAuth)
+        );
+        assert_eq!(signin_kind_for(generic, Some("example.com")), Some(UsernamePassword));
+        assert_eq!(signin_kind_for(generic, None), Some(UsernamePassword));
     }
 
     #[test]

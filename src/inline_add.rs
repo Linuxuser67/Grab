@@ -2128,6 +2128,18 @@ fn should_auto_reveal_signin(message: &str, switch_on: bool) -> bool {
     !switch_on && crate::download_auth::auth_failure_hint(message).is_some()
 }
 
+/// Whether a failure warrants prompting for username/password at all:
+/// only when the site/backend actually authenticates that way (never
+/// for cookies-only, OAuth, or API-key sites).
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn userpass_signin_warranted(
+    message: &str,
+    _host: Option<&str>,
+    switch_on: bool,
+) -> bool {
+    !switch_on && crate::download_auth::auth_failure_hint(message).is_some()
+}
+
 pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
     // Classify on the original text (the appended hint contains no needle).
     let reveal_signin = should_auto_reveal_signin(message, v.signin_switch.is_active());
@@ -6673,6 +6685,25 @@ mod tests {
         // established the box stays visible regardless of the switch,
         // so toggling off only hides the credential rows.
         assert!(signin_section_visible(true));
+    }
+
+    #[test]
+    fn userpass_prompt_only_when_the_site_authenticates_that_way() {
+        let login = "[instagram:story] You need to log in to access this content";
+        // Cookies-named remedy (YouTube bot-check): no password prompt.
+        assert!(!userpass_signin_warranted(
+            "Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies",
+            None,
+            false
+        ));
+        // Known cookies/OAuth hosts: no password prompt either.
+        assert!(!userpass_signin_warranted(login, Some("www.instagram.com"), false));
+        assert!(!userpass_signin_warranted(login, Some("www.pixiv.net"), false));
+        // Unknown host with a generic login demand: prompt as before.
+        assert!(userpass_signin_warranted(login, Some("example.com"), false));
+        assert!(userpass_signin_warranted(login, None, false));
+        // Already open: never re-trigger.
+        assert!(!userpass_signin_warranted(login, Some("example.com"), true));
     }
 
     #[test]

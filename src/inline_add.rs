@@ -6704,8 +6704,16 @@ mod tests {
             false
         ));
         // Known cookies/OAuth hosts: no password prompt either.
-        assert!(!userpass_signin_warranted(login, Some("www.instagram.com"), false));
-        assert!(!userpass_signin_warranted(login, Some("www.pixiv.net"), false));
+        assert!(!userpass_signin_warranted(
+            login,
+            Some("www.instagram.com"),
+            false
+        ));
+        assert!(!userpass_signin_warranted(
+            login,
+            Some("www.pixiv.net"),
+            false
+        ));
         // Unknown host with a generic login demand: prompt as before.
         assert!(userpass_signin_warranted(login, Some("example.com"), false));
         assert!(userpass_signin_warranted(login, None, false));

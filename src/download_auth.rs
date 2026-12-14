@@ -129,7 +129,6 @@ const AUTH_NEEDLES: &[&str] = &[
 /// form is only warranted for `UsernamePassword`; Cookies/OAuth/API-key
 /// sites must not be prompted for a password they cannot use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // variants constructed only by the wiring commit
 pub enum SigninKind {
     UsernamePassword,
     Cookies,
@@ -532,11 +531,11 @@ mod tests {
             signin_kind_for(generic, Some("www.instagram.com")),
             Some(Cookies)
         );
+        assert_eq!(signin_kind_for(generic, Some("www.pixiv.net")), Some(OAuth));
         assert_eq!(
-            signin_kind_for(generic, Some("www.pixiv.net")),
-            Some(OAuth)
+            signin_kind_for(generic, Some("example.com")),
+            Some(UsernamePassword)
         );
-        assert_eq!(signin_kind_for(generic, Some("example.com")), Some(UsernamePassword));
         assert_eq!(signin_kind_for(generic, None), Some(UsernamePassword));
     }
 

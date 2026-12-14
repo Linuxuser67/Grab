@@ -202,20 +202,17 @@ async fn resumed_handle_releases_the_active_lock() {
     // Every acquisition is timeout-guarded: if an earlier test leaked a
     // task still holding ACTIVE, fail fast (naming the contention)
     // instead of hanging the whole serial suite.
-    let inserted = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        async {
-            ACTIVE.lock().await.insert(
-                id,
-                Active {
-                    hash_hex: "aa".to_string(),
-                    handle: None,
-                    paused: false,
-                    resume_once: false,
-                },
-            )
-        },
-    )
+    let inserted = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        ACTIVE.lock().await.insert(
+            id,
+            Active {
+                hash_hex: "aa".to_string(),
+                handle: None,
+                paused: false,
+                resume_once: false,
+            },
+        )
+    })
     .await;
     assert!(inserted.is_ok(), "ACTIVE lock contended before insert");
     let found = tokio::time::timeout(std::time::Duration::from_secs(2), resumed_handle(id))

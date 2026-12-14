@@ -233,12 +233,8 @@ fn forgotten_recent(hash_hex: &str) -> bool {
 /// Whether the pre-add session-clear wait may stop: the entry is gone, or
 /// it is a live/persisted entry we can `AlreadyManaged` against. An entry
 /// whose forget-delete is still in flight never stops the wait early.
-fn should_stop_clear_wait(
-    entry_present: bool,
-    metadata_loaded: bool,
-    _forgotten: bool,
-) -> bool {
-    !entry_present || metadata_loaded
+fn should_stop_clear_wait(entry_present: bool, metadata_loaded: bool, forgotten: bool) -> bool {
+    !entry_present || (metadata_loaded && !forgotten)
 }
 
 /// Stage a file selection for the next spawn of `pseudo_url`.

@@ -1084,10 +1084,12 @@ fn proxy_url(scheme: &str, host: &str, port: i32) -> String {
 /// filtering: every hop from a non-private origin to a non-private
 /// target — including same-host hops, where `Connection: close`
 /// forces a fresh (filterable-or-not) resolution.
-fn redirect_needs_dns_filter(from_private: bool, to_private: bool, _same_host: bool) -> bool {
-    // Same-host included: a `Connection: close` redirect forces a
-    // fresh resolution that must not escape the public-only filter.
-    !from_private && !to_private
+fn redirect_needs_dns_filter(_from_private: bool, to_private: bool, _same_host: bool) -> bool {
+    // Every hop to a non-private-literal target registers: same-host
+    // hops re-resolve after `Connection: close`, and a public name
+    // from a private-literal origin can still rebind to loopback.
+    // Private-literal targets keep the LAN allowance via `to_private`.
+    !to_private
 }
 
 fn require_public_dns_filter(cache: &PublicDnsPolicy, host: &str) -> bool {
@@ -1288,8 +1290,8 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
             // A server-chosen hop must not resolve into local space
             // either — including same-host hops: `Connection: close`
             // forces a fresh resolution that could rebind.
-            let same_host = attempt.previous().last().and_then(|u| u.host_str())
-                == attempt.url().host_str();
+            let same_host =
+                attempt.previous().last().and_then(|u| u.host_str()) == attempt.url().host_str();
             if let Some(target) = attempt.url().host_str()
                 && redirect_needs_dns_filter(from_private, to_private, same_host)
                 && !require_public_dns_filter(&public_dns_hosts, target)
@@ -1584,18 +1586,25 @@ mod tests {
     fn proxy_url_brackets_bare_ipv6_hosts() {
         assert_eq!(proxy_url("http", "::1", 9050), "http://[::1]:9050");
         assert_eq!(proxy_url("socks5h", "[::1]", 9050), "socks5h://[::1]:9050");
-        assert_eq!(proxy_url("http", "example.com", 8080), "http://example.com:8080");
-        assert_eq!(proxy_url("http", "localhost", 3128), "http://localhost:3128");
+        assert_eq!(
+            proxy_url("http", "example.com", 8080),
+            "http://example.com:8080"
+        );
+        assert_eq!(
+            proxy_url("http", "localhost", 3128),
+            "http://localhost:3128"
+        );
     }
 
     #[test]
     fn same_host_redirects_still_register_dns_filter() {
-        // Public → public same-host: register (Connection: close can
-        // force a rebindable re-resolution). Private origins/targets
-        // keep the literal-host LAN allowance.
+        // Same-host: register (Connection: close can force a
+        // rebindable re-resolution). A public name from a private
+        // origin also registers (it can still rebind); only
+        // private-literal targets keep the LAN allowance.
         assert!(redirect_needs_dns_filter(false, false, true));
         assert!(redirect_needs_dns_filter(false, false, false));
-        assert!(!redirect_needs_dns_filter(true, false, true));
+        assert!(redirect_needs_dns_filter(true, false, true));
         assert!(!redirect_needs_dns_filter(false, true, true));
     }
 

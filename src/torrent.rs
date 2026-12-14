@@ -1134,6 +1134,23 @@ fn resumed_metadata_hostile(metadata_hostile: Option<bool>) -> bool {
     metadata_hostile.unwrap_or(true)
 }
 
+/// Whether a persisted ownership claim (the queue item's `started`
+/// flag, restored across restarts) means files at the destination are
+/// this row's own earlier attempt and may be reopened on add. The
+/// in-memory resume hint alone is lost across restarts, which made
+/// retry-after-restart hit the existing-files conflict again.
+fn owns_existing_data(started: bool, resume_hint: bool, session_owns: bool) -> bool {
+    started || resume_hint || session_owns
+}
+
+/// Whether the session entry should be deleted after the resumed-path
+/// hostile-metadata poll: only when metadata actually arrived and is
+/// hostile. Metadata that never arrived (slow load) fails the row
+/// closed but keeps the entry for the next spawn.
+fn should_delete_hostile_entry(metadata_hostile: Option<bool>) -> bool {
+    metadata_hostile == Some(true)
+}
+
 /// Whether a torrent entry path may escape its folder (hostile entries are never joined).
 fn is_hostile_entry(path: &str) -> bool {
     path.split('/')
@@ -1549,7 +1566,11 @@ async fn resumed_handle(id: u64) -> Option<ManagedTorrentHandle> {
 
 /// Unpause an adopted persisted handle, then re-check the row's paused flag (a racing pause wins, never silently lost).
 async fn unpause_adopted(session: &Arc<Session>, id: u64, handle: &ManagedTorrentHandle) {
-    let _ = session.unpause(handle).await;
+    if let Err(error) = session.unpause(handle).await {
+        // An already-live handle errors here by design (racing spawn);
+        // anything else is worth a debug trace, never silent.
+        tracing::debug!(%error, "unpause adopted torrent failed");
+    }
     if ACTIVE.lock().await.get(&id).is_some_and(|a| a.paused) {
         let _ = session.pause(handle).await;
     }
@@ -2085,6 +2106,10 @@ pub(crate) struct TorrentJob {
     pub only_files: Option<Vec<usize>>,
     /// Intake recorded a collision-proof subfolder as dest: use it directly instead of recomputing from metadata.
     pub dest_is_final: bool,
+    /// Persisted queue ownership (`started`): files at dest are this
+    /// row's own earlier attempt, durable across restarts (unlike the
+    /// in-memory resume hint).
+    pub owns_existing_data: bool,
     pub tx: UnboundedSender<EngineMsg>,
 }
 
@@ -2159,6 +2184,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         lsd,
         only_files,
         dest_is_final,
+        owns_existing_data: owns_existing_data_flag,
         tx,
     } = job;
     let seed = SeedConfig {
@@ -2330,9 +2356,14 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             }
             if resumed_metadata_hostile(metadata_hostile) {
                 ACTIVE.lock().await.remove(&id);
-                // Also evict from the librqbit session, or the hostile
-                // torrent is re-adopted and re-fails on every launch.
-                let _ = session.delete(TorrentIdOrHash::Hash(hash_id), false).await;
+                // Evict from the librqbit session only when metadata
+                // actually arrived hostile, or the hostile torrent is
+                // re-adopted and re-fails on every launch. Metadata
+                // that never arrived (slow load) keeps the entry for
+                // the next spawn instead of deleting a good torrent.
+                if should_delete_hostile_entry(metadata_hostile) {
+                    let _ = session.delete(TorrentIdOrHash::Hash(hash_id), false).await;
+                }
                 fail(gettext("Invalid torrent file"));
                 return;
             }
@@ -2357,8 +2388,13 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     // fire-and-forget): wait for our hash to clear instead of tripping the
     // duplicate guard on our own deletion (worst case ~3s).
     for _ in 0..12 {
-        if session.get(TorrentIdOrHash::Hash(hash_id)).is_none() {
-            break;
+        match session.get(TorrentIdOrHash::Hash(hash_id)) {
+            None => break,
+            // An entry whose metadata already loaded is a live or
+            // persisted torrent we can AlreadyManaged against — no
+            // need to wait out the full ~3s for it to vanish.
+            Some(handle) if handle.metadata.load().is_some() => break,
+            Some(_) => {}
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
@@ -2368,7 +2404,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     // asked to reuse files from an earlier attempt.
     let session_owns = session.get(TorrentIdOrHash::Hash(hash_id)).is_some();
     let overwrite = overwrite_on_add(
-        resume_existing || session_owns,
+        owns_existing_data(owns_existing_data_flag, resume_existing, session_owns),
         dest_is_final,
         cache_magnet_metadata,
     );

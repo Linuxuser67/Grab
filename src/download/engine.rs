@@ -246,6 +246,7 @@ impl DownloadManager {
                 let worker_dir = dest_dir.clone();
                 let worker_recorded = item.output_dir().to_string();
                 let worker_segments = segments.clone();
+                let worker_started = started;
                 let preparation = gio::spawn_blocking(move || {
                     let parent = worker_dest.parent();
                     if let Some(parent) = parent {
@@ -294,6 +295,7 @@ impl DownloadManager {
                         return Ok(PreparedSpawn::Torrent {
                             dest: output,
                             output_dir,
+                            owns_data: worker_started,
                         });
                     }
                     if is_video {
@@ -445,11 +447,15 @@ impl DownloadManager {
         publish_rate_limit(&self.settings);
         let url = item.url().to_string();
         let mode = match prepared {
-            PreparedSpawn::Torrent { dest, output_dir } => {
+            PreparedSpawn::Torrent {
+                dest,
+                output_dir,
+                owns_data,
+            } => {
                 if let Some(output_dir) = output_dir {
                     item.set_output_dir(output_dir);
                 }
-                return self.spawn_torrent(item, url, dest);
+                return self.spawn_torrent(item, url, dest, owns_data);
             }
             PreparedSpawn::Video => match self.video_source(item.id()) {
                 Some(crate::media_types::VideoSource::Page {
@@ -2233,6 +2239,7 @@ impl DownloadManager {
         item: DownloadItem,
         magnet: String,
         dest: std::path::PathBuf,
+        owns_data: bool,
     ) {
         let recorded = item.output_dir().to_string();
         let settings = &self.settings;
@@ -2337,6 +2344,7 @@ impl DownloadManager {
             lsd: net.lsd,
             only_files,
             dest_is_final,
+            owns_existing_data: owns_data,
             tx,
         }));
         self.running.borrow_mut().insert(id, handle);
@@ -2356,6 +2364,7 @@ enum PreparedSpawn {
     Torrent {
         dest: std::path::PathBuf,
         output_dir: Option<String>,
+        owns_data: bool,
     },
     Video,
     Plain {

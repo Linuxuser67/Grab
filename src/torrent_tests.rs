@@ -233,6 +233,22 @@ async fn resumed_handle_releases_the_active_lock() {
 }
 
 #[test]
+fn durable_started_flag_owns_existing_data_across_restarts() {
+    // (started, in-memory hint, session owns) -> may reopen files.
+    assert!(owns_existing_data(true, false, false));
+    assert!(owns_existing_data(false, true, false));
+    assert!(owns_existing_data(false, false, true));
+    assert!(!owns_existing_data(false, false, false));
+}
+
+#[test]
+fn hostile_session_entry_deleted_only_when_actually_hostile() {
+    assert!(should_delete_hostile_entry(Some(true)));
+    assert!(!should_delete_hostile_entry(Some(false)));
+    assert!(!should_delete_hostile_entry(None));
+}
+
+#[test]
 fn claim_slot_drops_a_stale_resume_hint_when_the_hash_changes() {
     let mut active = std::collections::HashMap::new();
     active.insert(

@@ -332,17 +332,30 @@ fn initializing_stall_requires_a_full_window_without_progress() {
 #[test]
 fn init_phase_names_each_startup_stage() {
     assert_eq!(
-        torrent_init_phase(false, 0),
+        torrent_init_phase(false),
         TorrentInitPhase::FetchingMetadata
     );
-    assert_eq!(
-        torrent_init_phase(false, 5),
-        TorrentInitPhase::FetchingMetadata
-    );
-    assert_eq!(torrent_init_phase(true, 0), TorrentInitPhase::FindingPeers);
-    // Metadata known + peers present but no bytes yet: checking existing
-    // pieces (the resume re-hash window), not a generic start.
-    assert_eq!(torrent_init_phase(true, 3), TorrentInitPhase::CheckingFiles);
+    // Metadata known: librqbit is in its initializing (hash-check) state
+    // until the torrent goes live, and stats.live is None for that whole
+    // window — the re-hash must not be mislabeled as peer discovery.
+    assert_eq!(torrent_init_phase(true), TorrentInitPhase::CheckingFiles);
+}
+
+#[test]
+fn initializing_progress_is_examined_bytes_not_downloaded() {
+    // While initializing, librqbit progress_bytes counts examined bytes;
+    // the pump must see 0 so the phase text owns the row and the resumed
+    // fraction stays put until the torrent goes live.
+    assert_eq!(torrent_display_progress(true, 500), 0);
+    assert_eq!(torrent_display_progress(false, 500), 500);
+}
+
+#[test]
+fn checked_percent_scales_examined_bytes() {
+    assert_eq!(checked_percent(0, 100), Some(0));
+    assert_eq!(checked_percent(50, 100), Some(50));
+    assert_eq!(checked_percent(150, 100), Some(100));
+    assert_eq!(checked_percent(10, 0), None);
 }
 
 #[test]

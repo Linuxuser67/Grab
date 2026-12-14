@@ -1745,17 +1745,35 @@ const TORRENT_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TorrentInitPhase {
     FetchingMetadata,
-    FindingPeers,
     CheckingFiles,
 }
 
-fn torrent_init_phase(metadata_known: bool, peer_count: usize) -> TorrentInitPhase {
-    if !metadata_known {
-        TorrentInitPhase::FetchingMetadata
-    } else if peer_count == 0 {
-        TorrentInitPhase::FindingPeers
-    } else {
+/// Bytes to report to the pump for this poll tick. While initializing,
+/// librqbit's progress is *examined* bytes (the hash-check sweep), not
+/// downloaded bytes — reporting it would sweep the bar to 100% and snap
+/// back to the true fraction when the torrent goes live.
+fn torrent_display_progress(initializing: bool, progress_bytes: u64) -> u64 {
+    if initializing { 0 } else { progress_bytes }
+}
+
+/// Percent of the torrent examined so far (the initializing sweep), for
+/// the phase detail text. `None` when the total is not known yet.
+fn checked_percent(examined: u64, total: u64) -> Option<u64> {
+    if total == 0 {
+        return None;
+    }
+    Some(((examined as u128 * 100) / total as u128).min(100) as u64)
+}
+
+/// Phase while initializing: metadata fetch until the file list exists,
+/// then the hash-check sweep. There is no separate peer-discovery phase
+/// here: librqbit reports no live stats until the torrent goes live, and
+/// peer discovery runs concurrently with the metadata fetch.
+fn torrent_init_phase(metadata_known: bool) -> TorrentInitPhase {
+    if metadata_known {
         TorrentInitPhase::CheckingFiles
+    } else {
+        TorrentInitPhase::FetchingMetadata
     }
 }
 
@@ -1785,10 +1803,6 @@ async fn poll_loop(
     // Magnets can enter this loop before metadata is resolved. Keep trying until
     // librqbit exposes the file list; a missing selection means every non-padding file.
     let mut piece_selection: Option<Vec<Range<usize>>> = None;
-    // Checked-bytes estimate from the have-bitfield projection: during
-    // the post-resume re-hash librqbit reports progress_bytes = 0 while
-    // pieces verify one by one, and the haves are the only finer signal.
-    let mut checked_bytes: u64 = 0;
     let mut selection_wait_logged = false;
     let mut piece_map_usable = true;
     let mut last_piece_projection: Option<Vec<bool>> = None;
@@ -1868,23 +1882,24 @@ async fn poll_loop(
                 break;
             }
         }
-        // Report init phase on change only: metadata fetch vs peer
-        // discovery vs checking existing pieces (the post-resume re-hash
-        // window, where progress_bytes stays 0 for minutes). The Phase
-        // label owns the detail text while initializing; Progress ticks
-        // skip their update until bytes flow (see download.rs).
-        if matches!(stats.state, TorrentStatsState::Initializing { .. })
-            && stats.progress_bytes == 0
-        {
-            let peer_count = stats
-                .live
-                .as_ref()
-                .map(|l| l.snapshot.peer_stats.live as usize)
-                .unwrap_or(0);
-            let phase = match torrent_init_phase(piece_selection.is_some(), peer_count) {
+        // Report init phase on change only: metadata fetch, then the
+        // hash-check sweep (the post-resume re-hash window). While
+        // initializing, librqbit's progress_bytes counts *examined*
+        // bytes, so the Phase label owns the detail text for the whole
+        // window (with the examined percent) and Progress ticks report
+        // 0 downloaded, leaving the bar at its kept fraction until the
+        // torrent goes live (see `torrent_display_progress`).
+        let initializing = matches!(stats.state, TorrentStatsState::Initializing { .. });
+        if initializing {
+            let phase = match torrent_init_phase(piece_selection.is_some()) {
                 TorrentInitPhase::FetchingMetadata => gettext("Fetching metadata…"),
-                TorrentInitPhase::FindingPeers => gettext("Finding peers…"),
-                TorrentInitPhase::CheckingFiles => gettext("Checking existing files…"),
+                TorrentInitPhase::CheckingFiles => {
+                    match checked_percent(stats.progress_bytes, stats.total_bytes) {
+                        Some(pct) => gettext("Checking existing files… {pct}% checked")
+                            .replace("{pct}", &pct.to_string()),
+                        None => gettext("Checking existing files…"),
+                    }
+                }
             };
             if last_phase.as_deref() != Some(phase.as_str()) {
                 last_phase = Some(phase.clone());
@@ -1929,7 +1944,7 @@ async fn poll_loop(
         }
         if tx
             .send(progress_msg(
-                stats.progress_bytes.max(checked_bytes),
+                torrent_display_progress(initializing, stats.progress_bytes),
                 total,
                 seed_uploaded_total,
                 stats
@@ -1949,13 +1964,6 @@ async fn poll_loop(
             let have: Vec<bool> = have.iter().by_vals().collect();
             match project_piece_haves(&have, selected_ranges) {
                 Some(projected) => {
-                    if let Some(total_bytes) = total.filter(|t| *t > 0)
-                        && !projected.is_empty()
-                    {
-                        let checked = projected.iter().filter(|b| **b).count() as u128;
-                        checked_bytes =
-                            (total_bytes as u128 * checked / projected.len() as u128) as u64;
-                    }
                     if piece_projection_is_new(last_piece_projection.as_deref(), &projected) {
                         last_piece_projection = Some(projected.clone());
                         if tx.send(EngineMsg::TorrentPieces(projected)).is_err() {

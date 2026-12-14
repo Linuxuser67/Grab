@@ -64,6 +64,14 @@ types listed in the template). Sections are still required, the
 gate waives the boxes, and the reviewer confirms the exception is
 legitimate. Code-logic changes can never use it.
 
+The gate is a self-attestation check: it verifies the body follows
+the template, not that the ticks are truthful — review still
+verifies substance. To make the gate block merges (not just fail
+CI), a maintainer must also require the `PR rules` status check in
+branch protection for `main` (repo Settings → Branches; that setting
+lives outside the repo). Bot PRs (dependabot/renovate/github-actions)
+are exempt in the workflow.
+
 ## UI changes
 
 Follow the GNOME HIG: `AdwApplicationWindow` + `HeaderBar`, `AdwPreferencesDialog`

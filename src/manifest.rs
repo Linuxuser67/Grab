@@ -3140,6 +3140,16 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         if segment.unknown_tags.iter().any(|tag| tag.tag == "X-KEY") {
             return Err(ManifestError::UnsupportedEncryption);
         }
+        // The active key is cloned per segment below: reject oversized
+        // key URIs here, before any cloning/resolution multiplies them.
+        if segment
+            .key
+            .as_ref()
+            .and_then(|key| key.uri.as_deref())
+            .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
+        {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
         if skip_gap_segment {
             segment.unknown_tags.retain(|tag| tag.tag != "X-GAP");
         } else if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {

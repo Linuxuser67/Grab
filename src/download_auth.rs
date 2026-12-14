@@ -125,22 +125,102 @@ const AUTH_NEEDLES: &[&str] = &[
     "401 unauthorized",
 ];
 
-/// Guidance appended to a failure whose backend output says the download
-/// needs sign-in. `None` when the message shows no auth demand.
-pub fn auth_failure_hint(message: &str) -> Option<String> {
+/// How a site wants downloads authenticated. The username/password
+/// form is only warranted for `UsernamePassword`; Cookies/OAuth/API-key
+/// sites must not be prompted for a password they cannot use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigninKind {
+    UsernamePassword,
+    Cookies,
+    OAuth,
+    ApiKey,
+}
+
+/// The method explicitly named in backend output, if any. Checked on
+/// the lowercased message. Classification is deliberately log-driven
+/// only (no host table to keep in sync): yt-dlp's login hints name the
+/// method (`--cookies…` only, `--username…` only, or both for "any"),
+/// gallery-dl's cookies/OAuth extractors name theirs, and anything
+/// generic falls back to the login needles below.
+fn explicit_auth_kind(lower: &str) -> Option<SigninKind> {
+    if lower.contains("oauth") || lower.contains("refresh-token") || lower.contains("access-token")
+    {
+        Some(SigninKind::OAuth)
+    } else if lower.contains("--username") {
+        // yt-dlp's password/"any" hints name --username explicitly;
+        // the "any" hint also names cookies, so treat an offered
+        // --username as UsernamePassword before the cookies rule.
+        Some(SigninKind::UsernamePassword)
+    } else if lower.contains("cookies") {
+        Some(SigninKind::Cookies)
+    } else if lower.contains("api key") || lower.contains("api-key") || lower.contains("apikey") {
+        Some(SigninKind::ApiKey)
+    } else {
+        None
+    }
+}
+
+/// Classify an auth failure by the method the backend output names.
+/// Explicit method mentions (cookies/OAuth/API key) win over the
+/// generic login needles: e.g. YouTube's bot-check says "sign in to
+/// confirm" *and* "use --cookies-from-browser" — that is a cookies
+/// site, not a username/password one.
+pub fn auth_failure_kind(message: &str) -> Option<SigninKind> {
     let lower = message.to_ascii_lowercase();
+    if let Some(kind) = explicit_auth_kind(&lower) {
+        return Some(kind);
+    }
     AUTH_NEEDLES
         .iter()
         .any(|needle| lower.contains(needle))
-        .then(|| {
-            gettext(
-                "This download needs sign-in. Enter the username and password in the new-download form, or set browser cookies in Preferences.",
-            )
-        })
+        .then_some(SigninKind::UsernamePassword)
 }
 
-/// Append the auth guidance to `message` when it matches, once.
+/// Combined classification for a failure: backend wording first,
+/// then the generic login needles.
+pub fn signin_kind_for(message: &str) -> Option<SigninKind> {
+    auth_failure_kind(message)
+}
+
+fn signin_hint(kind: SigninKind) -> String {
+    match kind {
+        SigninKind::UsernamePassword => gettext(
+            "This download needs sign-in. Enter the username and password in the new-download form, or set browser cookies in Preferences.",
+        ),
+        SigninKind::Cookies => gettext(
+            "This download needs sign-in. Log in to the site in your browser, then set browser cookies in Preferences and retry.",
+        ),
+        SigninKind::OAuth => gettext(
+            "This download needs OAuth sign-in. Connect the site using gallery-dl's OAuth flow and retry.",
+        ),
+        SigninKind::ApiKey => gettext(
+            "This download needs an API key. Add the site's API key to its gallery-dl configuration and retry.",
+        ),
+    }
+}
+
+/// Guidance appended to a failure whose backend output says the download
+/// needs sign-in. `None` when the message shows no auth demand.
+pub fn auth_failure_hint(message: &str) -> Option<String> {
+    signin_kind_for(message).map(signin_hint)
+}
+
+/// Append the auth guidance to `message` when it matches, once. Any
+/// already-appended guidance counts for dedupe: the username/password
+/// hint itself mentions cookies, so reclassifying the combined text
+/// would otherwise append a second, different hint.
 pub fn with_auth_hint(message: String) -> String {
+    if [
+        SigninKind::UsernamePassword,
+        SigninKind::Cookies,
+        SigninKind::OAuth,
+        SigninKind::ApiKey,
+    ]
+    .iter()
+    .any(|kind| message.contains(&signin_hint(*kind)))
+    {
+        return message;
+    }
     let Some(hint) = auth_failure_hint(&message) else {
         return message;
     };
@@ -351,6 +431,57 @@ mod tests {
         )
         .expect("bot-check message should surface an auth hint");
         assert!(hint.contains("sign-in"), "{hint}");
+    }
+
+    #[test]
+    fn auth_kind_follows_the_method_the_backend_names() {
+        use SigninKind::*;
+        // YouTube bot-check names cookies as the remedy: cookies site,
+        // even though it also says "sign in to confirm".
+        assert_eq!(
+            auth_failure_kind(
+                "Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies"
+            ),
+            Some(Cookies)
+        );
+        // gallery-dl Instagram rejects username/password outright.
+        assert_eq!(
+            auth_failure_kind(
+                "Login with username & password is no longer supported. Use browser cookies instead."
+            ),
+            Some(Cookies)
+        );
+        assert_eq!(
+            auth_failure_kind("gallery-dl oauth:pixiv is required (missing refresh-token)"),
+            Some(OAuth)
+        );
+        assert_eq!(
+            auth_failure_kind("This site requires an API key"),
+            Some(ApiKey)
+        );
+        // Generic login demand with no method named: username/password.
+        assert_eq!(
+            auth_failure_kind("[instagram:story] You need to log in to access this content"),
+            Some(UsernamePassword)
+        );
+        assert_eq!(auth_failure_kind("ERROR: Video unavailable"), None);
+    }
+
+    #[test]
+    fn combined_kind_any_hint_still_offers_username_password() {
+        use SigninKind::*;
+        // yt-dlp's "any" login hint offers cookies *and* --username:
+        // the site accepts a password, so it must not classify as
+        // Cookies-only.
+        let any_hint = "This video is only available for registered users. \
+            Use --cookies, --cookies-from-browser, --username and --password, \
+            --netrc-cmd, or --netrc (example) to provide account credentials";
+        assert_eq!(signin_kind_for(any_hint), Some(UsernamePassword));
+        // Cookies-only hint (no --username offered): Cookies.
+        assert_eq!(
+            signin_kind_for("Use --cookies-from-browser or --cookies for the authentication"),
+            Some(Cookies)
+        );
     }
 
     #[test]

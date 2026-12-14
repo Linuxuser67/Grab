@@ -2123,15 +2123,26 @@ fn sync_signin_section_visibility(step: &VideoStep) {
 }
 
 /// Whether an error should auto-reveal the sign-in section: the failure
-/// classifies as auth-required and the user has not already opened it.
+/// warrants a username/password prompt (see
+/// `userpass_signin_warranted`) and the user has not already opened it.
 fn should_auto_reveal_signin(message: &str, switch_on: bool) -> bool {
-    !switch_on && crate::download_auth::auth_failure_hint(message).is_some()
+    userpass_signin_warranted(message, switch_on)
+}
+
+/// Whether a failure warrants prompting for username/password at all:
+/// only when the site/backend actually authenticates that way (never
+/// for cookies-only, OAuth, or API-key sites).
+fn userpass_signin_warranted(message: &str, switch_on: bool) -> bool {
+    !switch_on
+        && crate::download_auth::signin_kind_for(message)
+            == Some(crate::download_auth::SigninKind::UsernamePassword)
 }
 
 pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
     // Classify on the original text (the appended hint contains no needle).
     let reveal_signin = should_auto_reveal_signin(message, v.signin_switch.is_active());
-    let auth_required = crate::download_auth::auth_failure_hint(message).is_some();
+    let auth_required = crate::download_auth::signin_kind_for(message)
+        == Some(crate::download_auth::SigninKind::UsernamePassword);
     // Auth-demanding probe failures get the sign-in guidance appended.
     let message = crate::download_auth::with_auth_hint(message.to_string());
     hide_video_step(v);
@@ -6673,6 +6684,30 @@ mod tests {
         // established the box stays visible regardless of the switch,
         // so toggling off only hides the credential rows.
         assert!(signin_section_visible(true));
+    }
+
+    #[test]
+    fn userpass_prompt_only_when_the_site_authenticates_that_way() {
+        let login = "[instagram:story] You need to log in to access this content";
+        // Cookies-only remedy (YouTube bot-check): no password prompt.
+        assert!(!userpass_signin_warranted(
+            "Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies",
+            false
+        ));
+        // OAuth named: no password prompt.
+        assert!(!userpass_signin_warranted(
+            "gallery-dl oauth:pixiv is required (missing refresh-token)",
+            false
+        ));
+        // Generic login demand with no method named: prompt as before.
+        assert!(userpass_signin_warranted(login, false));
+        // yt-dlp "any" hint (cookies *and* --username): prompt.
+        assert!(userpass_signin_warranted(
+            "Use --cookies, --cookies-from-browser, --username and --password",
+            false
+        ));
+        // Already open: never re-trigger.
+        assert!(!userpass_signin_warranted(login, true));
     }
 
     #[test]

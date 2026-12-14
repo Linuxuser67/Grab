@@ -6670,7 +6670,10 @@ mod tests {
         let auth = "[instagram:story] You need to log in to access this content";
         assert!(should_auto_reveal_signin(auth, false));
         assert!(!should_auto_reveal_signin(auth, true));
-        assert!(!should_auto_reveal_signin("ERROR: Video unavailable", false));
+        assert!(!should_auto_reveal_signin(
+            "ERROR: Video unavailable",
+            false
+        ));
         assert!(!should_auto_reveal_signin("", false));
     }
 

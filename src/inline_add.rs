@@ -2108,16 +2108,17 @@ fn show_video_tools_missing(v: &VideoStep, message: &str) {
 }
 
 /// Whether the sign-in section is shown at all: only once a need is
-/// established (an auth-classified failure or a remembered login) and
-/// for as long as the switch stays on. The common anonymous download
-/// never shows it.
-fn signin_section_visible(needed: bool, switch_on: bool) -> bool {
-    needed && switch_on
+/// established (an auth-classified failure or a remembered login). The
+/// common anonymous download never shows it. The switch on/off state
+/// only governs the credential rows (the revealer), never the box —
+/// the switch lives inside the box and must stay reachable.
+fn signin_section_visible(needed: bool) -> bool {
+    needed
 }
 
 /// Apply `signin_section_visible` to the section box.
 fn sync_signin_section_visibility(step: &VideoStep) {
-    let visible = signin_section_visible(step.signin_needed.get(), step.signin_switch.is_active());
+    let visible = signin_section_visible(step.signin_needed.get());
     step.signin_box.set_visible(visible);
 }
 
@@ -6667,13 +6668,11 @@ mod tests {
 
     #[test]
     fn signin_section_shows_only_on_established_need() {
-        assert!(!signin_section_visible(false, false));
-        assert!(!signin_section_visible(false, true));
-        // The switch lives inside the section box: turning it off must
-        // leave the box (and the switch) visible so it can be turned
-        // back on; only the credential rows hide.
-        assert!(signin_section_visible(true, false));
-        assert!(signin_section_visible(true, true));
+        assert!(!signin_section_visible(false));
+        // The switch lives inside the section box: with a need
+        // established the box stays visible regardless of the switch,
+        // so toggling off only hides the credential rows.
+        assert!(signin_section_visible(true));
     }
 
     #[test]

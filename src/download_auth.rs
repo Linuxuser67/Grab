@@ -176,15 +176,19 @@ impl StagedLoginConfig {
         // Derive the check from the resolved dir: cookie_staging_dir
         // reads the var as UTF-8, so a non-UTF-8 value would otherwise
         // pass this guard and still resolve to the disk fallback.
-        let runtime_missing =
-            gettext("Sign-in needs a private runtime directory (XDG_RUNTIME_DIR is not set)");
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
-            .ok_or_else(|| runtime_missing.clone())?;
+            .ok_or_else(|| {
+                gettext("Sign-in needs a private runtime directory (XDG_RUNTIME_DIR is not set)")
+            })?;
         let dir = crate::download_net::cookie_staging_dir()
             .filter(|d| d.starts_with(&runtime))
-            .ok_or(runtime_missing)?;
+            .ok_or_else(|| {
+                gettext(
+                    "Sign-in needs a private runtime directory (staging directory is unavailable)",
+                )
+            })?;
         loop {
             let candidate = dir.join(format!(
                 "grab-login-{}-{}.{}",

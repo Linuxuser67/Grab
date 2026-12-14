@@ -2174,7 +2174,8 @@ fn remove_if_generation(
 /// Remove this spawn’s own `ACTIVE` registration (generation-guarded);
 /// returns whether the entry was still ours.
 async fn remove_claimed(id: u64, generation: u64) -> bool {
-    remove_if_generation(&mut ACTIVE.lock().await, id, generation)
+    let mut active = ACTIVE.lock().await;
+    remove_if_generation(&mut active, id, generation)
 }
 
 /// Whether the add may overwrite files already in the output folder.

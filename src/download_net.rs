@@ -1071,6 +1071,23 @@ fn public_dns_policy() -> PublicDnsPolicy {
     Arc::new(Mutex::new(PublicDnsHosts::default()))
 }
 
+/// Build a proxy URL, bracketing bare IPv6 hosts: validators accept
+/// `:`/`[`/`]` in hosts (the natural way to type `::1`), and raw
+/// interpolation would produce an invalid authority.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn proxy_url(scheme: &str, host: &str, port: i32) -> String {
+    format!("{scheme}://{host}:{port}")
+}
+
+/// Whether a redirect hop must be registered for public-only DNS
+/// filtering: every hop from a non-private origin to a non-private
+/// target — including same-host hops, where `Connection: close`
+/// forces a fresh (filterable-or-not) resolution.
+#[allow(dead_code)] // stub: wiring lands in the next commit
+fn redirect_needs_dns_filter(_from_private: bool, _to_private: bool, same_host: bool) -> bool {
+    !same_host
+}
+
 fn require_public_dns_filter(cache: &PublicDnsPolicy, host: &str) -> bool {
     let key = host_key(host);
     if key.is_empty() {
@@ -1557,6 +1574,25 @@ mod tests {
         }
         assert!(!is_untrusted_handoff_host("never-marked.example"));
         *lock_recover(cache) = previous;
+    }
+
+    #[test]
+    fn proxy_url_brackets_bare_ipv6_hosts() {
+        assert_eq!(proxy_url("http", "::1", 9050), "http://[::1]:9050");
+        assert_eq!(proxy_url("socks5h", "[::1]", 9050), "socks5h://[::1]:9050");
+        assert_eq!(proxy_url("http", "example.com", 8080), "http://example.com:8080");
+        assert_eq!(proxy_url("http", "localhost", 3128), "http://localhost:3128");
+    }
+
+    #[test]
+    fn same_host_redirects_still_register_dns_filter() {
+        // Public → public same-host: register (Connection: close can
+        // force a rebindable re-resolution). Private origins/targets
+        // keep the literal-host LAN allowance.
+        assert!(redirect_needs_dns_filter(false, false, true));
+        assert!(redirect_needs_dns_filter(false, false, false));
+        assert!(!redirect_needs_dns_filter(true, false, true));
+        assert!(!redirect_needs_dns_filter(false, true, true));
     }
 
     #[test]

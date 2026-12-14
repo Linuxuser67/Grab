@@ -2125,28 +2125,26 @@ fn sync_signin_section_visibility(step: &VideoStep) {
 /// Whether an error should auto-reveal the sign-in section: the failure
 /// warrants a username/password prompt (see
 /// `userpass_signin_warranted`) and the user has not already opened it.
-fn should_auto_reveal_signin(message: &str, host: Option<&str>, switch_on: bool) -> bool {
-    userpass_signin_warranted(message, host, switch_on)
+fn should_auto_reveal_signin(message: &str, switch_on: bool) -> bool {
+    userpass_signin_warranted(message, switch_on)
 }
 
 /// Whether a failure warrants prompting for username/password at all:
 /// only when the site/backend actually authenticates that way (never
 /// for cookies-only, OAuth, or API-key sites).
-fn userpass_signin_warranted(message: &str, host: Option<&str>, switch_on: bool) -> bool {
+fn userpass_signin_warranted(message: &str, switch_on: bool) -> bool {
     !switch_on
-        && crate::download_auth::signin_kind_for(message, host)
+        && crate::download_auth::signin_kind_for(message)
             == Some(crate::download_auth::SigninKind::UsernamePassword)
 }
 
 pub(crate) fn show_video_error(v: &VideoStep, message: &str) {
     // Classify on the original text (the appended hint contains no needle).
-    let host = crate::secret_login::host_key(&v.url_entry.text());
-    let reveal_signin =
-        should_auto_reveal_signin(message, host.as_deref(), v.signin_switch.is_active());
-    let auth_required = crate::download_auth::signin_kind_for(message, host.as_deref())
+    let reveal_signin = should_auto_reveal_signin(message, v.signin_switch.is_active());
+    let auth_required = crate::download_auth::signin_kind_for(message)
         == Some(crate::download_auth::SigninKind::UsernamePassword);
     // Auth-demanding probe failures get the sign-in guidance appended.
-    let message = crate::download_auth::with_auth_hint_for(message.to_string(), host.as_deref());
+    let message = crate::download_auth::with_auth_hint(message.to_string());
     hide_video_step(v);
     set_looking_up(v, false);
     // Lookup failed: nothing to add. Slide the Add button out (the
@@ -4111,18 +4109,13 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                     step_c.login_username.set_text(login.username());
                     step_c.login_password.set_text(login.password());
                     step_c.login_remember.set_active(true);
-                    // A known cookies/OAuth/API-key host cannot use a
-                    // username/password: keep the section hidden there
-                    // even though a login is remembered.
-                    if crate::download_auth::host_signin_kind(&host).is_none() {
-                        step_c.signin_needed.set(true);
-                        step_c.signin_switch.set_active(true);
-                        sync_signin_section_visibility(&step_c);
-                        // Never collapse under an active editor: focus-leave or
-                        // submit collapses later if the fields stay untouched.
-                        if !step_c.login_revealer.is_focus() {
-                            collapse_signin_if_complete(&step_c);
-                        }
+                    step_c.signin_needed.set(true);
+                    step_c.signin_switch.set_active(true);
+                    sync_signin_section_visibility(&step_c);
+                    // Never collapse under an active editor: focus-leave or
+                    // submit collapses later if the fields stay untouched.
+                    if !step_c.login_revealer.is_focus() {
+                        collapse_signin_if_complete(&step_c);
                     }
                 });
             });
@@ -6675,14 +6668,10 @@ mod tests {
     #[test]
     fn auto_reveal_signin_only_for_auth_errors_with_switch_off() {
         let auth = "[instagram:story] You need to log in to access this content";
-        assert!(should_auto_reveal_signin(auth, None, false));
-        assert!(!should_auto_reveal_signin(auth, None, true));
-        assert!(!should_auto_reveal_signin(
-            "ERROR: Video unavailable",
-            None,
-            false
-        ));
-        assert!(!should_auto_reveal_signin("", None, false));
+        assert!(should_auto_reveal_signin(auth, false));
+        assert!(!should_auto_reveal_signin(auth, true));
+        assert!(!should_auto_reveal_signin("ERROR: Video unavailable", false));
+        assert!(!should_auto_reveal_signin("", false));
     }
 
     #[test]
@@ -6697,28 +6686,25 @@ mod tests {
     #[test]
     fn userpass_prompt_only_when_the_site_authenticates_that_way() {
         let login = "[instagram:story] You need to log in to access this content";
-        // Cookies-named remedy (YouTube bot-check): no password prompt.
+        // Cookies-only remedy (YouTube bot-check): no password prompt.
         assert!(!userpass_signin_warranted(
             "Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies",
-            None,
             false
         ));
-        // Known cookies/OAuth hosts: no password prompt either.
+        // OAuth named: no password prompt.
         assert!(!userpass_signin_warranted(
-            login,
-            Some("www.instagram.com"),
+            "gallery-dl oauth:pixiv is required (missing refresh-token)",
             false
         ));
-        assert!(!userpass_signin_warranted(
-            login,
-            Some("www.pixiv.net"),
+        // Generic login demand with no method named: prompt as before.
+        assert!(userpass_signin_warranted(login, false));
+        // yt-dlp "any" hint (cookies *and* --username): prompt.
+        assert!(userpass_signin_warranted(
+            "Use --cookies, --cookies-from-browser, --username and --password",
             false
         ));
-        // Unknown host with a generic login demand: prompt as before.
-        assert!(userpass_signin_warranted(login, Some("example.com"), false));
-        assert!(userpass_signin_warranted(login, None, false));
         // Already open: never re-trigger.
-        assert!(!userpass_signin_warranted(login, Some("example.com"), true));
+        assert!(!userpass_signin_warranted(login, true));
     }
 
     #[test]

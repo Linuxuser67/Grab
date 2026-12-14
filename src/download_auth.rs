@@ -137,12 +137,19 @@ pub enum SigninKind {
 }
 
 /// The method explicitly named in backend output, if any. Checked on
-/// the lowercased message.
+/// the lowercased message. Classification is deliberately log-driven
+/// only (no host table to keep in sync): yt-dlp's login hints name the
+/// method (`--cookies…` only, `--username…` only, or both for "any"),
+/// gallery-dl's cookies/OAuth extractors name theirs, and anything
+/// generic falls back to the login needles below.
 fn explicit_auth_kind(lower: &str) -> Option<SigninKind> {
     if lower.contains("oauth") || lower.contains("refresh-token") || lower.contains("access-token")
     {
         Some(SigninKind::OAuth)
-    } else if lower.contains("cookies") {
+    } else if lower.contains("cookies") && !lower.contains("--username") {
+        // yt-dlp's "any" hint offers cookies *and* --username: that
+        // site accepts a password, so only a cookies-only hint (no
+        // --username offered) classifies as Cookies.
         Some(SigninKind::Cookies)
     } else if lower.contains("api key") || lower.contains("api-key") || lower.contains("apikey") {
         Some(SigninKind::ApiKey)
@@ -167,65 +174,10 @@ pub fn auth_failure_kind(message: &str) -> Option<SigninKind> {
         .then_some(SigninKind::UsernamePassword)
 }
 
-/// gallery-dl sites whose supported-sites table lists Cookies, OAuth,
-/// or API Key authentication (never username/password), by bare domain
-/// (subdomains included). Mastodon instances are arbitrary hosts and
-/// are covered by the message rules instead.
-const HOST_SIGNIN_KINDS: &[(&str, SigninKind)] = &[
-    ("boosty.to", SigninKind::Cookies),
-    ("facebook.com", SigninKind::Cookies),
-    ("fantia.jp", SigninKind::Cookies),
-    ("furaffinity.net", SigninKind::Cookies),
-    ("instagram.com", SigninKind::Cookies),
-    ("patreon.com", SigninKind::Cookies),
-    ("pinterest.com", SigninKind::Cookies),
-    ("fanbox.cc", SigninKind::Cookies),
-    ("poipiku.com", SigninKind::Cookies),
-    ("tiktok.com", SigninKind::Cookies),
-    ("x.com", SigninKind::Cookies),
-    ("deviantart.com", SigninKind::OAuth),
-    ("flickr.com", SigninKind::OAuth),
-    ("pixiv.net", SigninKind::OAuth),
-    ("reddit.com", SigninKind::OAuth),
-    ("smugmug.com", SigninKind::OAuth),
-    ("tumblr.com", SigninKind::OAuth),
-    ("mastodon.social", SigninKind::OAuth),
-    ("pawoo.net", SigninKind::OAuth),
-    ("baraag.net", SigninKind::OAuth),
-    ("wallhaven.cc", SigninKind::ApiKey),
-    ("weasyl.com", SigninKind::ApiKey),
-    ("derpibooru.org", SigninKind::ApiKey),
-    ("ponybooru.org", SigninKind::ApiKey),
-    ("furbooru.org", SigninKind::ApiKey),
-];
-
-pub fn host_signin_kind(host: &str) -> Option<SigninKind> {
-    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    HOST_SIGNIN_KINDS
-        .iter()
-        .find(|(domain, _)| {
-            host == *domain
-                || host
-                    .strip_suffix(domain)
-                    .is_some_and(|prefix| prefix.ends_with('.'))
-        })
-        .map(|(_, kind)| *kind)
-}
-
-/// Combined classification for a failure on a known host: backend
-/// wording first, then the host table, then the generic needles.
-pub fn signin_kind_for(message: &str, host: Option<&str>) -> Option<SigninKind> {
-    let lower = message.to_ascii_lowercase();
-    if let Some(kind) = explicit_auth_kind(&lower) {
-        return Some(kind);
-    }
-    if let Some(kind) = host.and_then(host_signin_kind) {
-        return Some(kind);
-    }
-    AUTH_NEEDLES
-        .iter()
-        .any(|needle| lower.contains(needle))
-        .then_some(SigninKind::UsernamePassword)
+/// Combined classification for a failure: backend wording first,
+/// then the generic login needles.
+pub fn signin_kind_for(message: &str) -> Option<SigninKind> {
+    auth_failure_kind(message)
 }
 
 fn signin_hint(kind: SigninKind) -> String {
@@ -248,23 +200,12 @@ fn signin_hint(kind: SigninKind) -> String {
 /// Guidance appended to a failure whose backend output says the download
 /// needs sign-in. `None` when the message shows no auth demand.
 pub fn auth_failure_hint(message: &str) -> Option<String> {
-    signin_kind_for(message, None).map(signin_hint)
-}
-
-/// Host-aware guidance: a known cookies/OAuth/API-key host gets that
-/// method's guidance even when the backend wording is generic.
-pub fn auth_failure_hint_for(message: &str, host: Option<&str>) -> Option<String> {
-    signin_kind_for(message, host).map(signin_hint)
+    signin_kind_for(message).map(signin_hint)
 }
 
 /// Append the auth guidance to `message` when it matches, once.
 pub fn with_auth_hint(message: String) -> String {
-    with_auth_hint_for(message, None)
-}
-
-/// Host-aware variant of `with_auth_hint`.
-pub fn with_auth_hint_for(message: String, host: Option<&str>) -> String {
-    let Some(hint) = auth_failure_hint_for(&message, host) else {
+    let Some(hint) = auth_failure_hint(&message) else {
         return message;
     };
     if message.contains(&hint) {
@@ -511,31 +452,20 @@ mod tests {
     }
 
     #[test]
-    fn host_table_covers_cookies_oauth_and_api_key_sites() {
+    fn combined_kind_any_hint_still_offers_username_password() {
         use SigninKind::*;
-        assert_eq!(host_signin_kind("www.instagram.com"), Some(Cookies));
-        assert_eq!(host_signin_kind("m.instagram.com"), Some(Cookies));
-        assert_eq!(host_signin_kind("x.com"), Some(Cookies));
-        assert_eq!(host_signin_kind("www.pixiv.net"), Some(OAuth));
-        assert_eq!(host_signin_kind("www.reddit.com"), Some(OAuth));
-        assert_eq!(host_signin_kind("wallhaven.cc"), Some(ApiKey));
-        assert_eq!(host_signin_kind("example.com"), None);
-    }
-
-    #[test]
-    fn combined_kind_lets_a_known_host_override_generic_wording() {
-        use SigninKind::*;
-        let generic = "[instagram:story] You need to log in to access this content";
+        // yt-dlp's "any" login hint offers cookies *and* --username:
+        // the site accepts a password, so it must not classify as
+        // Cookies-only.
+        let any_hint = "This video is only available for registered users. \
+            Use --cookies, --cookies-from-browser, --username and --password, \
+            --netrc-cmd, or --netrc (example) to provide account credentials";
+        assert_eq!(signin_kind_for(any_hint), Some(UsernamePassword));
+        // Cookies-only hint (no --username offered): Cookies.
         assert_eq!(
-            signin_kind_for(generic, Some("www.instagram.com")),
+            signin_kind_for("Use --cookies-from-browser or --cookies for the authentication"),
             Some(Cookies)
         );
-        assert_eq!(signin_kind_for(generic, Some("www.pixiv.net")), Some(OAuth));
-        assert_eq!(
-            signin_kind_for(generic, Some("example.com")),
-            Some(UsernamePassword)
-        );
-        assert_eq!(signin_kind_for(generic, None), Some(UsernamePassword));
     }
 
     #[test]

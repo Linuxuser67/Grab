@@ -5197,8 +5197,11 @@ async fn audio_only_hls_ts_passes_pre_muxed_passthrough_validation() {
     };
 
     assert!(tracks.can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
     assert!(
-        hls_ts_passthrough_is_valid(Path::new("ffmpeg"), &segment_path, 212).await,
+        hls_ts_passthrough_is_valid(Path::new("ffmpeg"), &segment_path, 212, &mut abort)
+            .await
+            .expect("no stop intent is queued"),
         "audio-only MPEG-TS should pass passthrough validation"
     );
 
@@ -5308,8 +5311,11 @@ async fn truncated_final_hls_ts_segment_is_rejected_for_passthrough() {
             .any(|line| line == "codec_type=video"),
         "ffprobe should still discover the video stream in the truncated fixture"
     );
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
     assert!(
-        !hls_ts_passthrough_is_valid(Path::new("ffmpeg"), &segment_path, 213).await,
+        !hls_ts_passthrough_is_valid(Path::new("ffmpeg"), &segment_path, 213, &mut abort)
+            .await
+            .expect("no stop intent is queued"),
         "an incomplete final transport packet must fall back from direct publication"
     );
 }
@@ -6402,7 +6408,8 @@ async fn validate_ts_probe_whitelists_file_protocol() {
     tokio::fs::write(&input, vec![0u8; 188])
         .await
         .expect("write fake TS input");
-    validate_pre_muxed_hls_transport_stream(&ffmpeg, &input)
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    validate_pre_muxed_hls_transport_stream(&ffmpeg, &input, &mut abort)
         .await
         .expect("fake ffprobe validates the assembled stream");
     assert_file_whitelist_before_input(&argv_file, &input);
@@ -6416,7 +6423,8 @@ async fn first_packet_pts_probe_whitelists_file_protocol() {
     tokio::fs::write(&input, b"#EXTM3U\nnot really media")
         .await
         .expect("write fake TS input");
-    let pts = probe_first_video_pts(&ffmpeg, &input, None)
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let pts = probe_first_video_pts(&ffmpeg, &input, None, &mut abort)
         .await
         .expect("fake ffprobe reports a first packet");
     assert_eq!(pts, 0.5);
@@ -6435,7 +6443,8 @@ async fn first_packet_pts_probe_uses_the_plumbed_demuxer_for_part_files() {
     tokio::fs::write(&input, b"fake fmp4 part")
         .await
         .expect("write fake part input");
-    let pts = probe_first_video_pts(&ffmpeg, &input, Some("mov"))
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let pts = probe_first_video_pts(&ffmpeg, &input, Some("mov"), &mut abort)
         .await
         .expect("probe reads the first packet pts");
     assert_eq!(pts, 0.066667);

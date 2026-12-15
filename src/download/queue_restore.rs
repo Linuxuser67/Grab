@@ -465,7 +465,32 @@ impl DownloadManager {
     /// File reading, size/version caps, JSON parsing, and pure stored-item
     /// validation run on a blocking worker. No GTK/GObject values are created.
     fn open_restore_queue_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-        std::fs::File::open(path)
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            // Re-verify the opened descriptor itself: a swap after the
+            // pathname metadata check must not slip a symlink or a
+            // foreign-owned regular file past the planted-queue refusal.
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.uid() != crate::download_net::current_uid() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "download queue is not a regular file owned by the current user",
+                ));
+            }
+            if metadata.permissions().mode() & 0o777 != 0o600 {
+                let _ = rustix::fs::fchmod(&file, rustix::fs::Mode::from_raw_mode(0o600));
+            }
+        }
+        Ok(file)
     }
 
     fn load_restore_queue(

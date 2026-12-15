@@ -50,6 +50,8 @@ fn read_bounded_inner(
         require_owned_0600: bool,
     ) -> Result<(), BoundedFileError> {
         #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        #[cfg(unix)]
         if require_owned_0600 && metadata.uid() != crate::download_net::current_uid() {
             return Err(BoundedFileError::NotOwned);
         }

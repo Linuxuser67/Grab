@@ -2622,16 +2622,16 @@ fn unremove_restores_video_source() {
 fn removed_snapshot_captures_schedule_and_torrent_selection() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("snapshot-capture");
-    let manager = DownloadManager::new(
-        gio::ListStore::new::<DownloadItem>(),
-        test_settings(),
-    );
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
     let url = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789";
     let item = DownloadItem::new(9_900_002, url, "picked.mkv", "/tmp");
     item.set_scheduled_at(4_000_000_000);
     crate::torrent::stage_selection(url, vec![1, 3]);
     let snap = RemovedSnapshot::capture(&manager, &item);
-    assert_eq!(snap.scheduled_at, 4_000_000_000, "Undo must keep the scheduled time");
+    assert_eq!(
+        snap.scheduled_at, 4_000_000_000,
+        "Undo must keep the scheduled time"
+    );
     assert_eq!(
         snap.torrent_selection,
         Some(vec![1, 3]),

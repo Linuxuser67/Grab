@@ -1624,7 +1624,7 @@ pub(crate) fn remember_step_login(step: &VideoStep) {
     let Some(login) = step_login(step) else {
         return;
     };
-    let Some(host) = crate::secret_login::host_key(step.url_entry.text().trim()) else {
+    let Some(host) = crate::secret_login::origin_key(step.url_entry.text().trim()) else {
         return;
     };
     glib::spawn_future_local(async move {
@@ -1635,7 +1635,7 @@ pub(crate) fn remember_step_login(step: &VideoStep) {
 /// Forget the keyring entry for `host` (default: the URL entry's current
 /// host) and `username`, when a username is known.
 fn forget_step_login(step: &VideoStep, host: Option<String>, username: String) {
-    let Some(host) = host.or_else(|| crate::secret_login::host_key(step.url_entry.text().trim()))
+    let Some(host) = host.or_else(|| crate::secret_login::origin_key(step.url_entry.text().trim()))
     else {
         return;
     };
@@ -1649,7 +1649,7 @@ fn forget_step_login(step: &VideoStep, host: Option<String>, username: String) {
 /// submitted to another.
 fn wipe_step_credentials(step: &VideoStep, previous_url: &str) {
     let old_username = step.login_username.text().to_string();
-    let old_host = crate::secret_login::host_key(previous_url);
+    let old_host = crate::secret_login::origin_key(previous_url);
     step.suppress_login_forget.set(true);
     step.signin_needed.set(false);
     step.signin_switch.set_active(false);
@@ -2884,7 +2884,7 @@ async fn import_playlist_selection(
     }
 
     if !playlist_files.is_empty() {
-        let login_host = crate::secret_login::host_key(&page_url);
+        let login_host = crate::secret_login::origin_key(&page_url);
         let owner =
             manager.enqueue_video_playlist_staged(crate::download::VideoPlaylistEnqueue {
                 page_url,
@@ -4110,7 +4110,7 @@ fn wire_video_preview(step: Rc<VideoStep>) {
             let Some(step) = step_weak.upgrade() else {
                 return;
             };
-            let Some(host) = crate::secret_login::host_key(entry.text().trim()) else {
+            let Some(host) = crate::secret_login::origin_key(entry.text().trim()) else {
                 return;
             };
             let generation_c = Rc::clone(&generation);

@@ -1581,6 +1581,21 @@ pub(crate) fn info_hash_for_url(url: &str) -> Option<String> {
     None
 }
 
+/// What to do with a session torrent whose queue row is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionTorrentDisposition {
+    /// Metadata resolved: `Session::delete` is safe.
+    Delete,
+    /// Metadata-less magnets panic on delete: pause now, keep for a
+    /// later launch instead of letting them run invisibly.
+    PauseAndKeep,
+}
+
+fn session_torrent_disposition(resolved: bool) -> SessionTorrentDisposition {
+    let _ = resolved;
+    SessionTorrentDisposition::PauseAndKeep
+}
+
 /// Drop session torrents no queue row claims (session persistence re-adds everything, including crash orphans with no UI row).
 pub(crate) async fn sweep_session_orphans(keep: &std::collections::HashSet<String>) {
     let Some(session) = session_handle() else {

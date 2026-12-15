@@ -96,8 +96,7 @@ pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
     let legacy_host = legacy_host_key(origin)?;
     let legacy = lookup_key(&legacy_host).await?;
     store(origin, &legacy).await;
-    let _ =
-        libsecret::password_clear_future(Some(&schema()), attributes(&legacy_host)).await;
+    let _ = libsecret::password_clear_future(Some(&schema()), attributes(&legacy_host)).await;
     Some(legacy)
 }
 

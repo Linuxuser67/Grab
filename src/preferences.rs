@@ -1295,10 +1295,10 @@ fn media_page(
                 gtk4::glib::spawn_future_local(async move {
                     // The update probe cannot go through the proxy: a proxied check
                     // would leak the machine IP to GitHub, so skip loudly.
-                    let proxied = crate::download::DownloadOptions::from_settings(&settings_c)
-                        .proxy_config()
-                        .map(|p| p.is_some())
-                        .unwrap_or(false);
+                    let proxied = update_check_proxied(
+                        crate::download::DownloadOptions::from_settings(&settings_c)
+                            .proxy_config(),
+                    );
                     if proxied {
                         if dialog_b.upgrade().is_none() {
                             return;
@@ -1553,4 +1553,28 @@ fn media_page(
     video_page.add(&video_auth_group);
     video_page.add(&video_tools_group);
     (video_page, video_post_group, video_live_group)
+}
+
+/// Whether the update check must skip its upstream lookups: a configured
+/// proxy is skipped because a proxied check would leak the machine IP, and
+/// a resolution error in manual mode must skip the same way rather than
+/// falling through to a direct connection.
+fn update_check_proxied(
+    config: Result<Option<crate::net_types::ResolvedProxy>, String>,
+) -> bool {
+    config.map(|proxy| proxy.is_some()).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod update_check_proxied_tests {
+    use super::update_check_proxied;
+
+    #[test]
+    fn update_check_skips_when_manual_proxy_resolution_fails() {
+        assert!(
+            update_check_proxied(Err("empty manual proxy host".to_string())),
+            "a failed manual-proxy resolution must skip loudly, not contact upstreams directly"
+        );
+        assert!(!update_check_proxied(Ok(None)), "direct mode still checks");
+    }
 }

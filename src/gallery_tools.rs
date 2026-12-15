@@ -8,8 +8,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::video_tools::{
-    bounded_response_text, download_to_file, ensure_lib_dir, user_lib_dir, valid_release_tag,
-    valid_sha256_digest,
+    TOOL_DOWNLOAD_TOTAL_TIMEOUT, bounded_response_text, download_to_file, ensure_lib_dir,
+    user_lib_dir, valid_release_tag, valid_sha256_digest,
 };
 
 /// Maximum download size for the stable gallery-dl Linux executable (128 MiB).
@@ -52,7 +52,7 @@ impl GalleryError {
 /// Latest stable gallery-dl release as `(tag, SHA-256 digest of its asset)`.
 /// Codeberg release metadata and its SHA256SUMS attachment are checked on Tokio.
 pub async fn latest_gallerydl_release() -> Option<(String, Option<String>)> {
-    latest_gallerydl_asset()
+    latest_gallerydl_asset(tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT)
         .await
         .map(|(_, digest, tag)| (tag, digest))
 }
@@ -159,32 +159,38 @@ fn parse_sha256sums(body: &str, filename: &str) -> Option<String> {
     found
 }
 
-async fn latest_gallerydl_asset() -> Option<(String, Option<String>, String)> {
+async fn latest_gallerydl_asset(
+    deadline: tokio::time::Instant,
+) -> Option<(String, Option<String>, String)> {
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let client = crate::download_net::tool_client_builder_proxied()
             .ok()?
             .user_agent(concat!("Grab/", env!("CARGO_PKG_VERSION")))
             .build()
             .ok()?;
-        let response = client
-            .get(CODEBERG_RELEASE_API)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        let release_body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES).await?;
+        let response = tokio::time::timeout_at(
+            deadline,
+            client
+                .get(CODEBERG_RELEASE_API)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .send(),
+        )
+        .await
+        .ok()?
+        .ok()?
+        .error_for_status()
+        .ok()?;
+        let release_body =
+            bounded_response_text(response, RELEASE_METADATA_MAX_BYTES, deadline).await?;
         let (tag, download_url, checksums_url) = parse_codeberg_release_metadata(&release_body)?;
 
-        let response = client
-            .get(&checksums_url)
-            .send()
+        let response = tokio::time::timeout_at(deadline, client.get(&checksums_url).send())
             .await
+            .ok()?
             .ok()?
             .error_for_status()
             .ok()?;
-        let checksums = bounded_response_text(response, CHECKSUMS_MAX_BYTES).await?;
+        let checksums = bounded_response_text(response, CHECKSUMS_MAX_BYTES, deadline).await?;
         let digest = parse_sha256sums(&checksums, LINUX_ASSET)?;
         Some((download_url, Some(digest), tag))
     });
@@ -207,7 +213,8 @@ fn gallerydl_install_lock() -> &'static tokio::sync::Mutex<()> {
 }
 
 async fn install_gallerydl_locked() -> Result<PathBuf, GalleryError> {
-    let (url, digest, _) = latest_gallerydl_asset()
+    let deadline = tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT;
+    let (url, digest, _) = latest_gallerydl_asset(deadline)
         .await
         .ok_or_else(|| GalleryError::install("couldn't determine the latest gallery-dl release"))?;
     // Fail closed: no digest means no verified install. The digest comes from
@@ -223,7 +230,7 @@ async fn install_gallerydl_locked() -> Result<PathBuf, GalleryError> {
     // half-written `gallery-dl` behind.
     let dest = dir.join("gallery-dl");
     let part = dir.join("gallery-dl.part");
-    let result = fetch_gallerydl_inner(&url, &part, &dest, &digest).await;
+    let result = fetch_gallerydl_inner(&url, &part, &dest, &digest, deadline).await;
     if result.is_err() {
         let cleanup_part = part.clone();
         let _ = gio::spawn_blocking(move || std::fs::remove_file(cleanup_part)).await;
@@ -236,8 +243,9 @@ async fn fetch_gallerydl_inner(
     part: &Path,
     dest: &Path,
     digest: &str,
+    deadline: tokio::time::Instant,
 ) -> Result<(), GalleryError> {
-    download_to_file(url, part, digest, GALLERYDL_MAX_DOWNLOAD_BYTES)
+    download_to_file(url, part, digest, GALLERYDL_MAX_DOWNLOAD_BYTES, deadline)
         .await
         .map_err(GalleryError::install)?;
     tokio::fs::set_permissions(part, std::fs::Permissions::from_mode(0o755))

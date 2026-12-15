@@ -1023,7 +1023,8 @@ fn ytdlp_install_lock() -> &'static tokio::sync::Mutex<()> {
 }
 
 async fn install_ytdlp_locked() -> Result<PathBuf, VideoError> {
-    let (url, digest) = latest_ytdlp_asset()
+    let deadline = tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT;
+    let (url, digest) = latest_ytdlp_asset(deadline)
         .await
         .ok_or_else(|| VideoError::install("couldn't determine the latest yt-dlp release"))?;
     // Fail closed: no digest means no verified install. The digest comes from
@@ -1042,7 +1043,7 @@ async fn install_ytdlp_locked() -> Result<PathBuf, VideoError> {
     let part = dir.join("yt-dlp.part");
     let dest_clone = dest.clone();
     let handle = crate::runtime::tokio_rt()
-        .spawn(async move { fetch_ytdlp_part(&url, &part, &dest_clone, &digest).await });
+        .spawn(async move { fetch_ytdlp_part(&url, &part, &dest_clone, &digest, deadline).await });
     match handle.await {
         Ok(Ok(())) => Ok(dest),
         Ok(Err(e)) => Err(e),
@@ -1055,8 +1056,9 @@ async fn fetch_ytdlp_part(
     part: &Path,
     dest: &Path,
     digest: &str,
+    deadline: tokio::time::Instant,
 ) -> Result<(), VideoError> {
-    let result = fetch_ytdlp_inner(url, part, dest, digest).await;
+    let result = fetch_ytdlp_inner(url, part, dest, digest, deadline).await;
     if result.is_err() {
         std::fs::remove_file(part).ok();
     }
@@ -1068,8 +1070,9 @@ async fn fetch_ytdlp_inner(
     part: &Path,
     dest: &Path,
     digest: &str,
+    deadline: tokio::time::Instant,
 ) -> Result<(), VideoError> {
-    download_to_file(url, part, digest, YTDLP_MAX_DOWNLOAD_BYTES)
+    download_to_file(url, part, digest, YTDLP_MAX_DOWNLOAD_BYTES, deadline)
         .await
         .map_err(VideoError::install)?;
     use std::os::unix::fs::PermissionsExt as _;
@@ -1200,6 +1203,7 @@ pub(crate) fn valid_sha256_digest(value: &str) -> bool {
 pub(crate) async fn bounded_response_text(
     response: reqwest::Response,
     max_bytes: usize,
+    deadline: tokio::time::Instant,
 ) -> Option<String> {
     if response
         .content_length()
@@ -1211,7 +1215,10 @@ pub(crate) async fn bounded_response_text(
     use futures_util::StreamExt as _;
     let mut stream = response.bytes_stream();
     let mut body = Vec::new();
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = match tokio::time::timeout_at(deadline, stream.next()).await {
+        Ok(maybe_chunk) => maybe_chunk,
+        Err(_) => return None,
+    } {
         let chunk = chunk.ok()?;
         if body.len().saturating_add(chunk.len()) > max_bytes {
             return None;
@@ -1276,22 +1283,26 @@ fn parse_ytdlp_release_metadata(body: &str) -> Option<ReleaseAsset> {
     parse_pinned_release_asset(body, "yt-dlp_linux", ytdlp_download_url)
 }
 
-async fn latest_deno_release() -> Option<ReleaseAsset> {
+async fn latest_deno_release(deadline: tokio::time::Instant) -> Option<ReleaseAsset> {
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let client = tool_client_builder_proxied()
             .ok()?
             .user_agent(concat!("Grab/", env!("CARGO_PKG_VERSION")))
             .build()
             .ok()?;
-        let response = client
-            .get(DENO_LATEST_RELEASE_API)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        let body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES).await?;
+        let response = tokio::time::timeout_at(
+            deadline,
+            client
+                .get(DENO_LATEST_RELEASE_API)
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+                .send(),
+        )
+        .await
+        .ok()?
+        .ok()?
+        .error_for_status()
+        .ok()?;
+        let body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES, deadline).await?;
         parse_deno_release_metadata(&body, std::env::consts::ARCH)
     });
     handle.await.ok().flatten()
@@ -1299,7 +1310,9 @@ async fn latest_deno_release() -> Option<ReleaseAsset> {
 
 /// Latest stable Deno tag. GitHub's /releases/latest excludes prereleases.
 pub async fn latest_deno_tag() -> Option<String> {
-    latest_deno_release().await.map(|release| release.tag)
+    latest_deno_release(tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT)
+        .await
+        .map(|release| release.tag)
 }
 
 /// Return the already-probed Deno path without doing filesystem I/O.
@@ -1441,7 +1454,8 @@ async fn install_deno_locked() -> Result<PathBuf, VideoError> {
 }
 
 async fn install_deno_binary(dir: PathBuf) -> Result<PathBuf, VideoError> {
-    let release = latest_deno_release()
+    let deadline = tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT;
+    let release = latest_deno_release(deadline)
         .await
         .ok_or_else(|| VideoError::install("couldn't determine the latest stable Deno release"))?;
     let digest = release.sha256.ok_or_else(|| {
@@ -1456,6 +1470,7 @@ async fn install_deno_binary(dir: PathBuf) -> Result<PathBuf, VideoError> {
         &archive,
         &digest,
         DENO_MAX_ARCHIVE_BYTES,
+        deadline,
     )
     .await
     {
@@ -1587,6 +1602,7 @@ pub(crate) async fn download_to_file(
     dest: &Path,
     expected_sha256: &str,
     max_bytes: u64,
+    deadline: tokio::time::Instant,
 ) -> Result<(), String> {
     // Refuse a planted symlink before any I/O: it would divert the download
     // (and the later chmod) onto an arbitrary file.
@@ -1597,20 +1613,24 @@ pub(crate) async fn download_to_file(
     let client = tool_client_builder_proxied()?
         .build()
         .map_err(|e| format!("couldn't build HTTP client: {e}"))?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("couldn't fetch {url}: {e}"))?;
+    let response = match tokio::time::timeout_at(deadline, client.get(url).send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(e)) => return Err(format!("couldn't fetch {url}: {e}")),
+        Err(_) => return Err(format!("couldn't fetch {url}: timed out")),
+    };
     let response = response
         .error_for_status()
         .map_err(|e| format!("couldn't fetch {url}: {e}"))?;
-    write_capped_stream(
+    let remaining = deadline
+        .checked_duration_since(tokio::time::Instant::now())
+        .ok_or_else(|| format!("couldn't fetch {url}: timed out"))?;
+    write_capped_stream_with_deadline(
         Box::pin(response.bytes_stream()),
         dest,
         url,
         expected_sha256,
         max_bytes,
+        remaining,
     )
     .await
 }
@@ -1626,6 +1646,7 @@ pub(crate) async fn download_to_file(
 pub(crate) const TOOL_DOWNLOAD_TOTAL_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(600);
 
+#[cfg(test)]
 async fn write_capped_stream<S, B, E>(
     stream: S,
     dest: &Path,
@@ -2589,22 +2610,26 @@ const YTDLP_LATEST_RELEASE_API: &str =
 
 /// Fetch and validate the latest yt-dlp release through the configured app proxy.
 /// Metadata is size-bounded like Deno's, and the parser pins the asset URL.
-async fn latest_ytdlp_release() -> Option<ReleaseAsset> {
+async fn latest_ytdlp_release(deadline: tokio::time::Instant) -> Option<ReleaseAsset> {
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let client = tool_client_builder_proxied()
             .ok()?
             .user_agent(concat!("Grab/", env!("CARGO_PKG_VERSION")))
             .build()
             .ok()?;
-        let response = client
-            .get(YTDLP_LATEST_RELEASE_API)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        let body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES).await?;
+        let response = tokio::time::timeout_at(
+            deadline,
+            client
+                .get(YTDLP_LATEST_RELEASE_API)
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+                .send(),
+        )
+        .await
+        .ok()?
+        .ok()?
+        .error_for_status()
+        .ok()?;
+        let body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES, deadline).await?;
         parse_ytdlp_release_metadata(&body)
     });
     handle.await.ok().flatten()
@@ -2612,15 +2637,19 @@ async fn latest_ytdlp_release() -> Option<ReleaseAsset> {
 
 /// Latest nightly yt-dlp download URL and its SHA-256 digest.
 /// An absent or invalid digest means installation fails closed.
-pub async fn latest_ytdlp_asset() -> Option<(String, Option<String>)> {
-    latest_ytdlp_release()
+pub async fn latest_ytdlp_asset(
+    deadline: tokio::time::Instant,
+) -> Option<(String, Option<String>)> {
+    latest_ytdlp_release(deadline)
         .await
         .map(|release| (release.download_url, release.sha256))
 }
 
 /// Latest nightly yt-dlp tag without downloading the asset.
 pub async fn latest_ytdlp_tag() -> Option<String> {
-    latest_ytdlp_release().await.map(|release| release.tag)
+    latest_ytdlp_release(tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT)
+        .await
+        .map(|release| release.tag)
 }
 
 /// Whether a failed yt-dlp log shows the extractor breaking, which a newer
@@ -3330,6 +3359,7 @@ mod tests {
             &part,
             &dest,
             &"0".repeat(64),
+            tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT,
         )
         .await
         .unwrap_err();
@@ -3353,12 +3383,64 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         // Unroutable URL: the symlink guard must fire before any I/O.
-        let err = download_to_file("http://127.0.0.1:1/nope", &link, "dummy", 8 * 1024 * 1024)
-            .await
-            .unwrap_err();
+        let err = download_to_file(
+            "http://127.0.0.1:1/nope",
+            &link,
+            "dummy",
+            8 * 1024 * 1024,
+            tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT,
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("symlink"), "unexpected error: {err}");
         assert_eq!(std::fs::read(&target).unwrap(), b"precious");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn bounded_response_text_honors_total_deadline_on_trickle() {
+        // One byte every 200 ms: each read is well inside reqwest's
+        // per-read timeout, so only a total deadline can stop it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            use std::io::Read as _;
+            let _ = stream.read(&mut buf);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            for byte in b"0123456789" {
+                if stream.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("test client");
+        let response = client
+            .get(format!("http://{addr}/meta"))
+            .send()
+            .await
+            .expect("trickle response headers");
+        let started = tokio::time::Instant::now();
+        let body = bounded_response_text(
+            response,
+            1024,
+            started + std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(body, None, "trickled body must die at the total deadline");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "deadline must cut the trickle promptly"
+        );
     }
 
     #[test]

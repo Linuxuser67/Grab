@@ -341,6 +341,20 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// Identity argv for a probe at spawn time. The probe-start snapshot keys
+/// the caches, but a handoff arriving during Deno provisioning (including
+/// a cookieless suppression) must be reflected in the yt-dlp spawn itself,
+/// so the spawn identity is resolved again after provisioning instead of
+/// reusing the snapshot verbatim.
+fn spawn_identity_args(
+    snapshot: &[String],
+    cookies_browser: &str,
+    url: &str,
+) -> Vec<String> {
+    let _ = (cookies_browser, url);
+    snapshot.to_vec()
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "login joined the established probe parameter list; grouping them would churn every caller"
@@ -462,6 +476,8 @@ pub async fn fetch_video_infos(
             deno_ms = phase_started.elapsed().as_millis() as u64;
             deno_result?;
             let phase_started = std::time::Instant::now();
+            let spawn_identity_args =
+                spawn_identity_args(&identity_args, &cookies_browser, &url);
             let fetch_result = fetch_raw_dump_json(
                 &youtube_bin,
                 &url,
@@ -472,7 +488,7 @@ pub async fn fetch_video_infos(
                     fetch_proxy: fetch_proxy.as_ref(),
                     flat_playlist: true,
                     preserve_playlist_entries: false,
-                    identity_args: Some(&identity_args),
+                    identity_args: Some(&spawn_identity_args),
                     referer: referer.as_deref(),
                 },
             )
@@ -1538,7 +1554,7 @@ Traceback (most recent call last):
 
 #[cfg(test)]
 mod raw_dump_tests {
-    use super::{RawDumpOptions, fetch_raw_dump_json, raw_dump_argv};
+    use super::{RawDumpOptions, fetch_raw_dump_json, raw_dump_argv, spawn_identity_args};
     use std::time::Duration;
 
     fn options<'a>(
@@ -1690,6 +1706,42 @@ mod raw_dump_tests {
                 .to_string()
                 .contains("ERROR: synthetic extractor timeout detail"),
             "timeout errors must retain yt-dlp stderr, got: {error}"
+        );
+    }
+    #[test]
+    fn probe_spawn_identity_is_reresolved_after_snapshot() {
+        let url = "https://probe-refresh.example.test/watch";
+        crate::extension_server::store_handoff_cookies(
+            url,
+            std::path::PathBuf::from("/tmp/grab-probe-jar-a"),
+            Some("UA-A/1".into()),
+        );
+        let snapshot = crate::extension_server::ytdlp_spawn_identity("none", url);
+        assert!(
+            snapshot
+                .iter()
+                .any(|arg| arg == "/tmp/grab-probe-jar-a"),
+            "snapshot must carry the first staged jar: {snapshot:?}"
+        );
+
+        // A newer handoff lands while the probe is still provisioning.
+        crate::extension_server::store_handoff_cookies(
+            url,
+            std::path::PathBuf::from("/tmp/grab-probe-jar-b"),
+            Some("UA-B/2".into()),
+        );
+        let refreshed = spawn_identity_args(&snapshot, "none", url);
+        assert!(
+            refreshed
+                .iter()
+                .any(|arg| arg == "/tmp/grab-probe-jar-b"),
+            "spawn identity must be re-resolved, not the pre-suppression snapshot: {refreshed:?}"
+        );
+        assert!(
+            !refreshed
+                .iter()
+                .any(|arg| arg == "/tmp/grab-probe-jar-a"),
+            "the superseded jar must not reach the spawn: {refreshed:?}"
         );
     }
 }

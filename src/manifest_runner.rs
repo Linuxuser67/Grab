@@ -159,8 +159,10 @@ pub(crate) fn staged_write_exceeds_free_space(
     already_staged: u64,
     next_chunk: u64,
 ) -> bool {
-    let _ = (free, already_staged, next_chunk);
-    false
+    match free {
+        None => true,
+        Some(free) => already_staged.saturating_add(next_chunk) > free,
+    }
 }
 
 /// Fail closed when the directory filesystem cannot hold the next

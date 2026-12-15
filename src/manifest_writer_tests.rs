@@ -178,8 +178,7 @@ async fn append_checkpoint_fingerprint_matches_prefix_after_each_commit() {
         crate::manifest_destination::TrackKind::Video,
     )
     .await
-    .expect("open appendable destination part")
-    else {
+    .expect("open appendable destination part") else {
         panic!("a fresh destination part must return an active writer");
     };
     for committed in 1..=resources.len() {

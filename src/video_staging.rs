@@ -3573,6 +3573,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A symlinked parent must be refused outright: nothing may be created
+    /// through the link. (The swap-after-check race itself is not
+    /// deterministic from a test; the dirfd-bound write in `write_private`
+    /// is what closes it, and this pins the refusal half.)
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn write_private_refuses_symlinked_parent_dir() {
+        let root = unique_dir("write-symlink-parent");
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let path = link.join("x.json");
+
+        let result = write_private(&path, b"{}").await;
+        assert!(
+            result.is_err(),
+            "writing through a symlinked parent must fail closed"
+        );
+        assert!(
+            !real.join("x.json").exists(),
+            "no file may be created through the planted link"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// An item id reused in a second destination must not read the first
     /// destination's manifest: the file name carries a destination key.
     #[test]

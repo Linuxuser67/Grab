@@ -735,8 +735,10 @@ fn validate_ll_hls_playlist(
         .part_target
         .map(|target| {
             let seconds = target.get();
+            // Floor mirrors the live poll delay's minimum (100 ms):
+            // sub-floor producer values would only spin the reload loop.
             if !seconds.is_finite()
-                || seconds <= 0.0
+                || seconds < 0.1
                 || seconds >= target_duration_seconds(source_target_duration)
             {
                 return Err(ManifestError::InvalidDuration);
@@ -1886,6 +1888,24 @@ mod tests {
         assert_eq!(
             index.completed_parent_alias(&HlsLiveUnitId::Segment(2_000), &parent),
             Some(3_999)
+        );
+    }
+
+    #[test]
+    fn part_target_below_poll_floor_is_rejected() {
+        // A near-zero PART-TARGET must not be accepted for live polling:
+        // the reload delay floors at 100 ms, and validation now rejects
+        // producer values below that floor instead of storing them.
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=0.002
+#EXT-X-PART-INF:PART-TARGET=0.001
+#EXT-X-PART:DURATION=0.001,URI="10.0.m4s",INDEPENDENT=YES
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE, body).is_err(),
+            "PART-TARGET below the 100 ms poll floor must be rejected"
         );
     }
 

@@ -735,8 +735,10 @@ fn validate_ll_hls_playlist(
         .part_target
         .map(|target| {
             let seconds = target.get();
+            // Floor mirrors the live poll delay's minimum (100 ms):
+            // sub-floor producer values would only spin the reload loop.
             if !seconds.is_finite()
-                || seconds <= 0.0
+                || seconds < 0.1
                 || seconds >= target_duration_seconds(source_target_duration)
             {
                 return Err(ManifestError::InvalidDuration);

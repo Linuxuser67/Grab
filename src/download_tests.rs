@@ -51,6 +51,44 @@ fn test_locks() -> (
     (lock_queue_file(), lock_main_loop())
 }
 
+#[test]
+fn claim_public_policy_degrades_when_registration_cap_is_full() {
+    // Fill the global handoff-host registry to its cap with filler
+    // registrations (released below; the suite runs serially).
+    let mut filled: Vec<String> = Vec::new();
+    for index in 0..8192 {
+        let host = format!("lease-cap-filler-{index}.example.test");
+        if crate::download_net::retain_public_resolution(&host) {
+            filled.push(host);
+        } else {
+            break;
+        }
+    }
+    let item = DownloadItem::new(
+        9_900_001,
+        "https://lease-cap-victim.example.test/file.iso",
+        "file.iso",
+        "/tmp",
+    );
+    item.set_public_only(true);
+    DownloadManager::claim_public_policy(&item);
+    assert!(
+        !item.public_only(),
+        "a row whose registration was refused at the cap must not claim public-only"
+    );
+
+    for host in &filled {
+        crate::download_net::release_public_resolution(host);
+    }
+    item.set_public_only(true);
+    DownloadManager::claim_public_policy(&item);
+    assert!(
+        item.public_only(),
+        "once capacity frees up the claim registers and sticks"
+    );
+    crate::download_net::release_public_resolution("lease-cap-victim.example.test");
+}
+
 /// Seed the manifest ownership record written by live/unified attempts.
 /// Discard cleanup must use this record rather than infer ownership by name.
 fn write_discard_manifest(

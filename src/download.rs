@@ -2415,14 +2415,25 @@ impl DownloadManager {
     }
 
     /// Claim one reference on a host's public-only policy for this row.
+    /// The flag is set only when the registration actually lands: at
+    /// the registry cap the row degrades to unfiltered-but-honest
+    /// (flag clear) instead of running mislabeled as filtered, and
+    /// its later release cannot decrement another owner's reference.
     fn claim_public_policy(item: &DownloadItem) {
         if let Some(host) = url::Url::parse(&item.url())
             .ok()
             .and_then(|url| url.host_str().map(str::to_string))
             && (item.public_only() || crate::download_net::is_untrusted_handoff_host(&host))
         {
-            item.set_public_only(true);
-            crate::download_net::retain_public_resolution(&host);
+            if crate::download_net::retain_public_resolution(&host) {
+                item.set_public_only(true);
+            } else {
+                item.set_public_only(false);
+                tracing::warn!(
+                    host = %host,
+                    "public-only DNS registration refused at capacity; row continues without host filtering"
+                );
+            }
         }
     }
 

@@ -55,6 +55,12 @@ pub(crate) async fn stage_handoff_captions(
     let mut leases = Vec::new();
     let mut accepted = Vec::new();
     for caption in captions {
+        // Captions stamped by a revoked pairing generation must never
+        // be fetched after rotation revoked their extension.
+        if caption.pairing_generation != crate::extension_server::pairing_generation() {
+            tracing::warn!(language = %caption.language, "skipping caption from a revoked pairing generation");
+            continue;
+        }
         match caption_url_policy(caption).and_then(|host| {
             crate::download_net::acquire_public_resolution(&host)
                 .ok_or_else(|| "public-only DNS policy is unavailable".to_string())
@@ -181,6 +187,16 @@ pub(crate) async fn publish_handoff_captions(
         preferred_language,
     )
     .await;
+    // Rotation during the staging fetch revokes the whole handoff:
+    // never publish captions fetched across it.
+    let staged = if captions.iter().any(|caption| {
+        caption.pairing_generation != crate::extension_server::pairing_generation()
+    }) {
+        tracing::warn!(item_id, "browser caption sidecars skipped: pairing rotated during staging");
+        Vec::new()
+    } else {
+        staged
+    };
     let mut published_sidecars = Vec::new();
     for caption in staged {
         let format = caption
@@ -577,6 +593,10 @@ async fn stage_with_client_and_referer(
     let mut ordered: Vec<&Caption> = captions.to_vec();
     ordered.sort_by_key(|caption| caption_preference_tier(preferred_language, &caption.language));
     for caption in ordered {
+        if caption.pairing_generation != crate::extension_server::pairing_generation() {
+            tracing::warn!(language = %caption.language, "skipping caption from a revoked pairing generation");
+            continue;
+        }
         if tokio::time::Instant::now() >= deadline {
             tracing::warn!("caption candidates exhausted the total 10-second budget");
             break;
@@ -1614,7 +1634,10 @@ mod tests {
         )
         .await;
 
-        assert!(staged.is_empty(), "revoked-generation caption must be dropped");
+        assert!(
+            staged.is_empty(),
+            "revoked-generation caption must be dropped"
+        );
         server.abort();
         assert_eq!(
             std::fs::read_dir(directory.path())

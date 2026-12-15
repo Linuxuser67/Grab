@@ -1972,8 +1972,11 @@ pub(crate) fn declared_total_exceeds_free_space(
     downloaded: u64,
     free: Option<u64>,
 ) -> bool {
-    let _ = (total, downloaded, free);
-    false
+    // Transitional stub: preserve the old unknown-total behavior only.
+    match (total, free) {
+        (None, Some(free)) => free < unknown_total_reserve(downloaded),
+        _ => false,
+    }
 }
 
 pub(crate) fn exceeds_declared_total(

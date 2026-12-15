@@ -1378,17 +1378,19 @@ fn ytdlp_spawn_identity_drops_a_stale_jar() {
     // live cookies.
     assert!(!configured.iter().any(|a| a == "UA/1"));
 
-    // Without a live browser source the staged jar is still better than
-    // silently starting an authenticated download anonymously.
+    // Without a live browser source a stale jar is still dropped: the
+    // same freshness policy as every other identity path.
     let offline = ytdlp_spawn_identity_at("none", url, later);
-    assert_eq!(offline[0], "--cookies");
-    assert_eq!(offline[1], path.to_string_lossy().into_owned());
-    assert!(offline.iter().any(|a| a == "UA/1"));
+    assert!(
+        !offline.iter().any(|a| a == "--cookies"),
+        "an offline stale jar must not authenticate a yt-dlp spawn"
+    );
+    assert!(!offline.iter().any(|a| a == "UA/1"));
     clear_handoff_cookies();
 }
 
 #[test]
-fn an_offline_stale_jar_remains_an_authenticated_cache_identity() {
+fn an_offline_stale_jar_is_dropped_for_ytdlp_spawn() {
     let _g = exclusive_blocking();
     let url = "https://www.youtube.com/watch?v=cache-identity";
     let path = write_handoff_cookies(url, &[cookie("c", "v")]).expect("path");
@@ -1397,15 +1399,9 @@ fn an_offline_stale_jar_remains_an_authenticated_cache_identity() {
     assert!(fresh.iter().any(|a| a == "--cookies"));
     let stale_at = SystemTime::now() + HANDOFF_FRESH + Duration::from_secs(1);
     let args = ytdlp_spawn_identity_at("none", url, stale_at);
-    assert!(args.iter().any(|a| a == "--cookies"));
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let binary = directory.path().join("yt-dlp");
-    std::fs::write(&binary, b"fake yt-dlp binary").expect("write fake binary");
-    let key = crate::video_cache::cache_key(url, &binary, "2026.10.23", "none", None, &args, None)
-        .expect("an offline handoff jar should still produce an extraction key");
     assert!(
-        key.starts_with("grab-ytdlp-video-auth-v1:"),
-        "handoff-cookie metadata must stay in the authenticated in-memory namespace"
+        !args.iter().any(|a| a == "--cookies"),
+        "an offline stale jar must be dropped like every other stale jar"
     );
     clear_handoff_cookies();
 }

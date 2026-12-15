@@ -1899,6 +1899,9 @@ pub(crate) struct Handoff {
     /// current replay metadata. Unpaired callers are forced to confirm even
     /// when the user enabled auto-add.
     pub authenticated: bool,
+    /// Pairing generation at validation time. The bridge downgrades
+    /// `authenticated` when rotation has moved past it while queued.
+    pub generation_at_add: u64,
     /// Optional caption tracks, validated at the `/add` boundary. Carried to
     /// the GTK side without fetching or finalizing them in this layer.
     /// Consumed by the caption intake/finalization slices.
@@ -2576,6 +2579,7 @@ async fn handle_add(
         referer: validated_referer(req.referer),
         decision,
         authenticated,
+        generation_at_add,
         captions,
         manifest_hint,
         expires_at: wait.then(|| Instant::now() + st.confirm_wait),

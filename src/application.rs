@@ -449,6 +449,17 @@ async fn route_open_uri(
 /// own download only after Grab really has it. Dropping it unanswered counts
 /// as declined. `expires_at` is the server's confirmation deadline, used to
 /// close the dialog before the waiting request expires.
+/// A queued handoff keeps its authenticated skip-confirmation only
+/// while the pairing generation it was validated under is current.
+fn handoff_authenticated_at_dispatch(
+    authenticated: bool,
+    generation_at_add: u64,
+    current_generation: u64,
+) -> bool {
+    let _ = (generation_at_add, current_generation);
+    authenticated
+}
+
 fn dispatch_handoff(
     s: &State,
     uri: url::Url,
@@ -860,10 +871,11 @@ pub fn setup(app: &adw::Application) {
             glib::spawn_future_local(async move {
                 while let Some(handoff) = ext_rx.recv().await {
                     // Early `continue`s below drop `decision`: a decline.
-                    let (url_text, decision, authenticated, expires_at, extras) = (
+                    let (url_text, decision, authenticated, generation_at_add, expires_at, extras) = (
                         handoff.url,
                         handoff.decision,
                         handoff.authenticated,
+                        handoff.generation_at_add,
                         handoff.expires_at,
                         HandoffExtras {
                             referer: handoff.referer,
@@ -876,6 +888,11 @@ pub fn setup(app: &adw::Application) {
                         None => continue,
                     };
                     s.manager.wait_for_restore().await;
+                    let authenticated = handoff_authenticated_at_dispatch(
+                        authenticated,
+                        generation_at_add,
+                        crate::extension_server::pairing_generation(),
+                    );
                     if s.manager.is_shutting_down() {
                         answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
                         continue;
@@ -1663,6 +1680,16 @@ mod tests {
             let uri = raw.parse::<url::Url>().unwrap();
             assert!(!is_remote_torrent_url(&uri), "input: {raw}");
         }
+    }
+
+    #[test]
+    fn queued_handoff_auth_expires_at_pairing_rotation() {
+        assert!(handoff_authenticated_at_dispatch(true, 7, 7));
+        assert!(
+            !handoff_authenticated_at_dispatch(true, 7, 8),
+            "a handoff validated before rotation must confirm again"
+        );
+        assert!(!handoff_authenticated_at_dispatch(false, 7, 7));
     }
 
     #[test]

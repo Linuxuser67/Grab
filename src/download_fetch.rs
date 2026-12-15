@@ -3057,3 +3057,112 @@ mod destination_ownership_tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod signed_query_fresh_download_tests {
+    use super::{FetchCtx, StartMode, run_download};
+    use crate::download_net::DownloadOptions;
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    async fn read_request_headers(stream: &mut tokio::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buffer))
+                .await
+                .expect("request headers arrive")
+                .expect("read request headers");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        String::from_utf8(request).expect("HTTP request headers are UTF-8")
+    }
+
+    #[tokio::test]
+    async fn fresh_query_signed_download_uses_transfer_get_without_range_preflight() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind local download server");
+        let address = listener.local_addr().expect("local server address");
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            loop {
+                let (mut stream, _) = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    listener.accept(),
+                )
+                .await
+                .expect("download request arrives")
+                .expect("accept download request");
+                let request = read_request_headers(&mut stream).await;
+                let has_range = request
+                    .lines()
+                    .any(|line| line.to_ascii_lowercase().starts_with("range:"));
+                requests.push(request);
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA",
+                    )
+                    .await
+                    .expect("write download response");
+                if !has_range {
+                    break;
+                }
+            }
+            requests
+        });
+
+        let (client, public_dns_hosts) =
+            crate::download_net::http_client_and_policy_for_manual_redirects(None)
+                .expect("build guarded local HTTP client");
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("opaque.bin");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = FetchCtx {
+            client,
+            public_dns_hosts,
+            url: format!("http://{address}/opaque?token=single-use"),
+            dest: destination.clone(),
+            item_id: 42,
+            handoff_captions: Vec::new(),
+            opts: DownloadOptions {
+                proxy_mode: "direct".to_string(),
+                cookies_browser: "none".to_string(),
+                ..Default::default()
+            },
+            cookies: None,
+            user_agent: "Grab-Test-UA".to_string(),
+            referer: None,
+            timeout: Duration::from_secs(3),
+            tx,
+            if_range: Arc::new(OnceLock::new()),
+        };
+
+        run_download(ctx, 4, StartMode::Fresh).await;
+
+        let requests = server.await.expect("local server task");
+        assert_eq!(
+            requests.len(),
+            1,
+            "a fresh query-bearing URL must not be consumed by a separate range probe"
+        );
+        assert!(
+            !requests[0]
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("range:")),
+            "the first request must be the actual full download: {}",
+            requests[0]
+        );
+        assert_eq!(
+            tokio::fs::read(destination)
+                .await
+                .expect("read downloaded file"),
+            b"DATA"
+        );
+    }
+}

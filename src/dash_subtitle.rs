@@ -588,7 +588,7 @@ fn add_cue(
     if text.trim().is_empty() {
         return Ok(());
     }
-    if text.contains('\0') || cue.start_ms >= cue.end_ms {
+    if text.starts_with('\n') || text.contains('\0') || cue.start_ms >= cue.end_ms {
         return Err(DashSubtitleError::Unsupported(
             "A DASH subtitle cue contains invalid text or timing",
         ));
@@ -816,6 +816,11 @@ fn parse_wvtt_sample(
                     DashSubtitleError::Unsupported("A WVTT cue payload is not valid UTF-8")
                 })?;
                 let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                if normalized.starts_with('\n') {
+                    return Err(DashSubtitleError::Unsupported(
+                        "A WVTT cue payload begins with a blank line",
+                    ));
+                }
                 if normalized.contains("\n\n") {
                     return Err(DashSubtitleError::Unsupported(
                         "A WVTT cue payload contains more than one WebVTT cue",
@@ -826,7 +831,7 @@ fn parse_wvtt_sample(
                     end_ms,
                     identifier,
                     settings,
-                    text: text.to_string(),
+                    text: normalized,
                 });
             }
             _ => {
@@ -888,6 +893,22 @@ mod tests {
                 settings: Some("align:start".to_string()),
                 text: "Hello\nworld".to_string()
             }]
+        );
+    }
+
+    #[test]
+    fn wvtt_sample_rejects_payload_with_leading_newline() {
+        // A leading '\n' terminates the intended cue in the serialized
+        // VTT and smuggles a second cue with attacker timestamps.
+        let mut children = box_bytes(b"iden", b"cue-1");
+        children.extend_from_slice(&box_bytes(
+            b"payl",
+            b"\n00:00:09.000 --> 00:00:10.000\nsmuggled",
+        ));
+        let sample = box_bytes(b"vttc", &children);
+        assert!(
+            parse_wvtt_sample(&sample, 1_250, 2_500).is_err(),
+            "a payload beginning with a newline must be rejected"
         );
     }
 

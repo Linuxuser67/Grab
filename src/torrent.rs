@@ -1610,16 +1610,25 @@ pub(crate) async fn sweep_session_orphans(keep: &std::collections::HashSet<Strin
             continue;
         }
         let Some(id) = t.id else { continue };
-        // Session::delete panics on metadata-less magnets: skip those for the next launch instead of poisoning the sweep.
-        let resolved = session
-            .get(TorrentIdOrHash::Id(id))
+        // Session::delete panics on metadata-less magnets: pause those
+        // for the next launch instead of poisoning the sweep or leaving
+        // them running invisibly.
+        let handle = session.get(TorrentIdOrHash::Id(id));
+        let resolved = handle
+            .as_ref()
             .is_some_and(|h| h.metadata.load().is_some());
-        if !resolved {
-            tracing::debug!(info_hash = %t.info_hash, "keeping metadata-less orphan for the next launch");
-            continue;
+        match session_torrent_disposition(resolved) {
+            SessionTorrentDisposition::Delete => {
+                tracing::debug!(info_hash = %t.info_hash, "dropping orphaned session torrent");
+                delete_logged(&session, TorrentIdOrHash::Id(id), "orphan sweep").await;
+            }
+            SessionTorrentDisposition::PauseAndKeep => {
+                tracing::debug!(info_hash = %t.info_hash, "pausing metadata-less orphan for the next launch");
+                if let Some(handle) = handle {
+                    pause_logged(&session, &handle, "orphan sweep metadata-less").await;
+                }
+            }
         }
-        tracing::debug!(info_hash = %t.info_hash, "dropping orphaned session torrent");
-        delete_logged(&session, TorrentIdOrHash::Id(id), "orphan sweep").await;
     }
 }
 
@@ -1706,7 +1715,11 @@ pub(crate) fn forget_download(id: u64) {
                     .delete(TorrentIdOrHash::Hash(h.info_hash()), false)
                     .await;
             } else {
-                tracing::debug!(id, info_hash = %h.info_hash().as_string(), "keeping metadata-less torrent for the orphan sweep");
+                // Delete would panic pre-metadata; pause so the torrent
+                // cannot keep fetching/downloading invisibly behind a
+                // row the user cancelled or deleted.
+                tracing::debug!(id, info_hash = %h.info_hash().as_string(), "pausing metadata-less torrent on forget");
+                pause_logged(&session, &h, "forget metadata-less torrent").await;
             }
         }
     });

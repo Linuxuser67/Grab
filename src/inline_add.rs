@@ -3631,6 +3631,14 @@ impl AddCard {
         if let Some(hosts) = scope.hosts.as_mut()
             && !hosts.contains(&host)
         {
+            // One caller (e.g. sequential unauthenticated handoffs on
+            // the still-open card) must not grow this scope without
+            // bound and starve the process-wide registry. The refused
+            // lease drops here, releasing its global reference.
+            if hosts.len() >= crate::download_net::MAX_GUARDED_CHILD_HOSTS_PER_COLLECTION {
+                tracing::warn!(host = %host, "card public-host lease scope is full; refusing additional handoff host");
+                return;
+            }
             hosts.insert(host, lease);
         }
     }

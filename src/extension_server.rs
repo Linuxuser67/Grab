@@ -1448,7 +1448,7 @@ fn handoff_jar_usable_at(entry: &HandoffCookies, now: SystemTime) -> bool {
         .is_ok_and(|age| age < HANDOFF_FRESH)
 }
 
-<pub(crate) fn ytdlp_spawn_identity_at(
+pub(crate) fn ytdlp_spawn_identity_at(
     cookies_browser: &str,
     page_url: &str,
     now: SystemTime,

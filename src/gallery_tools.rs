@@ -8,8 +8,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::video_tools::{
-    bounded_response_text, download_to_file, ensure_lib_dir, user_lib_dir, valid_release_tag,
-    valid_sha256_digest,
+    TOOL_DOWNLOAD_TOTAL_TIMEOUT, bounded_response_text, download_to_file, ensure_lib_dir,
+    user_lib_dir, valid_release_tag, valid_sha256_digest,
 };
 
 /// Maximum download size for the stable gallery-dl Linux executable (128 MiB).
@@ -174,7 +174,7 @@ async fn latest_gallerydl_asset() -> Option<(String, Option<String>, String)> {
             .ok()?
             .error_for_status()
             .ok()?;
-        let release_body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES).await?;
+        let release_body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES, tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT).await?;
         let (tag, download_url, checksums_url) = parse_codeberg_release_metadata(&release_body)?;
 
         let response = client
@@ -184,7 +184,7 @@ async fn latest_gallerydl_asset() -> Option<(String, Option<String>, String)> {
             .ok()?
             .error_for_status()
             .ok()?;
-        let checksums = bounded_response_text(response, CHECKSUMS_MAX_BYTES).await?;
+        let checksums = bounded_response_text(response, CHECKSUMS_MAX_BYTES, tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT).await?;
         let digest = parse_sha256sums(&checksums, LINUX_ASSET)?;
         Some((download_url, Some(digest), tag))
     });
@@ -237,7 +237,7 @@ async fn fetch_gallerydl_inner(
     dest: &Path,
     digest: &str,
 ) -> Result<(), GalleryError> {
-    download_to_file(url, part, digest, GALLERYDL_MAX_DOWNLOAD_BYTES)
+    download_to_file(url, part, digest, GALLERYDL_MAX_DOWNLOAD_BYTES, tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT)
         .await
         .map_err(GalleryError::install)?;
     tokio::fs::set_permissions(part, std::fs::Permissions::from_mode(0o755))

@@ -1069,7 +1069,7 @@ async fn fetch_ytdlp_inner(
     dest: &Path,
     digest: &str,
 ) -> Result<(), VideoError> {
-    download_to_file(url, part, digest, YTDLP_MAX_DOWNLOAD_BYTES)
+    download_to_file(url, part, digest, YTDLP_MAX_DOWNLOAD_BYTES, tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT)
         .await
         .map_err(VideoError::install)?;
     use std::os::unix::fs::PermissionsExt as _;
@@ -1200,7 +1200,9 @@ pub(crate) fn valid_sha256_digest(value: &str) -> bool {
 pub(crate) async fn bounded_response_text(
     response: reqwest::Response,
     max_bytes: usize,
+    deadline: tokio::time::Instant,
 ) -> Option<String> {
+    let _ = deadline;
     if response
         .content_length()
         .is_some_and(|length| length > max_bytes as u64)
@@ -1291,7 +1293,7 @@ async fn latest_deno_release() -> Option<ReleaseAsset> {
             .ok()?
             .error_for_status()
             .ok()?;
-        let body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES).await?;
+        let body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES, tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT).await?;
         parse_deno_release_metadata(&body, std::env::consts::ARCH)
     });
     handle.await.ok().flatten()
@@ -1456,6 +1458,7 @@ async fn install_deno_binary(dir: PathBuf) -> Result<PathBuf, VideoError> {
         &archive,
         &digest,
         DENO_MAX_ARCHIVE_BYTES,
+        tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT,
     )
     .await
     {
@@ -1587,7 +1590,9 @@ pub(crate) async fn download_to_file(
     dest: &Path,
     expected_sha256: &str,
     max_bytes: u64,
+    deadline: tokio::time::Instant,
 ) -> Result<(), String> {
+    let _ = deadline;
     // Refuse a planted symlink before any I/O: it would divert the download
     // (and the later chmod) onto an arbitrary file.
     clear_dest_refusing_symlink(dest)?;
@@ -2604,7 +2609,7 @@ async fn latest_ytdlp_release() -> Option<ReleaseAsset> {
             .ok()?
             .error_for_status()
             .ok()?;
-        let body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES).await?;
+        let body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES, tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT).await?;
         parse_ytdlp_release_metadata(&body)
     });
     handle.await.ok().flatten()
@@ -3353,12 +3358,58 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         // Unroutable URL: the symlink guard must fire before any I/O.
-        let err = download_to_file("http://127.0.0.1:1/nope", &link, "dummy", 8 * 1024 * 1024)
+        let err = download_to_file("http://127.0.0.1:1/nope", &link, "dummy", 8 * 1024 * 1024, tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT)
             .await
             .unwrap_err();
         assert!(err.contains("symlink"), "unexpected error: {err}");
         assert_eq!(std::fs::read(&target).unwrap(), b"precious");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn bounded_response_text_honors_total_deadline_on_trickle() {
+        // One byte every 200 ms: each read is well inside reqwest's
+        // per-read timeout, so only a total deadline can stop it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            use std::io::Read as _;
+            let _ = stream.read(&mut buf);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            for byte in b"0123456789" {
+                if stream.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("test client");
+        let response = client
+            .get(format!("http://{addr}/meta"))
+            .send()
+            .await
+            .expect("trickle response headers");
+        let started = tokio::time::Instant::now();
+        let body = bounded_response_text(
+            response,
+            1024,
+            started + std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(body, None, "trickled body must die at the total deadline");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "deadline must cut the trickle promptly"
+        );
     }
 
     #[test]

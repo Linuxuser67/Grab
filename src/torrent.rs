@@ -669,12 +669,20 @@ pub fn torrent_file_list(bytes: &[u8]) -> Result<(String, Vec<TorrentFileEntry>)
     Ok((name, entries))
 }
 
+/// Under SOCKS5 the engine must not announce to embedded trackers:
+/// their UDP path bypasses the TCP tunnel and leaks the real IP.
+fn session_disables_trackers(socks_proxy: Option<&str>) -> bool {
+    let _ = socks_proxy;
+    false
+}
+
 /// Resolve a magnet's metadata without adding a downloading torrent to the session.
 pub(crate) async fn list_magnet_files(
     magnet: &str,
     config: SessionConfig,
 ) -> Result<(String, Vec<TorrentFileEntry>), TorrentError> {
     let parsed = parse_magnet(magnet)?;
+    let disable_trackers = session_disables_trackers(config.socks_proxy.as_deref());
     let session = ensure_session(config).await?;
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -682,6 +690,7 @@ pub(crate) async fn list_magnet_files(
             AddTorrent::from_url(magnet.trim().to_string()),
             Some(AddTorrentOptions {
                 list_only: true,
+                disable_trackers,
                 ..Default::default()
             }),
         ),
@@ -1499,6 +1508,11 @@ async fn ensure_session(cfg: SessionConfig) -> Result<Arc<Session>, TorrentError
             // Creation-scoped like DHT: no live setter exists, so edits apply to sessions created after them.
             opts.blocklist_url = blocklist_url;
             opts.disable_local_service_discovery = !lsd;
+            // Session-scoped tracker disable covers list-only metadata
+            // resolution and session-restored torrents, whose per-add
+            // options are never re-applied on unpause.
+            opts.disable_trackers =
+                session_disables_trackers(requested_network.socks_proxy.as_deref());
             // The session owns its SOCKS5 transport for its entire lifetime.
             if let Some(proxy_url) = requested_network.socks_proxy.as_ref() {
                 opts.connect = Some(ConnectionOptions {

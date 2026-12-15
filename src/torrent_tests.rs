@@ -795,6 +795,12 @@ fn metadata_less_session_torrent_is_paused_not_left_running() {
 }
 
 #[test]
+fn socks_proxy_disables_embedded_trackers() {
+    assert!(session_disables_trackers(Some("socks5://127.0.0.1:1080")));
+    assert!(!session_disables_trackers(None));
+}
+
+#[test]
 fn bps_maps_limits() {
     // Empty and zero mean unlimited; values beyond u32 stay unlimited instead of truncating.
     assert_eq!(bps(None), None);

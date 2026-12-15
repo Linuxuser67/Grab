@@ -2437,7 +2437,7 @@ impl DownloadManager {
             },
             None => None,
         };
-        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
+        let scrub_login = login.clone();
         let generation = self.epoch.borrow().get(&id).cloned().unwrap_or(0) + 1;
         self.epoch.borrow_mut().insert(id, generation);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2532,7 +2532,7 @@ impl DownloadManager {
                 }
                 Err(e) => {
                     let scrubbed = crate::backend_debug::redact_query_tokens(
-                        &crate::download_auth::scrub_secret(&e.to_string(), scrub_pw.as_deref()),
+                        &crate::download_auth::scrub_credentials(&e.to_string(), scrub_login.as_ref()),
                     );
                     tracing::warn!(item_id = id, error = %scrubbed, "video attempt failed");
                     tx.send(EngineMsg::Failed(crate::download_auth::with_auth_hint(
@@ -2607,7 +2607,7 @@ impl DownloadManager {
             },
             None => None,
         };
-        let scrub_pw = login.as_ref().map(|l| l.password().to_string());
+        let scrub_login = login.clone();
         self.prepare_video_playlist_file_rows_for_attempt(&item);
         let generation = self.epoch.borrow().get(&id).copied().unwrap_or(0) + 1;
         self.epoch.borrow_mut().insert(id, generation);
@@ -2681,9 +2681,9 @@ impl DownloadManager {
                 }
                 Err(error) => {
                     let scrubbed = crate::backend_debug::redact_query_tokens(
-                        &crate::download_auth::scrub_secret(
+                        &crate::download_auth::scrub_credentials(
                             &error.to_string(),
-                            scrub_pw.as_deref(),
+                            scrub_login.as_ref(),
                         ),
                     );
                     tracing::warn!(

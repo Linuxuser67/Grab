@@ -151,12 +151,28 @@ pub(crate) fn redact_query_tokens(text: &str) -> String {
 fn redact_token_path_segments(path: &str) -> String {
     path.split('/')
         .map(|segment| {
-            let token_like = segment.len() >= 20
+            let plain_token_like = segment.len() >= 20
                 && segment
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                 && segment.bytes().any(|b| b.is_ascii_digit())
                 && segment.bytes().any(|b| b.is_ascii_alphabetic());
+            // JWT-shaped: dotted base64url parts are one bearer token
+            // even though the '.' separators fail the plain charset.
+            let jwt_like = segment.matches('.').count() >= 2
+                && segment.split('.').all(|part| {
+                    part.len() >= 8
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                });
+            // Percent-encoded long token: escapes are part of the token.
+            let encoded_like = segment.contains('%')
+                && segment.len() >= 20
+                && segment.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'%')
+                });
+            let token_like = plain_token_like || jwt_like || encoded_like;
             if token_like {
                 "(...)".to_string()
             } else {

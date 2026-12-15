@@ -900,8 +900,24 @@ fn stderr_summary(tail: &StderrTail) -> String {
     if t.is_empty() {
         return String::new();
     }
-    let joined = t.iter().cloned().collect::<Vec<_>>().join(" | ");
-    format!(": {}", crate::backend_debug::redact_query_tokens(&joined))
+    // Same sanitization as `failure_message`: strip controls (ANSI
+    // escapes from a hostile extractor must not reach logs/UI) and cap
+    // to the newest detail chars instead of the full 2 MiB-per-line tail.
+    let lines: Vec<String> = t
+        .iter()
+        .map(|line| line.chars().filter(|c| !c.is_control()).collect())
+        .collect();
+    let joined = crate::backend_debug::redact_query_tokens(&lines.join(" | "));
+    let count = joined.chars().count();
+    let joined: String = if count > MAX_FAILURE_DETAIL_CHARS {
+        joined
+            .chars()
+            .skip(count - MAX_FAILURE_DETAIL_CHARS)
+            .collect()
+    } else {
+        joined
+    };
+    format!(": {joined}")
 }
 
 /// Parse `gallery-dl -o output.jsonl=true` output: one JSON message array
@@ -970,7 +986,7 @@ impl ProbeReader {
                     Some(Ok(item)) => item,
                     _ => {
                         tracing::warn!(
-                            url = ?url,
+                            url = %url.map(crate::backend_debug::redact_query_tokens).as_deref().unwrap_or_default(),
                             "gallery-dl probe file message unreadable; keeping a placeholder"
                         );
                         placeholder_item(url, self.file_index)
@@ -1180,9 +1196,10 @@ mod tests {
 
     #[test]
     fn stderr_summary_strips_controls_and_caps_length() {
-        let tail: StderrTail = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::VecDeque::from([format!("\u{1b}[31m{}\u{1b}[0m", "x".repeat(600))]),
-        ));
+        let tail: StderrTail =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+                format!("\u{1b}[31m{}\u{1b}[0m", "x".repeat(600)),
+            ])));
         let summary = stderr_summary(&tail);
         assert!(!summary.contains('\u{1b}'), "ANSI escapes must be stripped");
         assert!(

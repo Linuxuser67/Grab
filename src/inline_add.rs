@@ -2607,7 +2607,7 @@ fn fallback_plain_failed(
     probe.borrow_mut().info.take();
     tracing::warn!(
         host = %crate::video_probe::page_host(url),
-        error = %error,
+        error = %crate::backend_debug::redact_query_tokens(error),
         "plain fallback failed"
     );
     show_video_error(step, error);
@@ -4633,7 +4633,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 };
                 // Snapshot for error scrubbing: the fields stay editable
                 // during lookup, so the sink must not re-read them.
-                let pw_snapshot = login.as_ref().map(|l| l.password().to_string());
+                let login_snapshot = login.clone();
                 remember_step_login(&step_b);
                 let lookup_task =
                     crate::runtime::tokio_rt().spawn(lookup_host_lease_guard.hold(lookup_media(
@@ -4700,7 +4700,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             {
                                 tracing::warn!(
                                     host = %crate::video_probe::page_host(&url),
-                                    error = %error,
+                                    error = %crate::backend_debug::redact_query_tokens(&error),
                                     "direct resource enqueue failed"
                                 );
                                 show_video_error(&step_b, &error);
@@ -4835,7 +4835,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                     probe_b.borrow_mut().info.take();
                                     tracing::warn!(
                                         host = %crate::video_probe::page_host(&url),
-                                        error = %pe.to_string(),
+                                        error = %crate::backend_debug::redact_query_tokens(&pe.to_string()),
                                         "drive direct fallback failed"
                                     );
                                     show_video_error(&step_b, &pe);
@@ -4885,7 +4885,8 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             .unwrap_or_else(|| e.to_string());
                         let msg =
                             append_native_fallback_reason(&msg, native_fallback_reason.as_deref());
-                        let msg = crate::download_auth::scrub_secret(&msg, pw_snapshot.as_deref());
+                        let msg =
+                            crate::download_auth::scrub_credentials(&msg, login_snapshot.as_ref());
                         tracing::warn!(
                             host = %crate::video_probe::page_host(&url),
                             error = %crate::backend_debug::redact_query_tokens(&msg),
@@ -6406,7 +6407,7 @@ fn make_gallery_picker_opener(
             // sign-in rows mid-enumeration must not diverge the download
             // credentials from the ones that produced the listing.
             let picker_login_for_source = picker_login.clone();
-            let picker_pw = picker_login.as_ref().map(|l| l.password().to_string());
+            let picker_scrub_login = picker_login.clone();
             let picker_config_guard = match &picker_login {
                 Some(l) => match crate::download_auth::StagedLoginConfig::for_gallery(l) {
                     Ok(g) => Some(g),
@@ -6543,7 +6544,7 @@ fn make_gallery_picker_opener(
                 },
                 Ok(Err(e)) => {
                     let scrubbed =
-                        crate::download_auth::scrub_secret(&format!("{e:?}"), picker_pw.as_deref());
+                        crate::download_auth::scrub_credentials(&format!("{e:?}"), picker_scrub_login.as_ref());
                     tracing::warn!(
                         "gallery picker: enumeration failed: {}",
                         crate::backend_debug::redact_query_tokens(&scrubbed)
@@ -6562,7 +6563,7 @@ fn make_gallery_picker_opener(
                     // Aborted or panicked: the abort path returns above
                     // via the generation guard, so this is a real failure.
                     let scrubbed =
-                        crate::download_auth::scrub_secret(&format!("{e:?}"), picker_pw.as_deref());
+                        crate::download_auth::scrub_credentials(&format!("{e:?}"), picker_scrub_login.as_ref());
                     tracing::warn!(
                         "gallery picker: enumeration task failed: {}",
                         crate::backend_debug::redact_query_tokens(&scrubbed)

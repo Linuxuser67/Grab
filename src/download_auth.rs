@@ -570,7 +570,25 @@ fn percent_encode(value: &str) -> String {
 /// anonymous one. Username only — never the password.
 pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
     match login {
-        Some(login) => format!("#login:{}", login.username()),
+        Some(login) => {
+            use sha2::Digest as _;
+            // Bind the full credential, not just the username: a rotated
+            // or revoked password must miss entries extracted under the
+            // old one. Hash only — plaintext passwords never enter keys.
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(login.username().as_bytes());
+            hasher.update(b"\0");
+            hasher.update(login.password().as_bytes());
+            let digest = hasher.finalize();
+            format!(
+                "#login:{}:{}",
+                login.username(),
+                digest[..4]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            )
+        }
         None => String::new(),
     }
 }
@@ -1068,10 +1086,17 @@ mod tests {
     }
 
     #[test]
-    fn probe_suffix_names_the_user_only() {
+    fn probe_suffix_binds_username_and_password() {
         let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
-        assert_eq!(probe_identity_suffix(Some(&login)), "#login:alice");
+        let suffix = probe_identity_suffix(Some(&login));
+        assert!(suffix.starts_with("#login:alice:"), "{suffix}");
+        assert!(!suffix.contains("s3cret"));
+        let rotated = LoginCredentials::new("alice".into(), "rotated".into()).unwrap();
+        assert_ne!(
+            suffix,
+            probe_identity_suffix(Some(&rotated)),
+            "a rotated password must not hit the previous password's cache entry"
+        );
         assert_eq!(probe_identity_suffix(None), "");
-        assert!(!probe_identity_suffix(Some(&login)).contains("s3cret"));
     }
 }

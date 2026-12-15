@@ -861,6 +861,46 @@ pub(crate) type ProbeJsonKey = (
 );
 
 /// Build the identity shared by a media probe and the eventual download.
+/// Cookie-content identity for probe-JSON caching: `Some` suffix to
+/// fold into the key (empty when anonymous), `None` when the identity
+/// comes from a bare browser profile that cannot be content-bound.
+pub(crate) fn probe_cookie_identity(browser: &str, url: &str) -> Option<String> {
+    use sha2::Digest as _;
+    let args = crate::extension_server::ytdlp_spawn_identity_at(
+        browser,
+        url,
+        std::time::SystemTime::now(),
+    );
+    // A bare browser profile cannot be content-bound (logout/account
+    // switch leaves the spec string unchanged): refuse caching, like
+    // `video_cache` refuses bare-profile entries.
+    if args
+        .iter()
+        .any(|arg| arg.starts_with("--cookies-from-browser"))
+    {
+        return None;
+    }
+    let Some(cookie_path) = args
+        .windows(2)
+        .find(|pair| pair[0] == "--cookies")
+        .map(|pair| pair[1].as_str())
+        .or_else(|| args.iter().find_map(|arg| arg.strip_prefix("--cookies=")))
+    else {
+        // No cookie source in the identity at all: anonymous extraction,
+        // cacheable under the bare key.
+        return Some(String::new());
+    };
+    let bytes = std::fs::read(cookie_path).ok()?;
+    let digest = sha2::Sha256::digest(&bytes);
+    Some(format!(
+        "#cookies:{}",
+        digest[..4]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ))
+}
+
 pub(crate) fn probe_json_key(
     page_url: String,
     cookies_browser: String,
@@ -4294,8 +4334,21 @@ mod tests;
 
 #[cfg(test)]
 mod probe_json_key_tests {
-    use super::probe_json_key;
+    use super::{probe_cookie_identity, probe_json_key};
     use crate::referrer::SourceIdentity;
+
+    #[test]
+    fn probe_cookie_identity_refuses_bare_browser_profile() {
+        assert_eq!(
+            probe_cookie_identity("brave", "https://example.com/watch"),
+            None,
+            "a bare browser profile cannot be content-bound"
+        );
+        assert_eq!(
+            probe_cookie_identity("none", "https://example.com/watch"),
+            Some(String::new())
+        );
+    }
 
     #[test]
     fn probe_json_key_uses_the_same_origin_identity_as_downloads() {

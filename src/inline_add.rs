@@ -4612,6 +4612,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                     }
                 };
                 let browser = settings_b.cookies_browser();
+                let browser_for_cache = browser.clone();
                 let newest_first = settings_b.video_codec_newest();
                 // Native preview uses Tokio timers and Tokio-backed I/O. The
                 // outer card flow is polled by GLib, so run this entire backend
@@ -4910,22 +4911,26 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                         // Cache the raw info JSON for --load-info-json at download time.
                         // Single videos only; playlists re-probe per entry.
                         if let Some(json) = raw_json {
-                            // The probe canonically retargets some pages
-                            // (youtu.be/… → …/watch?v=…) and enqueue stores the
-                            // probed page URL, which the download keys the cache on.
-                            // Fill that key too, else short links and other
-                            // retargets miss the cache and re-extract.
-                            manager_b.cache_probe_json(probe_json_key.clone(), json.clone());
+                            // Cache one copy under the final (retargeted)
+                            // URL key only: enqueue stores the probed page
+                            // URL, which the download keys the cache on.
+                            // A second typed-URL copy would survive the
+                            // single-use take and could be consumed twice.
+                            // Bare browser profiles are not content-bound,
+                            // so they are never cached.
                             let final_url = crate::download::normalize_url(probe.page_url())
                                 .unwrap_or_else(|_| probe.page_url().to_string());
-                            if final_url != probe_json_key.0 {
-                                let retarget_key = (
+                            if let Some(cookie_identity) = crate::download::probe_cookie_identity(
+                                &browser_for_cache,
+                                &final_url,
+                            ) {
+                                let final_key = (
                                     final_url,
-                                    probe_json_key.1.clone(),
+                                    format!("{}{}", probe_json_key.1, cookie_identity),
                                     probe_json_key.2.clone(),
                                     probe_json_key.3,
                                 );
-                                manager_b.cache_probe_json(retarget_key, json);
+                                manager_b.cache_probe_json(final_key, json);
                             }
                         }
                         // Resolved but nothing playable, and not a listed video

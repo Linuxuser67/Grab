@@ -1448,7 +1448,11 @@ fn handoff_jar_usable_at(entry: &HandoffCookies, now: SystemTime) -> bool {
         .is_ok_and(|age| age < HANDOFF_FRESH)
 }
 
-fn ytdlp_spawn_identity_at(cookies_browser: &str, page_url: &str, now: SystemTime) -> Vec<String> {
+pub(crate) fn ytdlp_spawn_identity_at(
+    cookies_browser: &str,
+    page_url: &str,
+    now: SystemTime,
+) -> Vec<String> {
     let entry = handoff_entry(page_url);
     // Prefer a fresh handoff over a browser export. The same freshness
     // window applies with no browser configured: a stale jar's cookies

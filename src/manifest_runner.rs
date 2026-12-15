@@ -621,11 +621,13 @@ mod pre_muxed_hls_ts_tests {
 
     #[tokio::test]
     async fn ffprobe_launch_failure_disables_ts_passthrough() {
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         assert!(
             !hls_ts_passthrough_is_valid(
                 Path::new("/missing-toolchain/ffmpeg"),
                 Path::new("/unused/stream.ts"),
                 7,
+                &mut abort,
             )
             .await
         );
@@ -3031,7 +3033,7 @@ pub(crate) async fn run_manifest_download(
             )
             .await
             .map_err(ManifestRunError::Failed)?;
-            if hls_ts_passthrough_is_valid(&ffmpeg, &part, job.item_id).await {
+            if hls_ts_passthrough_is_valid(&ffmpeg, &part, job.item_id, &mut abort).await {
                 (
                     ManifestFinalizationMode::PublishConcatenatedHlsTs,
                     false,
@@ -5845,7 +5847,9 @@ fn manifest_output_container(path: &Path) -> Result<ManifestContainer, ManifestR
 async fn validate_pre_muxed_hls_transport_stream(
     ffmpeg: &Path,
     input: &Path,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<(), ManifestRunError> {
+    let _ = abort;
     let ffprobe = ffmpeg.with_file_name("ffprobe");
     let mut command = tokio::process::Command::new(&ffprobe);
     command.kill_on_drop(true);
@@ -5912,8 +5916,13 @@ async fn validate_pre_muxed_hls_transport_stream(
 
 /// Probe a candidate before choosing direct publication. Any validation failure
 /// keeps the owned part available for the ordinary FFmpeg remux path.
-async fn hls_ts_passthrough_is_valid(ffmpeg: &Path, input: &Path, item_id: u64) -> bool {
-    match validate_pre_muxed_hls_transport_stream(ffmpeg, input).await {
+async fn hls_ts_passthrough_is_valid(
+    ffmpeg: &Path,
+    input: &Path,
+    item_id: u64,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> bool {
+    match validate_pre_muxed_hls_transport_stream(ffmpeg, input, abort).await {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(
@@ -6744,7 +6753,9 @@ async fn probe_first_video_pts(
     ffmpeg: &Path,
     input: &Path,
     demuxer: Option<&'static str>,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<f64, ManifestRunError> {
+    let _ = abort;
     let probe_snapshot = if is_hls_playlist_input(input) {
         Some(create_hls_probe_snapshot(input).await?)
     } else {
@@ -7051,7 +7062,7 @@ async fn run_ffmpeg_with_offsets_timeout(
 
     let preserved_video_start_pts = if options.timestamp_policy == InputTimestampPolicy::Preserve {
         let first_video_pts =
-            probe_first_video_pts(ffmpeg, video_input.path, video_input.demuxer).await?;
+            probe_first_video_pts(ffmpeg, video_input.path, video_input.demuxer, abort).await?;
         let video_input_offset = video_input
             .timestamp_offset
             .unwrap_or("0")
@@ -7435,7 +7446,8 @@ mod tests {
         let input = directory.path().join("part.bin");
         std::fs::write(&input, vec![0u8; 376]).expect("write transport-stream-sized input");
 
-        validate_pre_muxed_hls_transport_stream(&ffmpeg, &input)
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        validate_pre_muxed_hls_transport_stream(&ffmpeg, &input, &mut abort)
             .await
             .expect("fake ffprobe reports a video stream");
 
@@ -7444,6 +7456,41 @@ mod tests {
         assert!(
             lines.windows(2).any(|pair| pair == ["-f", "mpegts"]),
             "validator must pin the mpegts demuxer before the input: {args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ffprobe_validation_aborts_promptly_on_pause() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let ffprobe = directory.path().join("ffprobe");
+        std::fs::write(
+            &ffprobe,
+            "#!/bin/sh\nsleep 3\nprintf 'codec_type=video\\n'\n",
+        )
+        .expect("write slow fake ffprobe");
+        std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o700))
+            .expect("make fake ffprobe executable");
+        let ffmpeg = directory.path().join("ffmpeg");
+        let input = directory.path().join("part.bin");
+        std::fs::write(&input, vec![0u8; 376]).expect("write transport-stream-sized input");
+        let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        stop_tx
+            .send(crate::video::StopIntent::Pause)
+            .expect("queue pause intent");
+
+        let started = std::time::Instant::now();
+        let result = validate_pre_muxed_hls_transport_stream(&ffmpeg, &input, &mut abort).await;
+        assert!(
+            result.is_err(),
+            "a queued Pause must abort the ffprobe validation instead of waiting for it"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "Pause must cut the probe promptly, took {:?}",
+            started.elapsed()
         );
     }
 
@@ -7576,7 +7623,8 @@ printf '11.400000000\n'
             .expect("make fake ffprobe executable");
 
         assert_eq!(
-            probe_first_video_pts(&ffmpeg, &playlist, None)
+            let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+            probe_first_video_pts(&ffmpeg, &playlist, None, &mut abort)
                 .await
                 .expect("ffprobe should read the finite playlist snapshot"),
             11.4

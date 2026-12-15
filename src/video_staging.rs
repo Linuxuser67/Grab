@@ -2510,6 +2510,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&unexpected);
     }
     #[test]
+    #[cfg(unix)]
+    fn fifo_owner_marker_does_not_block_ownership_check() {
+        let dest = unique_dir("fifo-owner-marker");
+        let legacy = dest.join(".grab-manifest-77");
+        std::fs::create_dir_all(&legacy).unwrap();
+        let marker = legacy.join(".grab-manifest-owner");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&marker)
+            .status()
+            .expect("mkfifo available");
+        assert!(status.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (dest_c, legacy_c) = (dest.clone(), legacy.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(legacy_manifest_staging_is_owned(&dest_c, 77, &legacy_c));
+        });
+        let owned = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("ownership check must not block reading a FIFO marker");
+        assert!(!owned);
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
     fn native_manifest_staging_is_private_and_owned_cleanup_is_exact() {
         let dest = unique_dir("native-manifest-owned");
         std::fs::create_dir_all(&dest).expect("destination directory");

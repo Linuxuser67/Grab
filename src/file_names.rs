@@ -961,24 +961,19 @@ mod tests {
 
     #[test]
     fn guarded_dir_errors_when_create_denied() {
+        // A regular file as base makes every create fail with
+        // NotADirectory regardless of the test user's privileges
+        // (a mode-based denial does not hold for root runners).
         let base = unique_dir("denied");
-        std::fs::create_dir_all(&base).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o500)).unwrap();
-        }
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        std::fs::write(&base, b"not a directory").unwrap();
         let got = create_guarded_dir(&base, "Videos");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
         assert!(
             got.is_err(),
             "a denied create must fail closed instead of handing back an unverified path: {got:?}"
         );
-        std::fs::remove_dir_all(&base).ok();
+        std::fs::remove_file(&base).ok();
     }
 
     #[test]

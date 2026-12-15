@@ -1562,7 +1562,9 @@ fn media_page(
 fn update_check_proxied(
     config: Result<Option<crate::net_types::ResolvedProxy>, String>,
 ) -> bool {
-    config.map(|proxy| proxy.is_some()).unwrap_or(false)
+    // Manual mode errors here; treat Err like a configured proxy so the
+    // check skips loudly instead of leaking the machine IP directly.
+    config.map(|proxy| proxy.is_some()).unwrap_or(true)
 }
 
 #[cfg(test)]

@@ -125,7 +125,8 @@ fn validate_existing_marker(marker_path: &Path, fingerprint: &str) -> Result<(),
     let bytes =
         crate::bounded_file::read_regular_file_bounded(marker_path, MAX_RECOVERY_MARKER_BYTES)
             .map_err(|error| match error {
-                crate::bounded_file::BoundedFileError::NotRegularFile => {
+                crate::bounded_file::BoundedFileError::NotRegularFile
+                | crate::bounded_file::BoundedFileError::NotOwned => {
                     RecoveryError::NotRegularFile
                 }
                 crate::bounded_file::BoundedFileError::TooLarge => RecoveryError::TooLarge,

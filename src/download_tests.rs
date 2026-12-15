@@ -11515,6 +11515,52 @@ fn restored_gallery_keeps_its_subfolder_and_suffix() {
 }
 
 #[test]
+fn legacy_gallerydl_row_restores_into_title_subfolder() {
+    // Pre-B4 rows carry no gallery payload: the row is rebuilt from its
+    // `backend: "gallerydl"` video source. Its destination must be the
+    // title subfolder (dest_dir + filename), mirroring payload rows —
+    // restoring into the shared base dir risks colliding with unrelated
+    // downloads there.
+    let (_lock, _loop) = test_locks();
+    let qf = test_queue_file("gallery-legacy-backend-subfolder");
+    let mut item = gallery_stored_item(DownloadStatus::Paused, None);
+    item.filename = "Legacy Gallery".to_string();
+    item.video_source = Some(crate::media_types::VideoSource::Page {
+        page_url: "https://example.com/gallery".into(),
+        media_url: None,
+        expires_at: None,
+        quality: String::new(),
+        audio_only: false,
+        is_live: false,
+        video_format_id: None,
+        playlist_item_id: None,
+        backend: Some("gallerydl".into()),
+    });
+    let queue = StoredQueue {
+        version: QUEUE_VERSION,
+        items: vec![item],
+    };
+    std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
+    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    m.restore_queue();
+    assert_eq!(m.store().n_items(), 1);
+    let row = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    assert!(row.is_gallery(), "legacy gallerydl row must restore as gallery");
+    let job = m
+        .gallery_jobs
+        .borrow()
+        .get(&row.id())
+        .cloned()
+        .expect("legacy gallery job");
+    assert_eq!(
+        job.dest_dir,
+        std::path::PathBuf::from("/tmp/dl/Legacy Gallery"),
+        "legacy rows must restore into their title subfolder, not the shared base"
+    );
+    let _ = std::fs::remove_file(&qf);
+}
+
+#[test]
 fn gallery_round_trip_paused() {
     // Paused gallery restores with Paused status, 0 progress, and the job
     // available in gallery_jobs (for resume).

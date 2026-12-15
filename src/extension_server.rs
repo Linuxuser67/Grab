@@ -1551,7 +1551,7 @@ fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
             .find_map(|candidate| {
                 (same_handoff_origin(candidate, url)
                     && store.by_key.get(candidate).is_some_and(&current))
-                    .then(|| candidate.clone())
+                .then(|| candidate.clone())
             })
             .or_else(|| store.by_key.contains_key(&key).then(|| key.clone()))
     };

@@ -3498,8 +3498,7 @@ fn handoff_fallback_requires_same_scheme_and_port() {
     let _g = exclusive_blocking();
     clear_handoff_cookies();
     let staged_url = "https://origin-fallback.example.test:8443/collection";
-    let path =
-        write_handoff_cookies(staged_url, &[cookie("sid", "secret")]).expect("staged jar");
+    let path = write_handoff_cookies(staged_url, &[cookie("sid", "secret")]).expect("staged jar");
     store_handoff_cookies(staged_url, path.clone(), None);
 
     // Same host, same effective origin (explicit default port): fallback hits.

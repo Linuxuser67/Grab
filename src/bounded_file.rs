@@ -50,17 +50,26 @@ fn read_bounded_inner(
         require_owned_0600: bool,
     ) -> Result<(), BoundedFileError> {
         #[cfg(unix)]
-        if require_owned_0600 {
-            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-            if metadata.uid() != crate::download_net::current_uid()
-                || metadata.permissions().mode() & 0o777 != 0o600
-            {
-                return Err(BoundedFileError::NotOwned);
-            }
+        if require_owned_0600 && metadata.uid() != crate::download_net::current_uid() {
+            return Err(BoundedFileError::NotOwned);
         }
         #[cfg(not(unix))]
         let _ = (metadata, require_owned_0600);
         Ok(())
+    }
+
+    /// Tighten a loose owned file to `0600` on its opened descriptor,
+    /// mirroring the queue-restore precedent for legacy files.
+    fn tighten_owned(file: &std::fs::File, metadata: &fs::Metadata, require_owned_0600: bool) {
+        #[cfg(unix)]
+        if require_owned_0600 {
+            use std::os::unix::fs::PermissionsExt as _;
+            if metadata.permissions().mode() & 0o777 != 0o600 {
+                let _ = rustix::fs::fchmod(file, rustix::fs::Mode::from_raw_mode(0o600));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (file, metadata, require_owned_0600);
     }
 
     let max_bytes = u64::try_from(max_bytes).map_err(|_| BoundedFileError::TooLarge)?;
@@ -96,6 +105,7 @@ fn read_bounded_inner(
         return Err(BoundedFileError::NotRegularFile);
     }
     check_owned(&metadata, require_owned_0600)?;
+    tighten_owned(&file, &metadata, require_owned_0600);
     if metadata.len() > max_bytes {
         return Err(BoundedFileError::TooLarge);
     }

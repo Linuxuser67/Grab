@@ -913,7 +913,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn read_plan_rejects_loose_plan_file() {
+    fn read_plan_tightens_loose_owned_plan_file() {
         use std::os::unix::fs::PermissionsExt as _;
         let destination_dir = tempfile::tempdir().expect("create destination");
         let staging = tempfile::tempdir().expect("create staging");
@@ -922,8 +922,13 @@ mod tests {
         let path = staging.path().join(PLAN_FILE);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(
-            read_plan(&path).is_err(),
-            "a loose (0644) plan file must not be trusted"
+            read_plan(&path).expect("read loose owned plan").is_some(),
+            "a loose but owned plan file loads (legacy installs)"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the owned loose plan is tightened to owner-only on read"
         );
     }
 

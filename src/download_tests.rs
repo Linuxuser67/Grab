@@ -11544,7 +11544,7 @@ fn legacy_gallerydl_row_restores_into_title_subfolder() {
     // inject it into the serialized value the way a pre-B4 queue file on
     // disk actually carries it.
     let mut queue_value = serde_json::to_value(&queue).unwrap();
-    queue_value["items"][0]["video_source"]["backend"] =
+    queue_value["items"][0]["video_source"]["Page"]["backend"] =
         serde_json::Value::String("gallerydl".to_string());
     std::fs::write(&qf, serde_json::to_string(&queue_value).unwrap()).unwrap();
     let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());

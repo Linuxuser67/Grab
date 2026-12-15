@@ -3641,6 +3641,10 @@ fn playlist_download_argv_uses_original_selected_indices_and_tagged_events() {
             .and_then(|index| args.get(index + 1))
             .map(String::as_str)
     }
+    assert!(
+        argv.iter().any(|arg| arg == "--restrict-filenames"),
+        "playlist downloads must restrict server-controlled title/id fields: {argv:?}"
+    );
     assert!(argv.iter().any(|arg| arg == "--yes-playlist"));
     assert!(argv.iter().any(|arg| arg == "--ignore-errors"));
     assert_eq!(value_after(&argv, "--playlist-items"), Some("1,3,7"));

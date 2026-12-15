@@ -1758,8 +1758,7 @@ fn edit_invalidates_lookup(last: &str, text: &str, looking_up: bool) -> bool {
 /// True when a settled URL edit must wipe sign-in credentials typed for
 /// the previous URL, whether or not a lookup was in flight.
 fn settled_edit_wipes_credentials(last: &str, text: &str) -> bool {
-    let _ = (last, text);
-    false
+    text != last
 }
 
 /// Flip the lookup state and lock editing while it resolves. An accidental

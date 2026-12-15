@@ -588,7 +588,7 @@ fn add_cue(
     if text.trim().is_empty() {
         return Ok(());
     }
-    if text.contains('\0') || cue.start_ms >= cue.end_ms {
+    if text.starts_with('\n') || text.contains('\0') || cue.start_ms >= cue.end_ms {
         return Err(DashSubtitleError::Unsupported(
             "A DASH subtitle cue contains invalid text or timing",
         ));
@@ -816,6 +816,11 @@ fn parse_wvtt_sample(
                     DashSubtitleError::Unsupported("A WVTT cue payload is not valid UTF-8")
                 })?;
                 let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                if normalized.starts_with('\n') {
+                    return Err(DashSubtitleError::Unsupported(
+                        "A WVTT cue payload begins with a blank line",
+                    ));
+                }
                 if normalized.contains("\n\n") {
                     return Err(DashSubtitleError::Unsupported(
                         "A WVTT cue payload contains more than one WebVTT cue",
@@ -826,7 +831,7 @@ fn parse_wvtt_sample(
                     end_ms,
                     identifier,
                     settings,
-                    text: text.to_string(),
+                    text: normalized,
                 });
             }
             _ => {

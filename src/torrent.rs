@@ -348,6 +348,7 @@ fn archive_dir_is_real(dir: &Path) -> bool {
 /// the ownership check. Loose-but-owned roots are tightened to 0700
 /// via `fchmod` on the fd; foreign-owned or symlinked roots refuse.
 struct ArchiveDir {
+    #[cfg(not(unix))]
     path: PathBuf,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
@@ -386,10 +387,7 @@ impl ArchiveDir {
             if stat.st_mode & 0o777 != 0o700 {
                 rustix::fs::fchmod(&fd, rustix::fs::Mode::from_raw_mode(0o700))?;
             }
-            Ok(Self {
-                path: dir.to_path_buf(),
-                fd,
-            })
+            Ok(Self { fd })
         }
         #[cfg(not(unix))]
         {

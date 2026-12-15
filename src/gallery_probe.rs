@@ -1179,6 +1179,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stderr_summary_strips_controls_and_caps_length() {
+        let tail: StderrTail = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::VecDeque::from([format!("\u{1b}[31m{}\u{1b}[0m", "x".repeat(600))]),
+        ));
+        let summary = stderr_summary(&tail);
+        assert!(!summary.contains('\u{1b}'), "ANSI escapes must be stripped");
+        assert!(
+            summary.chars().count() <= 2 + MAX_FAILURE_DETAIL_CHARS,
+            "summary is capped like failure_message: {} chars",
+            summary.chars().count()
+        );
+    }
+
+    #[test]
     fn guarded_proxy_unparseable_url_fails_closed_only_with_configured_proxy() {
         let mut cmd = tokio::process::Command::new("true");
         let result = apply_guarded_proxy(&mut cmd, "not a url", true);

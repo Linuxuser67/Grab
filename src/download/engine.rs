@@ -3181,10 +3181,8 @@ impl DownloadManager {
                                 // notify fires synchronously and opens the dialog,
                                 // which reads these fields.
                                 let creds = item_c.login_credentials();
-                                let scrubbed = crate::download_auth::scrub_secret(
-                                    &e,
-                                    creds.as_ref().map(|l| l.password()),
-                                );
+                                let scrubbed =
+                                    crate::download_auth::scrub_credentials(&e, creds.as_ref());
                                 let summary = scrubbed.lines().next().unwrap_or(&scrubbed).trim();
                                 item_c.set_detail(format_gettext_template(
                                     &gettext("Gallery failed: {summary}"),

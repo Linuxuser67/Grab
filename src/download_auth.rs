@@ -447,6 +447,12 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     })
 }
 
+/// Like [`scrub_secret`], but for a full credential pair: also scrubs
+/// the combined Basic-auth encodings of `username:password`.
+pub fn scrub_credentials(text: &str, credentials: Option<&LoginCredentials>) -> String {
+    scrub_secret(text, credentials.map(|login| login.password()))
+}
+
 fn percent_encode_lower(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -997,6 +1003,22 @@ mod tests {
         // Base64 (Basic-auth headers).
         assert_eq!(
             scrub_secret("Authorization: Basic cEBzcyB3b3JkL3g=", Some("p@ss word/x")),
+            "Authorization: Basic (redacted)"
+        );
+        // The standard Basic value is base64(username:password), which
+        // password-only scrubbing cannot match.
+        let login = LoginCredentials::new("alice".into(), "s3cret-pass".into()).unwrap();
+        let combined = base64_encode(format!("{}:{}", login.username(), login.password()).as_bytes());
+        assert_eq!(
+            scrub_credentials(&format!("Authorization: Basic {combined}"), Some(&login)),
+            "Authorization: Basic (redacted)"
+        );
+        let unpadded = combined
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_");
+        assert_eq!(
+            scrub_credentials(&format!("Authorization: Basic {unpadded}"), Some(&login)),
             "Authorization: Basic (redacted)"
         );
     }

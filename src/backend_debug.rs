@@ -298,6 +298,25 @@ mod tests {
     }
 
     #[test]
+    fn command_url_redaction_covers_dotted_and_encoded_path_tokens() {
+        // JWT-shaped path segment: dotted base64url parts are one bearer
+        // token even though the '.' separators fail the plain charset.
+        assert_eq!(
+            redact_query_tokens(
+                "https://cdn.example/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c/video.m3u8"
+            ),
+            "https://cdn.example/(...)/video.m3u8"
+        );
+        // Percent-encoded long token segment.
+        assert_eq!(
+            redact_query_tokens(
+                "https://cdn.example/%65%76%69%6C%2F%74%6F%6B%65%6E%2D%31%32%33%34%35%36%37%38%39%30/file"
+            ),
+            "https://cdn.example/(...)/file"
+        );
+    }
+
+    #[test]
     fn parse_flag_table() {
         // Unset, empty, "0", and "false" keep backend debug off.
         assert!(!parse_flag(None));

@@ -1596,6 +1596,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn caption_from_revoked_pairing_generation_is_never_fetched() {
+        let body = b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n";
+        let (url, server) = fixture_server(vec![response(body)]).await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let mut stale = caption(&format!("{url}/en.vtt"), "en", "vtt");
+        stale.pairing_generation = u64::MAX;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+        let staged = stage_with_client_and_referer(
+            &fixture_client(),
+            &[&stale],
+            directory.path(),
+            None,
+            deadline,
+            None,
+        )
+        .await;
+
+        assert!(staged.is_empty(), "revoked-generation caption must be dropped");
+        server.abort();
+        assert_eq!(
+            std::fs::read_dir(directory.path())
+                .expect("staging listing")
+                .count(),
+            0,
+            "no caption file is staged for a revoked pairing generation"
+        );
+    }
+
+    #[tokio::test]
     async fn caption_staging_prefers_the_configured_language_over_sniff_order() {
         let body = b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n";
         let (url, server) = fixture_server(vec![response(body), response(body)]).await;

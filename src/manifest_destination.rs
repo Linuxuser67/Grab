@@ -911,6 +911,22 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn read_plan_rejects_loose_plan_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let destination_dir = tempfile::tempdir().expect("create destination");
+        let staging = tempfile::tempdir().expect("create staging");
+        let destination = destination_dir.path().join("Example video.mp4");
+        ensure_plan(staging.path(), &destination, 43, true, false).expect("write destination plan");
+        let path = staging.path().join(PLAN_FILE);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            read_plan(&path).is_err(),
+            "a loose (0644) plan file must not be trusted"
+        );
+    }
+
     /// Removes only plan-listed parts with matching durable owner records.
     #[cfg(unix)]
     #[test]

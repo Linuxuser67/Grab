@@ -2674,6 +2674,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn read_manifest_rejects_loose_manifest_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = unique_dir("manifest-loose-file");
+        let dest = root.join("a");
+        std::fs::create_dir_all(&dest).unwrap();
+        let own = test_manifest("video.1.mp4", Some(dest.clone()));
+        write_state_manifest(&dest, 43, &own);
+        std::fs::set_permissions(
+            manifest_path(&dest, 43),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        assert!(
+            read_manifest(&dest, 43).is_none(),
+            "a loose (0644) manifest file must not be trusted"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn read_manifest_rejects_manifest_without_recorded_destination() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = unique_dir("manifest-no-dest");
+        let dest = root.join("a");
+        std::fs::create_dir_all(&dest).unwrap();
+        let legacy = test_manifest("video.1.mp4", None);
+        write_state_manifest(&dest, 44, &legacy);
+        std::fs::set_permissions(
+            manifest_path(&dest, 44),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        assert!(
+            read_manifest(&dest, 44).is_none(),
+            "a manifest with no recorded destination binds only by filename hash and must not load"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn loose_legacy_and_manifest_staging_dirs_are_not_owned() {
+        let root = unique_dir("staging-loose-owned");
+        let dest = root.join("dest");
+        let legacy = dest.join(".grab-manifest-45");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(
+            legacy.join(".grab-manifest-owner"),
+            format!("grab-manifest-v1\n45\n{}", dest.display()),
+        )
+        .unwrap();
+        assert!(
+            !legacy_manifest_staging_is_owned(&dest, 45, &legacy),
+            "a loose legacy staging dir/marker must not be adopted"
+        );
+
+        let state_root = root.join("state");
+        let stage = state_root.join("stage");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(
+            stage.join(".grab-manifest-owner"),
+            manifest_staging_owner_v2(46, &dest_key(&dest), &dest),
+        )
+        .unwrap();
+        assert!(
+            !manifest_staging_is_owned(&stage, &state_root, 46, &dest_key(&dest), Some(&dest)),
+            "a loose manifest staging dir/marker must not be accepted as owned"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Regression: info-JSON temp files must be owner-only (0600), even
     /// when a wider-mode file from a crashed run is already in place.
     #[tokio::test]

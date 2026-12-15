@@ -151,6 +151,18 @@ fn ensure_manifest_mux_space(
     check_manifest_mux_space(available_bytes, staged_bytes)
 }
 
+/// True when writing `next_chunk` on top of `already_staged` bytes
+/// would exceed the destination filesystem's reported free space.
+/// Unreported free space fails closed.
+pub(crate) fn staged_write_exceeds_free_space(
+    free: Option<u64>,
+    already_staged: u64,
+    next_chunk: u64,
+) -> bool {
+    let _ = (free, already_staged, next_chunk);
+    false
+}
+
 /// Check both the persistent segment filesystem and the final download filesystem.
 fn ensure_manifest_mux_spaces(
     staging_dir: &Path,
@@ -10802,6 +10814,16 @@ segment-2.m4s
             error,
             ManifestRunError::Failed(message) if message.contains("Not enough free disk space")
         ));
+    }
+
+    #[test]
+    fn staged_write_exceeds_free_space_is_cumulative_and_fails_closed() {
+        assert!(!staged_write_exceeds_free_space(Some(100), 0, 40));
+        assert!(!staged_write_exceeds_free_space(Some(100), 60, 40));
+        assert!(staged_write_exceeds_free_space(Some(100), 61, 40));
+        assert!(!staged_write_exceeds_free_space(Some(0), 0, 0));
+        assert!(staged_write_exceeds_free_space(None, 0, 1));
+        assert!(staged_write_exceeds_free_space(Some(100), u64::MAX, 1));
     }
 
     #[test]

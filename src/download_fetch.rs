@@ -1060,6 +1060,11 @@ async fn attempt_once(
         }
         let mut downloaded = if partial { start } else { 0 };
         ctx.tx.send(progress_msg(downloaded, total)).ok();
+        if declared_total_exceeds_free_space(total, downloaded, free_space_at(&ctx.dest)) {
+            return Err(AttemptFail::Retryable(gettext(
+                "Not enough free space to finish the download",
+            )));
+        }
         let mut stream = resp.bytes_stream();
         let mut pace_state = PaceState::new();
         let mut last_sent = Instant::now();
@@ -1137,10 +1142,7 @@ async fn attempt_once(
                 // instead of downloading the rest of the body into an
                 // unlinked or foreign inode.
                 claim.verify(&ctx.dest).await?;
-                if total.is_none()
-                    && free_space_at(&ctx.dest)
-                        .is_some_and(|free| free < unknown_total_reserve(downloaded))
-                {
+                if declared_total_exceeds_free_space(total, downloaded, free_space_at(&ctx.dest)) {
                     return Err(AttemptFail::Retryable(gettext(
                         "Not enough free space to finish the download",
                     )));
@@ -1621,6 +1623,11 @@ async fn ensure_sized(
         .metadata()
         .await
         .map_err(|error| AttemptFail::Retryable(format!("Cannot inspect file: {error}")))?;
+    if declared_total_exceeds_free_space(Some(total), metadata.len(), free_space_at(dest)) {
+        return Err(AttemptFail::Retryable(gettext(
+            "Not enough free space to finish the download",
+        )));
+    }
     if metadata.len() != total
         && let Err(error) = file.set_len(total).await
     {
@@ -1956,6 +1963,24 @@ fn validator_match(
 /// True when accepting `chunk_len` more bytes would pass the declared
 /// total. Unknown totals are unbounded here; the write loop guards those
 /// with a free-space reserve instead.
+/// True when the destination filesystem cannot hold the rest of a
+/// download (declared remaining plus the floor reserve, or the
+/// unknown-total reserve), including when free space is unreported.
+pub(crate) fn declared_total_exceeds_free_space(
+    total: Option<u64>,
+    downloaded: u64,
+    free: Option<u64>,
+) -> bool {
+    match (total, free) {
+        (_, None) => true,
+        (Some(total), Some(free)) => {
+            let remaining = total.saturating_sub(downloaded);
+            free < remaining.saturating_add(MIN_UNKNOWN_TOTAL_RESERVE_BYTES)
+        }
+        (None, Some(free)) => free < unknown_total_reserve(downloaded),
+    }
+}
+
 pub(crate) fn exceeds_declared_total(
     downloaded: u64,
     chunk_len: usize,

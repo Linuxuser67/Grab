@@ -2114,11 +2114,7 @@ pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<
 /// all happen relative to that descriptor — a parent component swapped
 /// after the pathname checks cannot redirect the write.
 #[cfg(unix)]
-fn write_private_blocking(
-    parent: Option<&Path>,
-    path: &Path,
-    bytes: &[u8],
-) -> std::io::Result<()> {
+fn write_private_blocking(parent: Option<&Path>, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::ffi::OsStrExt as _;
 
@@ -2131,9 +2127,7 @@ fn write_private_blocking(
     };
     let temp = private_temp_path(path);
     let (Some(tmp_os), Some(name_os)) = (temp.file_name(), path.file_name()) else {
-        return Err(std::io::Error::other(
-            "private file path has no file name",
-        ));
+        return Err(std::io::Error::other("private file path has no file name"));
     };
     let (Ok(tmp_c), Ok(name_c)) = (
         std::ffi::CString::new(tmp_os.as_bytes()),
@@ -2178,9 +2172,7 @@ fn open_private_dir_fd(parent: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
         rustix::fs::Mode::empty(),
     )?;
     let stat = rustix::fs::fstat(&fd)?;
-    if stat.st_mode & 0o170000 != 0o040000
-        || stat.st_uid != crate::download_net::current_uid()
-    {
+    if stat.st_mode & 0o170000 != 0o040000 || stat.st_uid != crate::download_net::current_uid() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "bookkeeping directory is not owned by the current user",

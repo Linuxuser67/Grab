@@ -7104,26 +7104,21 @@ async fn run_ffmpeg_with_offsets_timeout(
     }
 
     let preserved_video_start_pts = if options.timestamp_policy == InputTimestampPolicy::Preserve {
-        let first_video_pts = match probe_first_video_pts(
-            ffmpeg,
-            video_input.path,
-            video_input.demuxer,
-            abort,
-        )
-        .await
-        {
-            Ok(pts) => pts,
-            Err(ProbeError::Stopped(intent)) => {
-                return Ok(match intent {
-                    crate::video::StopIntent::Pause => ManifestMuxOutcome::Paused,
-                    crate::video::StopIntent::Discard => ManifestMuxOutcome::Aborted,
-                    // Finish consumed by the probe: preserve the media and
-                    // pause rather than mux without the preserved offset.
-                    crate::video::StopIntent::Finish => ManifestMuxOutcome::Paused,
-                });
-            }
-            Err(ProbeError::Failed(error)) => return Err(error),
-        };
+        let first_video_pts =
+            match probe_first_video_pts(ffmpeg, video_input.path, video_input.demuxer, abort).await
+            {
+                Ok(pts) => pts,
+                Err(ProbeError::Stopped(intent)) => {
+                    return Ok(match intent {
+                        crate::video::StopIntent::Pause => ManifestMuxOutcome::Paused,
+                        crate::video::StopIntent::Discard => ManifestMuxOutcome::Aborted,
+                        // Finish consumed by the probe: preserve the media and
+                        // pause rather than mux without the preserved offset.
+                        crate::video::StopIntent::Finish => ManifestMuxOutcome::Paused,
+                    });
+                }
+                Err(ProbeError::Failed(error)) => return Err(error),
+            };
         let video_input_offset = video_input
             .timestamp_offset
             .unwrap_or("0")

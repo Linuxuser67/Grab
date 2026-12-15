@@ -918,16 +918,17 @@ impl OrderedTrackWriter {
             .next_resource_index
             .checked_add(1)
             .ok_or_else(|| "The manifest resource index overflowed".to_string())?;
+        let plan_fingerprint = if self.append_only {
+            self.prefixed_plan_fingerprint(next_resource_index)?
+        } else {
+            self.fingerprint.clone()
+        };
         persist_checkpoint(
             &self.checkpoint_path,
             &self.directory,
             &WriterCheckpoint {
                 version: CHECKPOINT_VERSION,
-                plan_fingerprint: if self.append_only {
-                    self.prefixed_plan_fingerprint(next_resource_index)?
-                } else {
-                    self.fingerprint.clone()
-                },
+                plan_fingerprint,
                 next_resource_index,
                 committed_offset: next_offset,
                 append_only: self.append_only,

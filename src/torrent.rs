@@ -142,14 +142,11 @@ struct SessionNetworkConfig {
 
 impl SessionNetworkConfig {
     fn ensure_matches(&self, requested: &Self) -> Result<(), TorrentError> {
-        if self.socks_proxy == requested.socks_proxy
-            && self.dht == requested.dht
-            && self.lsd == requested.lsd
-        {
+        if self == requested {
             Ok(())
         } else {
             Err(TorrentError::SessionProxyMismatch(gettext(
-                "The torrent engine is already running with different torrent network settings (proxy, DHT, or local discovery). Restart Grab to apply the new settings.",
+                "The torrent engine is already running with different torrent network settings (proxy, DHT, local discovery, or peer blocklist). Restart Grab to apply the new settings.",
             )))
         }
     }

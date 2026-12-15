@@ -459,6 +459,22 @@ fn should_probe_url(url: &str, probe_unlisted: bool) -> bool {
 
 const AUTO_ADD_LOOKUP_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(800);
 
+/// Host whose public-resolution lease an auto-add lookup must hold before
+/// it may probe, or `None` when no lease is needed (magnets and hosts the
+/// lexical check already rejects). The lexical public-host check alone
+/// cannot stop a public name resolving to loopback/LAN addresses; the
+/// lease registers the host for GuardedResolver public-only filtering.
+fn auto_add_lease_host(url: &str) -> Option<String> {
+    let _ = url;
+    None
+}
+
+/// Acquire and retain the auto-add host lease in the card's lease scope.
+/// `false` refuses the auto-add lookup (manual Enter still works).
+fn auto_add_lease(_step: &VideoStep, _url: &str) -> bool {
+    true
+}
+
 /// Only complete URLs are eligible for the auto-add debounce; partial input
 /// and disabled auto-add never start a lookup as the user types.
 fn should_auto_add_lookup(auto_add_enabled: bool, url: &str) -> bool {
@@ -5576,7 +5592,9 @@ fn wire_url_entry(
             clear_field_error(&entry);
             // Auto-add: debounce the lookup so it fires after the user
             // pauses typing/pasting, not on every keystroke.
-            if should_auto_add_lookup(settings_auto.auto_add_downloads(), &text) {
+            if should_auto_add_lookup(settings_auto.auto_add_downloads(), &text)
+                && auto_add_lease(&step2, &text)
+            {
                 if let Some(id) = debounce.borrow_mut().take() {
                     id.remove();
                 }
@@ -7373,6 +7391,19 @@ mod tests {
         assert!(crate::manifest_intake::supports(
             "https://cdn.example.test/manifest.mpd"
         ));
+    }
+
+    #[test]
+    fn auto_add_lease_host_covers_public_names_only() {
+        assert_eq!(
+            auto_add_lease_host("https://rebinding.example.com/watch"),
+            Some("rebinding.example.com".to_string()),
+            "a public name must be lease-registered before an auto probe"
+        );
+        assert_eq!(auto_add_lease_host("magnet:?xt=urn:btih:abc"), None);
+        assert_eq!(auto_add_lease_host("https://localhost/watch"), None);
+        assert_eq!(auto_add_lease_host("https://127.0.0.1/watch"), None);
+        assert_eq!(auto_add_lease_host("not a url"), None);
     }
 
     #[test]

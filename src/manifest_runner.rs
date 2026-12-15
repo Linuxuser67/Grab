@@ -163,6 +163,31 @@ pub(crate) fn staged_write_exceeds_free_space(
     false
 }
 
+/// Fail closed when the directory filesystem cannot hold the next
+/// streamed chunk on top of what is already staged.
+fn ensure_staged_write_space(
+    dir: &Path,
+    already_staged: u64,
+    next_chunk: u64,
+) -> Result<(), ManifestRunError> {
+    let stats = rustix::fs::statvfs(dir).map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not check available disk space at {}: {error}",
+            dir.display()
+        ))
+    })?;
+    let free = stats.f_bavail.checked_mul(stats.f_frsize).ok_or_else(|| {
+        ManifestRunError::Failed("The available disk-space byte count overflowed".to_string())
+    })?;
+    if staged_write_exceeds_free_space(Some(free), already_staged, next_chunk) {
+        let needed = already_staged.saturating_add(next_chunk);
+        return Err(ManifestRunError::Failed(format!(
+            "Not enough free disk space to save this stream (about {needed} bytes are needed; {free} bytes are available)"
+        )));
+    }
+    Ok(())
+}
+
 /// Check both the persistent segment filesystem and the final download filesystem.
 fn ensure_manifest_mux_spaces(
     staging_dir: &Path,
@@ -5543,10 +5568,17 @@ async fn fetch_resource_once(
         .open(&part)
         .await
         .map_err(|error| manifest_storage_error("Could not create a segment file", error))?;
+    ensure_staged_write_space(
+        directory,
+        downloaded.load(Ordering::Relaxed),
+        content_length.unwrap_or(0),
+    )?;
     let mut stream = response.bytes_stream();
     let mut size = 0_u64;
     let mut pace_state = crate::download_rate::PaceState::new();
     let mut last_progress = Instant::now();
+    let mut last_free_space_check = Instant::now();
+    let mut free_space_checked = false;
     let mut transfer_deadline = Instant::now() + limits.total;
     let mut pace_extension_used = Duration::ZERO;
     loop {
@@ -5598,6 +5630,12 @@ async fn fetch_resource_once(
                 "The HLS identity key is not 16 bytes".to_string(),
             ));
         }
+        let total = reservation.reserve(chunk.len() as u64)?;
+        if !free_space_checked || last_free_space_check.elapsed() >= Duration::from_secs(1) {
+            ensure_staged_write_space(directory, total, 0)?;
+            free_space_checked = true;
+            last_free_space_check = Instant::now();
+        }
         file.write_all(&chunk)
             .await
             .map_err(|error| manifest_storage_error("Could not save a stream segment", error))?;
@@ -5609,7 +5647,6 @@ async fn fetch_resource_once(
             &mut pace_extension_used,
             limits,
         );
-        let total = reservation.reserve(chunk.len() as u64)?;
         if last_progress.elapsed() >= Duration::from_millis(100) {
             tx.send(progress_message(total)).ok();
             last_progress = Instant::now();
@@ -6084,12 +6121,19 @@ async fn fetch_hls_resource_to_writer(
             "an HLS byte range",
         )?;
 
+        ensure_staged_write_space(
+            writer.directory(),
+            downloaded.load(Ordering::Relaxed),
+            response.content_length().unwrap_or(0),
+        )?;
         let mut stream = response.bytes_stream();
         let mut size = 0_u64;
         let mut response_prefix = Vec::with_capacity(hls_live::LIVE_HLS_RESPONSE_PREFIX_BYTES);
         let mut response_prefix_checked = false;
         let mut pace_state = crate::download_rate::PaceState::new();
         let mut last_progress = Instant::now();
+        let mut last_free_space_check = Instant::now();
+        let mut free_space_checked = false;
         let mut transfer_deadline = Instant::now() + limits.total;
         let mut pace_extension_used = Duration::ZERO;
         loop {
@@ -6148,6 +6192,14 @@ async fn fetch_hls_resource_to_writer(
                         "An HLS fragment exceeds the 1 GiB limit".to_string(),
                     )
                 })?;
+            let total = reservation
+                .reserve(chunk_len)
+                .map_err(ManifestRunError::Failed)?;
+            if !free_space_checked || last_free_space_check.elapsed() >= Duration::from_secs(1) {
+                ensure_staged_write_space(writer.directory(), total, 0)?;
+                free_space_checked = true;
+                last_free_space_check = Instant::now();
+            }
             if response_prefix_checked {
                 writer
                     .write_streamed_chunk(&chunk)
@@ -6178,9 +6230,6 @@ async fn fetch_hls_resource_to_writer(
                     }
                 }
             }
-            let total = reservation
-                .reserve(chunk_len)
-                .map_err(ManifestRunError::Failed)?;
             if last_progress.elapsed() >= Duration::from_millis(100) {
                 tx.send(progress_message(total)).ok();
                 last_progress = Instant::now();

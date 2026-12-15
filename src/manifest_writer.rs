@@ -672,6 +672,12 @@ impl OrderedTrackWriter {
         self.committed_offset
     }
 
+    /// Directory holding the destination part being written.
+    #[must_use]
+    pub(crate) fn directory(&self) -> &std::path::Path {
+        &self.directory
+    }
+
     /// Append one network chunk to the active resource in the destination part.
     ///
     /// Bytes remain uncommitted until the streamed resource is durably checkpointed.

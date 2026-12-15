@@ -200,16 +200,16 @@ fn resume_hint_is_bound_to_its_folder() {
         !take_resume_hint(hash, std::path::Path::new("/tmp/hint-folder-b")),
         "a hint from one folder must not grant overwrite at another"
     );
-    assert!(take_resume_hint(hash, std::path::Path::new("/tmp/hint-folder-a")));
+    assert!(take_resume_hint(
+        hash,
+        std::path::Path::new("/tmp/hint-folder-a")
+    ));
 }
 
 #[test]
 #[cfg(unix)]
 fn interior_symlink_escape_is_detected() {
-    let root = std::env::temp_dir().join(format!(
-        "grab-interior-symlink-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("grab-interior-symlink-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let folder = root.join("out");
     let outside = root.join("outside");
@@ -1483,7 +1483,7 @@ fn guard_output_folder_dedupes_planted_symlink() {
     std::fs::create_dir_all(&target).unwrap();
     std::os::unix::fs::symlink(&target, base.join("Big Torrent")).unwrap();
 
-    let guarded = guard_output_folder(&base, base.join("Big Torrent"));
+    let guarded = guard_output_folder(&base, base.join("Big Torrent")).expect("guarded folder");
     // Deduped past the squatter, never through it.
     assert_ne!(guarded, base.join("Big Torrent"));
     assert!(guarded.is_dir() && !guarded.is_symlink());
@@ -1501,7 +1501,7 @@ fn guard_output_folder_reuses_real_dir() {
     let existing = base.join("Big Torrent");
     std::fs::create_dir_all(&existing).unwrap();
 
-    assert_eq!(guard_output_folder(&base, existing.clone()), existing);
+    assert_eq!(guard_output_folder(&base, existing.clone()).expect("guarded folder"), existing);
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -1512,7 +1512,7 @@ fn guard_output_folder_leaves_flat_dest_alone() {
     std::fs::create_dir_all(&base).unwrap();
 
     // The dest dir itself (flat single-file download): no leaf to guard.
-    assert_eq!(guard_output_folder(&base, base.clone()), base);
+    assert_eq!(guard_output_folder(&base, base.clone()).expect("guarded folder"), base);
     let _ = std::fs::remove_dir_all(&base);
 }
 

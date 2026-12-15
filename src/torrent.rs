@@ -170,27 +170,32 @@ fn lock_pending() -> std::sync::MutexGuard<'static, HashMap<String, Vec<usize>>>
     PENDING_SELECTIONS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Info hashes whose payload was kept on disk after the session entry was
-/// dropped (cancel, eviction, removal with Undo): the next add may reopen
-/// them. Keyed by hash, not row id, so a recycled id cannot inherit a hint.
-static RESUME_HINTS: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
+/// (Info hash, output folder) pairs whose payload was kept on disk after
+/// the session entry was dropped (cancel, removal with Undo): the next
+/// add at that folder may reopen them. Keyed by hash+folder, not row id,
+/// so a recycled id or a different destination cannot inherit a hint.
+static RESUME_HINTS: std::sync::LazyLock<std::sync::Mutex<HashSet<(String, String)>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
 
 /// Lock the resume-hint set, recovering from poisoning.
-fn lock_resume_hints() -> std::sync::MutexGuard<'static, HashSet<String>> {
+fn lock_resume_hints() -> std::sync::MutexGuard<'static, HashSet<(String, String)>> {
     RESUME_HINTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Remember that this payload's files are still on disk and may be reopened.
+/// Keyed by (info-hash, output folder): the one-shot overwrite permission
+/// belongs to the folder whose files were kept, never to a later add of
+/// the same hash at a different destination.
 fn mark_resume_hint(hash_hex: &str, folder: &std::path::Path) {
-    let _ = folder;
-    lock_resume_hints().insert(hash_hex.to_string());
+    lock_resume_hints().insert((
+        hash_hex.to_string(),
+        folder.to_string_lossy().into_owned(),
+    ));
 }
 
-/// Consume the one-shot overwrite permission for this payload.
+/// Consume the one-shot overwrite permission for this payload at `folder`.
 fn take_resume_hint(hash_hex: &str, folder: &std::path::Path) -> bool {
-    let _ = folder;
-    lock_resume_hints().remove(hash_hex)
+    lock_resume_hints().remove(&(hash_hex.to_string(), folder.to_string_lossy().into_owned()))
 }
 
 /// Hashes whose session delete is still in flight (`forget_download` is
@@ -340,46 +345,141 @@ fn archive_dir_is_real(dir: &Path) -> bool {
         .is_ok_and(|metadata| !metadata.file_type().is_symlink() && metadata.is_dir())
 }
 
-/// Create the archive directory, then reject a pre-existing symlink or
-/// non-directory leaf before any archive file is opened beneath it. The
-/// root must also be owned by the current user: loose-but-owned roots are
-/// tightened to 0700, foreign-owned roots are refused.
-fn ensure_archive_dir(dir: &Path) -> io::Result<()> {
+/// The torrent archive directory bound to an opened descriptor:
+/// every create/rename/unlink/sync runs relative to the verified
+/// dirfd, so a swapped path leaf cannot redirect operations after
+/// the ownership check. Loose-but-owned roots are tightened to 0700
+/// via `fchmod` on the fd; foreign-owned or symlinked roots refuse.
+struct ArchiveDir {
+    path: PathBuf,
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        if !archive_dir_is_real(dir) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "torrent archive root is not a real directory",
-            ));
+    fd: std::os::fd::OwnedFd,
+}
+
+impl ArchiveDir {
+    fn open(dir: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+            let fd = rustix::fs::open(
+                dir,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::CLOEXEC
+                    | rustix::fs::OFlags::NOFOLLOW,
+                rustix::fs::Mode::empty(),
+            )?;
+            let stat = rustix::fs::fstat(&fd)?;
+            if stat.st_mode & 0o170000 != 0o040000 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "torrent archive root is not a real directory",
+                ));
+            }
+            if stat.st_uid != crate::download_net::current_uid() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "torrent archive root is not owned by the current user",
+                ));
+            }
+            if stat.st_mode & 0o777 != 0o700 {
+                rustix::fs::fchmod(&fd, rustix::fs::Mode::from_raw_mode(0o700))?;
+            }
+            Ok(Self {
+                path: dir.to_path_buf(),
+                fd,
+            })
         }
-        let metadata = std::fs::symlink_metadata(dir)?;
-        if metadata.uid() != crate::download_net::current_uid() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "torrent archive root is not owned by the current user",
-            ));
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(dir)?;
+            if archive_dir_is_real(dir) {
+                Ok(Self {
+                    path: dir.to_path_buf(),
+                })
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "torrent archive root is not a real directory",
+                ))
+            }
         }
-        if metadata.permissions().mode() & 0o777 != 0o700 {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(())
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir_all(dir)?;
-        if archive_dir_is_real(dir) {
+
+    fn create_new(&self, name: &str) -> io::Result<std::fs::File> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let c_name = std::ffi::CString::new(std::path::Path::new(name).as_os_str().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid archive name"))?;
+            let fd = rustix::fs::openat(
+                &self.fd,
+                &c_name,
+                rustix::fs::OFlags::WRONLY
+                    | rustix::fs::OFlags::CREATE
+                    | rustix::fs::OFlags::EXCL
+                    | rustix::fs::OFlags::CLOEXEC
+                    | rustix::fs::OFlags::NOFOLLOW,
+                rustix::fs::Mode::from_raw_mode(0o600),
+            )?;
+            Ok(std::fs::File::from(fd))
+        }
+        #[cfg(not(unix))]
+        {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            options.open(self.path.join(name))
+        }
+    }
+
+    fn unlink(&self, name: &str) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            if let Ok(c_name) =
+                std::ffi::CString::new(std::path::Path::new(name).as_os_str().as_bytes())
+            {
+                let _ = rustix::fs::unlinkat(&self.fd, &c_name, rustix::fs::AtFlags::empty());
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = std::fs::remove_file(self.path.join(name));
+        }
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let c_from =
+                std::ffi::CString::new(std::path::Path::new(from).as_os_str().as_bytes())
+                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid name"))?;
+            let c_to = std::ffi::CString::new(std::path::Path::new(to).as_os_str().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid name"))?;
+            rustix::fs::renameat(&self.fd, &c_from, &self.fd, &c_to)?;
             Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "torrent archive root is not a real directory",
-            ))
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::rename(self.path.join(from), self.path.join(to))
+        }
+    }
+
+    fn sync(&self) {
+        #[cfg(unix)]
+        {
+            let _ = rustix::fs::fsync(&self.fd);
+        }
+        #[cfg(not(unix))]
+        {
+            if let Ok(dir) = std::fs::File::open(&self.path) {
+                let _ = dir.sync_all();
+            }
         }
     }
 }
@@ -428,7 +528,7 @@ pub fn archive_torrent_file(file_name: &str, bytes: &[u8]) -> Result<String, Tor
     })?;
     let stem = safe_stem(file_name).unwrap_or("torrent");
     let dir = torrents_dir();
-    ensure_archive_dir(&dir).map_err(|source| TorrentError::Store {
+    let archive = ArchiveDir::open(&dir).map_err(|source| TorrentError::Store {
         message: gettext("Cannot store torrent file"),
         source,
     })?;
@@ -440,20 +540,13 @@ pub fn archive_torrent_file(file_name: &str, bytes: &[u8]) -> Result<String, Tor
         });
         tried.push(candidate.clone());
         let path = dir.join(&candidate);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        match options.open(&path) {
+        match archive.create_new(&candidate) {
             Ok(mut f) => {
                 use std::io::Write;
                 // Clean up partial file on write/sync failure: a corrupt
                 // archive would otherwise linger and collide later.
                 if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
-                    let _ = std::fs::remove_file(&path);
+                    archive.unlink(&candidate);
                     return Err(TorrentError::Store {
                         message: gettext("Cannot store torrent file"),
                         source: e,
@@ -541,37 +634,40 @@ fn persist_magnet_metadata(info_hash: &str, bytes: &[u8]) -> Result<(), TorrentE
     }
 
     let dir = torrents_dir();
-    ensure_archive_dir(&dir).map_err(|source| TorrentError::MetadataStorage {
+    let archive = ArchiveDir::open(&dir).map_err(|source| TorrentError::MetadataStorage {
         message: gettext("Cannot store magnet metadata"),
         source,
     })?;
     let path = magnet_metadata_path_in(&dir, info_hash)
         .ok_or_else(|| TorrentError::InvalidInfoHash(gettext("Invalid torrent info-hash")))?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(&dir).map_err(|source| TorrentError::MetadataStorage {
-            message: gettext("Cannot create magnet metadata file"),
-            source,
-        })?;
-    use std::io::Write as _;
-    temporary
-        .write_all(bytes)
-        .and_then(|()| temporary.as_file().sync_all())
-        .map_err(|source| TorrentError::MetadataStorage {
-            message: gettext("Cannot write magnet metadata"),
-            source,
-        })?;
-    temporary
-        .persist(&path)
-        .map_err(|error| TorrentError::MetadataStorage {
+    let dest_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| TorrentError::InvalidInfoHash(gettext("Invalid torrent info-hash")))?;
+    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp_name = format!(
+        "{dest_name}.tmp{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let write_temp = || -> io::Result<()> {
+        use std::io::Write as _;
+        let mut temporary = archive.create_new(&temp_name)?;
+        temporary.write_all(bytes)?;
+        temporary.sync_all()
+    };
+    write_temp().map_err(|source| TorrentError::MetadataStorage {
+        message: gettext("Cannot write magnet metadata"),
+        source,
+    })?;
+    archive.rename(&temp_name, &dest_name).map_err(|source| {
+        archive.unlink(&temp_name);
+        TorrentError::MetadataStorage {
             message: gettext("Cannot publish magnet metadata"),
-            source: error.error,
-        })?;
-    std::fs::File::open(&dir)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|source| TorrentError::MetadataStorage {
-            message: gettext("Cannot sync magnet metadata directory"),
             source,
-        })?;
+        }
+    })?;
+    archive.sync();
     Ok(())
 }
 
@@ -833,15 +929,18 @@ fn sweep_archives_in_before(
     snapshot_time: Option<std::time::SystemTime>,
 ) {
     // The archive root is application state, not a user-selected directory.
-    // Refuse a pre-planted symlink before read_dir/remove_file can sweep a
-    // different directory through the archive path.
-    if !archive_dir_is_real(dir) {
-        tracing::warn!(
-            path = %dir.display(),
-            "torrent archive sweep refused a non-directory or symlinked root"
-        );
-        return;
-    }
+    // Open it verified (no-follow, current-uid) and remove relative to
+    // that descriptor: a swapped leaf cannot redirect sweep deletions.
+    let archive = match ArchiveDir::open(dir) {
+        Ok(archive) => archive,
+        Err(_) => {
+            tracing::warn!(
+                path = %dir.display(),
+                "torrent archive sweep refused a non-directory or symlinked root"
+            );
+            return;
+        }
+    };
 
     let referenced_magnets: std::collections::HashSet<String> = referenced
         .iter()
@@ -868,7 +967,7 @@ fn sweep_archives_in_before(
             Some("torrent") => {
                 let url = format!("torrent:{}", path.to_string_lossy());
                 if !referenced.contains(&url) {
-                    let _ = std::fs::remove_file(&path);
+                    archive.unlink(&entry.file_name().to_string_lossy());
                 }
             }
             Some("meta") => {
@@ -878,7 +977,7 @@ fn sweep_archives_in_before(
                     .and_then(|stem| stem.strip_prefix("magnet-"))
                     .is_some_and(|hash| referenced_magnets.contains(&hash.to_ascii_lowercase()));
                 if !keep {
-                    let _ = std::fs::remove_file(&path);
+                    archive.unlink(&entry.file_name().to_string_lossy());
                 }
             }
             _ => {}
@@ -907,12 +1006,12 @@ fn output_folder_for(
 pub(crate) fn guard_output_folder(
     dest: &std::path::Path,
     folder: std::path::PathBuf,
-) -> std::path::PathBuf {
+) -> std::io::Result<std::path::PathBuf> {
     let (Some(parent), Some(leaf)) = (folder.parent(), folder.file_name()) else {
-        return folder;
+        return Ok(folder);
     };
     if parent != dest {
-        return folder;
+        return Ok(folder);
     }
     crate::file_names::create_guarded_dir(dest, &leaf.to_string_lossy())
 }
@@ -1208,12 +1307,29 @@ fn should_delete_hostile_entry(metadata_hostile: Option<bool>) -> bool {
 /// Whether a torrent entry path may escape its folder (hostile entries are never joined).
 /// Whether any existing interior component below `folder` on an
 /// entry's parent path is a symlink (or non-directory): writes would
-/// follow it outside the guarded folder. Transitional stub.
+/// follow it outside the guarded folder. Missing components cannot
+/// hide a planted link deeper down, so they stop that entry's walk.
 fn torrent_interior_symlink_escape(
     folder: &std::path::Path,
     entry_paths: &[std::path::PathBuf],
 ) -> bool {
-    let _ = (folder, entry_paths);
+    for entry in entry_paths {
+        let Some(parent) = entry.parent() else {
+            continue;
+        };
+        let mut current = folder.to_path_buf();
+        for component in parent.components() {
+            let std::path::Component::Normal(name) = component else {
+                continue;
+            };
+            current.push(name);
+            match std::fs::symlink_metadata(&current) {
+                Ok(md) if md.file_type().is_symlink() || !md.is_dir() => return true,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
     false
 }
 
@@ -1714,6 +1830,16 @@ pub(crate) fn pause_download(id: u64) {
 
 /// Drop a torrent row from the session, keeping partial files on disk (cancel/retry resumes; explicit delete discards).
 pub(crate) fn forget_download(id: u64) {
+    forget_download_inner(id, true);
+}
+
+/// Forget after an explicit Trash/delete: files are gone (or going), so
+/// no resume hint is granted — a later add must hit the conflict prompt.
+pub(crate) fn forget_download_after_trash(id: u64) {
+    forget_download_inner(id, false);
+}
+
+fn forget_download_inner(id: u64, mark_hint: bool) {
     tokio_rt().spawn(async move {
         // Scoped: the guard must not span the session.delete await below.
         let removed = { ACTIVE.lock().await.remove(&id) };
@@ -1721,8 +1847,10 @@ pub(crate) fn forget_download(id: u64) {
             return;
         };
         // Files stay on disk (cancel/retry, eviction, remove/Undo), so a
-        // later add of this payload may reopen them.
-        mark_resume_hint(&active.hash_hex, std::path::Path::new(&active.folder));
+        // later add of this payload at this folder may reopen them.
+        if mark_hint {
+            mark_resume_hint(&active.hash_hex, std::path::Path::new(&active.folder));
+        }
         if let (Some(session), Some(h)) = (session_handle(), active.handle) {
             // Same skip-guard as the orphan sweep: Session::delete panics on metadata-less magnets.
             if h.metadata.load().is_some() {
@@ -1777,10 +1905,9 @@ fn seed_limits_hit(
 /// Evict a finished row from the session unless still seeding (completed rows would otherwise leak RAM one torrent at a time).
 async fn maybe_evict(session: &Session, id: TorrentIdOrHash, finished: bool, seed_finished: bool) {
     if finished && !seed_finished {
-        // Files stay on disk: a later add of this payload may reopen them.
-        if let TorrentIdOrHash::Hash(hash) = &id {
-            mark_resume_hint(&hash.as_string(), std::path::Path::new(""));
-        }
+        // Files stay on disk, but eviction does not know the output
+        // folder, so it cannot grant a folder-bound resume hint; the
+        // existing-files conflict retry re-marks one bound to its folder.
         delete_logged(session, id, "evict finished torrent").await;
     }
 }
@@ -2451,9 +2578,25 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                         // re-guard the recomputed leaf here — a symlink
                         // planted while queued would otherwise divert the
                         // writes. Already-guarded paths reuse as-is.
-                        guard_output_folder(&dest, output_folder_for(&dest, raw_name, multi, &stub))
+                        match guard_output_folder(
+                            &dest,
+                            output_folder_for(&dest, raw_name, multi, &stub),
+                        ) {
+                            Ok(folder) => folder,
+                            Err(e) => {
+                                fail(e.to_string());
+                                return;
+                            }
+                        }
                     };
-                    (hash_hex, hash_id, stub, folder, Adder::File(bytes), entry_paths)
+                    (
+                        hash_hex,
+                        hash_id,
+                        stub,
+                        folder,
+                        Adder::File(bytes),
+                        entry_paths,
+                    )
                 }
                 Err(e) => {
                     fail(format!("{}: {e}", gettext("Invalid torrent file")));

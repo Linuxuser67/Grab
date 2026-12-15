@@ -343,8 +343,18 @@ pub(crate) fn http_client() -> Result<reqwest::Client, String> {
 /// Any destination registered for public-only resolution therefore refuses
 /// the whole guarded client while a proxy is configured.
 fn guarded_proxy_refusal(proxy: Option<&ResolvedProxy>) -> Result<(), String> {
-    let _ = proxy;
-    Ok(())
+    if !proxy.is_some_and(|proxy| !proxy.proxies.is_empty()) {
+        return Ok(());
+    }
+    maybe_prune_unreferenced_handoff_hosts();
+    let hosts = lock_recover(UNTRUSTED_HANDOFF_HOSTS.get_or_init(Default::default));
+    if hosts.is_empty() {
+        return Ok(());
+    }
+    Err(
+        "Refusing this guarded download while a proxy is configured: the proxy would resolve the destination itself, bypassing public-only DNS filtering"
+            .to_string(),
+    )
 }
 
 /// Apply the resolved proxy chain consistently to every attempt-scoped client.

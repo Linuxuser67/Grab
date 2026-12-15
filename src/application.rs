@@ -108,6 +108,10 @@ async fn fetch_remote_torrent_bytes(
 /// Fetch a remote .torrent URL and run it through the torrent intake, mirroring
 /// the local .torrent file path: the picker for multi-file torrents, direct
 /// enqueue otherwise.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the manual-redirect fetch joined the established intake parameter list; grouping them would churn every caller"
+)]
 async fn intake_remote_torrent(
     manager: Rc<DownloadManager>,
     toasts: Rc<adw::ToastOverlay>,

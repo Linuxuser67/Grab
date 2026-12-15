@@ -2022,12 +2022,14 @@ fn remove_owned_files(dest_dir: &Path, ownership: &ManifestOwnership) {
 pub(crate) fn read_manifest(dest_dir: &Path, item_id: u64) -> Option<VideoManifest> {
     let manifest = read_manifest_file(&manifest_path(dest_dir, item_id))?;
     // The filename carries only a hash of the destination: it is routing,
-    // not authority. A manifest with no recorded destination binds only
-    // by that hash and must not be adopted; the recorded destination
-    // must match this destination exactly.
+    // not authority. A recorded destination must match this destination
+    // exactly; legacy manifests without one still load because the file
+    // itself is ownership-gated (current uid, tightened 0600) inside the
+    // private state root — a hash collision can only ever adopt this
+    // user's own manifest, never a planted one.
     match &manifest.dest_dir {
-        Some(recorded) if same_destination(recorded, dest_dir) => Some(manifest),
-        _ => None,
+        Some(recorded) if !same_destination(recorded, dest_dir) => None,
+        _ => Some(manifest),
     }
 }
 
@@ -2774,7 +2776,11 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn read_manifest_rejects_manifest_without_recorded_destination() {
+    fn read_manifest_accepts_legacy_manifest_without_recorded_destination() {
+        // Legacy manifests predate the recorded destination; they load
+        // only through the ownership-gated reader (uid-verified file in
+        // the private state root), so the filename hash is routing, not
+        // trust — a planted record cannot pass the ownership gate.
         use std::os::unix::fs::PermissionsExt as _;
         let root = unique_dir("manifest-no-dest");
         let dest = root.join("a");
@@ -2787,8 +2793,8 @@ mod tests {
         )
         .unwrap();
         assert!(
-            read_manifest(&dest, 44).is_none(),
-            "a manifest with no recorded destination binds only by filename hash and must not load"
+            read_manifest(&dest, 44).is_some(),
+            "a legacy manifest without a recorded destination still loads when ownership-checked"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -2727,8 +2727,10 @@ async fn prepare_playlist_destination(
     title: String,
 ) -> Result<String, String> {
     match gio::spawn_blocking(move || {
-        let dir = existing_destination
-            .unwrap_or_else(|| crate::file_names::collection_subdir(&base_dir, &title));
+        let dir = match existing_destination {
+            Some(dir) => dir,
+            None => crate::file_names::collection_subdir(&base_dir, &title)?,
+        };
         let path = std::path::Path::new(&dir);
         let metadata = std::fs::symlink_metadata(path)?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {

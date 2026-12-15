@@ -3710,7 +3710,8 @@ fn delete_download_magnet_with_unavailable_metadata_removes_row_and_preserves_pa
         magnet_name.replace(' ', "+")
     );
     let owned_folder =
-        crate::torrent::guard_output_folder(&dir, std::path::PathBuf::from(&foreign));
+        crate::torrent::guard_output_folder(&dir, std::path::PathBuf::from(&foreign))
+            .expect("guarded folder");
     assert_ne!(
         owned_folder, foreign,
         "the engine must dedupe around a non-directory leaf"
@@ -3996,8 +3997,10 @@ fn collection_subdir_reuses_titled_folder() {
     let base = std::env::temp_dir().join(format!("grab-collsub-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let base_s = base.to_string_lossy().into_owned();
-    let first = crate::file_names::collection_subdir(&base_s, "My Mix: Vol. 1/Deluxe");
-    let second = crate::file_names::collection_subdir(&base_s, "My Mix: Vol. 1/Deluxe");
+    let first = crate::file_names::collection_subdir(&base_s, "My Mix: Vol. 1/Deluxe")
+        .expect("collection subdir");
+    let second = crate::file_names::collection_subdir(&base_s, "My Mix: Vol. 1/Deluxe")
+        .expect("collection subdir");
     assert_eq!(first, second);
     assert!(std::path::Path::new(&first).is_dir());
     assert!(first.ends_with("My Mix: Vol. 1_Deluxe"));
@@ -4016,7 +4019,8 @@ fn collection_subdir_dodges_planted_symlink() {
     let target = base.join("elsewhere");
     std::fs::create_dir_all(&target).unwrap();
     std::os::unix::fs::symlink(&target, base.join("My Mix")).unwrap();
-    let got = crate::file_names::collection_subdir(&base.to_string_lossy(), "My Mix");
+    let got = crate::file_names::collection_subdir(&base.to_string_lossy(), "My Mix")
+        .expect("collection subdir");
     assert!(got.ends_with("My Mix (1)"), "unexpected: {got}");
     assert!(std::path::Path::new(&got).is_dir());
     // Nothing was created through the link.
@@ -4032,7 +4036,8 @@ fn collection_subdir_dodges_stray_file() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     std::fs::write(base.join("My Mix"), b"squatter").unwrap();
-    let got = crate::file_names::collection_subdir(&base.to_string_lossy(), "My Mix");
+    let got = crate::file_names::collection_subdir(&base.to_string_lossy(), "My Mix")
+        .expect("collection subdir");
     assert!(got.ends_with("My Mix (1)"), "unexpected: {got}");
     assert!(std::path::Path::new(&got).is_dir());
     let _ = std::fs::remove_dir_all(&base);

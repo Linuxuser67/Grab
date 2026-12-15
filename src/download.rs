@@ -2134,7 +2134,7 @@ impl DownloadManager {
 
         // Collection folder creation and readdir can block on network mounts.
         let prepared = gio::spawn_blocking(move || {
-            let dest_dir = crate::file_names::collection_subdir(&base_dir, &title);
+            let dest_dir = crate::file_names::collection_subdir(&base_dir, &title)?;
             crate::video_staging::try_dir_file_names(std::path::Path::new(&dest_dir))
                 .map(|_| dest_dir)
         })

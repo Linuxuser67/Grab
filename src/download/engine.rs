@@ -275,7 +275,11 @@ impl DownloadManager {
                             // Re-guard the recorded folder at spawn time; a symlink may have
                             // been planted after intake. Never follow it outside the destination.
                             let guarded =
-                                crate::torrent::guard_output_folder(&dir, recorded_path.clone());
+                                crate::torrent::guard_output_folder(&dir, recorded_path.clone())
+                                    .map_err(|error| {
+                                        gettext("Could not create the download folder: {error}")
+                                            .replace("{error}", &error.to_string())
+                                    })?;
                             let output_dir = (guarded != recorded_path)
                                 .then(|| guarded.to_string_lossy().into_owned());
                             if output_dir.is_none() && guarded.parent() != Some(dir.as_path()) {

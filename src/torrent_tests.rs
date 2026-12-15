@@ -185,10 +185,50 @@ async fn add_conflict_error_matches_the_real_librqbit_overwrite_error() {
 #[test]
 fn resume_hint_is_consumed_once() {
     let hash = "0123456789abcdef0123456789abcdef01234567";
-    assert!(!take_resume_hint(hash));
-    mark_resume_hint(hash);
-    assert!(take_resume_hint(hash));
-    assert!(!take_resume_hint(hash));
+    let folder = std::path::Path::new("/tmp/hint-folder");
+    assert!(!take_resume_hint(hash, folder));
+    mark_resume_hint(hash, folder);
+    assert!(take_resume_hint(hash, folder));
+    assert!(!take_resume_hint(hash, folder));
+}
+
+#[test]
+fn resume_hint_is_bound_to_its_folder() {
+    let hash = "fedcba9876543210fedcba9876543210fedcba98";
+    mark_resume_hint(hash, std::path::Path::new("/tmp/hint-folder-a"));
+    assert!(
+        !take_resume_hint(hash, std::path::Path::new("/tmp/hint-folder-b")),
+        "a hint from one folder must not grant overwrite at another"
+    );
+    assert!(take_resume_hint(
+        hash,
+        std::path::Path::new("/tmp/hint-folder-a")
+    ));
+}
+
+#[test]
+#[cfg(unix)]
+fn interior_symlink_escape_is_detected() {
+    let root = std::env::temp_dir().join(format!("grab-interior-symlink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join("out");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(folder.join("real")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("sub")).unwrap();
+    assert!(torrent_interior_symlink_escape(
+        &folder,
+        &[std::path::PathBuf::from("sub/file.mkv")]
+    ));
+    assert!(!torrent_interior_symlink_escape(
+        &folder,
+        &[std::path::PathBuf::from("real/file.mkv")]
+    ));
+    assert!(!torrent_interior_symlink_escape(
+        &folder,
+        &[std::path::PathBuf::from("missing/file.mkv")]
+    ));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -215,6 +255,7 @@ async fn resumed_handle_releases_the_active_lock() {
             id,
             Active {
                 hash_hex: "aa".to_string(),
+                folder: String::new(),
                 generation: 1,
                 handle: None,
                 paused: false,
@@ -278,6 +319,7 @@ fn hostile_session_entry_deleted_only_when_actually_hostile() {
 fn remove_if_generation_only_removes_the_matching_claim() {
     let sorted = |generation: u64| Active {
         hash_hex: "aa".to_string(),
+        folder: String::new(),
         generation,
         handle: None,
         paused: false,
@@ -300,13 +342,14 @@ fn claim_slot_drops_a_stale_resume_hint_when_the_hash_changes() {
         7,
         Active {
             hash_hex: "aa".to_string(),
+            folder: String::new(),
             generation: 1,
             handle: None,
             paused: false,
             resume_once: true,
         },
     );
-    assert!(claim_slot(&mut active, 7, "bb").is_ok());
+    assert!(claim_slot(&mut active, 7, "bb", std::path::Path::new("/tmp")).is_ok());
     assert!(!active.get(&7).unwrap().resume_once);
 }
 
@@ -604,7 +647,7 @@ fn archive_path_and_directory_creation_refuse_a_symlinked_root() {
     let pseudo_url = format!("torrent:{}", root_link.join("stale.torrent").display());
     assert_eq!(archive_path_for_url_in(&root_link, &pseudo_url), None);
     assert!(
-        ensure_archive_dir(&root_link).is_err(),
+        ArchiveDir::open(&root_link).is_err(),
         "archive writes must reject a symlinked root"
     );
     assert_eq!(
@@ -616,7 +659,7 @@ fn archive_path_and_directory_creation_refuse_a_symlinked_root() {
 
 #[cfg(unix)]
 #[test]
-fn ensure_archive_dir_tightens_loose_owned_root() {
+fn archive_dir_open_tightens_loose_owned_root() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let base =
@@ -627,7 +670,7 @@ fn ensure_archive_dir_tightens_loose_owned_root() {
     // is tightened to owner-only instead of trusted loose.
     std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    ensure_archive_dir(&base).expect("owned loose archive root is tightened");
+    ArchiveDir::open(&base).expect("owned loose archive root is tightened");
 
     assert_eq!(
         std::fs::metadata(&base).unwrap().permissions().mode() & 0o077,
@@ -1446,7 +1489,7 @@ fn guard_output_folder_dedupes_planted_symlink() {
     std::fs::create_dir_all(&target).unwrap();
     std::os::unix::fs::symlink(&target, base.join("Big Torrent")).unwrap();
 
-    let guarded = guard_output_folder(&base, base.join("Big Torrent"));
+    let guarded = guard_output_folder(&base, base.join("Big Torrent")).expect("guarded folder");
     // Deduped past the squatter, never through it.
     assert_ne!(guarded, base.join("Big Torrent"));
     assert!(guarded.is_dir() && !guarded.is_symlink());
@@ -1464,7 +1507,10 @@ fn guard_output_folder_reuses_real_dir() {
     let existing = base.join("Big Torrent");
     std::fs::create_dir_all(&existing).unwrap();
 
-    assert_eq!(guard_output_folder(&base, existing.clone()), existing);
+    assert_eq!(
+        guard_output_folder(&base, existing.clone()).expect("guarded folder"),
+        existing
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -1475,7 +1521,10 @@ fn guard_output_folder_leaves_flat_dest_alone() {
     std::fs::create_dir_all(&base).unwrap();
 
     // The dest dir itself (flat single-file download): no leaf to guard.
-    assert_eq!(guard_output_folder(&base, base.clone()), base);
+    assert_eq!(
+        guard_output_folder(&base, base.clone()).expect("guarded folder"),
+        base
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 

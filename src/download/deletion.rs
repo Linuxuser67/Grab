@@ -568,7 +568,7 @@ impl DownloadManager {
                 }
                 let result = execute_delete_operation(operation);
                 if result.is_ok() && torrent_url.is_some() {
-                    crate::torrent::forget_download(id);
+                    crate::torrent::forget_download_after_trash(id);
                 }
                 schedule_trash_completion(locks, id, result, completion_tx, worker_lease);
             })

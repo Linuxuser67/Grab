@@ -780,6 +780,21 @@ fn sweep_session_orphans_without_session_is_noop() {
 }
 
 #[test]
+fn metadata_less_session_torrent_is_paused_not_left_running() {
+    use crate::torrent::SessionTorrentDisposition;
+    assert_eq!(
+        session_torrent_disposition(true),
+        SessionTorrentDisposition::Delete,
+        "resolved metadata can be deleted from the session"
+    );
+    assert_eq!(
+        session_torrent_disposition(false),
+        SessionTorrentDisposition::PauseAndKeep,
+        "metadata-less magnets panic on delete and must be paused, not left running"
+    );
+}
+
+#[test]
 fn bps_maps_limits() {
     // Empty and zero mean unlimited; values beyond u32 stay unlimited instead of truncating.
     assert_eq!(bps(None), None);

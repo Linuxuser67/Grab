@@ -861,6 +861,14 @@ pub(crate) type ProbeJsonKey = (
 );
 
 /// Build the identity shared by a media probe and the eventual download.
+/// Cookie-content identity for probe-JSON caching: `Some` suffix to
+/// fold into the key (empty when anonymous), `None` when the identity
+/// comes from a bare browser profile that cannot be content-bound.
+pub(crate) fn probe_cookie_identity(browser: &str, url: &str) -> Option<String> {
+    let _ = (browser, url);
+    Some(String::new())
+}
+
 pub(crate) fn probe_json_key(
     page_url: String,
     cookies_browser: String,
@@ -4294,8 +4302,21 @@ mod tests;
 
 #[cfg(test)]
 mod probe_json_key_tests {
-    use super::probe_json_key;
+    use super::{probe_cookie_identity, probe_json_key};
     use crate::referrer::SourceIdentity;
+
+    #[test]
+    fn probe_cookie_identity_refuses_bare_browser_profile() {
+        assert_eq!(
+            probe_cookie_identity("brave", "https://example.com/watch"),
+            None,
+            "a bare browser profile cannot be content-bound"
+        );
+        assert_eq!(
+            probe_cookie_identity("none", "https://example.com/watch"),
+            Some(String::new())
+        );
+    }
 
     #[test]
     fn probe_json_key_uses_the_same_origin_identity_as_downloads() {

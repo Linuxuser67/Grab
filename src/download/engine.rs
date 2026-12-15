@@ -2461,9 +2461,12 @@ impl DownloadManager {
         let probe_json_key = crate::download::probe_json_key(
             page_url.clone(),
             format!(
-                "{}{}",
+                "{}{}{}",
                 cookies_browser,
-                crate::download_auth::probe_identity_suffix(login.as_ref())
+                crate::download_auth::probe_identity_suffix(login.as_ref()),
+                crate::download::probe_cookie_identity(&cookies_browser, &page_url)
+                    .as_deref()
+                    .unwrap_or("#cookies:browser-profile")
             ),
             proxy.as_ref().map(|p| p.cli_url.clone()),
             referer.as_deref(),

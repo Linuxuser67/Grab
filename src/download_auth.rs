@@ -1012,10 +1012,17 @@ mod tests {
     }
 
     #[test]
-    fn probe_suffix_names_the_user_only() {
+    fn probe_suffix_binds_username_and_password() {
         let login = LoginCredentials::new("alice".into(), "s3cret".into()).unwrap();
-        assert_eq!(probe_identity_suffix(Some(&login)), "#login:alice");
+        let suffix = probe_identity_suffix(Some(&login));
+        assert!(suffix.starts_with("#login:alice:"), "{suffix}");
+        assert!(!suffix.contains("s3cret"));
+        let rotated = LoginCredentials::new("alice".into(), "rotated".into()).unwrap();
+        assert_ne!(
+            suffix,
+            probe_identity_suffix(Some(&rotated)),
+            "a rotated password must not hit the previous password's cache entry"
+        );
         assert_eq!(probe_identity_suffix(None), "");
-        assert!(!probe_identity_suffix(Some(&login)).contains("s3cret"));
     }
 }

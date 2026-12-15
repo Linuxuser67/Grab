@@ -187,10 +187,7 @@ fn lock_resume_hints() -> std::sync::MutexGuard<'static, HashSet<(String, String
 /// belongs to the folder whose files were kept, never to a later add of
 /// the same hash at a different destination.
 fn mark_resume_hint(hash_hex: &str, folder: &std::path::Path) {
-    lock_resume_hints().insert((
-        hash_hex.to_string(),
-        folder.to_string_lossy().into_owned(),
-    ));
+    lock_resume_hints().insert((hash_hex.to_string(), folder.to_string_lossy().into_owned()));
 }
 
 /// Consume the one-shot overwrite permission for this payload at `folder`.
@@ -456,9 +453,8 @@ impl ArchiveDir {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt as _;
-            let c_from =
-                std::ffi::CString::new(std::path::Path::new(from).as_os_str().as_bytes())
-                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid name"))?;
+            let c_from = std::ffi::CString::new(std::path::Path::new(from).as_os_str().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid name"))?;
             let c_to = std::ffi::CString::new(std::path::Path::new(to).as_os_str().as_bytes())
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid name"))?;
             rustix::fs::renameat(&self.fd, &c_from, &self.fd, &c_to)?;

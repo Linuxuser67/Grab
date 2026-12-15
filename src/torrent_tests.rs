@@ -1501,7 +1501,10 @@ fn guard_output_folder_reuses_real_dir() {
     let existing = base.join("Big Torrent");
     std::fs::create_dir_all(&existing).unwrap();
 
-    assert_eq!(guard_output_folder(&base, existing.clone()).expect("guarded folder"), existing);
+    assert_eq!(
+        guard_output_folder(&base, existing.clone()).expect("guarded folder"),
+        existing
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -1512,7 +1515,10 @@ fn guard_output_folder_leaves_flat_dest_alone() {
     std::fs::create_dir_all(&base).unwrap();
 
     // The dest dir itself (flat single-file download): no leaf to guard.
-    assert_eq!(guard_output_folder(&base, base.clone()).expect("guarded folder"), base);
+    assert_eq!(
+        guard_output_folder(&base, base.clone()).expect("guarded folder"),
+        base
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 

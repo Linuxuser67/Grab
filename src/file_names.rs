@@ -1000,7 +1000,9 @@ mod tests {
         std::fs::create_dir_all(&target).unwrap();
         plant_symlink(&base.join("My Show"), &target);
 
-        let got = PathBuf::from(collection_subdir(base.to_str().unwrap(), "My Show").expect("collection subdir"));
+        let got = PathBuf::from(
+            collection_subdir(base.to_str().unwrap(), "My Show").expect("collection subdir"),
+        );
         assert_ne!(got, base.join("My Show"));
         assert!(got.is_dir() && !got.is_symlink());
         // Nothing was written through the link.

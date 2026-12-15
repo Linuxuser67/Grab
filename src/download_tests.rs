@@ -11017,21 +11017,53 @@ fn declared_total_exceeds_free_space_covers_remaining_and_unknown() {
     use crate::download_fetch::declared_total_exceeds_free_space;
     let mib = 1024 * 1024;
     // Declared total: remaining plus the 8 MiB floor reserve must fit.
-    assert!(!declared_total_exceeds_free_space(Some(100 * mib), 0, Some(108 * mib)));
-    assert!(declared_total_exceeds_free_space(Some(100 * mib), 0, Some(107 * mib)));
+    assert!(!declared_total_exceeds_free_space(
+        Some(100 * mib),
+        0,
+        Some(108 * mib)
+    ));
+    assert!(declared_total_exceeds_free_space(
+        Some(100 * mib),
+        0,
+        Some(107 * mib)
+    ));
     // Near completion only the remaining bytes plus the floor count.
-    assert!(!declared_total_exceeds_free_space(Some(100 * mib), 99 * mib, Some(9 * mib)));
-    assert!(declared_total_exceeds_free_space(Some(100 * mib), 99 * mib, Some(8 * mib)));
+    assert!(!declared_total_exceeds_free_space(
+        Some(100 * mib),
+        99 * mib,
+        Some(9 * mib)
+    ));
+    assert!(declared_total_exceeds_free_space(
+        Some(100 * mib),
+        99 * mib,
+        Some(8 * mib)
+    ));
     // Unreported free space fails closed for both total kinds.
     assert!(declared_total_exceeds_free_space(Some(100), 0, None));
     assert!(declared_total_exceeds_free_space(None, 0, None));
     // Unknown total keeps the existing reserve scaling.
     assert!(!declared_total_exceeds_free_space(None, 0, Some(8 * mib)));
-    assert!(declared_total_exceeds_free_space(None, 0, Some(8 * mib - 1)));
-    assert!(!declared_total_exceeds_free_space(None, 64 * mib, Some(64 * mib)));
-    assert!(declared_total_exceeds_free_space(None, 64 * mib, Some(63 * mib)));
+    assert!(declared_total_exceeds_free_space(
+        None,
+        0,
+        Some(8 * mib - 1)
+    ));
+    assert!(!declared_total_exceeds_free_space(
+        None,
+        64 * mib,
+        Some(64 * mib)
+    ));
+    assert!(declared_total_exceeds_free_space(
+        None,
+        64 * mib,
+        Some(63 * mib)
+    ));
     // Already past the declared total saturates the remaining count.
-    assert!(!declared_total_exceeds_free_space(Some(100), 200, Some(8 * mib)));
+    assert!(!declared_total_exceeds_free_space(
+        Some(100),
+        200,
+        Some(8 * mib)
+    ));
 }
 
 #[test]

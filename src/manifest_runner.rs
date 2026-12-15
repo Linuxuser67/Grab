@@ -630,6 +630,7 @@ mod pre_muxed_hls_ts_tests {
                 &mut abort,
             )
             .await
+            .expect("no stop intent is queued")
         );
     }
 
@@ -3033,7 +3034,20 @@ pub(crate) async fn run_manifest_download(
             )
             .await
             .map_err(ManifestRunError::Failed)?;
-            if hls_ts_passthrough_is_valid(&ffmpeg, &part, job.item_id, &mut abort).await {
+            let passthrough_valid =
+                match hls_ts_passthrough_is_valid(&ffmpeg, &part, job.item_id, &mut abort).await {
+                    Ok(valid) => valid,
+                    Err(crate::video::StopIntent::Pause) => {
+                        return Ok(ManifestOutcome::Paused);
+                    }
+                    Err(crate::video::StopIntent::Discard) => {
+                        return Ok(ManifestOutcome::Aborted);
+                    }
+                    // Finish consumed by the probe: fall through to the mux,
+                    // whose stop select observes the terminated channel.
+                    Err(crate::video::StopIntent::Finish) => false,
+                };
+            if passthrough_valid {
                 (
                     ManifestFinalizationMode::PublishConcatenatedHlsTs,
                     false,
@@ -5842,14 +5856,27 @@ fn manifest_output_container(path: &Path) -> Result<ManifestContainer, ManifestR
     })
 }
 
+/// ffprobe outcome: a validation failure, or a stop intent that cut the
+/// probe short so the caller can apply Pause/Discard immediately.
+#[derive(Debug)]
+enum ProbeError {
+    Stopped(crate::video::StopIntent),
+    Failed(ManifestRunError),
+}
+
+impl From<ManifestRunError> for ProbeError {
+    fn from(error: ManifestRunError) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// Validate the streams in an assembled HLS MPEG-TS part without writing a
 /// second media file. The input is already the requested output container.
 async fn validate_pre_muxed_hls_transport_stream(
     ffmpeg: &Path,
     input: &Path,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-) -> Result<(), ManifestRunError> {
-    let _ = abort;
+) -> Result<(), ProbeError> {
     let ffprobe = ffmpeg.with_file_name("ffprobe");
     let mut command = tokio::process::Command::new(&ffprobe);
     command.kill_on_drop(true);
@@ -5867,34 +5894,42 @@ async fn validate_pre_muxed_hls_transport_stream(
             "mpegts",
         ])
         .arg(input);
-    let output = tokio::time::timeout(Duration::from_secs(15), command.output())
-        .await
-        .map_err(|_| {
-            ManifestRunError::Failed(format!(
-                "ffprobe timed out while validating the assembled HLS MPEG-TS stream {}",
-                input.display()
-            ))
-        })?
-        .map_err(|error| {
-            ManifestRunError::Failed(format!(
-                "Could not validate the assembled HLS MPEG-TS stream with {}: {error}",
-                ffprobe.display()
-            ))
-        })?;
+    let timed = tokio::time::timeout(Duration::from_secs(15), command.output());
+    let output = tokio::select! {
+        biased;
+        stop = &mut *abort => {
+            return Err(ProbeError::Stopped(crate::video::stop_intent_or_pause(
+                stop,
+            )));
+        }
+        result = timed => result
+            .map_err(|_| {
+                ManifestRunError::Failed(format!(
+                    "ffprobe timed out while validating the assembled HLS MPEG-TS stream {}",
+                    input.display()
+                ))
+            })?
+            .map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not validate the assembled HLS MPEG-TS stream with {}: {error}",
+                    ffprobe.display()
+                ))
+            })?,
+    };
     if !output.status.success() {
-        return Err(ManifestRunError::Failed(format!(
+        return Err(ProbeError::Failed(ManifestRunError::Failed(format!(
             "ffprobe rejected the assembled HLS MPEG-TS stream: {}",
             String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        ))));
     }
     let streams = String::from_utf8_lossy(&output.stdout);
     if !streams
         .lines()
         .any(|line| matches!(line, "codec_type=video" | "codec_type=audio"))
     {
-        return Err(ManifestRunError::Failed(
+        return Err(ProbeError::Failed(ManifestRunError::Failed(
             "The assembled HLS MPEG-TS stream contains no audio or video stream".to_string(),
-        ));
+        )));
     }
     const MPEG_TS_PACKET_SIZE: u64 = 188;
     let file_size = tokio::fs::metadata(input)
@@ -5907,9 +5942,9 @@ async fn validate_pre_muxed_hls_transport_stream(
         })?
         .len();
     if file_size % MPEG_TS_PACKET_SIZE != 0 {
-        return Err(ManifestRunError::Failed(format!(
+        return Err(ProbeError::Failed(ManifestRunError::Failed(format!(
             "The assembled HLS MPEG-TS stream ends with an incomplete {MPEG_TS_PACKET_SIZE}-byte transport packet (file size: {file_size} bytes)"
-        )));
+        ))));
     }
     Ok(())
 }
@@ -5921,17 +5956,18 @@ async fn hls_ts_passthrough_is_valid(
     input: &Path,
     item_id: u64,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-) -> bool {
+) -> Result<bool, crate::video::StopIntent> {
     match validate_pre_muxed_hls_transport_stream(ffmpeg, input, abort).await {
-        Ok(()) => true,
-        Err(error) => {
+        Ok(()) => Ok(true),
+        Err(ProbeError::Failed(error)) => {
             tracing::warn!(
                 item_id,
                 error = %error,
                 "assembled HLS MPEG-TS failed passthrough validation; falling back to FFmpeg remux"
             );
-            false
+            Ok(false)
         }
+        Err(ProbeError::Stopped(intent)) => Err(intent),
     }
 }
 
@@ -6754,8 +6790,7 @@ async fn probe_first_video_pts(
     input: &Path,
     demuxer: Option<&'static str>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-) -> Result<f64, ManifestRunError> {
-    let _ = abort;
+) -> Result<f64, ProbeError> {
     let probe_snapshot = if is_hls_playlist_input(input) {
         Some(create_hls_probe_snapshot(input).await?)
     } else {
@@ -6775,7 +6810,7 @@ async fn probe_first_video_pts(
             command.args(["-protocol_whitelist", "file", "-f", pinned]);
         }
         command.kill_on_drop(true);
-        let output = tokio::time::timeout(
+        let timed = tokio::time::timeout(
             Duration::from_secs(15),
             command
                 .args([
@@ -6793,36 +6828,44 @@ async fn probe_first_video_pts(
                 ])
                 .arg(probe_input)
                 .output(),
-        )
-        .await
-        .map_err(|_| {
-            ManifestRunError::Failed(format!(
-                "ffprobe timed out while reading the first video packet from {}",
-                probe_input.display()
-            ))
-        })?
-        .map_err(|error| {
-            ManifestRunError::Failed(format!(
-                "Could not start ffprobe {}: {error}",
-                ffprobe.display()
-            ))
-        })?;
+        );
+        let output = tokio::select! {
+            biased;
+            stop = &mut *abort => {
+                return Err(ProbeError::Stopped(crate::video::stop_intent_or_pause(
+                    stop,
+                )));
+            }
+            result = timed => result
+                .map_err(|_| {
+                    ManifestRunError::Failed(format!(
+                        "ffprobe timed out while reading the first video packet from {}",
+                        probe_input.display()
+                    ))
+                })?
+                .map_err(|error| {
+                    ManifestRunError::Failed(format!(
+                        "Could not start ffprobe {}: {error}",
+                        ffprobe.display()
+                    ))
+                })?,
+        };
         if !output.status.success() {
-            return Err(ManifestRunError::Failed(format!(
+            return Err(ProbeError::Failed(ManifestRunError::Failed(format!(
                 "ffprobe could not read the first video packet from {}: {}",
                 probe_input.display(),
                 String::from_utf8_lossy(&output.stderr).trim()
-            )));
+            ))));
         }
         String::from_utf8_lossy(&output.stdout)
             .lines()
             .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
             .filter(|timestamp| timestamp.is_finite())
             .ok_or_else(|| {
-                ManifestRunError::Failed(format!(
+                ProbeError::Failed(ManifestRunError::Failed(format!(
                     "ffprobe returned no finite first video packet timestamp for {}",
                     probe_input.display()
-                ))
+                )))
             })
     }
     .await;
@@ -6831,7 +6874,7 @@ async fn probe_first_video_pts(
         match remove_regular_file_if_present(&snapshot).await {
             Ok(()) => {}
             Err(error) if probe_result.is_ok() => {
-                return Err(ManifestRunError::Failed(error));
+                return Err(ProbeError::Failed(ManifestRunError::Failed(error)));
             }
             Err(error) => tracing::warn!(
                 probe_playlist = %snapshot.display(),
@@ -7061,8 +7104,26 @@ async fn run_ffmpeg_with_offsets_timeout(
     }
 
     let preserved_video_start_pts = if options.timestamp_policy == InputTimestampPolicy::Preserve {
-        let first_video_pts =
-            probe_first_video_pts(ffmpeg, video_input.path, video_input.demuxer, abort).await?;
+        let first_video_pts = match probe_first_video_pts(
+            ffmpeg,
+            video_input.path,
+            video_input.demuxer,
+            abort,
+        )
+        .await
+        {
+            Ok(pts) => pts,
+            Err(ProbeError::Stopped(intent)) => {
+                return Ok(match intent {
+                    crate::video::StopIntent::Pause => ManifestMuxOutcome::Paused,
+                    crate::video::StopIntent::Discard => ManifestMuxOutcome::Aborted,
+                    // Finish consumed by the probe: preserve the media and
+                    // pause rather than mux without the preserved offset.
+                    crate::video::StopIntent::Finish => ManifestMuxOutcome::Paused,
+                });
+            }
+            Err(ProbeError::Failed(error)) => return Err(error),
+        };
         let video_input_offset = video_input
             .timestamp_offset
             .unwrap_or("0")
@@ -7484,8 +7545,11 @@ mod tests {
         let started = std::time::Instant::now();
         let result = validate_pre_muxed_hls_transport_stream(&ffmpeg, &input, &mut abort).await;
         assert!(
-            result.is_err(),
-            "a queued Pause must abort the ffprobe validation instead of waiting for it"
+            matches!(
+                result,
+                Err(ProbeError::Stopped(crate::video::StopIntent::Pause))
+            ),
+            "a queued Pause must abort the ffprobe validation instead of waiting for it: {result:?}"
         );
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),

@@ -1333,12 +1333,14 @@ impl DownloadManager {
             let mtime = this.server_mtime.borrow_mut().remove(&id);
             let keep_server_date = this.settings.keep_server_date();
             // Snapshot the filter before dropping its row-scoped state.
-            let cleanup_selection = cleanup_torrent.then(|| {
-                crate::torrent::finish_cleanup_selection(
-                    st.selection.clone(),
-                    crate::torrent::get_selection(&st.url),
-                )
-            });
+            let cleanup_selection = cleanup_torrent
+                .then(|| {
+                    crate::torrent::finish_cleanup_selection(
+                        st.selection.clone(),
+                        crate::torrent::get_selection(&st.url),
+                    )
+                })
+                .flatten();
             let finished_path = item.file_path();
             let torrent_dest_dir = item.dest_dir().to_string();
             let torrent_output_dir = item.output_dir().to_string();

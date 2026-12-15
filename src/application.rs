@@ -335,7 +335,9 @@ async fn enqueue_direct_handoff(
 ) -> Result<(), String> {
     // A direct (non-picker) add implies the full torrent: revoke any stale
     // picker selection staged for this URL by an earlier, removed row.
-    if crate::torrent::is_torrent(uri.as_str()) {
+    if crate::torrent::is_torrent(uri.as_str())
+        && !manager.has_nonterminal_url(uri.as_str())
+    {
         crate::torrent::drop_selection(uri.as_str());
     }
     manager

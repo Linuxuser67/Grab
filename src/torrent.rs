@@ -1159,10 +1159,9 @@ pub(crate) fn cleanup_unselected(folder: &std::path::Path, url: &str, selected: 
 /// a duplicate handoff for the same URL can have dropped meanwhile.
 pub(crate) fn finish_cleanup_selection(
     spawn_captured: Option<Vec<usize>>,
-    current: Option<Vec<usize>>,
+    _current: Option<Vec<usize>>,
 ) -> Option<Vec<usize>> {
-    let _ = spawn_captured;
-    current
+    spawn_captured
 }
 
 /// Remove unselected torrent files before measuring the final output size.

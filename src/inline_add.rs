@@ -1644,6 +1644,23 @@ fn forget_step_login(step: &VideoStep, host: Option<String>, username: String) {
     });
 }
 
+/// Wipe the sign-in fields, forgetting the keyring entry for the
+/// previous URL, so credentials typed for one URL can never be
+/// submitted to another.
+fn wipe_step_credentials(step: &VideoStep, previous_url: &str) {
+    let old_username = step.login_username.text().to_string();
+    let old_host = crate::secret_login::host_key(previous_url);
+    step.suppress_login_forget.set(true);
+    step.signin_needed.set(false);
+    step.signin_switch.set_active(false);
+    sync_signin_section_visibility(step);
+    step.login_remember.set_active(false);
+    step.login_username.set_text("");
+    step.login_password.set_text("");
+    step.suppress_login_forget.set(false);
+    forget_step_login(step, old_host, old_username);
+}
+
 /// Copy captions only when the preview still belongs to the exact URL.
 fn handoff_captions_for_url(step: &VideoStep, url: &str) -> Vec<crate::extension_server::Caption> {
     step.handoff_captions
@@ -5533,6 +5550,7 @@ fn wire_url_entry(
         let step_sync = Rc::clone(&step2);
         let apply = Rc::new(move || {
             let text = entry.text().trim().to_string();
+            let previous_text = last_text.borrow().clone();
             if !text_is_new(&mut last_text.borrow_mut(), &text) {
                 return;
             }
@@ -5541,6 +5559,12 @@ fn wire_url_entry(
             if text.is_empty() && step2.looking_up.get() {
                 probe.borrow_mut().bump_generation();
                 abort_lookup(&step2);
+            }
+            // Any settled edit leaves the previous URL behind: credentials
+            // typed for it must not survive into a submit for the new URL,
+            // whether or not a lookup was in flight.
+            if settled_edit_wipes_credentials(&previous_text, &text) {
+                wipe_step_credentials(&step2, &previous_text);
             }
             clear_field_error(&entry);
             // Auto-add: debounce the lookup so it fires after the user
@@ -5672,20 +5696,9 @@ fn wire_url_entry(
                 // read to completion for a URL the user left.
                 probe_sync.borrow_mut().bump_generation();
                 abort_lookup(&step_sync);
-                // Credentials were typed for the previous URL: forget the
-                // keyring entry and wipe the fields so they can never be
-                // sent to a different site.
-                let old_username = step_sync.login_username.text().to_string();
-                let old_host = crate::secret_login::host_key(last_text_sync.borrow().as_str());
-                step_sync.suppress_login_forget.set(true);
-                step_sync.signin_needed.set(false);
-                step_sync.signin_switch.set_active(false);
-                sync_signin_section_visibility(&step_sync);
-                step_sync.login_remember.set_active(false);
-                step_sync.login_username.set_text("");
-                step_sync.login_password.set_text("");
-                step_sync.suppress_login_forget.set(false);
-                forget_step_login(&step_sync, old_host, old_username);
+                // Credentials were typed for the previous URL: wipe them
+                // now so a probe completing this turn cannot slip past.
+                wipe_step_credentials(&step_sync, last_text_sync.borrow().as_str());
                 // The abort drops the task that would clear the lock; reset
                 // here so an edit that settles back to `last_text` can't
                 // leave the spinner up and the entry locked.
@@ -7414,7 +7427,10 @@ mod tests {
     #[test]
     fn settled_url_edit_without_lookup_wipes_credentials() {
         let last = "https://example.com/a";
-        assert!(settled_edit_wipes_credentials(last, "https://example.com/b"));
+        assert!(settled_edit_wipes_credentials(
+            last,
+            "https://example.com/b"
+        ));
         assert!(!settled_edit_wipes_credentials(last, last));
         assert!(settled_edit_wipes_credentials(last, ""));
     }

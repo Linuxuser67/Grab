@@ -27,6 +27,9 @@ const MAX_TEMPLATE_STRING_BYTES: usize = 4 * 1024;
 const MAX_SUBSTITUTED_TEMPLATE_BYTES: usize = 8 * 1024;
 /// Aggregate cap on retained substituted URLs across one expansion.
 const MAX_EXPANDED_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+/// Aggregate cap on retained addressing (cloned timelines/lists plus
+/// their strings) across every representation of one parse.
+const MAX_RETAINED_ADDRESSING_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LIST_MEDIA_TOTAL_BYTES: usize = 256 * 1024;
 const MAX_ADAPTATION_MIME_BYTES: usize = 256;
 const MAX_ADAPTATION_CODECS_BYTES: usize = 2 * 1024;
@@ -582,6 +585,7 @@ pub(crate) fn parse_dash_manifest_at(
     let mut audio_representations = Vec::new();
     let mut subtitle_representations = Vec::new();
     let mut total_duration = Duration::ZERO;
+    let mut retained_addressing = 0usize;
     let mut previous_period_end = Duration::ZERO;
     let mut previous_period_duration = Duration::ZERO;
 
@@ -758,6 +762,9 @@ pub(crate) fn parse_dash_manifest_at(
 
                 let representation_base =
                     resolve_base_url(adaptation_base.clone(), &representation.BaseURL)?;
+                if representation_base.as_str().len() > MAX_BASE_URL_BYTES {
+                    continue;
+                }
                 let mut addressing = effective_addressing(
                     period,
                     adaptation,
@@ -769,6 +776,7 @@ pub(crate) fn parse_dash_manifest_at(
                         .ok_or(DashError::Parse)?
                         .segment_list_presentation_time_offset
                         .unwrap_or(0),
+                    &mut retained_addressing,
                 )?;
                 let base_url_offset = effective_base_url_availability_offset(
                     [
@@ -1698,6 +1706,49 @@ fn track_kind(
     }
 }
 
+/// Retained bytes one representation's addressing clones into the plan.
+fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
+    let initialization_bytes = |initialization: &Option<DashInitialization>| match initialization {
+        Some(DashInitialization::Template(template)) => template.len(),
+        Some(DashInitialization::Resource { url, .. }) => url.as_deref().map_or(0, str::len),
+        None => 0,
+    };
+    match addressing {
+        DashAddressing::Base(_) => 0,
+        DashAddressing::Template(template) => {
+            let timeline = template.timeline.as_ref().map_or(0, |entries| {
+                entries
+                    .len()
+                    .saturating_mul(std::mem::size_of::<DashTimelineEntry>())
+            });
+            timeline
+                .saturating_add(template.media.len())
+                .saturating_add(initialization_bytes(&template.initialization))
+        }
+        DashAddressing::List(list) => {
+            let segments = list
+                .segments
+                .len()
+                .saturating_mul(std::mem::size_of::<DashListSegment>())
+                .saturating_add(
+                    list.segments
+                        .iter()
+                        .map(|segment| segment.media.len())
+                        .sum::<usize>(),
+                );
+            let timing = list.timing.as_ref().map_or(0, |timing| {
+                timing
+                    .segments
+                    .len()
+                    .saturating_mul(std::mem::size_of::<DashListSegmentTiming>())
+            });
+            segments
+                .saturating_add(timing)
+                .saturating_add(initialization_bytes(&list.initialization))
+        }
+    }
+}
+
 fn effective_addressing(
     period: &dash_mpd_core::Period,
     adaptation: &dash_mpd_core::AdaptationSet,
@@ -1705,6 +1756,7 @@ fn effective_addressing(
     period_duration: Duration,
     is_dynamic: bool,
     segment_list_presentation_time_offset: u64,
+    retained_total: &mut usize,
 ) -> Result<DashAddressing, DashError> {
     if representation.representation_index.is_some() {
         // Indexed addressing is not part of the native profile.
@@ -1801,6 +1853,10 @@ fn effective_addressing(
     {
         return Err(DashError::UnsupportedAddressing);
     }
+    *retained_total = retained_total
+        .checked_add(retained_addressing_bytes(&addressing))
+        .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
+        .ok_or(DashError::LimitExceeded)?;
     Ok(addressing)
 }
 
@@ -2221,6 +2277,10 @@ fn expand_dynamic_list(
         .unwrap_or_else(|| representation.source.base_url.clone());
     let initialization_filename =
         super::resource_filename("dash-live-init", None, &initialization_url, *range);
+    let mut retained_bytes = initialization_url.as_str().len();
+    if retained_bytes > MAX_EXPANDED_MANIFEST_BYTES {
+        return Err(DashError::InvalidSegment);
+    }
     let mut resources = Vec::with_capacity(list.segments.len().saturating_add(1));
     resources.push(DashResource {
         url: initialization_url.clone(),
@@ -2239,6 +2299,12 @@ fn expand_dynamic_list(
             .checked_add(duration)
             .ok_or(DashError::InvalidSegment)?;
         let url = resolve_resource(&representation.source.base_url, &segment.media)?;
+        // Every resolved key is retained until the window filter below,
+        // including out-of-window segments: account before dedup/filter.
+        retained_bytes = retained_bytes
+            .checked_add(url.as_str().len())
+            .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
+            .ok_or(DashError::InvalidSegment)?;
         let url_key = url.as_str().to_owned();
         if let Some(segment_range) = segment.range {
             if whole_resources.contains(&url_key) {
@@ -3039,6 +3105,7 @@ fn expand_list(
 ) -> Result<Vec<DashResource>, DashError> {
     let base_url = &representation.source.base_url;
     let initialization_count = if list.initialization.is_some() { 1 } else { 0 };
+    let mut retained_bytes = 0usize;
     let mut resources = Vec::with_capacity(list.segments.len() + initialization_count);
 
     if let Some(initialization) = &list.initialization {
@@ -3053,6 +3120,10 @@ fn expand_list(
             }
         };
         let filename = super::resource_filename("dash-init", None, &url, range);
+        retained_bytes = retained_bytes
+            .checked_add(url.as_str().len())
+            .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
+            .ok_or(DashError::InvalidSegment)?;
         resources.push(DashResource {
             url,
             range,
@@ -3064,6 +3135,10 @@ fn expand_list(
 
     for (index, segment) in list.segments.iter().enumerate() {
         let url = resolve_resource(base_url, &segment.media)?;
+        retained_bytes = retained_bytes
+            .checked_add(url.as_str().len())
+            .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
+            .ok_or(DashError::InvalidSegment)?;
         let filename = super::resource_filename("dash-segment", Some(index), &url, segment.range);
         resources.push(DashResource {
             url,
@@ -3149,6 +3224,39 @@ mod tests {
             Some("-6.100000000")
         );
         assert_eq!(plan.resources.len(), 1);
+    }
+
+    #[test]
+    fn inherited_timeline_clone_mass_exceeds_aggregate_retained_budget() {
+        let timeline = "<S d=\"1000\"/>".repeat(100_000);
+        let representations: String = (0..16)
+            .map(|index| format!("<Representation id=\"v{index}\" bandwidth=\"1000000\"/>"))
+            .collect();
+        let body = format!(
+            "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT100000S\"><Period><AdaptationSet contentType=\"video\" mimeType=\"video/mp4\"><SegmentTemplate timescale=\"1000\" media=\"seg-$Number$.m4s\" initialization=\"init.mp4\" startNumber=\"1\"><SegmentTimeline>{timeline}</SegmentTimeline></SegmentTemplate>{representations}</AdaptationSet></Period></MPD>"
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &body).is_err(),
+            "16 representations cloning a 100k-entry timeline must exceed the aggregate retained budget"
+        );
+    }
+
+    #[test]
+    fn long_representation_base_cannot_expand_past_expanded_budget() {
+        let segments = "<SegmentURL media=\"s.m4s\"/>".repeat(2_000);
+        let long_base = format!("https://cdn.example.test/{}/", "p".repeat(20_000));
+        let body = format!(
+            "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT4S\"><Period><AdaptationSet contentType=\"video\" mimeType=\"video/mp4\"><Representation id=\"v1\" bandwidth=\"1000000\"><BaseURL>{long_base}</BaseURL><SegmentList timescale=\"1000\">{segments}</SegmentList></Representation></AdaptationSet></Period></MPD>"
+        );
+        // Rejecting at parse (base bound) or at expansion (retained
+        // resolved-URL budget) both close the hole.
+        if let Ok(manifest) = parse_dash_manifest(BASE_URL, &body) {
+            let representation = &manifest.video_representations[0];
+            assert!(
+                plan_dash_representation(&manifest, &representation.key).is_err(),
+                "2,000 resolved URLs under a 20 KiB base must exceed the expanded budget"
+            );
+        }
     }
 
     #[test]

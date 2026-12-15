@@ -64,13 +64,26 @@ const CACHE_MAX_BYTES: usize = 256 * 1024;
 /// secure-dir check used for executables from it, the answer must be
 /// complete, and every cached field must be a well-formed tag/digest.
 fn cached_latest_trusted(stored: &Stored, dir_ok: bool) -> bool {
-    let _ = CACHE_MAX_BYTES;
-    dir_ok && stored.latest.is_complete()
+    if !dir_ok || !stored.latest.is_complete() {
+        return false;
+    }
+    let latest = &stored.latest;
+    let tag_ok = |tag: &Option<String>| {
+        tag.as_deref()
+            .is_some_and(crate::video_tools::valid_release_tag)
+    };
+    tag_ok(&latest.ytdlp)
+        && tag_ok(&latest.deno)
+        && tag_ok(&latest.gallerydl)
+        && latest
+            .gallerydl_digest
+            .as_deref()
+            .is_some_and(crate::video_tools::valid_sha256_digest)
 }
 
-async fn read_cache(path: &Path) -> Option<Stored> {
-    let text = tokio::fs::read_to_string(path).await.ok()?;
-    serde_json::from_str(&text).ok()
+fn read_cache(path: &Path) -> Option<Stored> {
+    let bytes = crate::bounded_file::read_regular_file_bounded(path, CACHE_MAX_BYTES).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 async fn write_cache(path: &Path, stored: &Stored) {
@@ -110,7 +123,7 @@ pub async fn latest(max_age: u64) -> Latest {
         let path = cache_path();
         let dir_ok =
             crate::video_tools::secure_lib_dir(&crate::video_tools::user_lib_dir(), false);
-        if let Some(stored) = read_cache(&path).await
+        if let Some(stored) = read_cache(&path)
             && cached_latest_trusted(&stored, dir_ok)
             && is_fresh(stored.checked_at, now_secs(), max_age)
         {
@@ -175,7 +188,7 @@ mod tests {
 
         let actual = crate::runtime::tokio_rt().block_on(async {
             write_cache(&path, &expected).await;
-            read_cache(&path).await
+            read_cache(&path)
         });
 
         let _ = std::fs::remove_file(&path);
@@ -248,7 +261,7 @@ mod tests {
             serde_json::to_string(&oversized).expect("encode oversized cache"),
         )
         .expect("write oversized cache");
-        let actual = crate::runtime::tokio_rt().block_on(read_cache(&path));
+        let actual = read_cache(&path);
         let _ = std::fs::remove_file(&path);
         assert!(
             actual.is_none(),

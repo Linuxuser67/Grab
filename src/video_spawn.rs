@@ -19,7 +19,13 @@ pub(crate) use crate::runtime::{MAX_STDERR_BYTES, MAX_STDOUT_BYTES, read_bounded
 /// Prepend Grab-managed tools to PATH without hiding system tools. gallery-dl may
 /// delegate HLS/DASH transfers to yt-dlp, which otherwise is invisible in Flatpak.
 pub(crate) fn child_path_with_user_lib() -> Option<std::ffi::OsString> {
-    let mut paths = vec![crate::video_tools::user_lib_dir()];
+    // Only a dir that passes the secure-dir gate tool resolution uses
+    // may lead a subprocess PATH: a loosened or symlinked lib dir must
+    // not put planted helpers first (bare `deno`, gallery-dl, ...).
+    let mut paths = Vec::new();
+    if let Some(dir) = crate::video_tools::secure_user_lib_dir() {
+        paths.push(dir);
+    }
     if let Some(path) = std::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&path));
     }

@@ -429,6 +429,14 @@ fn tool_path_dirs_from(path: &std::ffi::OsStr) -> Vec<PathBuf> {
 /// `/app/bin` (Flatpak), then PATH. A stale user copy cannot pin old tools — the
 /// version floor refuses it. FFmpeg uses [`ffmpeg_search_dirs`] instead: under
 /// Flatpak a user copy must not shadow the runtime.
+/// The user lib dir when it passes the same secure-dir gate tool
+/// resolution applies; `None` when it is symlinked, foreign-owned, or
+/// group/world-writable and must not be trusted with subprocess PATH.
+pub(crate) fn secure_user_lib_dir() -> Option<PathBuf> {
+    let dir = user_lib_dir();
+    secure_lib_dir(&dir, false).then_some(dir)
+}
+
 pub(crate) fn tool_search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     // Only search the user lib dir when it is a private real directory: a

@@ -139,6 +139,7 @@ struct SessionNetworkConfig {
     socks_proxy: Option<String>,
     dht: bool,
     lsd: bool,
+    blocklist_url: Option<String>,
 }
 
 impl SessionNetworkConfig {
@@ -147,7 +148,7 @@ impl SessionNetworkConfig {
             Ok(())
         } else {
             Err(TorrentError::SessionProxyMismatch(gettext(
-                "The torrent engine is already running with different torrent network settings (proxy, DHT, or local discovery). Restart Grab to apply the new settings.",
+                "The torrent engine is already running with different torrent network settings (proxy, DHT, local discovery, or peer blocklist). Restart Grab to apply the new settings.",
             )))
         }
     }
@@ -1608,6 +1609,7 @@ async fn ensure_session(cfg: SessionConfig) -> Result<Arc<Session>, TorrentError
         socks_proxy,
         dht,
         lsd,
+        blocklist_url: blocklist_url.clone(),
     };
 
     let state = SESSION

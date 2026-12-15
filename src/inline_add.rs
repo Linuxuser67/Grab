@@ -4612,6 +4612,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                     }
                 };
                 let browser = settings_b.cookies_browser();
+                let browser_for_cache = browser.clone();
                 let newest_first = settings_b.video_codec_newest();
                 // Native preview uses Tokio timers and Tokio-backed I/O. The
                 // outer card flow is polled by GLib, so run this entire backend
@@ -4919,7 +4920,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             let final_url = crate::download::normalize_url(probe.page_url())
                                 .unwrap_or_else(|_| probe.page_url().to_string());
                             if let Some(cookie_identity) =
-                                crate::download::probe_cookie_identity(&browser, &final_url)
+                                crate::download::probe_cookie_identity(&browser_for_cache, &final_url)
                             {
                                 let final_key = (
                                     final_url,

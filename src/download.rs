@@ -884,10 +884,7 @@ pub(crate) fn probe_cookie_identity(browser: &str, url: &str) -> Option<String> 
         .windows(2)
         .find(|pair| pair[0] == "--cookies")
         .map(|pair| pair[1].as_str())
-        .or_else(|| {
-            args.iter()
-                .find_map(|arg| arg.strip_prefix("--cookies="))
-        })?;
+        .or_else(|| args.iter().find_map(|arg| arg.strip_prefix("--cookies=")))?;
     let bytes = std::fs::read(cookie_path).ok()?;
     let digest = sha2::Sha256::digest(&bytes);
     Some(format!(

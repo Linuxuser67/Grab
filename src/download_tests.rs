@@ -6015,6 +6015,7 @@ fn piece_rejects_changed_file_version() {
     let ctx = FetchCtx {
         referer: None,
         client: http_client().expect("http client").clone(),
+        public_dns_hosts: crate::download_net::public_dns_policy(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
         item_id: 0,
@@ -6839,6 +6840,7 @@ fn segmented_destination_mutation_stops_download(mutation: DestinationMutation) 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let ctx = FetchCtx {
         client: http_client().expect("http client").clone(),
+        public_dns_hosts: crate::download_net::public_dns_policy(),
         url,
         dest: file.clone(),
         item_id: 0,
@@ -8417,6 +8419,7 @@ fn direct_mode_ignores_proxy_env() {
     let ctx = FetchCtx {
         referer: None,
         client: http_client().expect("http client").clone(),
+        public_dns_hosts: crate::download_net::public_dns_policy(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
         item_id: 0,
@@ -8510,6 +8513,7 @@ fn single_connection_skips_probe() {
     let ctx = FetchCtx {
         referer: None,
         client: http_client().expect("http client").clone(),
+        public_dns_hosts: crate::download_net::public_dns_policy(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
         item_id: 0,
@@ -10653,6 +10657,7 @@ fn piece_sends_if_range_when_validator_set() {
     let ctx = FetchCtx {
         referer: None,
         client: http_client().expect("http client").clone(),
+        public_dns_hosts: crate::download_net::public_dns_policy(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
         item_id: 0,
@@ -10708,6 +10713,7 @@ fn piece_rejects_200_after_if_range_mismatch() {
     let ctx = FetchCtx {
         referer: None,
         client: http_client().expect("http client").clone(),
+        public_dns_hosts: crate::download_net::public_dns_policy(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
         item_id: 0,
@@ -10769,6 +10775,7 @@ fn piece_rejects_206_with_mismatched_validator() {
     let ctx = FetchCtx {
         referer: None,
         client: http_client().expect("http client").clone(),
+        public_dns_hosts: crate::download_net::public_dns_policy(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
         item_id: 0,
@@ -10818,6 +10825,7 @@ fn piece_binds_first_validator_when_session_starts_empty() {
     let ctx = FetchCtx {
         referer: None,
         client: http_client().expect("http client").clone(),
+        public_dns_hosts: crate::download_net::public_dns_policy(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
         item_id: 0,
@@ -10867,6 +10875,7 @@ fn probe_validator_sent_before_workers() {
     let ctx = FetchCtx {
         referer: None,
         client: http_client().expect("http client").clone(),
+        public_dns_hosts: crate::download_net::public_dns_policy(),
         url: format!("http://127.0.0.1:{port}/v.bin"),
         dest: dl.join("v.bin"),
         item_id: 0,

@@ -79,6 +79,9 @@ fn take_first_err(first_err: &Mutex<Option<String>>) -> String {
 /// Shared inputs for one download's engine task.
 pub(crate) struct FetchCtx {
     pub(crate) client: reqwest::Client,
+    /// Public-DNS policy shared with `client`'s resolver; stamped
+    /// requests follow redirects manually against this set.
+    pub(crate) public_dns_hosts: crate::download_net::PublicDnsPolicy,
     pub(crate) url: String,
     pub(crate) dest: std::path::PathBuf,
     pub(crate) item_id: u64,
@@ -234,8 +237,11 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
                 return;
             }
         };
-        match crate::download_net::http_client_with_jar(proxy.as_ref(), jar, None) {
-            Ok(client) => ctx.client = client,
+        match crate::download_net::http_client_and_policy_with_jar(proxy.as_ref(), jar) {
+            Ok((client, hosts)) => {
+                ctx.client = client;
+                ctx.public_dns_hosts = hosts;
+            }
             Err(e) => {
                 ctx.tx.send(EngineMsg::Failed(e)).ok();
                 return;
@@ -266,6 +272,7 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
             }
             match probe_ranges(
                 &ctx.client,
+                &ctx.public_dns_hosts,
                 &ctx.url,
                 &ctx.user_agent,
                 ctx.referer_context(),
@@ -865,7 +872,7 @@ async fn attempt_once(
                 req = req.header("If-Range", v);
             }
         }
-        let resp = execute_with_timeout(&ctx.client, req, ctx.timeout)
+        let resp = execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, req, ctx.timeout)
             .await
             .map_err(AttemptFail::Retryable)?;
         let status = resp.status();
@@ -915,7 +922,10 @@ async fn attempt_once(
                     &ctx.user_agent,
                     ctx.referer_context(),
                 );
-                if let Ok(hresp) = execute_with_timeout(&ctx.client, hreq, ctx.timeout).await {
+                if let Ok(hresp) =
+                    execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, hreq, ctx.timeout)
+                        .await
+                {
                     let (_, etag, last_modified) = response_validators(&hresp);
                     // HEAD responses carry no body: hyper zeroes the decoded
                     // length, so read the raw Content-Length header instead
@@ -1783,8 +1793,9 @@ mod request_referer_tests {
             request
         });
 
-        let client =
-            crate::download_net::http_client_for(None, None).expect("build guarded client");
+        let (client, hosts) =
+            crate::download_net::http_client_and_policy_for_manual_redirects(None)
+                .expect("build guarded client");
         let target = format!("http://{first_address}/media");
         let source = format!("http://{first_address}/watch?token=private");
         let request = super::stamp_request(
@@ -1795,15 +1806,20 @@ mod request_referer_tests {
                 target: &target,
             }),
         );
-        let response =
-            super::execute_with_timeout(&client, request, std::time::Duration::from_secs(3))
-                .await
-                .expect("follow safe redirect");
+        let response = super::execute_with_timeout(
+            &client,
+            &hosts,
+            request,
+            std::time::Duration::from_secs(3),
+        )
+        .await
+        .expect("follow safe redirect");
         assert!(response.status().is_success());
 
         let initial_request = first_server.await.expect("initial server task");
         let redirected_request = redirected_server.await.expect("redirect server task");
-        for request in [&initial_request, &redirected_request] {
+        {
+            let request = &initial_request;
             let origin = request
                 .lines()
                 .find(|line| line.to_ascii_lowercase().starts_with("origin:"))
@@ -1825,6 +1841,20 @@ mod request_referer_tests {
             assert!(!request.contains("token=private"));
             assert!(!request.contains("/watch"));
         }
+        // The redirect target is a different origin (same host, other
+        // port): source headers must be stripped before the hop.
+        assert!(
+            !redirected_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("origin:")),
+            "Origin must not survive a cross-port redirect: {redirected_request}"
+        );
+        assert!(
+            !redirected_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
+            "Referer must not survive a cross-port redirect: {redirected_request}"
+        );
     }
 
     #[test]
@@ -1883,8 +1913,8 @@ pub(crate) fn stamp_request(
     if !user_agent.trim().is_empty() {
         req = req.header("User-Agent", user_agent.trim());
     }
-    // Sensitive so the auto-redirect client strips them on cross-host
-    // hops instead of leaking the source-page origin to the redirector.
+    // Sensitive as a belt-and-braces marker; the manual redirect loop
+    // in `execute_following_redirects` strips them on any origin change.
     if let Some(referer) = crate::referrer::origin_for_target(referer_context)
         && let Ok(mut value) = reqwest::header::HeaderValue::from_str(&referer)
     {
@@ -1900,16 +1930,24 @@ pub(crate) fn stamp_request(
     req
 }
 
-/// Execute one request under a timeout (one consistent stall string; build/transport errors keep their own text).
+/// Execute one stamped request under a timeout, following redirects
+/// manually so source headers strip on any origin change (the client
+/// must be a manual-redirect client paired with `hosts`).
 async fn execute_with_timeout(
     client: &reqwest::Client,
+    hosts: &crate::download_net::PublicDnsPolicy,
     req: reqwest::RequestBuilder,
     timeout: Duration,
 ) -> Result<reqwest::Response, String> {
     let built = req.build().map_err(|e| e.to_string())?;
-    match tokio::time::timeout(timeout, client.execute(built)).await {
+    match tokio::time::timeout(
+        timeout,
+        crate::download_net::execute_following_redirects(client, built, hosts),
+    )
+    .await
+    {
         Ok(Ok(r)) => Ok(r),
-        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Err(e)) => Err(e),
         Err(_) => Err(gettext("Connection timed out")),
     }
 }
@@ -2048,6 +2086,7 @@ fn response_validators(
 /// Returns the total and the validators for persistence.
 async fn probe_ranges(
     client: &reqwest::Client,
+    public_dns_hosts: &crate::download_net::PublicDnsPolicy,
     url: &str,
     user_agent: &str,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
@@ -2058,7 +2097,7 @@ async fn probe_ranges(
         user_agent,
         referer_context,
     );
-    let resp = execute_with_timeout(client, req, timeout).await?;
+    let resp = execute_with_timeout(client, public_dns_hosts, req, timeout).await?;
     if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
         return Err(gettext("Range requests not supported"));
     }
@@ -2188,13 +2227,14 @@ pub(crate) async fn fetch_piece(
             builder = builder.header("If-Range", v);
         }
         let req = stamp_request(builder, &ctx.user_agent, ctx.referer_context());
-        let resp = match execute_with_timeout(&ctx.client, req, timeout).await {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = Retryable(e);
-                continue;
-            }
-        };
+        let resp =
+            match execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, req, timeout).await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Retryable(e);
+                    continue;
+                }
+            };
         send_last_modified(&ctx.tx, &resp);
         // Validator binding is deferred until the 206 + Content-Range
         // validation below passes (see bind site after the range match):
@@ -2406,8 +2446,10 @@ mod destination_ownership_tests {
         FetchCtx {
             client: reqwest::Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("create test HTTP client"),
+            public_dns_hosts: crate::download_net::public_dns_policy(),
             url,
             dest,
             item_id: 0,

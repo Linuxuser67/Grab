@@ -8,7 +8,7 @@ use crate::download_fetch::{
     FetchCtx, PrefixTruncation, PrefixTruncationError, StartMode, run_download,
     truncate_open_file_to_zero_owned, truncate_to_prefix_owned,
 };
-use crate::download_net::{DownloadOptions, http_client_for};
+use crate::download_net::DownloadOptions;
 use crate::download_pieces::SegmentState;
 use crate::download_rate::{fmt_eta, format_amounts, parse_rate, publish_rate_limit};
 use crate::download_row::DownloadItem;
@@ -517,18 +517,20 @@ impl DownloadManager {
                 return;
             }
         };
-        let client = match http_client_for(proxy.as_ref(), None) {
-            Ok(c) => c,
-            Err(e) => {
-                item.set_detail(e);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
-                return;
-            }
-        };
+        let (client, public_dns_hosts) =
+            match crate::download_net::http_client_and_policy_for_manual_redirects(proxy.as_ref()) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    item.set_detail(e);
+                    item.set_status(DownloadStatus::Failed);
+                    self.changed();
+                    self.start_next();
+                    return;
+                }
+            };
         let ctx = FetchCtx {
             client,
+            public_dns_hosts,
             url: url.clone(),
             dest,
             item_id: item.id(),

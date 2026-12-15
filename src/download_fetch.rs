@@ -1803,7 +1803,7 @@ mod request_referer_tests {
 
         let initial_request = first_server.await.expect("initial server task");
         let redirected_request = redirected_server.await.expect("redirect server task");
-        for request in [&initial_request, &redirected_request] {
+        for request in [&initial_request] {
             let origin = request
                 .lines()
                 .find(|line| line.to_ascii_lowercase().starts_with("origin:"))
@@ -1825,6 +1825,20 @@ mod request_referer_tests {
             assert!(!request.contains("token=private"));
             assert!(!request.contains("/watch"));
         }
+        // The redirect target is a different origin (same host, other
+        // port): source headers must be stripped before the hop.
+        assert!(
+            !redirected_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("origin:")),
+            "Origin must not survive a cross-port redirect: {redirected_request}"
+        );
+        assert!(
+            !redirected_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
+            "Referer must not survive a cross-port redirect: {redirected_request}"
+        );
     }
 
     #[test]

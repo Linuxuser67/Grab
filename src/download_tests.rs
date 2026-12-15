@@ -10147,7 +10147,10 @@ fn remove_contained_file_unlinks_regular_file_by_bound_dir() {
     std::fs::write(base.join("stale.bin"), b"stale").unwrap();
 
     remove_contained_file(&base, std::ffi::OsStr::new("stale.bin")).unwrap();
-    assert!(!base.join("stale.bin").exists(), "contained file must be unlinked");
+    assert!(
+        !base.join("stale.bin").exists(),
+        "contained file must be unlinked"
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 

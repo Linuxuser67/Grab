@@ -538,7 +538,7 @@ pub(crate) fn remove_contained_file(
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?;
     // Verify the leaf on the descriptor before unlinking: symlinks are
     // unlinked as links (target untouched); non-regular entries refuse.
-    let stat = rustix::fs::fstatat(&dir_fd, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
+    let stat = rustix::fs::statat(&dir_fd, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
     let kind = stat.st_mode & 0o170000;
     if kind != 0o100000 && kind != 0o120000 {
         return Err(std::io::Error::new(
@@ -546,7 +546,8 @@ pub(crate) fn remove_contained_file(
             "contained removal refused a non-regular file",
         ));
     }
-    rustix::fs::unlinkat(&dir_fd, &name, rustix::fs::AtFlags::empty())
+    rustix::fs::unlinkat(&dir_fd, &name, rustix::fs::AtFlags::empty())?;
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -580,9 +581,7 @@ pub(crate) fn stamp_contained_mtime(
     let fd = rustix::fs::openat(
         &dir_fd,
         &name,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
         rustix::fs::Mode::empty(),
     )?;
     let stat = rustix::fs::fstat(&fd)?;

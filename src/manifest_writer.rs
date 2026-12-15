@@ -652,10 +652,9 @@ impl OrderedTrackWriter {
             if index > 0 {
                 prefix_hasher.update(b",");
             }
-            prefix_hasher.update(
-                serde_json::to_string(name)
-                    .map_err(|error| format!("Could not encode the manifest resource plan: {error}"))?,
-            );
+            prefix_hasher.update(serde_json::to_string(name).map_err(|error| {
+                format!("Could not encode the manifest resource plan: {error}")
+            })?);
         }
         Ok((
             Some(Self {
@@ -835,10 +834,10 @@ impl OrderedTrackWriter {
             if self.prefix_count > 0 {
                 self.prefix_hasher.update(b",");
             }
-            self.prefix_hasher.update(
-                serde_json::to_string(&name)
-                    .map_err(|error| format!("Could not encode the manifest resource plan: {error}"))?,
-            );
+            self.prefix_hasher
+                .update(serde_json::to_string(&name).map_err(|error| {
+                    format!("Could not encode the manifest resource plan: {error}")
+                })?);
             self.prefix_count += 1;
         }
         let mut done = self.prefix_hasher.clone();

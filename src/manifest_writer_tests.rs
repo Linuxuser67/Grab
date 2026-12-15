@@ -149,22 +149,29 @@ async fn append_checkpoint_fingerprint_matches_prefix_after_each_commit() {
     tokio::fs::create_dir_all(&directory)
         .await
         .expect("create staging");
-    for (name, bytes) in [("first.bin", b"first".as_slice()), ("second.bin", b"second")] {
+    for (name, bytes) in [
+        ("first.bin", b"first".as_slice()),
+        ("second.bin", b"second"),
+    ] {
         tokio::fs::write(directory.join(name), bytes)
             .await
             .expect("write resource");
     }
     let resources = vec!["first.bin".to_string(), "second.bin".to_string()];
     let (_stop_tx, mut abort) = stop_channel();
-    let (Some(mut writer), _) = OrderedTrackWriter::open(resources.clone(), &directory, "track.mp4")
-        .await
-        .expect("open ordered writer")
+    let (Some(mut writer), _) =
+        OrderedTrackWriter::open(resources.clone(), &directory, "track.mp4")
+            .await
+            .expect("open ordered writer")
     else {
         panic!("a fresh track must return an active writer");
     };
     for committed in 1..=resources.len() {
         assert!(
-            writer.append_next(&mut abort).await.expect("append resource"),
+            writer
+                .append_next(&mut abort)
+                .await
+                .expect("append resource"),
             "append committed"
         );
         let checkpoint: WriterCheckpoint = serde_json::from_slice(

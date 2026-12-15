@@ -1194,7 +1194,7 @@ pub(crate) fn is_untrusted_handoff_host(host: &str) -> bool {
 
 /// Resolver-only decisions for cross-host redirects live on one reqwest client.
 #[derive(Default)]
-struct PublicDnsHosts {
+pub(crate) struct PublicDnsHosts {
     hosts: std::collections::HashSet<String>,
 }
 

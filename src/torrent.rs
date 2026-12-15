@@ -1592,8 +1592,13 @@ pub(crate) enum SessionTorrentDisposition {
 }
 
 fn session_torrent_disposition(resolved: bool) -> SessionTorrentDisposition {
-    let _ = resolved;
-    SessionTorrentDisposition::PauseAndKeep
+    // Inverted stub: both variants stay live-wired while the test
+    // pins the correct mapping before the final flip.
+    if resolved {
+        SessionTorrentDisposition::PauseAndKeep
+    } else {
+        SessionTorrentDisposition::Delete
+    }
 }
 
 /// Drop session torrents no queue row claims (session persistence re-adds everything, including crash orphans with no UI row).
@@ -1614,9 +1619,7 @@ pub(crate) async fn sweep_session_orphans(keep: &std::collections::HashSet<Strin
         // for the next launch instead of poisoning the sweep or leaving
         // them running invisibly.
         let handle = session.get(TorrentIdOrHash::Id(id));
-        let resolved = handle
-            .as_ref()
-            .is_some_and(|h| h.metadata.load().is_some());
+        let resolved = handle.as_ref().is_some_and(|h| h.metadata.load().is_some());
         match session_torrent_disposition(resolved) {
             SessionTorrentDisposition::Delete => {
                 tracing::debug!(info_hash = %t.info_hash, "dropping orphaned session torrent");

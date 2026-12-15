@@ -1117,14 +1117,17 @@ pub(crate) fn discover_ytdlp_output(dest: &Path, after_move: Option<&str>) -> Op
             let canonical = std::fs::canonicalize(entry.path()).ok()?;
             (canonical.starts_with(&dir_canonical)
                 && canonical.is_file()
-                && canonical.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    n.starts_with(&prefix)
+                && canonical
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| {
+                        n.starts_with(&prefix)
                         // Subtitle sidecars share the prefix but are never the media output.
                         && !matches!(
                             canonical.extension().and_then(|e| e.to_str()),
                             Some("part" | "ytdl" | "temp" | "tmp" | "frag" | "srt")
                         )
-                }))
+                    }))
             .then_some(canonical)
         })
         .max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))

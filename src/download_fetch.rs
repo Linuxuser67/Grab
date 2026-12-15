@@ -168,12 +168,11 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
     // be the actual transfer instead.
     let connections = if matches!(&mode, StartMode::Fresh)
         && url::Url::parse(&ctx.url)
-            .ok()
-            .is_some_and(|parsed| parsed.query().is_some_and(|query| !query.is_empty()))
+            .is_ok_and(|parsed| parsed.query().is_some_and(|query| !query.is_empty()))
     {
         1
     } else {
-        connections.clamp(1, 16)
+        connections
     };
     let mut tries = 3;
     // Resolve the staged jar and its UA together, so a stale/missing/unreadable

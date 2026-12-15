@@ -490,6 +490,14 @@ pub(crate) fn playlist_download_argv(
     replace_playlist_scope(&mut args, selection.indices)?;
 
     replace_arg_value(&mut args, "-o", playlist_output_template(dest_dir))?;
+    // Server-controlled title/id expansions must not smuggle path
+    // separators or restricted characters into the output path. Insert
+    // before the `--` separator so it stays a flag, not a positional URL.
+    let separator = args
+        .iter()
+        .position(|arg| arg == "--")
+        .ok_or_else(|| VideoError::fetch("playlist argv is missing its URL separator"))?;
+    args.insert(separator, "--restrict-filenames".to_string());
     replace_arg_value(
         &mut args,
         "--progress-template",

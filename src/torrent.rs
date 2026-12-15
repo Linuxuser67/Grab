@@ -1252,6 +1252,16 @@ pub(crate) fn cleanup_unselected(folder: &std::path::Path, url: &str, selected: 
     }
 }
 
+/// Selection governing finish-time cleanup: the one captured at spawn
+/// (`spawn_captured`), never the mutable staged map re-read at finish, which
+/// a duplicate handoff for the same URL can have dropped meanwhile.
+pub(crate) fn finish_cleanup_selection(
+    spawn_captured: Option<Vec<usize>>,
+    _current: Option<Vec<usize>>,
+) -> Option<Vec<usize>> {
+    spawn_captured
+}
+
 /// Remove unselected torrent files before measuring the final output size.
 /// `None` means the whole torrent was selected; the folder still needs sizing.
 pub(crate) fn cleanup_unselected_and_measure(

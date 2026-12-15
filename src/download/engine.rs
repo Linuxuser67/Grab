@@ -108,6 +108,9 @@ struct PumpState {
     // Row URL and selected-files suffix are fixed at intake for the row's lifetime.
     url: String,
     sel_suffix: String,
+    // File selection captured at spawn: finish-time cleanup obeys this
+    // snapshot, not the mutable staged map (see finish_cleanup_selection).
+    selection: Option<Vec<usize>>,
     last_playlist_progress_refresh: Option<Instant>,
     // Last UI state emitted to the debug log (see `ui_state_should_log`).
     last_logged_status: Option<DownloadStatus>,
@@ -123,6 +126,7 @@ impl PumpState {
             phase_owned: false,
             url: String::new(),
             sel_suffix: String::new(),
+            selection: None,
             last_playlist_progress_refresh: None,
             last_logged_status: None,
             last_logged_detail: String::new(),
@@ -780,12 +784,14 @@ impl DownloadManager {
         let mut st = PumpState::new();
         // Row URL and file filter are fixed at intake: hoist both out of the per-tick path.
         let url = item.url().to_string();
-        let sel_suffix = match crate::torrent::get_selection(&url) {
+        let spawn_selection = crate::torrent::get_selection(&url);
+        let sel_suffix = match &spawn_selection {
             Some(sel) => format!(" • {} files", sel.len()),
             None => String::new(),
         };
         st.url = url.clone();
         st.sel_suffix = sel_suffix;
+        st.selection = spawn_selection;
         // Track the pump handle so tests can wait for pump completion: a `spawn_future_local` task reaped on another thread trips glib's thread guard.
         let handle = glib::spawn_future_local(async move {
             while let Some(msg) = rx.recv().await {
@@ -1334,7 +1340,12 @@ impl DownloadManager {
             let keep_server_date = this.settings.keep_server_date();
             // Snapshot the filter before dropping its row-scoped state.
             let cleanup_selection = cleanup_torrent
-                .then(|| crate::torrent::get_selection(&st.url))
+                .then(|| {
+                    crate::torrent::finish_cleanup_selection(
+                        st.selection.clone(),
+                        crate::torrent::get_selection(&st.url),
+                    )
+                })
                 .flatten();
             let finished_path = item.file_path();
             let torrent_dest_dir = item.dest_dir().to_string();

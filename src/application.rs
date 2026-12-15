@@ -456,8 +456,7 @@ fn handoff_authenticated_at_dispatch(
     generation_at_add: u64,
     current_generation: u64,
 ) -> bool {
-    let _ = (generation_at_add, current_generation);
-    authenticated
+    authenticated && generation_at_add == current_generation
 }
 
 fn dispatch_handoff(
@@ -1363,8 +1362,9 @@ mod tests {
     use super::{
         Routed, TorrentFetchError, appstream_release_version, check_remote_torrent_uri,
         dispatch_open_files_or_defer, enqueue_direct_handoff, fetch_remote_torrent_bytes,
-        grab_handoff_needs_confirm, handoff_goes_to_card, handoff_goes_to_card_with_hint,
-        handoff_should_confirm, handoff_should_confirm_with_hint, is_remote_torrent_url,
+        grab_handoff_needs_confirm, handoff_authenticated_at_dispatch, handoff_goes_to_card,
+        handoff_goes_to_card_with_hint, handoff_should_confirm,
+        handoff_should_confirm_with_hint, is_remote_torrent_url,
         normalize_grab_uri, take_pending_open_files,
     };
     use crate::download::DownloadManager;

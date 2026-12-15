@@ -380,13 +380,14 @@ impl Pairing {
         ensure_pairing_directory(path)?;
         let secret = random_secret()?;
         write_secret(path, &secret)?;
-        // Bump before the in-memory swap (no await between): handlers read
-        // the generation before verifying a token, so a request verified
-        // under the old secret stamps/compares the pre-rotation value and
-        // is revoked by the staleness checks. Reading after verification
-        // would let a mid-request rotation slip through with the new value.
-        PAIRING_GENERATION.fetch_add(1, Ordering::AcqRel);
+        // Swap before the bump (no await between): a handler that reads
+        // the new generation can only verify against the new secret,
+        // and a handler that verified under the old secret still holds
+        // the pre-rotation generation, so the post-work generation
+        // checks revoke it. Bumping first would let a racing request
+        // read the new generation yet verify with the old secret.
         *self.secret.write().unwrap_or_else(|e| e.into_inner()) = secret;
+        PAIRING_GENERATION.fetch_add(1, Ordering::AcqRel);
         PAIRING_SECRET_RECOVERED.store(false, Ordering::Release);
         // Rotation revokes derived state too: staged jars from the old
         // secret must not attach to later spawns, and replay nonces
@@ -1448,12 +1449,11 @@ fn handoff_jar_usable_at(entry: &HandoffCookies, now: SystemTime) -> bool {
 }
 
 fn ytdlp_spawn_identity_at(cookies_browser: &str, page_url: &str, now: SystemTime) -> Vec<String> {
-    let browser_configured = crate::video_tools::cookies_browser_spec(cookies_browser).is_some();
     let entry = handoff_entry(page_url);
-    // Prefer a fresh handoff over a browser export. When no browser source is
-    // configured, retain the staged jar as the only available credential even
-    // after its freshness window; its cookie-file identity stays memory-only.
-    let usable = entry.filter(|entry| handoff_jar_usable_at(entry, now) || !browser_configured);
+    // Prefer a fresh handoff over a browser export. The same freshness
+    // window applies with no browser configured: a stale jar's cookies
+    // and UA must not keep authenticating spawns indefinitely.
+    let usable = entry.filter(|entry| handoff_jar_usable_at(entry, now));
     let user_agent = usable
         .as_ref()
         .and_then(|entry| entry.user_agent.as_deref());
@@ -2623,6 +2623,7 @@ async fn handle_add(
         }
         handoff.authenticated = false;
         handoff.captions.clear();
+        handoff.manifest_hint = None;
     }
     let mut suppression = if staged_path.is_none() {
         suppress_handoff_host_at(&req.url, request_instant)

@@ -3152,6 +3152,39 @@ mod tests {
     }
 
     #[test]
+    fn inherited_timeline_clone_mass_exceeds_aggregate_retained_budget() {
+        let timeline = "<S d=\"1000\"/>".repeat(100_000);
+        let representations: String = (0..16)
+            .map(|index| format!("<Representation id=\"v{index}\" bandwidth=\"1000000\"/>"))
+            .collect();
+        let body = format!(
+            "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT100000S\"><Period><AdaptationSet contentType=\"video\" mimeType=\"video/mp4\"><SegmentTemplate timescale=\"1000\" media=\"seg-$Number$.m4s\" initialization=\"init.mp4\" startNumber=\"1\"><SegmentTimeline>{timeline}</SegmentTimeline></SegmentTemplate>{representations}</AdaptationSet></Period></MPD>"
+        );
+        assert!(
+            parse_dash_manifest(BASE_URL, &body).is_err(),
+            "16 representations cloning a 100k-entry timeline must exceed the aggregate retained budget"
+        );
+    }
+
+    #[test]
+    fn long_representation_base_cannot_expand_past_expanded_budget() {
+        let segments = "<SegmentURL media=\"s.m4s\"/>".repeat(2_000);
+        let long_base = format!("https://cdn.example.test/{}/", "p".repeat(20_000));
+        let body = format!(
+            "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT4S\"><Period><AdaptationSet contentType=\"video\" mimeType=\"video/mp4\"><Representation id=\"v1\" bandwidth=\"1000000\"><BaseURL>{long_base}</BaseURL><SegmentList timescale=\"1000\">{segments}</SegmentList></Representation></AdaptationSet></Period></MPD>"
+        );
+        // Rejecting at parse (base bound) or at expansion (retained
+        // resolved-URL budget) both close the hole.
+        if let Ok(manifest) = parse_dash_manifest(BASE_URL, &body) {
+            let representation = &manifest.video_representations[0];
+            assert!(
+                plan_dash_representation(&manifest, &representation.key).is_err(),
+                "2,000 resolved URLs under a 20 KiB base must exceed the expanded budget"
+            );
+        }
+    }
+
+    #[test]
     fn plans_nonzero_segment_base_presentation_time_offset() {
         let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">

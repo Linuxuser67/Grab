@@ -1296,8 +1296,7 @@ fn media_page(
                     // The update probe cannot go through the proxy: a proxied check
                     // would leak the machine IP to GitHub, so skip loudly.
                     let proxied = update_check_proxied(
-                        crate::download::DownloadOptions::from_settings(&settings_c)
-                            .proxy_config(),
+                        crate::download::DownloadOptions::from_settings(&settings_c).proxy_config(),
                     );
                     if proxied {
                         if dialog_b.upgrade().is_none() {
@@ -1559,9 +1558,7 @@ fn media_page(
 /// proxy is skipped because a proxied check would leak the machine IP, and
 /// a resolution error in manual mode must skip the same way rather than
 /// falling through to a direct connection.
-fn update_check_proxied(
-    config: Result<Option<crate::net_types::ResolvedProxy>, String>,
-) -> bool {
+fn update_check_proxied(config: Result<Option<crate::net_types::ResolvedProxy>, String>) -> bool {
     // Manual mode errors here; treat Err like a configured proxy so the
     // check skips loudly instead of leaking the machine IP directly.
     config.map(|proxy| proxy.is_some()).unwrap_or(true)

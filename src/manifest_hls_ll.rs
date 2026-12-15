@@ -937,6 +937,7 @@ impl LlHlsPlanBuilder {
                 let duration =
                     checked_duration(segment.duration.get(), self.source_target_duration)?;
                 let url = resolve_hls_media_resource_url(&self.base_url, &segment.uri)?;
+                account_retained_url_bytes(&mut self.plan.retained_url_bytes, &url)?;
                 let range = plan_range(
                     segment.byte_range.as_ref(),
                     &url,
@@ -1201,6 +1202,7 @@ struct PlanAcc {
     local_segments: Vec<LocalSegment>,
     unit_ids: Vec<HlsLiveUnitId>,
     first_part_independent: Option<bool>,
+    retained_url_bytes: usize,
 }
 
 struct PartContext<'a> {
@@ -1309,6 +1311,7 @@ impl PlanAcc {
                 }
             }
             let url = resolve_hls_media_resource_url(context.base_url, &part.uri)?;
+            account_retained_url_bytes(&mut self.retained_url_bytes, &url)?;
             let range = plan_range(part.byte_range.as_ref(), &url, &mut self.previous_range)?;
             let filename =
                 ll_resource_filename(context.media_sequence, Some(part_index), &url, range);

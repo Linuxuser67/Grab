@@ -13,6 +13,12 @@ use url::Url;
 
 /// Maximum response body accepted by the native manifest intake.
 pub(crate) const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+/// Cap on a playlist's own URL: its length (and inherited query) repeats
+/// into every retained segment URL, so an unbounded URL amplifies.
+pub(crate) const MAX_MANIFEST_URL_BYTES: usize = 4 * 1024;
+/// Aggregate cap on retained resolved resource URLs across one plan,
+/// mirroring the DASH expanded-manifest budget.
+pub(crate) const MAX_HLS_RETAINED_URL_BYTES: usize = 16 * 1024 * 1024;
 /// Shared limits for every HLS syntax parse performed by broadcast-hls.
 pub(crate) const BROADCAST_HLS_PARSE_LIMITS: broadcast_hls::limits::Limits =
     broadcast_hls::limits::Limits::for_profile(broadcast_core::Profile::Embedded)
@@ -2261,7 +2267,13 @@ pub(crate) fn parse_hls_master_playlist(
         let base_bytes = variant.uri.len()
             + variant.codecs.as_deref().map_or(0, str::len)
             + variant.video.as_deref().map_or(0, str::len)
-            + variant.audio.as_deref().map_or(0, str::len);
+            + variant.audio.as_deref().map_or(0, str::len)
+            + variant.subtitles.as_deref().map_or(0, str::len)
+            + variant
+                .other_attributes
+                .as_ref()
+                .and_then(|attributes| attributes.get("STABLE-VARIANT-ID"))
+                .map_or(0, |value| value.as_str().len());
         expanded_variant_bytes = expanded_variant_bytes
             .checked_add(base_bytes.saturating_mul(additional_variants))
             .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES)
@@ -3101,6 +3113,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     playlist.unknown_tags.clear();
 
     let mut resources = Vec::with_capacity(playlist.segments.len());
+    let mut retained_url_bytes = 0usize;
     let mut map_filenames: HashMap<(String, Option<ManifestByteRange>), String> = HashMap::new();
     let mut key_filenames: HashMap<String, String> = HashMap::new();
     // An implicit segment offset is defined only by the immediately preceding
@@ -3269,6 +3282,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         }
 
         let segment_url = resolve_hls_media_resource_url(&base_url, &segment.uri)?;
+        account_retained_url_bytes(&mut retained_url_bytes, &segment_url)?;
         let range = match segment.byte_range.as_ref() {
             Some(byte_range) => {
                 let resource_url = resource_cache_key(&segment_url);
@@ -3309,6 +3323,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
             let filename = match map_filenames.get(&map_key) {
                 Some(existing) => existing.clone(),
                 None => {
+                    account_retained_url_bytes(&mut retained_url_bytes, &map_url)?;
                     let filename = resource_filename("init", None, &map_url, map_range);
                     resources.push(HlsResource {
                         url: map_url,
@@ -3364,6 +3379,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                 let filename = match key_filenames.get(&key_url_string) {
                     Some(existing) => existing.clone(),
                     None => {
+                        account_retained_url_bytes(&mut retained_url_bytes, &key_url)?;
                         let filename = resource_filename_exact_url("key", None, &key_url, None);
                         resources.push(HlsResource {
                             url: key_url,
@@ -3472,10 +3488,25 @@ fn is_valid_https_resource_url(url: &Url) -> bool {
 
 fn parse_manifest_url(raw: &str) -> Result<Url, ManifestError> {
     let url = Url::parse(raw).map_err(|_| ManifestError::InvalidManifestUrl)?;
-    if !is_valid_https_resource_url(&url) {
+    if !is_valid_https_resource_url(&url) || url.as_str().len() > MAX_MANIFEST_URL_BYTES {
         return Err(ManifestError::InvalidManifestUrl);
     }
     Ok(url)
+}
+
+/// Account one retained resolved URL against the aggregate expanded
+/// budget shared by the standard and LL-HLS planners.
+pub(crate) fn account_retained_url_bytes(
+    retained: &mut usize,
+    url: &Url,
+) -> Result<(), ManifestError> {
+    *retained = retained
+        .checked_add(url.as_str().len())
+        .filter(|bytes| *bytes <= MAX_HLS_RETAINED_URL_BYTES)
+        .ok_or_else(|| {
+            ManifestError::Parse("playlist expands past its size limit".to_string())
+        })?;
+    Ok(())
 }
 
 fn resolve_resource_url(base_url: &Url, raw: &str) -> Result<Url, ManifestError> {

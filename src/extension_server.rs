@@ -1181,6 +1181,20 @@ fn store_handoff_cookies_at_gen(
 /// the cookies were staged for the collection page. The cookie file itself
 /// enforces domain/path scoping, so the host fallback can't leak cookies
 /// to a wrong scope.
+/// True when both URLs share scheme, host, and effective port. The
+/// same-host handoff fallback must not cross origins: the staged jar's
+/// Netscape serialization carries no port, and cookie domain/path/Secure
+/// scoping does not cover port either.
+fn same_handoff_origin(a: &str, b: &str) -> bool {
+    let (Ok(a), Ok(b)) = (url::Url::parse(a), url::Url::parse(b)) else {
+        return false;
+    };
+    a.scheme() == b.scheme()
+        && a.host_str().map(|h| h.to_ascii_lowercase())
+            == b.host_str().map(|h| h.to_ascii_lowercase())
+        && a.port_or_known_port() == b.port_or_known_port()
+}
+
 fn handoff_entry(url: &str) -> Option<HandoffCookies> {
     let key = handoff_key(url)?;
     let store = lock_handoff_cookies();
@@ -1202,8 +1216,7 @@ fn handoff_entry(url: &str) -> Option<HandoffCookies> {
             // cookie staging completes out of order. The newest handoff on
             // the host is the best guess for the parent collection.
             store.order.iter().rev().find_map(|k| {
-                let khost = url::Url::parse(k).ok()?.host_str()?.to_ascii_lowercase();
-                if khost == host {
+                if same_handoff_origin(k, url) {
                     store.by_key.get(k).filter(|entry| current(entry)).cloned()
                 } else {
                     None
@@ -1529,11 +1542,8 @@ fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
             .iter()
             .rev()
             .find_map(|candidate| {
-                let khost = url::Url::parse(candidate)
-                    .ok()?
-                    .host_str()?
-                    .to_ascii_lowercase();
-                (khost == host && store.by_key.get(candidate).is_some_and(&current))
+                (same_handoff_origin(candidate, url)
+                    && store.by_key.get(candidate).is_some_and(&current))
                     .then(|| candidate.clone())
             })
             .or_else(|| store.by_key.contains_key(&key).then(|| key.clone()))

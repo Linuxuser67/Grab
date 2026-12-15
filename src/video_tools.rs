@@ -1646,6 +1646,7 @@ pub(crate) async fn download_to_file(
 pub(crate) const TOOL_DOWNLOAD_TOTAL_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(600);
 
+#[cfg(test)]
 async fn write_capped_stream<S, B, E>(
     stream: S,
     dest: &Path,
@@ -3358,6 +3359,7 @@ mod tests {
             &part,
             &dest,
             &"0".repeat(64),
+            tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT,
         )
         .await
         .unwrap_err();

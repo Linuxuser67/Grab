@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "grab"
-version = "6.7.0"
+version = "6.7.1-beta.1"
 dependencies = [
  "anyhow",
  "axum",

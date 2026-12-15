@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.1" type="development" date="2026-12-15">
+      <description>
+        <ul>
+          <li>Hardened downloading against malicious servers and shared folders: redirect targets no longer receive your source-page headers across origins, malformed or oversized playlists and manifests are rejected sooner, and staged download data is verified before it is trusted or cleaned up.</li>
+          <li>Fixed torrent handling so deselected files are cleaned up based on the selection made when the download started, mid-session peer-blocklist changes now fail loudly instead of being silently ignored, and legacy gallery rows restore into their own subfolder.</li>
+          <li>Tool installs and update checks now share one total deadline and a validated cache, so a trickling or spoofed endpoint cannot wedge installs or suppress update prompts.</li>
+          <li>Video probing honors Pause/Discard promptly, cached previews are bound to the exact sign-in and cookie identity they were extracted with, and rotated pairing secrets now revoke queued captions, cookies and jars.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.0" date="2026-12-14">
       <description>
         <ul>

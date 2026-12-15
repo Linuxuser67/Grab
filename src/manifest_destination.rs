@@ -140,7 +140,7 @@ fn safe_file_name(name: &str) -> bool {
 }
 
 fn read_plan(path: &Path) -> Result<Option<DestinationPlan>, String> {
-    let bytes = match crate::bounded_file::read_regular_file_bounded(path, MAX_PLAN_BYTES) {
+    let bytes = match crate::bounded_file::read_owned_regular_file_bounded(path, MAX_PLAN_BYTES) {
         Ok(bytes) => bytes,
         Err(crate::bounded_file::BoundedFileError::Io(error))
             if error.kind() == std::io::ErrorKind::NotFound =>
@@ -818,7 +818,7 @@ fn open_part_no_follow(path: &Path) -> Result<File, String> {
 }
 
 fn read_part_owner(path: &Path) -> Result<Option<PartOwner>, String> {
-    let bytes = match crate::bounded_file::read_regular_file_bounded(path, MAX_PLAN_BYTES) {
+    let bytes = match crate::bounded_file::read_owned_regular_file_bounded(path, MAX_PLAN_BYTES) {
         Ok(bytes) => bytes,
         Err(crate::bounded_file::BoundedFileError::Io(error))
             if error.kind() == std::io::ErrorKind::NotFound =>
@@ -908,6 +908,27 @@ mod tests {
                 "Example video.42.audio.part",
                 "Example video.42.subtitles.part",
             ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_plan_tightens_loose_owned_plan_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let destination_dir = tempfile::tempdir().expect("create destination");
+        let staging = tempfile::tempdir().expect("create staging");
+        let destination = destination_dir.path().join("Example video.mp4");
+        ensure_plan(staging.path(), &destination, 43, true, false).expect("write destination plan");
+        let path = staging.path().join(PLAN_FILE);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            read_plan(&path).expect("read loose owned plan").is_some(),
+            "a loose but owned plan file loads (legacy installs)"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the owned loose plan is tightened to owner-only on read"
         );
     }
 

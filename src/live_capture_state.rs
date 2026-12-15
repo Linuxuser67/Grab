@@ -197,9 +197,8 @@ fn read_sync(staging: &Path) -> Result<UnrecoverableLiveCapture, LiveCaptureStat
         MAX_MARKER_BYTES,
     )
     .map_err(|error| match error {
-        crate::bounded_file::BoundedFileError::NotRegularFile => {
-            LiveCaptureStateError::NotRegularFile
-        }
+        crate::bounded_file::BoundedFileError::NotRegularFile
+        | crate::bounded_file::BoundedFileError::NotOwned => LiveCaptureStateError::NotRegularFile,
         crate::bounded_file::BoundedFileError::TooLarge => LiveCaptureStateError::TooLarge,
         crate::bounded_file::BoundedFileError::Io(source) => LiveCaptureStateError::Io {
             operation: "reading the marker",

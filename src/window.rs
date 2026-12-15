@@ -495,6 +495,10 @@ pub fn build_window(
             move || hook()
         });
         hook();
+        // Flush the initial sync before returning: the window can be
+        // presented before the idle-coalesced sync runs, which would
+        // paint widget defaults (visible switcher/buttons) for a frame.
+        let _ = flush_sync();
     }
 
     (window, search_toggle, add_card)

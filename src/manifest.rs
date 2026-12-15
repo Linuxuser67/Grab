@@ -3579,6 +3579,44 @@ mod tests {
     }
 
     #[test]
+    fn expanded_variant_budget_counts_stable_variant_id() {
+        // One 60 KiB STABLE-VARIANT-ID cloned into 100 rendition choices
+        // retains ~6 MB past the 4 MiB expanded-variant budget, which
+        // today counts only uri/codecs/video/audio.
+        let stable_id = "s".repeat(60_000);
+        let renditions: String = (0..100)
+            .map(|index| {
+                format!(
+                    "#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"angles\",NAME=\"r{index}\",URI=\"r{index}.m3u8\"\n"
+                )
+            })
+            .collect();
+        let body = format!(
+            "#EXTM3U\n{renditions}#EXT-X-STREAM-INF:BANDWIDTH=2000000,VIDEO=\"angles\",STABLE-VARIANT-ID=\"{stable_id}\"\nvideo.m3u8\n"
+        );
+        assert!(
+            parse_hls_master_playlist(BASE_URL, body.as_bytes()).is_err(),
+            "stable-variant-id bytes cloned per rendition must count toward the expanded budget"
+        );
+    }
+
+    #[test]
+    fn long_playlist_url_cannot_amplify_into_segment_urls() {
+        let long_url = format!(
+            "https://cdn.example.test/{}/media.m3u8?sig=abc",
+            "p".repeat(20_000)
+        );
+        let segments = "#EXTINF:1,\ns.m4s\n".repeat(2_000);
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n{segments}#EXT-X-ENDLIST\n"
+        );
+        assert!(
+            plan_hls_media_playlist(&long_url, body.as_bytes()).is_err(),
+            "a 20 KiB playlist URL must not repeat into every retained segment URL"
+        );
+    }
+
+    #[test]
     fn media_playlist_probe_preserves_expected_master_classification() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

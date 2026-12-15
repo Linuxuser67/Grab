@@ -399,16 +399,19 @@ fn torrent_session_proxy_changes_require_restart() {
         socks_proxy: None,
         dht: false,
         lsd: false,
+        blocklist_url: None,
     };
     let socks = SessionNetworkConfig {
         socks_proxy: Some("socks5://127.0.0.1:9050".to_string()),
         dht: false,
         lsd: false,
+        blocklist_url: None,
     };
     let other_socks = SessionNetworkConfig {
         socks_proxy: Some("socks5://127.0.0.1:9051".to_string()),
         dht: false,
         lsd: false,
+        blocklist_url: None,
     };
 
     assert!(direct.ensure_matches(&direct).is_ok());
@@ -425,6 +428,42 @@ fn torrent_session_proxy_changes_require_restart() {
         socks.ensure_matches(&other_socks),
         Err(TorrentError::SessionProxyMismatch(_))
     ));
+}
+
+#[test]
+fn torrent_session_blocklist_changes_require_restart() {
+    let without_blocklist = SessionNetworkConfig {
+        socks_proxy: None,
+        dht: false,
+        lsd: false,
+        blocklist_url: None,
+    };
+    let with_blocklist = SessionNetworkConfig {
+        socks_proxy: None,
+        dht: false,
+        lsd: false,
+        blocklist_url: Some("https://example.com/blocklist.txt".to_string()),
+    };
+    let other_blocklist = SessionNetworkConfig {
+        socks_proxy: None,
+        dht: false,
+        lsd: false,
+        blocklist_url: Some("https://example.com/other-blocklist.txt".to_string()),
+    };
+
+    assert!(matches!(
+        without_blocklist.ensure_matches(&with_blocklist),
+        Err(TorrentError::SessionProxyMismatch(_))
+    ));
+    assert!(matches!(
+        with_blocklist.ensure_matches(&without_blocklist),
+        Err(TorrentError::SessionProxyMismatch(_))
+    ));
+    assert!(matches!(
+        with_blocklist.ensure_matches(&other_blocklist),
+        Err(TorrentError::SessionProxyMismatch(_))
+    ));
+    assert!(with_blocklist.ensure_matches(&with_blocklist).is_ok());
 }
 
 #[test]

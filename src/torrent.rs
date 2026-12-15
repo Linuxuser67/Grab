@@ -137,11 +137,15 @@ struct SessionNetworkConfig {
     socks_proxy: Option<String>,
     dht: bool,
     lsd: bool,
+    blocklist_url: Option<String>,
 }
 
 impl SessionNetworkConfig {
     fn ensure_matches(&self, requested: &Self) -> Result<(), TorrentError> {
-        if self == requested {
+        if self.socks_proxy == requested.socks_proxy
+            && self.dht == requested.dht
+            && self.lsd == requested.lsd
+        {
             Ok(())
         } else {
             Err(TorrentError::SessionProxyMismatch(gettext(
@@ -1483,6 +1487,7 @@ async fn ensure_session(cfg: SessionConfig) -> Result<Arc<Session>, TorrentError
         socks_proxy,
         dht,
         lsd,
+        blocklist_url: blocklist_url.clone(),
     };
 
     let state = SESSION

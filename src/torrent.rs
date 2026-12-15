@@ -1592,12 +1592,10 @@ pub(crate) enum SessionTorrentDisposition {
 }
 
 fn session_torrent_disposition(resolved: bool) -> SessionTorrentDisposition {
-    // Inverted stub: both variants stay live-wired while the test
-    // pins the correct mapping before the final flip.
     if resolved {
-        SessionTorrentDisposition::PauseAndKeep
-    } else {
         SessionTorrentDisposition::Delete
+    } else {
+        SessionTorrentDisposition::PauseAndKeep
     }
 }
 

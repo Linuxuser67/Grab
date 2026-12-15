@@ -446,6 +446,20 @@ fn staging_dir_and_marker_are_owned(
     }
 }
 
+/// Cap for owner-marker text: one marker carries a single destination
+/// path, so anything larger is planted debris, not a marker.
+const MAX_OWNER_MARKER_BYTES: usize = 64 * 1024;
+
+/// Read an owner marker through the bounded regular-file reader:
+/// `O_NOFOLLOW|O_NONBLOCK` open with the regular-file check on the
+/// opened descriptor, so a FIFO/device/symlink marker can neither
+/// block the caller nor load unbounded into memory.
+fn read_owner_marker_text(marker: &Path) -> Option<String> {
+    let bytes =
+        crate::bounded_file::read_regular_file_bounded(marker, MAX_OWNER_MARKER_BYTES).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 /// Verify both the item identity and destination binding before adopting or
 /// deleting a stage. Version 1 markers remain readable for upgrade migration.
 fn manifest_staging_is_owned(
@@ -459,10 +473,10 @@ fn manifest_staging_is_owned(
         return false;
     }
     let marker = dir.join(".grab-manifest-owner");
-    let (Ok(dir_metadata), Ok(marker_metadata), Ok(owner)) = (
+    let (Ok(dir_metadata), Ok(marker_metadata), Some(owner)) = (
         std::fs::symlink_metadata(dir),
         std::fs::symlink_metadata(&marker),
-        std::fs::read_to_string(&marker),
+        read_owner_marker_text(&marker),
     ) else {
         return false;
     };
@@ -564,10 +578,10 @@ fn copy_manifest_staging_contents(source: &Path, target: &Path) -> std::io::Resu
 fn legacy_manifest_staging_is_owned(dest_dir: &Path, item_id: u64, dir: &Path) -> bool {
     let marker = dir.join(".grab-manifest-owner");
     let expected = format!("grab-manifest-v1\n{item_id}\n{}", dest_dir.display());
-    let (Ok(dir_metadata), Ok(marker_metadata), Ok(owner)) = (
+    let (Ok(dir_metadata), Ok(marker_metadata), Some(owner)) = (
         std::fs::symlink_metadata(dir),
         std::fs::symlink_metadata(&marker),
-        std::fs::read_to_string(&marker),
+        read_owner_marker_text(&marker),
     ) else {
         return false;
     };
@@ -968,7 +982,7 @@ fn sweep_caption_temp_dirs_with(
         else {
             continue;
         };
-        let Ok(owner) = std::fs::read_to_string(entry.path().join(CAPTION_TEMP_OWNER)) else {
+        let Some(owner) = read_owner_marker_text(&entry.path().join(CAPTION_TEMP_OWNER)) else {
             continue;
         };
         if caption_temp_owner_namespace(&owner) != Some(current_namespace)

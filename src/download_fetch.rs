@@ -163,6 +163,18 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
 
 pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: StartMode) {
     let timeout = Duration::from_secs(30);
+    // A query may carry a one-shot credential under an opaque parameter name.
+    // Do not consume it with the preliminary range request; let the first GET
+    // be the actual transfer instead.
+    let connections = if matches!(&mode, StartMode::Fresh)
+        && url::Url::parse(&ctx.url)
+            .ok()
+            .is_some_and(|parsed| parsed.query().is_some_and(|query| !query.is_empty()))
+    {
+        1
+    } else {
+        connections.clamp(1, 16)
+    };
     let mut tries = 3;
     // Resolve the staged jar and its UA together, so a stale/missing/unreadable
     // jar can never leave its UA paired with cookies exported from the live browser.

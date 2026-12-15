@@ -495,6 +495,10 @@ pub fn build_window(
             move || hook()
         });
         hook();
+        // Flush the initial sync before returning: the window can be
+        // presented before the idle-coalesced sync runs, which would
+        // paint widget defaults (visible switcher/buttons) for a frame.
+        let _ = flush_sync();
     }
 
     (window, search_toggle, add_card)
@@ -640,9 +644,6 @@ fn build_header(manager: &Rc<DownloadManager>, window: &adw::ApplicationWindow) 
         .build();
     add_btn.set_widget_name("add-download-button");
     add_btn.update_property(&[gtk4::accessible::Property::Label(&gettext("New Download"))]);
-    // The queue sync reveals this once rows exist; starting visible
-    // flashes it on an empty cold start before that sync runs.
-    add_btn.set_visible(false);
     {
         let card = add_card.clone();
         add_btn.connect_toggled(move |btn| {
@@ -867,18 +868,6 @@ fn build_queue_stack(
     content.append(&active_section);
     content.append(&queued_section);
     content.append(&downloaded_section);
-    // Apply the initial (empty) navigation state now: presenting the
-    // window can beat the first idle-coalesced sync, and the switcher
-    // defaults to visible with the title widget installed.
-    apply_navigation_state(
-        narrow_layout.get(),
-        has_items.get(),
-        queue_view_visible.get(),
-        header,
-        &view_switcher,
-        &switcher_bar,
-        search_toggle,
-    );
     QueueParts {
         query,
         status_sel,

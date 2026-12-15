@@ -515,6 +515,94 @@ fn ensure_contained_parent(
     Ok(parent_contained_in_dest(parent, dest_dir))
 }
 
+/// Unlink `file_name` inside `parent` through an opened directory
+/// descriptor, so a parent component swapped after the containment check
+/// cannot redirect the removal outside the checked directory. A symlinked
+/// leaf is unlinked as a link (its target is never touched); other
+/// non-regular entries are refused.
+#[cfg(unix)]
+pub(crate) fn remove_contained_file(
+    parent: &std::path::Path,
+    file_name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir_fd = rustix::fs::open(
+        parent,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )?;
+    let name = std::ffi::CString::new(file_name.as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?;
+    // Verify the leaf on the descriptor before unlinking: symlinks are
+    // unlinked as links (target untouched); non-regular entries refuse.
+    let stat = rustix::fs::statat(&dir_fd, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
+    let kind = stat.st_mode & 0o170000;
+    if kind != 0o100000 && kind != 0o120000 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "contained removal refused a non-regular file",
+        ));
+    }
+    rustix::fs::unlinkat(&dir_fd, &name, rustix::fs::AtFlags::empty())?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn remove_contained_file(
+    parent: &std::path::Path,
+    file_name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    std::fs::remove_file(parent.join(file_name))
+}
+
+/// Stamp `file_name` inside `parent` through an opened directory
+/// descriptor with `O_NOFOLLOW`, so a swapped-in symlink leaf cannot
+/// redirect the mtime change onto its target.
+#[cfg(unix)]
+pub(crate) fn stamp_contained_mtime(
+    parent: &std::path::Path,
+    file_name: &std::ffi::OsStr,
+    time: std::time::SystemTime,
+) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir_fd = rustix::fs::open(
+        parent,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )?;
+    let name = std::ffi::CString::new(file_name.as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?;
+    let fd = rustix::fs::openat(
+        &dir_fd,
+        &name,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )?;
+    let stat = rustix::fs::fstat(&fd)?;
+    if stat.st_mode & 0o170000 != 0o100000 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "contained mtime stamp refused a non-regular file",
+        ));
+    }
+    std::fs::File::from(fd).set_modified(time)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn stamp_contained_mtime(
+    parent: &std::path::Path,
+    file_name: &std::ffi::OsStr,
+    time: std::time::SystemTime,
+) -> std::io::Result<()> {
+    std::fs::File::open(parent.join(file_name))?.set_modified(time)
+}
+
 /// All user-selected and source-specific inputs for one playlist owner.
 pub(crate) struct VideoPlaylistEnqueue {
     pub page_url: String,

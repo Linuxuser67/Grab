@@ -338,7 +338,11 @@ impl DownloadManager {
                                 || len < state.prefix_len()
                                 || len > state.total
                             {
-                                let _ = std::fs::remove_file(&worker_dest);
+                                if let (Some(parent), Some(name)) =
+                                    (worker_dest.parent(), worker_dest.file_name())
+                                {
+                                    let _ = super::remove_contained_file(parent, name);
+                                }
                                 drop_segments = true;
                                 StartMode::Fresh
                             } else {
@@ -1376,9 +1380,10 @@ impl DownloadManager {
                     let measured_size = gio::spawn_blocking(move || {
                         if keep_server_date
                             && let Some(time) = mtime
-                            && let Ok(file) = std::fs::File::open(&finished_path)
+                            && let (Some(parent), Some(name)) =
+                                (finished_path.parent(), finished_path.file_name())
                         {
-                            let _ = file.set_modified(time);
+                            let _ = super::stamp_contained_mtime(parent, name, time);
                         }
                         if cleanup_torrent {
                             let destination = std::path::Path::new(&torrent_dest_dir);

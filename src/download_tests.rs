@@ -10202,6 +10202,58 @@ fn ensure_contained_parent_checks_before_creating() {
 
 #[cfg(unix)]
 #[test]
+fn remove_contained_file_unlinks_regular_file_by_bound_dir() {
+    let base = std::env::temp_dir().join(format!("grab-remove-contained-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("stale.bin"), b"stale").unwrap();
+
+    remove_contained_file(&base, std::ffi::OsStr::new("stale.bin")).unwrap();
+    assert!(
+        !base.join("stale.bin").exists(),
+        "contained file must be unlinked"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_contained_file_refuses_symlinked_parent() {
+    let base = std::env::temp_dir().join(format!("grab-remove-symlink-{}", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("grab-remove-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("keep.bin"), b"keep").unwrap();
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+    let result = remove_contained_file(&link, std::ffi::OsStr::new("keep.bin"));
+    assert!(result.is_err(), "a symlinked parent must fail closed");
+    assert_eq!(std::fs::read(outside.join("keep.bin")).unwrap(), b"keep");
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[cfg(unix)]
+#[test]
+fn stamp_contained_mtime_sets_time_on_contained_file() {
+    let base = std::env::temp_dir().join(format!("grab-stamp-contained-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let file = base.join("done.bin");
+    std::fs::write(&file, b"done").unwrap();
+    let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(978_307_200);
+
+    stamp_contained_mtime(&base, std::ffi::OsStr::new("done.bin"), time).unwrap();
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(modified, time, "contained file mtime must be stamped");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
 fn torrent_folder_refuses_recorded_path_swapped_for_symlink() {
     // Recorded-branch guard: a symlink swapped in for the recorded folder
     // after the finish must not be trusted — `cleanup_unselected`'s `is_dir`

@@ -7686,8 +7686,8 @@ printf '11.400000000\n'
         std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o700))
             .expect("make fake ffprobe executable");
 
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         assert_eq!(
-            let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
             probe_first_video_pts(&ffmpeg, &playlist, None, &mut abort)
                 .await
                 .expect("ffprobe should read the finite playlist snapshot"),

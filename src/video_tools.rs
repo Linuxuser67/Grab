@@ -2636,7 +2636,9 @@ async fn latest_ytdlp_release(deadline: tokio::time::Instant) -> Option<ReleaseA
 
 /// Latest nightly yt-dlp download URL and its SHA-256 digest.
 /// An absent or invalid digest means installation fails closed.
-pub async fn latest_ytdlp_asset(deadline: tokio::time::Instant) -> Option<(String, Option<String>)> {
+pub async fn latest_ytdlp_asset(
+    deadline: tokio::time::Instant,
+) -> Option<(String, Option<String>)> {
     latest_ytdlp_release(deadline)
         .await
         .map(|release| (release.download_url, release.sha256))
@@ -3379,9 +3381,15 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         // Unroutable URL: the symlink guard must fire before any I/O.
-        let err = download_to_file("http://127.0.0.1:1/nope", &link, "dummy", 8 * 1024 * 1024, tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT)
-            .await
-            .unwrap_err();
+        let err = download_to_file(
+            "http://127.0.0.1:1/nope",
+            &link,
+            "dummy",
+            8 * 1024 * 1024,
+            tokio::time::Instant::now() + TOOL_DOWNLOAD_TOTAL_TIMEOUT,
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("symlink"), "unexpected error: {err}");
         assert_eq!(std::fs::read(&target).unwrap(), b"precious");
         std::fs::remove_dir_all(&dir).ok();

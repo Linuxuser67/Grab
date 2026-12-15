@@ -159,7 +159,9 @@ fn parse_sha256sums(body: &str, filename: &str) -> Option<String> {
     found
 }
 
-async fn latest_gallerydl_asset(deadline: tokio::time::Instant) -> Option<(String, Option<String>, String)> {
+async fn latest_gallerydl_asset(
+    deadline: tokio::time::Instant,
+) -> Option<(String, Option<String>, String)> {
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let client = crate::download_net::tool_client_builder_proxied()
             .ok()?
@@ -178,7 +180,8 @@ async fn latest_gallerydl_asset(deadline: tokio::time::Instant) -> Option<(Strin
         .ok()?
         .error_for_status()
         .ok()?;
-        let release_body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES, deadline).await?;
+        let release_body =
+            bounded_response_text(response, RELEASE_METADATA_MAX_BYTES, deadline).await?;
         let (tag, download_url, checksums_url) = parse_codeberg_release_metadata(&release_body)?;
 
         let response = tokio::time::timeout_at(deadline, client.get(&checksums_url).send())

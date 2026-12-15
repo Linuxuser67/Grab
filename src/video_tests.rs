@@ -7577,6 +7577,35 @@ fn hls_output_discovery_is_item_scoped() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn hls_output_discovery_ignores_symlink_escaping_dest_dir() {
+    let dir = std::env::temp_dir().join(format!("grab-hls-symlink-{}", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("grab-hls-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let dest = dir.join("Clip.mp4");
+    // Legitimate finished output inside the destination directory.
+    let legit = dir.join("Clip.hls.real.mp4");
+    std::fs::write(&legit, vec![0u8; 10]).unwrap();
+    // Planted symlink with the discovery prefix pointing at a much larger
+    // file outside the directory: the fallback must not claim it.
+    let outside_file = outside.join("large.bin");
+    std::fs::write(&outside_file, vec![0u8; 9999]).unwrap();
+    std::os::unix::fs::symlink(&outside_file, dir.join("Clip.hls.planted.mp4")).unwrap();
+
+    let found = discover_ytdlp_output(&dest, None);
+    assert_eq!(
+        found,
+        Some(std::fs::canonicalize(&legit).unwrap()),
+        "discovery must stay inside the destination directory"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
 #[test]
 fn hls_argv_escapes_percent_in_stem() {
     let mut job = direct_test_job();

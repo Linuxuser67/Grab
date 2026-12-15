@@ -80,6 +80,8 @@ pub(crate) async fn wait_with_bounded_drains(
         Some(stderr) => tokio::spawn(read_bounded(stderr, MAX_STDERR_BYTES)),
         None => tokio::spawn(async { Ok(Vec::new()) }),
     };
+    let stdout_abort = stdout_drain.abort_handle();
+    let stderr_abort = stderr_drain.abort_handle();
     let waited = tokio::time::timeout(timeout, async {
         let status = child.wait().await;
         let stdout = stdout_drain.await;
@@ -87,7 +89,14 @@ pub(crate) async fn wait_with_bounded_drains(
         (status, stdout, stderr)
     })
     .await
-    .map_err(|_| BoundedWaitError::Timeout)?;
+    .map_err(|_| {
+        // Abort the drains explicitly: dropping their JoinHandles would
+        // detach them, and a descendant holding the pipes open would
+        // keep the readers (and FDs) alive until EOF.
+        stdout_abort.abort();
+        stderr_abort.abort();
+        BoundedWaitError::Timeout
+    })?;
     let (status, stdout, stderr) = waited;
     let status = status.map_err(BoundedWaitError::Io)?;
     let stdout = stdout

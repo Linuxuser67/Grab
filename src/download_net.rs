@@ -2377,9 +2377,7 @@ mod tests {
         let lease = acquire_public_resolution("guarded-proxy.example")
             .expect("register a public-only host");
         let proxy = ResolvedProxy {
-            proxies: vec![
-                reqwest::Proxy::http("http://127.0.0.1:9050").expect("valid proxy"),
-            ],
+            proxies: vec![reqwest::Proxy::http("http://127.0.0.1:9050").expect("valid proxy")],
             cli_url: "http://127.0.0.1:9050".to_string(),
             no_proxy_env: "localhost".to_string(),
         };

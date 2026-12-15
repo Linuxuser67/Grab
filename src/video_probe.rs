@@ -849,7 +849,6 @@ mod sanitized_protocol_tests {
     }
 }
 
-
 #[cfg(test)]
 mod trailing_slash_direct_url_tests {
     use super::{is_direct_file_url, is_stream_manifest_url};

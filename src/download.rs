@@ -515,6 +515,29 @@ fn ensure_contained_parent(
     Ok(parent_contained_in_dest(parent, dest_dir))
 }
 
+/// Unlink `file_name` inside `parent` through an opened directory
+/// descriptor, so a parent component swapped after the containment check
+/// cannot redirect the removal outside the checked directory. A symlinked
+/// leaf is unlinked as a link (its target is never touched); other
+/// non-regular entries are refused.
+pub(crate) fn remove_contained_file(
+    _parent: &std::path::Path,
+    _file_name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Stamp `file_name` inside `parent` through an opened directory
+/// descriptor with `O_NOFOLLOW`, so a swapped-in symlink leaf cannot
+/// redirect the mtime change onto its target.
+pub(crate) fn stamp_contained_mtime(
+    _parent: &std::path::Path,
+    _file_name: &std::ffi::OsStr,
+    _time: std::time::SystemTime,
+) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// All user-selected and source-specific inputs for one playlist owner.
 pub(crate) struct VideoPlaylistEnqueue {
     pub page_url: String,

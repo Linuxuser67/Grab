@@ -121,8 +121,7 @@ async fn fetch_all() -> Latest {
 pub async fn latest(max_age: u64) -> Latest {
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let path = cache_path();
-        let dir_ok =
-            crate::video_tools::secure_lib_dir(&crate::video_tools::user_lib_dir(), false);
+        let dir_ok = crate::video_tools::secure_lib_dir(&crate::video_tools::user_lib_dir(), false);
         if let Some(stored) = read_cache(&path)
             && cached_latest_trusted(&stored, dir_ok)
             && is_fresh(stored.checked_at, now_secs(), max_age)

@@ -336,9 +336,9 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
             )
             .await
             .map_err(|e| {
-                crate::gallery_tools::GalleryError::probe(crate::download_auth::scrub_secret(
+                crate::gallery_tools::GalleryError::probe(crate::download_auth::scrub_credentials(
                     &e.to_string(),
-                    ctx.login.as_ref().map(|l| l.password()),
+                    ctx.login.as_ref(),
                 ))
             });
             // Errors may be transient and Retry must actually retry. Re-hash

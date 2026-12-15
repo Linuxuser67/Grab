@@ -430,6 +430,7 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     // several encodings (URL quoting styles, the shell-quoted config
     // form, JSON unicode escapes, base64 Basic-auth). Longest-first
     // keeps a shorter variant from corrupting a longer match.
+    let encoded = base64_encode(secret.as_bytes());
     let mut variants = vec![
         secret.to_string(),
         percent_encode(secret),
@@ -438,13 +439,51 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
         slash_safe_encode(secret),
         config_quote(secret),
         json_escape(secret),
-        base64_encode(secret.as_bytes()),
+        base64_urlsafe(secret.as_bytes()),
+        encoded.trim_end_matches('=').to_string(),
+        base64_urlsafe(secret.as_bytes())
+            .trim_end_matches('=')
+            .to_string(),
+        encoded,
     ];
     variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
     variants.dedup();
     variants.iter().fold(text.to_string(), |text, variant| {
         text.replace(variant.as_str(), "(redacted)")
     })
+}
+
+/// Like [`scrub_secret`], but for a full credential pair: also scrubs
+/// the combined Basic-auth encodings of `username:password`.
+pub fn scrub_credentials(text: &str, credentials: Option<&LoginCredentials>) -> String {
+    let Some(login) = credentials else {
+        return text.to_string();
+    };
+    // The standard Basic value is base64(username:password) — scrubbing
+    // the password alone can never match it. Combined variants go
+    // first: when `username:` is a multiple of 3 bytes, the password's
+    // own base64 is a suffix of the combined encoding, and scrubbing
+    // it first would corrupt the combined match.
+    let combined = format!("{}:{}", login.username(), login.password());
+    let encoded = base64_encode(combined.as_bytes());
+    let mut variants = vec![
+        base64_urlsafe(combined.as_bytes()),
+        encoded.trim_end_matches('=').to_string(),
+        base64_urlsafe(combined.as_bytes())
+            .trim_end_matches('=')
+            .to_string(),
+        encoded,
+    ];
+    variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
+    variants.dedup();
+    let combined_scrubbed = variants.iter().fold(text.to_string(), |text, variant| {
+        text.replace(variant.as_str(), "(redacted)")
+    });
+    scrub_secret(&combined_scrubbed, Some(login.password()))
+}
+
+fn base64_urlsafe(bytes: &[u8]) -> String {
+    base64_encode(bytes).replace('+', "-").replace('/', "_")
 }
 
 fn percent_encode_lower(value: &str) -> String {
@@ -997,6 +1036,23 @@ mod tests {
         // Base64 (Basic-auth headers).
         assert_eq!(
             scrub_secret("Authorization: Basic cEBzcyB3b3JkL3g=", Some("p@ss word/x")),
+            "Authorization: Basic (redacted)"
+        );
+        // The standard Basic value is base64(username:password), which
+        // password-only scrubbing cannot match.
+        let login = LoginCredentials::new("alice".into(), "s3cret-pass".into()).unwrap();
+        let combined =
+            base64_encode(format!("{}:{}", login.username(), login.password()).as_bytes());
+        assert_eq!(
+            scrub_credentials(&format!("Authorization: Basic {combined}"), Some(&login)),
+            "Authorization: Basic (redacted)"
+        );
+        let unpadded = combined
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_");
+        assert_eq!(
+            scrub_credentials(&format!("Authorization: Basic {unpadded}"), Some(&login)),
             "Authorization: Basic (redacted)"
         );
     }

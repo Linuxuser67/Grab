@@ -151,12 +151,28 @@ pub(crate) fn redact_query_tokens(text: &str) -> String {
 fn redact_token_path_segments(path: &str) -> String {
     path.split('/')
         .map(|segment| {
-            let token_like = segment.len() >= 20
+            let plain_token_like = segment.len() >= 20
                 && segment
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                 && segment.bytes().any(|b| b.is_ascii_digit())
                 && segment.bytes().any(|b| b.is_ascii_alphabetic());
+            // JWT-shaped: dotted base64url parts are one bearer token
+            // even though the '.' separators fail the plain charset.
+            let jwt_like = segment.matches('.').count() >= 2
+                && segment.split('.').all(|part| {
+                    part.len() >= 8
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                });
+            // Percent-encoded long token: escapes are part of the token.
+            let encoded_like = segment.contains('%')
+                && segment.len() >= 20
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'%'));
+            let token_like = plain_token_like || jwt_like || encoded_like;
             if token_like {
                 "(...)".to_string()
             } else {
@@ -294,6 +310,25 @@ mod tests {
         assert_eq!(
             redact_query_tokens("https://media.example/master.m3u8 plain-token"),
             "https://media.example/master.m3u8 plain-token"
+        );
+    }
+
+    #[test]
+    fn command_url_redaction_covers_dotted_and_encoded_path_tokens() {
+        // JWT-shaped path segment: dotted base64url parts are one bearer
+        // token even though the '.' separators fail the plain charset.
+        assert_eq!(
+            redact_query_tokens(
+                "https://cdn.example/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c/video.m3u8"
+            ),
+            "https://cdn.example/(...)/video.m3u8"
+        );
+        // Percent-encoded long token segment.
+        assert_eq!(
+            redact_query_tokens(
+                "https://cdn.example/%65%76%69%6C%2F%74%6F%6B%65%6E%2D%31%32%33%34%35%36%37%38%39%30/file"
+            ),
+            "https://cdn.example/(...)/file"
         );
     }
 

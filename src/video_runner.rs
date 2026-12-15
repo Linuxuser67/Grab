@@ -2117,7 +2117,10 @@ async fn subtitle_degrade(
 ) -> Result<(), ()> {
     tracing::warn!(
         item_id = job.item_id,
-        error = %error.to_string(),
+        error = %crate::backend_debug::redact_query_tokens(&crate::download_auth::scrub_secret(
+            &error.to_string(),
+            job.login_password.as_ref().map(|p| p.as_str()),
+        )),
         "subtitle fetch failed; retrying without subtitles"
     );
     phase(gettext("Retrying without subtitles…"));

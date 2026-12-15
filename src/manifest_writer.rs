@@ -849,10 +849,10 @@ impl OrderedTrackWriter {
         &mut self,
         abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     ) -> Result<AppendNextOutcome, String> {
-        let Some(resource_name) = self.resources.get(self.next_resource_index) else {
+        let Some(resource_name) = self.resources.get(self.next_resource_index).cloned() else {
             return Err("All manifest resources have already been committed".to_string());
         };
-        let resource_path = self.directory.join(resource_name);
+        let resource_path = self.directory.join(&resource_name);
         let metadata = tokio::fs::symlink_metadata(&resource_path)
             .await
             .map_err(|error| format!("Could not inspect a staged manifest segment: {error}"))?;
@@ -938,7 +938,7 @@ impl OrderedTrackWriter {
         self.committed_offset = next_offset;
         self.next_resource_index = next_resource_index;
         if self.checkpoint_policy == CheckpointPolicy::RetainAfterPublish {
-            remove_committed_source_file_after_commit(&self.directory.join(resource_name)).await?;
+            remove_committed_source_file_after_commit(&self.directory.join(&resource_name)).await?;
         }
         Ok(AppendNextOutcome::Committed)
     }

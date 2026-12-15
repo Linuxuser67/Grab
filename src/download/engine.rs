@@ -2532,7 +2532,10 @@ impl DownloadManager {
                 }
                 Err(e) => {
                     let scrubbed = crate::backend_debug::redact_query_tokens(
-                        &crate::download_auth::scrub_credentials(&e.to_string(), scrub_login.as_ref()),
+                        &crate::download_auth::scrub_credentials(
+                            &e.to_string(),
+                            scrub_login.as_ref(),
+                        ),
                     );
                     tracing::warn!(item_id = id, error = %scrubbed, "video attempt failed");
                     tx.send(EngineMsg::Failed(crate::download_auth::with_auth_hint(

@@ -441,7 +441,9 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
         json_escape(secret),
         base64_urlsafe(secret.as_bytes()),
         encoded.trim_end_matches('=').to_string(),
-        base64_urlsafe(secret.as_bytes()).trim_end_matches('=').to_string(),
+        base64_urlsafe(secret.as_bytes())
+            .trim_end_matches('=')
+            .to_string(),
         encoded,
     ];
     variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
@@ -457,9 +459,11 @@ pub fn scrub_credentials(text: &str, credentials: Option<&LoginCredentials>) -> 
     let Some(login) = credentials else {
         return text.to_string();
     };
-    let scrubbed = scrub_secret(text, Some(login.password()));
     // The standard Basic value is base64(username:password) — scrubbing
-    // the password alone can never match it.
+    // the password alone can never match it. Combined variants go
+    // first: when `username:` is a multiple of 3 bytes, the password's
+    // own base64 is a suffix of the combined encoding, and scrubbing
+    // it first would corrupt the combined match.
     let combined = format!("{}:{}", login.username(), login.password());
     let encoded = base64_encode(combined.as_bytes());
     let mut variants = vec![
@@ -472,9 +476,10 @@ pub fn scrub_credentials(text: &str, credentials: Option<&LoginCredentials>) -> 
     ];
     variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
     variants.dedup();
-    variants.iter().fold(scrubbed, |text, variant| {
+    let combined_scrubbed = variants.iter().fold(text.to_string(), |text, variant| {
         text.replace(variant.as_str(), "(redacted)")
-    })
+    });
+    scrub_secret(&combined_scrubbed, Some(login.password()))
 }
 
 fn base64_urlsafe(bytes: &[u8]) -> String {

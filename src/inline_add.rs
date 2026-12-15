@@ -6543,8 +6543,10 @@ fn make_gallery_picker_opener(
                     }
                 },
                 Ok(Err(e)) => {
-                    let scrubbed =
-                        crate::download_auth::scrub_credentials(&format!("{e:?}"), picker_scrub_login.as_ref());
+                    let scrubbed = crate::download_auth::scrub_credentials(
+                        &format!("{e:?}"),
+                        picker_scrub_login.as_ref(),
+                    );
                     tracing::warn!(
                         "gallery picker: enumeration failed: {}",
                         crate::backend_debug::redact_query_tokens(&scrubbed)
@@ -6562,8 +6564,10 @@ fn make_gallery_picker_opener(
                 Err(e) => {
                     // Aborted or panicked: the abort path returns above
                     // via the generation guard, so this is a real failure.
-                    let scrubbed =
-                        crate::download_auth::scrub_credentials(&format!("{e:?}"), picker_scrub_login.as_ref());
+                    let scrubbed = crate::download_auth::scrub_credentials(
+                        &format!("{e:?}"),
+                        picker_scrub_login.as_ref(),
+                    );
                     tracing::warn!(
                         "gallery picker: enumeration task failed: {}",
                         crate::backend_debug::redact_query_tokens(&scrubbed)

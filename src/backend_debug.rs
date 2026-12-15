@@ -169,9 +169,9 @@ fn redact_token_path_segments(path: &str) -> String {
             // Percent-encoded long token: escapes are part of the token.
             let encoded_like = segment.contains('%')
                 && segment.len() >= 20
-                && segment.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'%')
-                });
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'%'));
             let token_like = plain_token_like || jwt_like || encoded_like;
             if token_like {
                 "(...)".to_string()

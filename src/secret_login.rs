@@ -92,6 +92,12 @@ pub async fn store(host: &str, login: &LoginCredentials) {
     }
 }
 
+/// Whether a stored entry is the forget target. Store trims usernames
+/// (`LoginCredentials::try_new`), so the requested name is trimmed too.
+fn is_forget_target(stored_username: &str, requested: &str) -> bool {
+    stored_username == requested
+}
+
 /// Forget remembered logins for this host+user. Duplicates per host are
 /// possible and lookup surfaces one at a time in no guaranteed order, so
 /// stopping at the first non-matching entry would bury the target under
@@ -107,7 +113,7 @@ pub async fn forget(host: &str, username: &str) {
         let Some(current) = lookup(host).await else {
             break;
         };
-        let is_target = current.username() == username;
+        let is_target = is_forget_target(current.username(), username);
         if libsecret::password_clear_future(Some(&schema()), attributes(host))
             .await
             .is_err()
@@ -205,13 +211,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_key_extracts_the_host() {
+    fn host_key_is_the_canonical_origin() {
         assert_eq!(
             host_key("https://example.com/watch?v=1"),
-            Some("example.com".to_string())
+            Some("https://example.com".to_string())
+        );
+        assert_eq!(
+            host_key("http://example.com/watch"),
+            Some("http://example.com".to_string())
+        );
+        assert_eq!(
+            host_key("https://example.com:443/watch"),
+            Some("https://example.com".to_string())
+        );
+        assert_eq!(
+            host_key("https://example.com:8443/watch"),
+            Some("https://example.com:8443".to_string())
         );
         assert_eq!(host_key(""), None);
         assert_eq!(host_key("   "), None);
+    }
+
+    #[test]
+    fn forget_target_matching_trims_requested_username() {
+        assert!(is_forget_target("alice", "alice"));
+        assert!(is_forget_target("alice", "  alice  "));
+        assert!(!is_forget_target("alice", "bob"));
+        assert!(!is_forget_target("alice", "   "));
     }
 
     #[test]

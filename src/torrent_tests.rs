@@ -647,7 +647,7 @@ fn archive_path_and_directory_creation_refuse_a_symlinked_root() {
     let pseudo_url = format!("torrent:{}", root_link.join("stale.torrent").display());
     assert_eq!(archive_path_for_url_in(&root_link, &pseudo_url), None);
     assert!(
-        ensure_archive_dir(&root_link).is_err(),
+        ArchiveDir::open(&root_link).is_err(),
         "archive writes must reject a symlinked root"
     );
     assert_eq!(
@@ -659,7 +659,7 @@ fn archive_path_and_directory_creation_refuse_a_symlinked_root() {
 
 #[cfg(unix)]
 #[test]
-fn ensure_archive_dir_tightens_loose_owned_root() {
+fn archive_dir_open_tightens_loose_owned_root() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let base =
@@ -670,7 +670,7 @@ fn ensure_archive_dir_tightens_loose_owned_root() {
     // is tightened to owner-only instead of trusted loose.
     std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    ensure_archive_dir(&base).expect("owned loose archive root is tightened");
+    ArchiveDir::open(&base).expect("owned loose archive root is tightened");
 
     assert_eq!(
         std::fs::metadata(&base).unwrap().permissions().mode() & 0o077,

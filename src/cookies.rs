@@ -963,7 +963,10 @@ printf '.example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tabc123\n' > "$out"
                 jar_for_browser("firefox", &bin_b, "https://example.com/v", None),
             )
         });
-        assert!(jar_a.is_some() && jar_b.is_some(), "both attempts get a jar");
+        assert!(
+            jar_a.is_some() && jar_b.is_some(),
+            "both attempts get a jar"
+        );
         let runs = std::fs::read_to_string(dir.path().join("count.log"))
             .unwrap_or_default()
             .lines()

@@ -892,6 +892,22 @@ mod tests {
     }
 
     #[test]
+    fn wvtt_sample_rejects_payload_with_leading_newline() {
+        // A leading '\n' terminates the intended cue in the serialized
+        // VTT and smuggles a second cue with attacker timestamps.
+        let mut children = box_bytes(b"iden", b"cue-1");
+        children.extend_from_slice(&box_bytes(
+            b"payl",
+            b"\n00:00:09.000 --> 00:00:10.000\nsmuggled",
+        ));
+        let sample = box_bytes(b"vttc", &children);
+        assert!(
+            parse_wvtt_sample(&sample, 1_250, 2_500).is_err(),
+            "a payload beginning with a newline must be rejected"
+        );
+    }
+
+    #[test]
     fn wvtt_empty_cue_samples_produce_no_cues() {
         let sample = box_bytes(b"vtte", &[]);
         assert!(

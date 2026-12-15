@@ -464,6 +464,35 @@ impl DownloadManager {
 
     /// File reading, size/version caps, JSON parsing, and pure stored-item
     /// validation run on a blocking worker. No GTK/GObject values are created.
+    fn open_restore_queue_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            // Re-verify the opened descriptor itself: a swap after the
+            // pathname metadata check must not slip a symlink or a
+            // foreign-owned regular file past the planted-queue refusal.
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.uid() != crate::download_net::current_uid() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "download queue is not a regular file owned by the current user",
+                ));
+            }
+            if metadata.permissions().mode() & 0o777 != 0o600 {
+                let _ = rustix::fs::fchmod(&file, rustix::fs::Mode::from_raw_mode(0o600));
+            }
+        }
+        Ok(file)
+    }
+
     fn load_restore_queue(
         queue_file: std::path::PathBuf,
     ) -> std::io::Result<Option<Vec<PendingRestore>>> {
@@ -507,7 +536,7 @@ impl DownloadManager {
         // applies. One byte past the ceiling distinguishes "at limit" from
         // "over limit".
         let mut bytes = Vec::new();
-        let read = std::fs::File::open(&queue_file)
+        let read = Self::open_restore_queue_file(&queue_file)
             .and_then(|file| file.take(MAX_QUEUE_READ_BYTES + 1).read_to_end(&mut bytes));
         match read {
             Ok(_) if bytes.len() as u64 > MAX_QUEUE_READ_BYTES => {
@@ -736,6 +765,28 @@ mod path_validation_tests {
 mod queue_read_tests {
     use super::{DownloadManager, MAX_QUEUE_BYTES, MAX_QUEUE_ITEMS, MAX_QUEUE_READ_BYTES};
     use crate::download_store::{QUEUE_VERSION, StoredItem};
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_open_refuses_symlink_and_directory() {
+        let directory = tempfile::tempdir().expect("create queue directory");
+        let target = directory.path().join("target.json");
+        std::fs::write(&target, "{}").expect("write queue target");
+        let link = directory.path().join("queue.json");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink queue");
+        assert!(
+            DownloadManager::open_restore_queue_file(&link).is_err(),
+            "a swapped-in symlink must not be followed at open"
+        );
+        assert!(
+            DownloadManager::open_restore_queue_file(directory.path()).is_err(),
+            "a directory must be refused by the opened-fd recheck"
+        );
+        assert!(
+            DownloadManager::open_restore_queue_file(&target).is_ok(),
+            "a regular owned queue file opens"
+        );
+    }
 
     #[test]
     fn non_utf8_queue_is_quarantined_as_corrupt_data() {

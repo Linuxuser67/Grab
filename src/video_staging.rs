@@ -2102,19 +2102,100 @@ pub(crate) fn file_len(path: &Path) -> Option<u64> {
 /// into tokio's buffer, and a reader right after must see the whole thing.
 #[cfg(unix)]
 pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt as _;
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        ensure_private_dir(parent)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    let owned_path = path.to_path_buf();
+    let owned_bytes = bytes.to_vec();
+    // The write itself is dirfd-bound and synchronous; keep it off the
+    // executor threads.
+    let joined = tokio::task::spawn_blocking(move || {
+        write_private_blocking(parent.as_deref(), &owned_path, &owned_bytes)
+    })
+    .await;
+    match joined {
+        Ok(result) => result,
+        Err(error) => Err(std::io::Error::other(format!(
+            "private file write task failed: {error}"
+        ))),
     }
-    // Write beside the target and rename: an interrupted write leaves the
-    // previous file intact instead of truncating it.
+}
+
+/// Dirfd-bound body of [`write_private`]: the parent is opened
+/// `O_NOFOLLOW|O_DIRECTORY`, verified (real directory, current uid) and
+/// `fchmod`ed to 0700 on the descriptor, and the temp create/write/rename
+/// all happen relative to that descriptor — a parent component swapped
+/// after the pathname checks cannot redirect the write.
+#[cfg(unix)]
+fn write_private_blocking(parent: Option<&Path>, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let dir_fd = match parent {
+        Some(parent) => {
+            ensure_private_dir(parent)?;
+            open_private_dir_fd(parent)?
+        }
+        None => open_private_dir_fd(Path::new("."))?,
+    };
     let temp = private_temp_path(path);
-    let _ = tokio::fs::remove_file(&temp).await;
-    let mut file = open_new_private(&temp).await?;
-    file.write_all(bytes).await?;
-    file.flush().await?;
+    let (Some(tmp_os), Some(name_os)) = (temp.file_name(), path.file_name()) else {
+        return Err(std::io::Error::other("private file path has no file name"));
+    };
+    let (Ok(tmp_c), Ok(name_c)) = (
+        std::ffi::CString::new(tmp_os.as_bytes()),
+        std::ffi::CString::new(name_os.as_bytes()),
+    ) else {
+        return Err(std::io::Error::other(
+            "private file name contains a NUL byte",
+        ));
+    };
+    // Crash debris at the temp name goes first; the exclusive create below
+    // still refuses anything that appears afterwards.
+    let _ = rustix::fs::unlinkat(&dir_fd, &tmp_c, rustix::fs::AtFlags::empty());
+    let fd = rustix::fs::openat(
+        &dir_fd,
+        &tmp_c,
+        rustix::fs::OFlags::WRONLY
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::EXCL
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )?;
+    let mut file = std::fs::File::from(fd);
+    file.write_all(bytes)?;
+    file.sync_all()?;
     drop(file);
-    tokio::fs::rename(&temp, path).await
+    rustix::fs::renameat(&dir_fd, &tmp_c, &dir_fd, &name_c)?;
+    let _ = rustix::fs::fsync(&dir_fd);
+    Ok(())
+}
+
+/// Open a private directory as a descriptor and verify/tighten it on the
+/// descriptor itself: real directory, current-uid owned, 0700.
+#[cfg(unix)]
+fn open_private_dir_fd(parent: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    let fd = rustix::fs::open(
+        parent,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )?;
+    let stat = rustix::fs::fstat(&fd)?;
+    if stat.st_mode & 0o170000 != 0o040000 || stat.st_uid != crate::download_net::current_uid() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "bookkeeping directory is not owned by the current user",
+        ));
+    }
+    if stat.st_mode & 0o777 != 0o700 {
+        rustix::fs::fchmod(&fd, rustix::fs::Mode::from_raw_mode(0o700))?;
+    }
+    Ok(fd)
 }
 
 /// Sibling path for an atomic write, e.g. `info-1.json.tmp`.
@@ -2132,7 +2213,7 @@ fn private_temp_path(path: &Path) -> PathBuf {
 /// of truncating it or following it. Split out so tests can pin the
 /// exclusive open directly; `write_private`'s remove→open gap is closed by
 /// it.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 async fn open_new_private(path: &Path) -> std::io::Result<tokio::fs::File> {
     tokio::fs::OpenOptions::new()
         .write(true)
@@ -3608,6 +3689,32 @@ mod tests {
             let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{} must be owner-only", dir.display());
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A symlinked parent must be refused outright: nothing may be created
+    /// through the link. (The swap-after-check race itself is not
+    /// deterministic from a test; the dirfd-bound write in `write_private`
+    /// is what closes it, and this pins the refusal half.)
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn write_private_refuses_symlinked_parent_dir() {
+        let root = unique_dir("write-symlink-parent");
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let path = link.join("x.json");
+
+        let result = write_private(&path, b"{}").await;
+        assert!(
+            result.is_err(),
+            "writing through a symlinked parent must fail closed"
+        );
+        assert!(
+            !real.join("x.json").exists(),
+            "no file may be created through the planted link"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

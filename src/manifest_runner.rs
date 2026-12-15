@@ -7324,7 +7324,10 @@ async fn run_ffmpeg_with_offsets_timeout(
     let mux_deadline = options.timeout.map(|timeout| Instant::now() + timeout);
     let status = tokio::select! {
         biased;
-        stop = &mut *abort => match crate::video::stop_intent_or_pause(stop) {
+        // The probes above may already have consumed a Finish intent;
+        // polling a terminated channel panics, so disable this branch then
+        // (is_terminated only turns true after a poll consumed the value).
+        stop = &mut *abort, if !abort.is_terminated() => match crate::video::stop_intent_or_pause(stop) {
             crate::video::StopIntent::Finish => {
                 // Finish only stops waiting for new input; the mux keeps the
                 // deadline already started above instead of restarting it.

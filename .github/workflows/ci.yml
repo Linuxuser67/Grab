@@ -114,6 +114,7 @@ jobs:
           cargo test gallery_owner_row_detaches_when_first_child_appears -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
           cargo test empty_bucket_retitles_no_results_page -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
           cargo test status_views_use_gnome_adaptive_view_switcher -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
+          cargo test empty_window_starts_with_navigation_hidden -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
           cargo test expandable_playlist_group_row_exposes_only_remove_and_open_folder -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
           cargo test expandable_playlist_group_row_shows_trash_only_for_a_finished_owner -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
           cargo test add_card_install_button_is_retained_for_progress -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log

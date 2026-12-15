@@ -1122,6 +1122,68 @@ fn status_views_use_gnome_adaptive_view_switcher() {
     }
 }
 
+/// A cold empty window must not flash queue navigation: presenting the
+/// window can beat the first idle-coalesced queue sync, so the initial
+/// widget state has to already be the empty state the sync would apply.
+/// Run under Xvfb with the UI-test command in ci.yml.
+#[test]
+#[ignore = "needs a display; run under Xvfb (see ci.yml)"]
+fn empty_window_starts_with_navigation_hidden() {
+    // SAFETY: UI tests run serially; no other thread reads these variables
+    // while this process-global setup runs.
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+    }
+    gtk4::init().expect("gtk::init (run under Xvfb)");
+
+    let app = libadwaita::Application::builder()
+        .application_id("io.github.linuxuser67.Grab.ColdStartNavTest")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk4::gio::Cancellable>)
+        .expect("register UI test application before building its window");
+    let settings = crate::settings::AppSettings::new();
+    let manager = crate::download::DownloadManager::new(
+        gtk4::gio::ListStore::new::<crate::download::DownloadItem>(),
+        settings.clone(),
+    );
+    let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
+    let (window, _, _add_card) = crate::window::build_window(&app, manager, settings, toasts);
+
+    // Before any present/drain: the first sync is idle-coalesced, so the
+    // built state itself must already hide the queue-only chrome.
+    let header = find_widget_by_name(window.upcast_ref(), "main-header")
+        .expect("main header exists")
+        .downcast::<libadwaita::HeaderBar>()
+        .expect("main header is an AdwHeaderBar");
+    assert!(
+        header.title_widget().is_none(),
+        "empty cold start must not install the view switcher in the header"
+    );
+    for name in [
+        "download-status-view-switcher",
+        "search-downloads-button",
+        "add-download-button",
+    ] {
+        let widget = find_widget_by_name(window.upcast_ref(), name)
+            .expect("queue chrome exists");
+        assert!(
+            !widget.property::<bool>("visible"),
+            "{name} starts hidden on an empty cold start"
+        );
+    }
+
+    window.present();
+    drain_gtk_events();
+    assert!(
+        header.title_widget().is_none(),
+        "the first sync keeps navigation hidden while the queue is empty"
+    );
+    window.destroy();
+    drain_gtk_events();
+}
+
 #[test]
 fn queue_visible_child_selects_no_results_when_filtered_empty() {
     assert_eq!(super::queue_visible_child(false, 0, 0, 0), "empty");

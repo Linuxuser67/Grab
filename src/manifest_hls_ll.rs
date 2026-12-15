@@ -1890,6 +1890,24 @@ mod tests {
     }
 
     #[test]
+    fn part_target_below_poll_floor_is_rejected() {
+        // A near-zero PART-TARGET must not be accepted for live polling:
+        // the reload delay floors at 100 ms, and validation now rejects
+        // producer values below that floor instead of storing them.
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=0.002
+#EXT-X-PART-INF:PART-TARGET=0.001
+#EXT-X-PART:DURATION=0.001,URI="10.0.m4s",INDEPENDENT=YES
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE, body).is_err(),
+            "PART-TARGET below the 100 ms poll floor must be rejected"
+        );
+    }
+
+    #[test]
     fn accepts_the_rfc_two_part_target_floor_and_rejects_values_below_it() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2

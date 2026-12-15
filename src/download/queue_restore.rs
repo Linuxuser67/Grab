@@ -198,7 +198,9 @@ impl DownloadManager {
                         referer: item.referer.clone(),
                         title: item.filename.clone(),
                         file_count: None,
-                        dest_dir: std::path::PathBuf::from(&item.dest_dir),
+                        // Same rebuild as payload rows above: the title
+                        // subfolder, never the shared base directory.
+                        dest_dir: std::path::PathBuf::from(&item.dest_dir).join(&item.filename),
                         filter: crate::gallery_argv::GalleryFilter::All,
                         cookies_browser: "none".to_string(),
                         login: None,

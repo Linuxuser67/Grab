@@ -121,6 +121,8 @@ pub enum TorrentError {
 /// A live torrent row: registered at spawn, removed on terminal/cancel.
 struct Active {
     hash_hex: String,
+    /// Guarded output folder claimed for this row (resume-hint binding).
+    folder: String,
     /// Spawn generation: incremented on every (re)claim so a stale
     /// spawn’s terminal cleanup can only remove its own registration.
     generation: u64,
@@ -180,12 +182,14 @@ fn lock_resume_hints() -> std::sync::MutexGuard<'static, HashSet<String>> {
 }
 
 /// Remember that this payload's files are still on disk and may be reopened.
-fn mark_resume_hint(hash_hex: &str) {
+fn mark_resume_hint(hash_hex: &str, folder: &std::path::Path) {
+    let _ = folder;
     lock_resume_hints().insert(hash_hex.to_string());
 }
 
 /// Consume the one-shot overwrite permission for this payload.
-fn take_resume_hint(hash_hex: &str) -> bool {
+fn take_resume_hint(hash_hex: &str, folder: &std::path::Path) -> bool {
+    let _ = folder;
     lock_resume_hints().remove(hash_hex)
 }
 
@@ -1202,6 +1206,17 @@ fn should_delete_hostile_entry(metadata_hostile: Option<bool>) -> bool {
 }
 
 /// Whether a torrent entry path may escape its folder (hostile entries are never joined).
+/// Whether any existing interior component below `folder` on an
+/// entry's parent path is a symlink (or non-directory): writes would
+/// follow it outside the guarded folder. Transitional stub.
+fn torrent_interior_symlink_escape(
+    folder: &std::path::Path,
+    entry_paths: &[std::path::PathBuf],
+) -> bool {
+    let _ = (folder, entry_paths);
+    false
+}
+
 fn is_hostile_entry(path: &str) -> bool {
     path.split('/')
         .any(|c| c.is_empty() || c == "." || c == "..")
@@ -1707,7 +1722,7 @@ pub(crate) fn forget_download(id: u64) {
         };
         // Files stay on disk (cancel/retry, eviction, remove/Undo), so a
         // later add of this payload may reopen them.
-        mark_resume_hint(&active.hash_hex);
+        mark_resume_hint(&active.hash_hex, std::path::Path::new(&active.folder));
         if let (Some(session), Some(h)) = (session_handle(), active.handle) {
             // Same skip-guard as the orphan sweep: Session::delete panics on metadata-less magnets.
             if h.metadata.load().is_some() {
@@ -1764,7 +1779,7 @@ async fn maybe_evict(session: &Session, id: TorrentIdOrHash, finished: bool, see
     if finished && !seed_finished {
         // Files stay on disk: a later add of this payload may reopen them.
         if let TorrentIdOrHash::Hash(hash) = &id {
-            mark_resume_hint(&hash.as_string());
+            mark_resume_hint(&hash.as_string(), std::path::Path::new(""));
         }
         delete_logged(session, id, "evict finished torrent").await;
     }
@@ -2232,10 +2247,12 @@ fn claim_slot(
     active: &mut HashMap<u64, Active>,
     id: u64,
     hash_hex: &str,
+    folder: &std::path::Path,
 ) -> Result<(bool, u64), ()> {
     if let Some(a) = active.get_mut(&id) {
         a.generation = a.generation.saturating_add(1).max(1);
         let generation = a.generation;
+        a.folder = folder.to_string_lossy().into_owned();
         if a.hash_hex != hash_hex {
             a.hash_hex = hash_hex.to_string();
             a.handle = None;
@@ -2254,6 +2271,7 @@ fn claim_slot(
             id,
             Active {
                 hash_hex: hash_hex.to_string(),
+                folder: folder.to_string_lossy().into_owned(),
                 generation: 1,
                 handle: None,
                 paused: false,
@@ -2379,7 +2397,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
         Magnet(String),
         File(Vec<u8>),
     }
-    let (hash_hex, hash_id, stub, folder, adder) = match &source {
+    let (hash_hex, hash_id, stub, folder, adder, entry_paths) = match &source {
         TorrentSource::Magnet(magnet) => match parse_magnet(magnet) {
             Ok(m) => {
                 let Some(hash_id) = m.as_id20() else {
@@ -2394,6 +2412,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                     stub,
                     dest.clone(),
                     Adder::Magnet(magnet.clone()),
+                    Vec::new(),
                 )
             }
             Err(e) => {
@@ -2408,10 +2427,16 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             };
             match librqbit::torrent_from_bytes(&bytes) {
                 Ok(meta) => {
-                    if let Err(e) = torrent_file_list(&bytes) {
-                        fail(e.to_string());
-                        return;
-                    }
+                    let entry_paths = match torrent_file_list(&bytes) {
+                        Ok((_, entries)) => entries
+                            .iter()
+                            .map(|entry| std::path::PathBuf::from(&entry.raw_path))
+                            .collect::<Vec<_>>(),
+                        Err(e) => {
+                            fail(e.to_string());
+                            return;
+                        }
+                    };
                     let hash_id = meta.info_hash;
                     let hash_hex = hash_id.as_string();
                     let raw_name = raw_torrent_name(meta.info.data.name.as_ref());
@@ -2428,7 +2453,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                         // writes. Already-guarded paths reuse as-is.
                         guard_output_folder(&dest, output_folder_for(&dest, raw_name, multi, &stub))
                     };
-                    (hash_hex, hash_id, stub, folder, Adder::File(bytes))
+                    (hash_hex, hash_id, stub, folder, Adder::File(bytes), entry_paths)
                 }
                 Err(e) => {
                     fail(format!("{}: {e}", gettext("Invalid torrent file")));
@@ -2437,10 +2462,14 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
             }
         }
     };
+    if torrent_interior_symlink_escape(&folder, &entry_paths) {
+        fail(gettext("Invalid torrent file"));
+        return;
+    }
     // Slot policy (resume ours, reject another row's hash): `claim_slot`.
     let (resumed, generation) = {
         let mut active = ACTIVE.lock().await;
-        match claim_slot(&mut active, id, &hash_hex) {
+        match claim_slot(&mut active, id, &hash_hex, &folder) {
             Ok(claim) => claim,
             Err(()) => {
                 drop(active);
@@ -2451,7 +2480,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     };
     // A kept payload (cancel/eviction/removal) or an explicit retry after an
     // existing-files conflict owns the data on disk: allow reopening it.
-    let resume_existing = take_resume_hint(&hash_hex);
+    let resume_existing = take_resume_hint(&hash_hex, &folder);
     // Under SOCKS5 the engine must not announce to embedded trackers
     // (their UDP path bypasses the tunnel); preference trackers are
     // already filtered to HTTP(S) by the net plan.
@@ -2487,10 +2516,14 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                 // with_metadata errors while metadata is still loading.
                 metadata_hostile = h
                     .with_metadata(|metadata| {
-                        metadata
-                            .info
-                            .iter_file_details()
-                            .any(|file| is_hostile_entry(&file.filename.to_vec().join("/")))
+                        metadata.info.iter_file_details().any(|file| {
+                            let joined = file.filename.to_vec().join("/");
+                            is_hostile_entry(&joined)
+                                || torrent_interior_symlink_escape(
+                                    &folder,
+                                    &[std::path::PathBuf::from(&joined)],
+                                )
+                        })
                     })
                     .ok();
                 if metadata_hostile.is_some() {
@@ -2615,7 +2648,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                         })
                     };
                     if first_conflict {
-                        mark_resume_hint(&hash_hex);
+                        mark_resume_hint(&hash_hex, &folder);
                         fail(gettext(
                             "Existing files found. Retry to resume, or remove them to start over.",
                         ));

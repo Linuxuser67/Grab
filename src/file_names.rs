@@ -952,6 +952,29 @@ mod tests {
     }
 
     #[test]
+    fn guarded_dir_errors_when_create_denied() {
+        let base = unique_dir("denied");
+        std::fs::create_dir_all(&base).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        let got = create_guarded_dir(&base, "Videos");
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            &base,
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        assert!(
+            got.is_dir() && !got.is_symlink(),
+            "a denied create must not hand back an unverified path: {got:?}"
+        );
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
     fn guarded_dir_reuses_real_dir() {
         let base = unique_dir("reuse");
         let existing = base.join("Videos");

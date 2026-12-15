@@ -76,7 +76,11 @@ pub fn is_http_url(url: &str) -> bool {
 fn url_path_ext(parsed: &url::Url) -> Option<&str> {
     parsed
         .path_segments()
-        .and_then(|mut s| s.next_back())
+        .and_then(|segments| {
+            segments
+                .filter(|segment| !segment.is_empty())
+                .next_back()
+        })
         .and_then(|last| last.rsplit_once('.').map(|(_, e)| e))
         .filter(|e| !e.is_empty())
 }

@@ -27,8 +27,15 @@ fn jar_cache() -> &'static Mutex<std::collections::HashMap<String, CachedJar>> {
 /// queue behind the in-flight export and reuse its snapshot instead of
 /// racing their own subprocess reads against each other.
 fn export_flight(cookies_browser: &str) -> Arc<tokio::sync::Mutex<()>> {
-    let _ = cookies_browser;
-    Arc::new(tokio::sync::Mutex::new(()))
+    static FLIGHTS: OnceLock<
+        Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = OnceLock::new();
+    let flights = FLIGHTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut flights = crate::runtime::lock_recover(flights);
+    flights
+        .entry(cookies_browser.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
 }
 
 /// One parsed Netscape line; `None` for comments, blanks and malformed lines.

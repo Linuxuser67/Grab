@@ -669,6 +669,10 @@ pub(crate) struct RemovedSnapshot {
     pub seed_uploaded_raw: u64,
     /// Restore a removed gallery collection as one gallery-dl process.
     pub gallery_job: Option<crate::gallery_argv::GalleryJob>,
+    /// Scheduled start (unix seconds, 0 = none); Undo must not drop it.
+    pub scheduled_at: i64,
+    /// Staged torrent file selection for the row's URL, if any.
+    pub torrent_selection: Option<Vec<usize>>,
 }
 
 impl RemovedSnapshot {
@@ -693,6 +697,8 @@ impl RemovedSnapshot {
             seed_uploaded_bytes: item.seed_accounting().1,
             seed_uploaded_raw: item.seed_accounting().2,
             gallery_job: manager.gallery_job(id),
+            scheduled_at: item.scheduled_at(),
+            torrent_selection: crate::torrent::get_selection(&item.url().to_string()),
         }
     }
 }
@@ -2430,10 +2436,16 @@ impl DownloadManager {
         item.set_gallery_files_done(files_done);
         item.set_gallery_url(url.clone());
         item.set_detail(gettext("Gallery"));
-        // Status: Done/Failed/Paused kept; Downloading → Queued via the _ arm.
-        // (Scheduled doesn't apply to galleries.)
+        // Mirror the normal restore: Scheduled rows keep their status
+        // and timestamp while still in the future; overdue ones queue.
+        let now = glib::DateTime::now_local()
+            .map(|dt| dt.to_unix())
+            .unwrap_or(0);
+        let scheduled_at = stored.scheduled_at.unwrap_or(0);
+        item.set_scheduled_at(scheduled_at);
         item.set_status(match stored.status {
             DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Done => stored.status,
+            DownloadStatus::Scheduled if scheduled_at > now => DownloadStatus::Scheduled,
             _ => DownloadStatus::Queued,
         });
         // Done restores with a full bar; everything else starts at 0.
@@ -3716,6 +3728,10 @@ impl DownloadManager {
         );
         item.set_public_only(snap.public_only);
         item.set_referer(snap.referer);
+        item.set_scheduled_at(snap.scheduled_at);
+        if let Some(files) = &snap.torrent_selection {
+            crate::torrent::stage_selection(&snap.url, files.clone());
+        }
         let mut gallery_file_rows = None;
         let mut playlist_file_rows = None;
         if let Some(mut job) = snap.gallery_job {

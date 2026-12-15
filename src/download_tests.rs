@@ -2622,6 +2622,8 @@ fn unremove_restores_video_source() {
         seed_elapsed_seconds: 0,
         seed_uploaded_bytes: 0,
         seed_uploaded_raw: 0,
+        scheduled_at: 0,
+        torrent_selection: None,
     };
     manager.remove(id);
     assert_eq!(manager.video_source(id), None);
@@ -2652,6 +2654,49 @@ fn unremove_restores_video_source() {
     for stale in [id, new_id] {
         crate::video::clean_staging_files(dest_dir, stale);
     }
+}
+
+#[test]
+fn removed_snapshot_captures_schedule_and_torrent_selection() {
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("snapshot-capture");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let url = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789";
+    let item = DownloadItem::new(9_900_002, url, "picked.mkv", "/tmp");
+    item.set_scheduled_at(4_000_000_000);
+    crate::torrent::stage_selection(url, vec![1, 3]);
+    let snap = RemovedSnapshot::capture(&manager, &item);
+    assert_eq!(
+        snap.scheduled_at, 4_000_000_000,
+        "Undo must keep the scheduled time"
+    );
+    assert_eq!(
+        snap.torrent_selection,
+        Some(vec![1, 3]),
+        "Undo must keep the picked torrent files"
+    );
+}
+
+#[test]
+fn gallery_restore_keeps_future_schedule() {
+    let (_lock, _loop) = test_locks();
+    let qf = test_queue_file("gallery-restore-scheduled");
+    let job = gallery_job_fixture();
+    let job_value = serde_json::to_value(&job).unwrap();
+    let mut stored = gallery_stored_item(DownloadStatus::Scheduled, Some(job_value));
+    stored.scheduled_at = Some(4_000_000_000);
+    let queue = StoredQueue {
+        version: QUEUE_VERSION,
+        items: vec![stored],
+    };
+    std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
+    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    m.restore_queue();
+    assert_eq!(m.store().n_items(), 1);
+    let row = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    assert_eq!(row.status(), DownloadStatus::Scheduled);
+    assert_eq!(row.scheduled_at(), 4_000_000_000);
+    let _ = std::fs::remove_file(&qf);
 }
 
 #[test]
@@ -2713,6 +2758,8 @@ fn unremove_during_its_own_discard_is_not_refused() {
         seed_elapsed_seconds: 0,
         seed_uploaded_bytes: 0,
         seed_uploaded_raw: 0,
+        scheduled_at: 0,
+        torrent_selection: None,
     };
     manager.remove(id);
     let target = std::path::Path::new(&dest_s).join("Clip.mp4");
@@ -4440,6 +4487,8 @@ fn unremove_restores_started_for_single_connection_partial() {
         seed_elapsed_seconds: 0,
         seed_uploaded_bytes: 0,
         seed_uploaded_raw: 0,
+        scheduled_at: 0,
+        torrent_selection: None,
     };
     manager.remove(id);
     assert!(
@@ -9729,6 +9778,8 @@ fn released_reservation_wakes_parked_unremoved_row() {
         seed_elapsed_seconds: 0,
         seed_uploaded_bytes: 0,
         seed_uploaded_raw: 0,
+        scheduled_at: 0,
+        torrent_selection: None,
     };
     let revived = manager.unremove(snap);
     let id = revived.id();
@@ -9816,6 +9867,8 @@ fn an_unremove_of_a_settled_row_stays_settled_while_reserved() {
         seed_elapsed_seconds: 0,
         seed_uploaded_bytes: 0,
         seed_uploaded_raw: 0,
+        scheduled_at: 0,
+        torrent_selection: None,
     };
     let revived = manager.unremove(snap);
     assert_eq!(
@@ -13175,6 +13228,8 @@ fn unremove_many_reports_partial_failures_with_one_refresh() {
         seed_elapsed_seconds: 0,
         seed_uploaded_bytes: 0,
         seed_uploaded_raw: 0,
+        scheduled_at: 0,
+        torrent_selection: None,
     })
     .collect::<Vec<_>>();
 
@@ -13222,6 +13277,8 @@ fn unremove_many_restores_collection_members_with_one_queue_refresh() {
             seed_elapsed_seconds: 0,
             seed_uploaded_bytes: 0,
             seed_uploaded_raw: 0,
+            scheduled_at: 0,
+            torrent_selection: None,
         })
         .collect::<Vec<_>>();
 

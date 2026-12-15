@@ -42,7 +42,10 @@ fn open_private_queue_dir(parent: &std::path::Path) -> Option<std::os::fd::Owned
     std::fs::create_dir_all(parent).ok()?;
     let fd = rustix::fs::open(
         parent,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW,
         rustix::fs::Mode::empty(),
     )
     .ok()?;
@@ -508,8 +511,7 @@ impl DownloadManager {
             std::process::id(),
             QUEUE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let (Some(tmp_os), Some(queue_os)) = (tmp_name.file_name(), queue_file.file_name())
-        else {
+        let (Some(tmp_os), Some(queue_os)) = (tmp_name.file_name(), queue_file.file_name()) else {
             return false;
         };
         let (Ok(tmp_c), Ok(queue_c)) = (
@@ -524,7 +526,7 @@ impl DownloadManager {
                 &dir_fd,
                 &tmp_c,
                 rustix::fs::OFlags::WRONLY
-                    | rustix::fs::OFlags::CREAT
+                    | rustix::fs::OFlags::CREATE
                     | rustix::fs::OFlags::EXCL
                     | rustix::fs::OFlags::CLOEXEC
                     | rustix::fs::OFlags::NOFOLLOW,
@@ -539,28 +541,19 @@ impl DownloadManager {
             Ok(()) => {
                 let _write_guard = crate::runtime::lock_strict(&QUEUE_WRITE_LOCK);
                 if seq <= QUEUE_LAST_WRITTEN_SEQ.load(Ordering::Relaxed) {
-                    let _ = rustix::fs::unlinkat(
-                        &dir_fd,
-                        &tmp_c,
-                        rustix::fs::AtFlags::empty(),
-                    );
+                    let _ = rustix::fs::unlinkat(&dir_fd, &tmp_c, rustix::fs::AtFlags::empty());
                     return true;
                 }
                 if let Err(e) = rustix::fs::renameat(&dir_fd, &tmp_c, &dir_fd, &queue_c) {
                     tracing::error!("could not replace download queue: {e}");
-                    let _ = rustix::fs::unlinkat(
-                        &dir_fd,
-                        &tmp_c,
-                        rustix::fs::AtFlags::empty(),
-                    );
+                    let _ = rustix::fs::unlinkat(&dir_fd, &tmp_c, rustix::fs::AtFlags::empty());
                     return false;
                 }
                 QUEUE_LAST_WRITTEN_SEQ.store(seq, Ordering::Relaxed);
                 let _ = rustix::fs::fsync(&dir_fd);
             }
             Err(e) => {
-                let _ =
-                    rustix::fs::unlinkat(&dir_fd, &tmp_c, rustix::fs::AtFlags::empty());
+                let _ = rustix::fs::unlinkat(&dir_fd, &tmp_c, rustix::fs::AtFlags::empty());
                 tracing::error!("could not persist download queue: {e}");
                 return false;
             }

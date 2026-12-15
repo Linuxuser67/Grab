@@ -1149,10 +1149,13 @@ fn empty_window_starts_with_navigation_hidden() {
         settings.clone(),
     );
     let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
-    let (window, _, _add_card) = crate::window::build_window(&app, manager, settings, toasts);
+    let (window, search_toggle, _add_card) =
+        crate::window::build_window(&app, manager, settings, toasts);
 
     // Before any present/drain: the first sync is idle-coalesced, so the
-    // built state itself must already hide the queue-only chrome.
+    // built state itself must already hide the queue-only chrome. A hidden
+    // switcher leaves the widget tree with the title widget, so the header
+    // holding no title widget is its built-state assertion.
     let header = find_widget_by_name(window.upcast_ref(), "main-header")
         .expect("main header exists")
         .downcast::<libadwaita::HeaderBar>()
@@ -1161,17 +1164,16 @@ fn empty_window_starts_with_navigation_hidden() {
         header.title_widget().is_none(),
         "empty cold start must not install the view switcher in the header"
     );
-    for name in [
-        "download-status-view-switcher",
-        "search-downloads-button",
-        "add-download-button",
-    ] {
-        let widget = find_widget_by_name(window.upcast_ref(), name).expect("queue chrome exists");
-        assert!(
-            !widget.property::<bool>("visible"),
-            "{name} starts hidden on an empty cold start"
-        );
-    }
+    assert!(
+        !search_toggle.property::<bool>("visible"),
+        "search toggle starts hidden on an empty cold start"
+    );
+    let add_button = find_widget_by_name(window.upcast_ref(), "add-download-button")
+        .expect("add-download button exists");
+    assert!(
+        !add_button.property::<bool>("visible"),
+        "add-download button starts hidden on an empty cold start"
+    );
 
     window.present();
     drain_gtk_events();

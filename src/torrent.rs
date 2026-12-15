@@ -672,8 +672,7 @@ pub fn torrent_file_list(bytes: &[u8]) -> Result<(String, Vec<TorrentFileEntry>)
 /// Under SOCKS5 the engine must not announce to embedded trackers:
 /// their UDP path bypasses the TCP tunnel and leaks the real IP.
 fn session_disables_trackers(socks_proxy: Option<&str>) -> bool {
-    let _ = socks_proxy;
-    false
+    socks_proxy.is_some()
 }
 
 /// Resolve a magnet's metadata without adding a downloading torrent to the session.

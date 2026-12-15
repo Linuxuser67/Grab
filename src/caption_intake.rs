@@ -189,10 +189,14 @@ pub(crate) async fn publish_handoff_captions(
     .await;
     // Rotation during the staging fetch revokes the whole handoff:
     // never publish captions fetched across it.
-    let staged = if captions.iter().any(|caption| {
-        caption.pairing_generation != crate::extension_server::pairing_generation()
-    }) {
-        tracing::warn!(item_id, "browser caption sidecars skipped: pairing rotated during staging");
+    let staged = if captions
+        .iter()
+        .any(|caption| caption.pairing_generation != crate::extension_server::pairing_generation())
+    {
+        tracing::warn!(
+            item_id,
+            "browser caption sidecars skipped: pairing rotated during staging"
+        );
         Vec::new()
     } else {
         staged

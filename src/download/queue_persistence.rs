@@ -33,27 +33,37 @@ pub(super) fn next_queue_write_seq() -> u64 {
 /// owned by the current user and owner-only. Loose-but-owned dirs (older
 /// installs) are tightened to 0700; symlinked or foreign-owned dirs refuse
 /// the write, so a planted parent cannot capture the persisted queue.
+/// Open the queue parent as a directory descriptor and verify it on
+/// the descriptor: real directory, current-uid owned, tightened to
+/// 0700 via `fchmod` when loose. Transitional stub: the open does not
+/// yet refuse a symlinked leaf.
+#[cfg(unix)]
+fn open_private_queue_dir(parent: &std::path::Path) -> Option<std::os::fd::OwnedFd> {
+    std::fs::create_dir_all(parent).ok()?;
+    let fd = rustix::fs::open(
+        parent,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .ok()?;
+    let stat = rustix::fs::fstat(&fd).ok()?;
+    if stat.st_mode & 0o170000 != 0o040000
+        || stat.st_uid != crate::download_net::current_uid()
+    {
+        return None;
+    }
+    if stat.st_mode & 0o777 != 0o700 {
+        rustix::fs::fchmod(&fd, rustix::fs::Mode::from_raw_mode(0o700)).ok()?;
+    }
+    Some(fd)
+}
+
 fn ensure_private_queue_dir(parent: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        if std::fs::create_dir_all(parent).is_err() {
-            return false;
-        }
-        let Ok(metadata) = std::fs::symlink_metadata(parent) else {
-            return false;
-        };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return false;
-        }
-        if metadata.uid() != crate::download_net::current_uid() {
-            return false;
-        }
-        if metadata.permissions().mode() & 0o777 != 0o700 {
-            return std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-                .is_ok();
-        }
-        true
+        open_private_queue_dir(parent).is_some()
     }
     #[cfg(not(unix))]
     {
@@ -493,6 +503,33 @@ mod queue_dir_ownership_tests {
             std::fs::metadata(&root).unwrap().permissions().mode() & 0o077,
             0,
             "loose owned queue dir is tightened to owner-only"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_private_queue_dir_refuses_symlink_and_tightens_loose() {
+        let root =
+            std::env::temp_dir().join(format!("grab-queue-dirfd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(
+            super::open_private_queue_dir(&link).is_none(),
+            "a symlinked queue dir leaf must not open as the private dir"
+        );
+
+        let loose = root.join("loose");
+        std::fs::create_dir_all(&loose).unwrap();
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fd = super::open_private_queue_dir(&loose).expect("loose owned dir opens");
+        drop(fd);
+        assert_eq!(
+            std::fs::metadata(&loose).unwrap().permissions().mode() & 0o077,
+            0,
+            "loose owned queue dir is tightened to owner-only on the fd"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

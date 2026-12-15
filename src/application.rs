@@ -398,28 +398,29 @@ async fn route_open_uri(
                     return Routed::Failed;
                 }
             };
-        let headers = crate::download_net::source_context_headers(
-            handoff
-                .referer
-                .as_deref()
-                .map(|source| crate::referrer::RefererContext {
+        let headers =
+            crate::download_net::source_context_headers(handoff.referer.as_deref().map(|source| {
+                crate::referrer::RefererContext {
                     source,
                     target: uri.as_str(),
-                }),
-        );
-        let (client, hosts) =
-            match crate::download_net::http_client_and_policy_for_manual_redirects(proxy.as_ref()) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    toasts.add_toast(crate::ui_util::plain_toast(&e));
-                    return Routed::Failed;
                 }
-            };
+            }));
+        let (client, hosts) = match crate::download_net::http_client_and_policy_for_manual_redirects(
+            proxy.as_ref(),
+        ) {
+            Ok(pair) => pair,
+            Err(e) => {
+                toasts.add_toast(crate::ui_util::plain_toast(&e));
+                return Routed::Failed;
+            }
+        };
         // Fetch the torrent first; the intake returns the appropriate Routed
         // outcome (Queued/OpenedCard/Failed). The extension deletes the browser
         // copy only on 200 (Queued).
-        return intake_remote_torrent(manager, toasts, add_card, client, hosts, headers, url, file_name)
-            .await;
+        return intake_remote_torrent(
+            manager, toasts, add_card, client, hosts, headers, url, file_name,
+        )
+        .await;
     }
     // Anything over http(s) that isn't obviously a direct file takes the
     // inline card path (pre-filled): the card probes it with yt-dlp exactly

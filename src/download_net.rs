@@ -398,8 +398,8 @@ pub(crate) fn http_client_and_policy_with_jar(
 ) -> Result<(reqwest::Client, PublicDnsPolicy), String> {
     let hosts = public_dns_policy();
     let (_, resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
-    let builder =
-        client_builder_with_policy(reqwest::redirect::Policy::none(), resolver).cookie_provider(jar);
+    let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver)
+        .cookie_provider(jar);
     let client = apply_proxies(builder, proxy)
         .build()
         .map_err(|error| error.to_string())?;
@@ -426,11 +426,9 @@ pub(crate) async fn execute_following_redirects(
 ) -> Result<reqwest::Response, String> {
     for hop in 0..=5 {
         let response = client
-            .execute(
-                request
-                    .try_clone()
-                    .ok_or_else(|| "download request cannot be replayed across a redirect".to_string())?,
-            )
+            .execute(request.try_clone().ok_or_else(|| {
+                "download request cannot be replayed across a redirect".to_string()
+            })?)
             .await
             .map_err(|error| error.to_string())?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
@@ -448,10 +446,12 @@ pub(crate) async fn execute_following_redirects(
             .url()
             .join(location)
             .map_err(|_| "redirect URL was invalid".to_string())?;
-        let downgrade =
-            request.url().scheme() == "https" && next_url.scheme() == "http";
+        let downgrade = request.url().scheme() == "https" && next_url.scheme() == "http";
         let to_private = next_url.host_str().is_some_and(is_local_or_private_host);
-        let from_private = request.url().host_str().is_some_and(is_local_or_private_host);
+        let from_private = request
+            .url()
+            .host_str()
+            .is_some_and(is_local_or_private_host);
         let to_loopback = next_url.host_str().is_some_and(is_loopback_host);
         let from_loopback = request.url().host_str().is_some_and(is_loopback_host);
         if downgrade || (to_private && !from_private) || (to_loopback && !from_loopback) {

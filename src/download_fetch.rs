@@ -923,7 +923,8 @@ async fn attempt_once(
                     ctx.referer_context(),
                 );
                 if let Ok(hresp) =
-                    execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, hreq, ctx.timeout).await
+                    execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, hreq, ctx.timeout)
+                        .await
                 {
                     let (_, etag, last_modified) = response_validators(&hresp);
                     // HEAD responses carry no body: hyper zeroes the decoded
@@ -1792,8 +1793,9 @@ mod request_referer_tests {
             request
         });
 
-        let (client, hosts) = crate::download_net::http_client_and_policy_for_manual_redirects(None)
-            .expect("build guarded client");
+        let (client, hosts) =
+            crate::download_net::http_client_and_policy_for_manual_redirects(None)
+                .expect("build guarded client");
         let target = format!("http://{first_address}/media");
         let source = format!("http://{first_address}/watch?token=private");
         let request = super::stamp_request(
@@ -1804,10 +1806,14 @@ mod request_referer_tests {
                 target: &target,
             }),
         );
-        let response =
-            super::execute_with_timeout(&client, &hosts, request, std::time::Duration::from_secs(3))
-                .await
-                .expect("follow safe redirect");
+        let response = super::execute_with_timeout(
+            &client,
+            &hosts,
+            request,
+            std::time::Duration::from_secs(3),
+        )
+        .await
+        .expect("follow safe redirect");
         assert!(response.status().is_success());
 
         let initial_request = first_server.await.expect("initial server task");
@@ -2221,14 +2227,14 @@ pub(crate) async fn fetch_piece(
             builder = builder.header("If-Range", v);
         }
         let req = stamp_request(builder, &ctx.user_agent, ctx.referer_context());
-        let resp = match execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, req, timeout).await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = Retryable(e);
-                continue;
-            }
-        };
+        let resp =
+            match execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, req, timeout).await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Retryable(e);
+                    continue;
+                }
+            };
         send_last_modified(&ctx.tx, &resp);
         // Validator binding is deferred until the 206 + Content-Range
         // validation below passes (see bind site after the range match):

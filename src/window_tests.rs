@@ -1166,8 +1166,7 @@ fn empty_window_starts_with_navigation_hidden() {
         "search-downloads-button",
         "add-download-button",
     ] {
-        let widget = find_widget_by_name(window.upcast_ref(), name)
-            .expect("queue chrome exists");
+        let widget = find_widget_by_name(window.upcast_ref(), name).expect("queue chrome exists");
         assert!(
             !widget.property::<bool>("visible"),
             "{name} starts hidden on an empty cold start"

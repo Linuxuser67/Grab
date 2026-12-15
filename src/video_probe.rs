@@ -848,3 +848,23 @@ mod sanitized_protocol_tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod trailing_slash_direct_url_tests {
+    use super::{is_direct_file_url, is_stream_manifest_url};
+
+    #[test]
+    fn direct_file_extension_before_trailing_slash_is_recognized() {
+        assert!(is_direct_file_url(
+            "https://cdn.example.test/path/video.mp4/?v-acctoken=opaque"
+        ));
+    }
+
+    #[test]
+    fn manifest_extension_before_trailing_slash_is_still_recognized() {
+        assert!(is_stream_manifest_url(
+            "https://cdn.example.test/path/master.m3u8/?token=opaque"
+        ));
+    }
+}

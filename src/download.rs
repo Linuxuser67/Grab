@@ -669,6 +669,10 @@ pub(crate) struct RemovedSnapshot {
     pub seed_uploaded_raw: u64,
     /// Restore a removed gallery collection as one gallery-dl process.
     pub gallery_job: Option<crate::gallery_argv::GalleryJob>,
+    /// Scheduled start (unix seconds, 0 = none); Undo must not drop it.
+    pub scheduled_at: i64,
+    /// Staged torrent file selection for the row's URL, if any.
+    pub torrent_selection: Option<Vec<usize>>,
 }
 
 impl RemovedSnapshot {
@@ -693,6 +697,8 @@ impl RemovedSnapshot {
             seed_uploaded_bytes: item.seed_accounting().1,
             seed_uploaded_raw: item.seed_accounting().2,
             gallery_job: manager.gallery_job(id),
+            scheduled_at: 0,
+            torrent_selection: None,
         }
     }
 }

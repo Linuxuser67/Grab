@@ -1710,9 +1710,7 @@ fn track_kind(
 fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
     let initialization_bytes = |initialization: &Option<DashInitialization>| match initialization {
         Some(DashInitialization::Template(template)) => template.len(),
-        Some(DashInitialization::Resource { url, .. }) => {
-            url.as_deref().map_or(0, str::len)
-        }
+        Some(DashInitialization::Resource { url, .. }) => url.as_deref().map_or(0, str::len),
         None => 0,
     };
     match addressing {
@@ -1758,7 +1756,7 @@ fn effective_addressing(
     period_duration: Duration,
     is_dynamic: bool,
     segment_list_presentation_time_offset: u64,
-    retained_addressing_bytes: &mut usize,
+    retained_total: &mut usize,
 ) -> Result<DashAddressing, DashError> {
     if representation.representation_index.is_some() {
         // Indexed addressing is not part of the native profile.
@@ -1855,7 +1853,7 @@ fn effective_addressing(
     {
         return Err(DashError::UnsupportedAddressing);
     }
-    *retained_addressing_bytes = retained_addressing_bytes
+    *retained_total = retained_total
         .checked_add(retained_addressing_bytes(&addressing))
         .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
         .ok_or(DashError::LimitExceeded)?;

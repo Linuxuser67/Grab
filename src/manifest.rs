@@ -3503,9 +3503,7 @@ pub(crate) fn account_retained_url_bytes(
     *retained = retained
         .checked_add(url.as_str().len())
         .filter(|bytes| *bytes <= MAX_HLS_RETAINED_URL_BYTES)
-        .ok_or_else(|| {
-            ManifestError::Parse("playlist expands past its size limit".to_string())
-        })?;
+        .ok_or_else(|| ManifestError::Parse("playlist expands past its size limit".to_string()))?;
     Ok(())
 }
 

@@ -1738,6 +1738,13 @@ fn edit_invalidates_lookup(last: &str, text: &str, looking_up: bool) -> bool {
     looking_up && !text.is_empty() && text != last
 }
 
+/// True when a settled URL edit must wipe sign-in credentials typed for
+/// the previous URL, whether or not a lookup was in flight.
+fn settled_edit_wipes_credentials(last: &str, text: &str) -> bool {
+    let _ = (last, text);
+    false
+}
+
 /// Flip the lookup state and lock editing while it resolves. An accidental
 /// keystroke would otherwise edit the URL, and any edit bumps the generation
 /// and aborts the probe. `set_editable` (not `set_sensitive`) keeps the text
@@ -7402,6 +7409,14 @@ mod tests {
         assert!(!edit_invalidates_lookup(last, last, true));
         // GTK's transient clear half of a replace is not a settled edit.
         assert!(!edit_invalidates_lookup(last, "", true));
+    }
+
+    #[test]
+    fn settled_url_edit_without_lookup_wipes_credentials() {
+        let last = "https://example.com/a";
+        assert!(settled_edit_wipes_credentials(last, "https://example.com/b"));
+        assert!(!settled_edit_wipes_credentials(last, last));
+        assert!(settled_edit_wipes_credentials(last, ""));
     }
 
     #[test]

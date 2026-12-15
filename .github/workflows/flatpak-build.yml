@@ -48,15 +48,18 @@ jobs:
       # build. Only this layer is cached; the build itself stays
       # --force-clean. `flatpak install` below stays as-is: on a cache
       # hit it is a fast no-op (or small delta refresh).
+      # Trust-scoped caches: test builds check out an arbitrary ref whose
+      # host-side steps run before the sandbox, so their cache writes must
+      # never be restorable by a release (tag) build — and vice versa.
       - name: Cache GNOME SDK and Platform
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.local/share/flatpak
             ~/.cache/flatpak
-          key: flatpak-sdk-${{ runner.os }}-${{ hashFiles('build-aux/io.github.linuxuser67.Grab.json') }}
+          key: ${{ inputs.release-tag != '' && 'release' || 'test' }}-flatpak-sdk-${{ runner.os }}-${{ hashFiles('build-aux/io.github.linuxuser67.Grab.json') }}
           restore-keys: |
-            flatpak-sdk-${{ runner.os }}-
+            ${{ inputs.release-tag != '' && 'release' || 'test' }}-flatpak-sdk-${{ runner.os }}-
 
       # flatpak-builder keeps downloaded source archives outside the clean
       # build directory. Cache them separately so --force-clean remains a
@@ -65,9 +68,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/flatpak-builder
-          key: flatpak-builder-sources-${{ runner.os }}-${{ hashFiles('build-aux/io.github.linuxuser67.Grab.json', 'Cargo.lock') }}
+          key: ${{ inputs.release-tag != '' && 'release' || 'test' }}-flatpak-builder-sources-${{ runner.os }}-${{ hashFiles('build-aux/io.github.linuxuser67.Grab.json', 'Cargo.lock') }}
           restore-keys: |
-            flatpak-builder-sources-${{ runner.os }}-
+            ${{ inputs.release-tag != '' && 'release' || 'test' }}-flatpak-builder-sources-${{ runner.os }}-
 
       - name: Update APT package indexes
         timeout-minutes: 20
@@ -81,7 +84,10 @@ jobs:
         timeout-minutes: 25
         run: |
           RUNTIME=$(python3 -c "import json; print(json.load(open('build-aux/io.github.linuxuser67.Grab.json'))['runtime-version'])")
-          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          # Re-add over any restored cache: a poisoned user remote must
+          # not redirect the flathub URL the SDK install trusts.
+          flatpak remote-delete --user flathub 2>/dev/null || true
+          flatpak remote-add --user flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub "org.gnome.Platform//$RUNTIME" "org.gnome.Sdk//$RUNTIME"
 
       - name: Regenerate vendored cargo sources

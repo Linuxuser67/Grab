@@ -56,11 +56,12 @@ jobs:
           path: |
             ~/.local/share/flatpak
             ~/.cache/flatpak
-          # The x86_64 runner shares the default-branch cache used by
-          # flatpak-build.yml. ARM64 must use a separate SDK cache because
-          # Flatpak refs contain architecture-specific binaries.
-          key: ${{ matrix.tarball_arch == 'x86_64' && format('flatpak-sdk-{0}-{1}', runner.os, hashFiles('build-aux/io.github.linuxuser67.Grab.json')) || format('tarball-sdk-{0}-{1}-{2}', runner.os, matrix.tarball_arch, hashFiles('build-aux/io.github.linuxuser67.Grab.json')) }}
-          restore-keys: ${{ matrix.tarball_arch == 'x86_64' && format('flatpak-sdk-{0}-', runner.os) || format('tarball-sdk-{0}-{1}-', runner.os, matrix.tarball_arch) }}
+          # The x86_64 runner shares the release-scoped cache used by
+          # flatpak-build.yml (release-tag builds only — test builds use
+          # a separate prefix there). ARM64 must use a separate SDK cache
+          # because Flatpak refs contain architecture-specific binaries.
+          key: ${{ matrix.tarball_arch == 'x86_64' && format('release-flatpak-sdk-{0}-{1}', runner.os, hashFiles('build-aux/io.github.linuxuser67.Grab.json')) || format('tarball-sdk-{0}-{1}-{2}', runner.os, matrix.tarball_arch, hashFiles('build-aux/io.github.linuxuser67.Grab.json')) }}
+          restore-keys: ${{ matrix.tarball_arch == 'x86_64' && format('release-flatpak-sdk-{0}-', runner.os) || format('tarball-sdk-{0}-{1}-', runner.os, matrix.tarball_arch) }}
 
       - name: Cache Cargo registry
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

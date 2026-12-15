@@ -23,6 +23,21 @@ fn jar_cache() -> &'static Mutex<std::collections::HashMap<String, CachedJar>> {
     CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+/// Single-flight lock for one browser spec's export: concurrent attempts
+/// queue behind the in-flight export and reuse its snapshot instead of
+/// racing their own subprocess reads against each other.
+fn export_flight(cookies_browser: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static FLIGHTS: OnceLock<
+        Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = OnceLock::new();
+    let flights = FLIGHTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut flights = crate::runtime::lock_recover(flights);
+    flights
+        .entry(cookies_browser.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 /// One parsed Netscape line; `None` for comments, blanks and malformed lines.
 /// Returns (domain, Set-Cookie value) preserving the browser's scope:
 /// host-only cookies (subdomain flag FALSE) omit `Domain`, path and expiry
@@ -444,6 +459,17 @@ pub(crate) async fn jar_for_browser(
     // Validated here (not inside the exporter) so an unknown browser still
     // fails closed instead of exporting with no --cookies-from-browser.
     crate::video_tools::cookies_browser_spec(cookies_browser)?;
+    // Single-flight per spec: wait for any in-flight export, then reuse
+    // its snapshot when it landed fresh instead of exporting again.
+    let flight = export_flight(cookies_browser);
+    let _flight_guard = flight.lock().await;
+    if let Some(cached) = crate::runtime::lock_recover(jar_cache())
+        .get(cookies_browser)
+        .filter(|c| c.at.elapsed() < JAR_TTL)
+    {
+        let (jar, _) = jar_from_export(&cached.text);
+        return Some(jar);
+    }
     // Stamp the export start: a fresher entry that lands while this export
     // runs (e.g. after a browser logout) must not be overwritten by this
     // slower, older snapshot, and this snapshot's TTL runs from its start.
@@ -900,6 +926,55 @@ printf '.example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tstale\n' > "$out"
         assert!(
             cached.contains("fresh"),
             "fresher cache entry must survive the slow insert: {cached}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_cookie_exports_for_one_spec_run_single_flight() {
+        use super::{jar_cache, jar_for_browser};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("fake-ytdlp-counting");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+echo run >> "$(dirname "$0")/count.log"
+sleep 1
+out=""
+prev=""
+for a in "$@"; do
+    if [ "$prev" = "--cookies" ]; then out="$a"; fi
+    prev="$a"
+done
+printf '.example.com\tTRUE\t/\tFALSE\t9999999999\tsid\tabc123\n' > "$out"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::runtime::lock_recover(jar_cache()).clear();
+
+        let bin_a = bin.clone();
+        let bin_b = bin.clone();
+        let (jar_a, jar_b) = crate::runtime::tokio_rt().block_on(async move {
+            tokio::join!(
+                jar_for_browser("firefox", &bin_a, "https://example.com/v", None),
+                jar_for_browser("firefox", &bin_b, "https://example.com/v", None),
+            )
+        });
+        assert!(
+            jar_a.is_some() && jar_b.is_some(),
+            "both attempts get a jar"
+        );
+        let runs = std::fs::read_to_string(dir.path().join("count.log"))
+            .unwrap_or_default()
+            .lines()
+            .count();
+        crate::runtime::lock_recover(jar_cache()).clear();
+        assert_eq!(
+            runs, 1,
+            "concurrent exports for one spec must single-flight into one subprocess run"
         );
     }
 }

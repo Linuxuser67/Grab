@@ -2936,6 +2936,53 @@ fn user_ytdlp_wins_and_legacy_user_ffmpeg_is_ignored() {
 }
 
 #[test]
+fn prepend_path_skips_symlinked_user_lib_dir() {
+    let dir = std::env::temp_dir().join(format!("grab-prepend-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let xdg = dir.join("xdg");
+    let grab = xdg.join("grab");
+    let real_libs = dir.join("real-libs");
+    let system = dir.join("system");
+    std::fs::create_dir_all(&grab).unwrap();
+    std::fs::create_dir_all(&real_libs).unwrap();
+    std::fs::create_dir_all(&system).unwrap();
+    std::os::unix::fs::symlink(&real_libs, grab.join("libs")).unwrap();
+    let _env = ScopedEnv::apply(system.to_str().expect("UTF-8 temp path"), &xdg);
+
+    let mut cmd = tokio::process::Command::new("true");
+    crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
+    let path = cmd
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .and_then(|(_, value)| value)
+        .map(|value| value.to_owned());
+    assert_eq!(
+        path.as_deref(),
+        Some(system.as_os_str()),
+        "a symlinked user lib dir must not lead the child PATH"
+    );
+
+    // A real, owned, non-writable-by-others dir still prepends.
+    std::fs::remove_file(grab.join("libs")).unwrap();
+    std::fs::create_dir_all(grab.join("libs")).unwrap();
+    let mut cmd = tokio::process::Command::new("true");
+    crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
+    let path = cmd
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .and_then(|(_, value)| value)
+        .map(|value| value.to_owned());
+    assert_eq!(
+        path,
+        std::env::join_paths([grab.join("libs"), system.clone()]).ok(),
+        "a secure user lib dir still leads the child PATH"
+    );
+
+    drop(_env);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn lookup_resolves_yt_dlp_without_requiring_ffmpeg() {
     // Previewing metadata must work on yt-dlp-only installations even though
     // queueing a video download still needs a complete FFmpeg/ffprobe pair.

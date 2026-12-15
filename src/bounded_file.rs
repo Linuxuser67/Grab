@@ -11,6 +11,8 @@ pub(crate) enum BoundedFileError {
     NotRegularFile,
     #[error("file exceeds the configured size limit")]
     TooLarge,
+    #[error("file is not owned by the current user with owner-only permissions")]
+    NotOwned,
     #[error("file read failed: {0}")]
     Io(#[source] io::Error),
 }
@@ -25,11 +27,48 @@ pub(crate) fn read_regular_file_bounded(
     path: &Path,
     max_bytes: usize,
 ) -> Result<Vec<u8>, BoundedFileError> {
+    read_bounded_inner(path, max_bytes, false)
+}
+
+/// [`read_regular_file_bounded`] plus a current-uid + `0600` requirement,
+/// checked before open and again on the opened descriptor. For private
+/// metadata records whose contents authorize cleanup or adoption.
+pub(crate) fn read_owned_regular_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Vec<u8>, BoundedFileError> {
+    read_bounded_inner(path, max_bytes, true)
+}
+
+fn read_bounded_inner(
+    path: &Path,
+    max_bytes: usize,
+    require_owned_0600: bool,
+) -> Result<Vec<u8>, BoundedFileError> {
+    fn check_owned(
+        metadata: &fs::Metadata,
+        require_owned_0600: bool,
+    ) -> Result<(), BoundedFileError> {
+        #[cfg(unix)]
+        if require_owned_0600 {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            if metadata.uid() != crate::download_net::current_uid()
+                || metadata.permissions().mode() & 0o777 != 0o600
+            {
+                return Err(BoundedFileError::NotOwned);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (metadata, require_owned_0600);
+        Ok(())
+    }
+
     let max_bytes = u64::try_from(max_bytes).map_err(|_| BoundedFileError::TooLarge)?;
     let path_metadata = fs::symlink_metadata(path).map_err(BoundedFileError::Io)?;
     if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
         return Err(BoundedFileError::NotRegularFile);
     }
+    check_owned(&path_metadata, require_owned_0600)?;
 
     let mut options = OpenOptions::new();
     options.read(true);
@@ -56,6 +95,7 @@ pub(crate) fn read_regular_file_bounded(
     if !metadata.file_type().is_file() {
         return Err(BoundedFileError::NotRegularFile);
     }
+    check_owned(&metadata, require_owned_0600)?;
     if metadata.len() > max_bytes {
         return Err(BoundedFileError::TooLarge);
     }

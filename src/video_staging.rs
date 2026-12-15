@@ -330,6 +330,31 @@ pub(crate) fn ensure_real_staging_leaf(dir: &Path) -> Result<(), VideoError> {
 /// root would make the containment check self-validating (the link target
 /// trivially starts with itself), so a planted `.grab-video` link could divert
 /// staging writes — and, worse, orphan-sweep deletions — anywhere.
+/// A real staging root that is also current-uid owned and owner-only
+/// (0700). A missing root is fine (nothing to sweep); a loose or
+/// foreign-owned root is not trusted with deletions.
+fn staging_root_is_private(root: &Path) -> bool {
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+                meta.uid() == crate::download_net::current_uid()
+                    && meta.permissions().mode() & 0o777 == 0o700
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
 fn staging_root_is_real(root: &Path) -> bool {
     match std::fs::symlink_metadata(root) {
         // symlink_metadata does not follow the final component, so a symlink
@@ -400,6 +425,27 @@ fn write_manifest_staging_owner(
         .map_err(VideoError::staging)
 }
 
+/// Current-uid ownership with owner-only modes for a staging dir (0700)
+/// and its marker file (0600), mirroring the caption sibling check.
+fn staging_dir_and_marker_are_private(
+    dir_metadata: &std::fs::Metadata,
+    marker_metadata: &std::fs::Metadata,
+) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        dir_metadata.uid() == crate::download_net::current_uid()
+            && dir_metadata.permissions().mode() & 0o777 == 0o700
+            && marker_metadata.uid() == crate::download_net::current_uid()
+            && marker_metadata.permissions().mode() & 0o777 == 0o600
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir_metadata, marker_metadata);
+        true
+    }
+}
+
 /// Verify both the item identity and destination binding before adopting or
 /// deleting a stage. Version 1 markers remain readable for upgrade migration.
 fn manifest_staging_is_owned(
@@ -424,6 +470,7 @@ fn manifest_staging_is_owned(
         || !dir_metadata.is_dir()
         || marker_metadata.file_type().is_symlink()
         || !marker_metadata.is_file()
+        || !staging_dir_and_marker_are_private(&dir_metadata, &marker_metadata)
     {
         return false;
     }
@@ -528,6 +575,7 @@ fn legacy_manifest_staging_is_owned(dest_dir: &Path, item_id: u64, dir: &Path) -
         && dir_metadata.is_dir()
         && !marker_metadata.file_type().is_symlink()
         && marker_metadata.is_file()
+        && staging_dir_and_marker_are_private(&dir_metadata, &marker_metadata)
         && owner == expected
         && std::fs::canonicalize(dir)
             .ok()
@@ -1266,13 +1314,14 @@ fn sweep_state_staging_in(
     runtime_root: &Path,
     keep: &std::collections::HashSet<(String, u64)>,
 ) {
-    // These roots are app-owned. Refuse symlinked leaves before read_dir or
-    // deletion: filename patterns in a redirected directory are not authority.
-    if !staging_root_is_real(state_root) {
+    // These roots are app-owned. Refuse symlinked, loose, or foreign-owned
+    // leaves before read_dir or deletion: filename patterns in a
+    // redirected or planted directory are not authority.
+    if !staging_root_is_private(state_root) {
         return;
     }
     let video_root = state_root.join("video");
-    if staging_root_is_real(&video_root) {
+    if staging_root_is_private(&video_root) {
         // Merge workspaces are app-owned state, not destination-side user files,
         // so sweep them even when the originating queue row was removed before exit.
         sweep_stale_dash_merge_directories(&video_root.join("dash-merge"));
@@ -1972,12 +2021,13 @@ fn remove_owned_files(dest_dir: &Path, ownership: &ManifestOwnership) {
 /// removes them (and their probe JSONs) by name.
 pub(crate) fn read_manifest(dest_dir: &Path, item_id: u64) -> Option<VideoManifest> {
     let manifest = read_manifest_file(&manifest_path(dest_dir, item_id))?;
-    // The filename carries only a hash of the destination: a colliding
-    // destination must not adopt this manifest. Older manifests without a
-    // recorded dest_dir keep loading (their filename hash is the binding).
+    // The filename carries only a hash of the destination: it is routing,
+    // not authority. A manifest with no recorded destination binds only
+    // by that hash and must not be adopted; the recorded destination
+    // must match this destination exactly.
     match &manifest.dest_dir {
-        Some(recorded) if !same_destination(recorded, dest_dir) => None,
-        _ => Some(manifest),
+        Some(recorded) if same_destination(recorded, dest_dir) => Some(manifest),
+        _ => None,
     }
 }
 
@@ -1998,8 +2048,18 @@ fn read_manifest_file(path: &Path) -> Option<VideoManifest> {
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let mut file = options.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() {
         return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if metadata.uid() != crate::download_net::current_uid()
+            || metadata.permissions().mode() & 0o777 != 0o600
+        {
+            return None;
+        }
     }
     let mut text = String::new();
     use std::io::Read as _;
@@ -2511,6 +2571,15 @@ mod tests {
             format!("grab-manifest-v1\n{id}\n{}", dest.display()),
         )
         .expect("legacy owner marker");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(
+                legacy.join(".grab-manifest-owner"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .expect("legacy marker mode");
+        }
         std::fs::create_dir(legacy.join("video")).expect("legacy video directory");
         std::fs::write(legacy.join("video/segment.bin"), b"resume me").expect("legacy segment");
 
@@ -2607,7 +2676,12 @@ mod tests {
     fn write_state_manifest(dir: &Path, id: u64, manifest: &VideoManifest) {
         let path = manifest_path(dir, id);
         ensure_private_dir(path.parent().unwrap()).unwrap();
-        std::fs::write(path, serde_json::to_string(manifest).unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string(manifest).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
     }
 
     #[test]
@@ -2837,6 +2911,15 @@ mod tests {
             serde_json::to_string(&manifest).unwrap(),
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(
+                manifest_path(&staging, 42),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
         std::fs::write(staging.join("Title.42.mp4.part"), b"scratch").unwrap();
         std::fs::write(staging.join("unrelated.txt"), b"keep").unwrap();
         sweep_staging_preserving_recordings(&staging, 42);
@@ -3490,6 +3573,11 @@ mod tests {
         let path = manifest_path(&dest_a, id);
         let manifest = test_manifest("v.8000001.mp4", Some(dest_a.clone()));
         std::fs::write(&path, serde_json::to_string(&manifest).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
 
         assert_eq!(read_manifest(&dest_a, id).as_ref(), Some(&manifest));
         assert!(
@@ -3595,6 +3683,15 @@ mod tests {
                 serde_json::to_string(&manifest).unwrap(),
             )
             .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(
+                    manifest_path(dir, id),
+                    std::fs::Permissions::from_mode(0o600),
+                )
+                .unwrap();
+            }
         }
         let stale_temp = info_json_path(orphan_id);
         let stale_live_temp = live_info_json_path(orphan_id);
@@ -3748,6 +3845,15 @@ mod tests {
             serde_json::to_string(&manifest).unwrap(),
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(
+                manifest_path(&dir, id),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
 
         clean_staging_files(&dir, id);
 
@@ -3785,6 +3891,15 @@ mod tests {
             serde_json::to_string(&manifest).unwrap(),
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(
+                manifest_path(&dir, id),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
         ensure_private_dir(&runtime_root()).unwrap();
         let info = info_json_path(id);
         let live = live_info_json_path(id);

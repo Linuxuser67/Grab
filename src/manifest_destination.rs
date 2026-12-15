@@ -140,7 +140,7 @@ fn safe_file_name(name: &str) -> bool {
 }
 
 fn read_plan(path: &Path) -> Result<Option<DestinationPlan>, String> {
-    let bytes = match crate::bounded_file::read_regular_file_bounded(path, MAX_PLAN_BYTES) {
+    let bytes = match crate::bounded_file::read_owned_regular_file_bounded(path, MAX_PLAN_BYTES) {
         Ok(bytes) => bytes,
         Err(crate::bounded_file::BoundedFileError::Io(error))
             if error.kind() == std::io::ErrorKind::NotFound =>
@@ -818,7 +818,7 @@ fn open_part_no_follow(path: &Path) -> Result<File, String> {
 }
 
 fn read_part_owner(path: &Path) -> Result<Option<PartOwner>, String> {
-    let bytes = match crate::bounded_file::read_regular_file_bounded(path, MAX_PLAN_BYTES) {
+    let bytes = match crate::bounded_file::read_owned_regular_file_bounded(path, MAX_PLAN_BYTES) {
         Ok(bytes) => bytes,
         Err(crate::bounded_file::BoundedFileError::Io(error))
             if error.kind() == std::io::ErrorKind::NotFound =>

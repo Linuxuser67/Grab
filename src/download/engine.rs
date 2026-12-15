@@ -2513,7 +2513,18 @@ impl DownloadManager {
             proxy,
             // Take the probe's raw info JSON if cached (single videos only).
             // Lets the download use --load-info-json instead of re-extracting.
-            info_json: self.take_probe_json(&probe_json_key),
+            // Reject a cached JSON whose reported page URL does not
+            // normalize to this row's URL (retarget mismatch).
+            info_json: self.take_probe_json(&probe_json_key).filter(|json| {
+                json.get("webpage_url")
+                    .and_then(|value| value.as_str())
+                    .is_none_or(|webpage| {
+                        let normalize = |raw: &str| {
+                            crate::download::normalize_url(raw).unwrap_or_else(|_| raw.to_string())
+                        };
+                        normalize(webpage) == normalize(&page_url)
+                    })
+            }),
         };
         let handle = tokio_rt().spawn(async move {
             // Keep the staged credential config alive for the whole attempt.

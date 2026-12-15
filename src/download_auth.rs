@@ -531,7 +531,22 @@ fn percent_encode(value: &str) -> String {
 /// anonymous one. Username only — never the password.
 pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
     match login {
-        Some(login) => format!("#login:{}", login.username()),
+        Some(login) => {
+            use sha2::Digest as _;
+            // Bind the full credential, not just the username: a rotated
+            // or revoked password must miss entries extracted under the
+            // old one. Hash only — plaintext passwords never enter keys.
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(login.username().as_bytes());
+            hasher.update(b"\0");
+            hasher.update(login.password().as_bytes());
+            let digest = hasher.finalize();
+            format!(
+                "#login:{}:{}",
+                login.username(),
+                digest[..4].iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            )
+        }
         None => String::new(),
     }
 }

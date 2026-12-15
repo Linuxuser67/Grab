@@ -865,8 +865,38 @@ pub(crate) type ProbeJsonKey = (
 /// fold into the key (empty when anonymous), `None` when the identity
 /// comes from a bare browser profile that cannot be content-bound.
 pub(crate) fn probe_cookie_identity(browser: &str, url: &str) -> Option<String> {
-    let _ = (browser, url);
-    Some(String::new())
+    use sha2::Digest as _;
+    let args = crate::extension_server::ytdlp_spawn_identity_at(
+        browser,
+        url,
+        std::time::SystemTime::now(),
+    );
+    // A bare browser profile cannot be content-bound (logout/account
+    // switch leaves the spec string unchanged): refuse caching, like
+    // `video_cache` refuses bare-profile entries.
+    if args
+        .iter()
+        .any(|arg| arg.starts_with("--cookies-from-browser"))
+    {
+        return None;
+    }
+    let cookie_path = args
+        .windows(2)
+        .find(|pair| pair[0] == "--cookies")
+        .map(|pair| pair[1].as_str())
+        .or_else(|| {
+            args.iter()
+                .find_map(|arg| arg.strip_prefix("--cookies="))
+        })?;
+    let bytes = std::fs::read(cookie_path).ok()?;
+    let digest = sha2::Sha256::digest(&bytes);
+    Some(format!(
+        "#cookies:{}",
+        digest[..4]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ))
 }
 
 pub(crate) fn probe_json_key(

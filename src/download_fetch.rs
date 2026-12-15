@@ -1142,8 +1142,7 @@ async fn attempt_once(
                 // instead of downloading the rest of the body into an
                 // unlinked or foreign inode.
                 claim.verify(&ctx.dest).await?;
-                if declared_total_exceeds_free_space(total, downloaded, free_space_at(&ctx.dest))
-                {
+                if declared_total_exceeds_free_space(total, downloaded, free_space_at(&ctx.dest)) {
                     return Err(AttemptFail::Retryable(gettext(
                         "Not enough free space to finish the download",
                     )));

@@ -346,11 +346,7 @@ impl Drop for AbortOnDrop {
 /// a cookieless suppression) must be reflected in the yt-dlp spawn itself,
 /// so the spawn identity is resolved again after provisioning instead of
 /// reusing the snapshot verbatim.
-fn spawn_identity_args(
-    _snapshot: &[String],
-    cookies_browser: &str,
-    url: &str,
-) -> Vec<String> {
+fn spawn_identity_args(_snapshot: &[String], cookies_browser: &str, url: &str) -> Vec<String> {
     crate::extension_server::ytdlp_spawn_identity(cookies_browser, url)
 }
 
@@ -1724,9 +1720,7 @@ mod raw_dump_tests {
         );
         let snapshot = crate::extension_server::ytdlp_spawn_identity("none", url);
         assert!(
-            snapshot
-                .iter()
-                .any(|arg| arg == "/tmp/grab-probe-jar-a"),
+            snapshot.iter().any(|arg| arg == "/tmp/grab-probe-jar-a"),
             "snapshot must carry the first staged jar: {snapshot:?}"
         );
 
@@ -1738,15 +1732,11 @@ mod raw_dump_tests {
         );
         let refreshed = spawn_identity_args(&snapshot, "none", url);
         assert!(
-            refreshed
-                .iter()
-                .any(|arg| arg == "/tmp/grab-probe-jar-b"),
+            refreshed.iter().any(|arg| arg == "/tmp/grab-probe-jar-b"),
             "spawn identity must be re-resolved, not the pre-suppression snapshot: {refreshed:?}"
         );
         assert!(
-            !refreshed
-                .iter()
-                .any(|arg| arg == "/tmp/grab-probe-jar-a"),
+            !refreshed.iter().any(|arg| arg == "/tmp/grab-probe-jar-a"),
             "the superseded jar must not reach the spawn: {refreshed:?}"
         );
     }

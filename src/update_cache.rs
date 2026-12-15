@@ -57,9 +57,33 @@ pub(crate) fn is_fresh(checked_at: u64, now: u64, max_age: u64) -> bool {
     checked_at <= now && now - checked_at < max_age
 }
 
-async fn read_cache(path: &Path) -> Option<Stored> {
-    let text = tokio::fs::read_to_string(path).await.ok()?;
-    serde_json::from_str(&text).ok()
+/// Maximum accepted cache size; legitimate entries are a few hundred bytes.
+const CACHE_MAX_BYTES: usize = 256 * 1024;
+
+/// Whether a stored entry may be trusted: the lib dir must pass the same
+/// secure-dir check used for executables from it, the answer must be
+/// complete, and every cached field must be a well-formed tag/digest.
+fn cached_latest_trusted(stored: &Stored, dir_ok: bool) -> bool {
+    if !dir_ok || !stored.latest.is_complete() {
+        return false;
+    }
+    let latest = &stored.latest;
+    let tag_ok = |tag: &Option<String>| {
+        tag.as_deref()
+            .is_some_and(crate::video_tools::valid_release_tag)
+    };
+    tag_ok(&latest.ytdlp)
+        && tag_ok(&latest.deno)
+        && tag_ok(&latest.gallerydl)
+        && latest
+            .gallerydl_digest
+            .as_deref()
+            .is_some_and(crate::video_tools::valid_sha256_digest)
+}
+
+fn read_cache(path: &Path) -> Option<Stored> {
+    let bytes = crate::bounded_file::read_regular_file_bounded(path, CACHE_MAX_BYTES).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 async fn write_cache(path: &Path, stored: &Stored) {
@@ -97,8 +121,9 @@ async fn fetch_all() -> Latest {
 pub async fn latest(max_age: u64) -> Latest {
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let path = cache_path();
-        if let Some(stored) = read_cache(&path).await
-            && stored.latest.is_complete()
+        let dir_ok = crate::video_tools::secure_lib_dir(&crate::video_tools::user_lib_dir(), false);
+        if let Some(stored) = read_cache(&path)
+            && cached_latest_trusted(&stored, dir_ok)
             && is_fresh(stored.checked_at, now_secs(), max_age)
         {
             return stored.latest;
@@ -162,7 +187,7 @@ mod tests {
 
         let actual = crate::runtime::tokio_rt().block_on(async {
             write_cache(&path, &expected).await;
-            read_cache(&path).await
+            read_cache(&path)
         });
 
         let _ = std::fs::remove_file(&path);
@@ -193,5 +218,53 @@ mod tests {
         latest.gallerydl_digest = Some("a".repeat(64));
         latest.deno = None;
         assert!(!latest.is_complete());
+    }
+
+    #[test]
+    fn cache_entry_with_malformed_fields_is_not_trusted() {
+        let stored = Stored {
+            checked_at: 1_234,
+            latest: Latest {
+                ytdlp: Some("../../evil".into()),
+                deno: Some("v2.9.8".into()),
+                gallerydl: Some("v1.32.17".into()),
+                gallerydl_digest: Some("not-a-digest".into()),
+            },
+        };
+        assert!(
+            !cached_latest_trusted(&stored, true),
+            "planted cache entries with malformed tags/digests must not be trusted"
+        );
+    }
+
+    #[test]
+    fn oversized_cache_file_is_rejected() {
+        let path = std::env::temp_dir().join(format!(
+            "grab-update-cache-oversized-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_nanos()),
+        ));
+        let oversized = Stored {
+            checked_at: 1_234,
+            latest: Latest {
+                ytdlp: Some("a".repeat(CACHE_MAX_BYTES + 1)),
+                deno: Some("v2.9.8".into()),
+                gallerydl: Some("v1.32.17".into()),
+                gallerydl_digest: Some("a".repeat(64)),
+            },
+        };
+        std::fs::write(
+            &path,
+            serde_json::to_string(&oversized).expect("encode oversized cache"),
+        )
+        .expect("write oversized cache");
+        let actual = read_cache(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            actual.is_none(),
+            "a cache file beyond the size bound must be rejected, not loaded whole"
+        );
     }
 }

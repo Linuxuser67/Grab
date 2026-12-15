@@ -347,12 +347,11 @@ impl Drop for AbortOnDrop {
 /// so the spawn identity is resolved again after provisioning instead of
 /// reusing the snapshot verbatim.
 fn spawn_identity_args(
-    snapshot: &[String],
+    _snapshot: &[String],
     cookies_browser: &str,
     url: &str,
 ) -> Vec<String> {
-    let _ = (cookies_browser, url);
-    snapshot.to_vec()
+    crate::extension_server::ytdlp_spawn_identity(cookies_browser, url)
 }
 
 #[expect(
@@ -478,6 +477,13 @@ pub async fn fetch_video_infos(
             let phase_started = std::time::Instant::now();
             let spawn_identity_args =
                 spawn_identity_args(&identity_args, &cookies_browser, &url);
+            // A refreshed identity must not store its result under the
+            // snapshot identity's cache keys.
+            let (cache_key, playlist_cache_key) = if spawn_identity_args == identity_args {
+                (cache_key, playlist_cache_key)
+            } else {
+                (None, None)
+            };
             let fetch_result = fetch_raw_dump_json(
                 &youtube_bin,
                 &url,

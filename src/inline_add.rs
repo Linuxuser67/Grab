@@ -465,13 +465,42 @@ const AUTO_ADD_LOOKUP_DEBOUNCE: std::time::Duration = std::time::Duration::from_
 /// cannot stop a public name resolving to loopback/LAN addresses; the
 /// lease registers the host for GuardedResolver public-only filtering.
 fn auto_add_lease_host(url: &str) -> Option<String> {
-    let _ = url;
-    None
+    if url.starts_with("magnet:?") {
+        return None;
+    }
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    (host.contains('.') && crate::download_net::is_public_destination_host(host))
+        .then(|| host.to_string())
 }
 
 /// Acquire and retain the auto-add host lease in the card's lease scope.
 /// `false` refuses the auto-add lookup (manual Enter still works).
-fn auto_add_lease(_step: &VideoStep, _url: &str) -> bool {
+fn auto_add_lease(step: &VideoStep, url: &str) -> bool {
+    let Some(host) = auto_add_lease_host(url) else {
+        return true;
+    };
+    let Some(lease) = crate::download_net::acquire_public_resolution(&host) else {
+        tracing::warn!(
+            url_host = %host,
+            "auto-add lookup refused: public-resolution lease unavailable"
+        );
+        return false;
+    };
+    let mut scope = step.public_host_leases.borrow_mut();
+    scope.activate();
+    if let Some(hosts) = scope.hosts.as_mut()
+        && !hosts.contains(&host)
+    {
+        if hosts.len() >= crate::download_net::MAX_GUARDED_CHILD_HOSTS_PER_COLLECTION {
+            // Drop the just-acquired lease with the refused return.
+            return false;
+        }
+        hosts.insert(host, lease);
+    }
     true
 }
 

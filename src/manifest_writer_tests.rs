@@ -141,6 +141,74 @@ async fn appendable_destination_writer_resumes_after_the_resource_plan_grows() {
 }
 
 #[tokio::test]
+async fn append_checkpoint_fingerprint_matches_prefix_after_each_commit() {
+    // Correctness guard for the incremental prefix fingerprint: after
+    // every commit the checkpoint fingerprint must equal the full
+    // prefix fingerprint of the committed resources.
+    let root = test_directory();
+    let staging = root.join("staging");
+    let track_directory = staging.join("video");
+    let destination = root.join("destination");
+    tokio::fs::create_dir_all(&track_directory)
+        .await
+        .expect("create track staging");
+    tokio::fs::create_dir_all(&destination)
+        .await
+        .expect("create destination");
+    let output = destination.join("recording.mp4");
+    crate::manifest_destination::ensure_plan(&staging, &output, 79, false, false)
+        .expect("create destination plan");
+    for (name, bytes) in [
+        ("first.bin", b"first".as_slice()),
+        ("second.bin", b"second"),
+    ] {
+        tokio::fs::write(track_directory.join(name), bytes)
+            .await
+            .expect("write resource");
+    }
+    let resources = vec!["first.bin".to_string(), "second.bin".to_string()];
+    let (_stop_tx, mut abort) = stop_channel();
+    let (Some(mut writer), _) = OrderedTrackWriter::open_appendable_destination_part(
+        resources.clone(),
+        &track_directory,
+        &staging,
+        "video-track.mp4",
+        &output,
+        79,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .await
+    .expect("open appendable destination part") else {
+        panic!("a fresh destination part must return an active writer");
+    };
+    for committed in 1..=resources.len() {
+        assert!(
+            writer
+                .append_next(&mut abort)
+                .await
+                .expect("append resource"),
+            "append committed"
+        );
+        let checkpoint: WriterCheckpoint = serde_json::from_slice(
+            &tokio::fs::read(track_directory.join("video-track.mp4.checkpoint.json"))
+                .await
+                .expect("read checkpoint"),
+        )
+        .expect("decode checkpoint");
+        assert!(checkpoint.append_only);
+        assert_eq!(
+            checkpoint.plan_fingerprint,
+            plan_fingerprint(&resources[..committed]).expect("prefix fingerprint"),
+            "checkpoint fingerprint must equal the full prefix fingerprint after {committed} commit(s)"
+        );
+    }
+    writer.finish().await.expect("flush writer");
+    tokio::fs::remove_dir_all(&root)
+        .await
+        .expect("remove test directory");
+}
+
+#[tokio::test]
 async fn incremental_writer_checkpoints_and_resumes_between_resources() {
     let directory = test_directory();
     tokio::fs::create_dir_all(&directory)

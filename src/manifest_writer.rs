@@ -106,6 +106,10 @@ pub(crate) struct OrderedTrackWriter {
     committed_offset: u64,
     pending_resource_digest: Sha256,
     pending_resource_bytes: u64,
+    /// Running SHA-256 over the JSON-encoded committed name prefix
+    /// (incremental equivalent of `plan_fingerprint(&resources[..n])`).
+    prefix_hasher: Sha256,
+    prefix_count: usize,
     checkpoint_policy: CheckpointPolicy,
     destination_part: Option<DestinationPart>,
     append_only: bool,
@@ -640,6 +644,18 @@ impl OrderedTrackWriter {
                 })?;
         }
 
+        // Seed the incremental prefix fingerprint from the restored
+        // committed prefix (one pass at open, never per commit).
+        let mut prefix_hasher = Sha256::new();
+        prefix_hasher.update(b"[");
+        for (index, name) in resources[..next_resource_index].iter().enumerate() {
+            if index > 0 {
+                prefix_hasher.update(b",");
+            }
+            prefix_hasher.update(serde_json::to_string(name).map_err(|error| {
+                format!("Could not encode the manifest resource plan: {error}")
+            })?);
+        }
         Ok((
             Some(Self {
                 resources,
@@ -654,6 +670,8 @@ impl OrderedTrackWriter {
                 committed_offset,
                 pending_resource_digest: Sha256::new(),
                 pending_resource_bytes: 0,
+                prefix_hasher,
+                prefix_count: next_resource_index,
                 checkpoint_policy,
                 destination_part,
                 append_only,
@@ -807,14 +825,34 @@ impl OrderedTrackWriter {
         ))
     }
 
+    /// Fingerprint of `resources[..upto]`, extending the running hash
+    /// by only the newly committed names since the last call (equal to
+    /// `plan_fingerprint(&resources[..upto])` by construction).
+    fn prefixed_plan_fingerprint(&mut self, upto: usize) -> Result<String, String> {
+        while self.prefix_count < upto {
+            let name = self.resources[self.prefix_count].clone();
+            if self.prefix_count > 0 {
+                self.prefix_hasher.update(b",");
+            }
+            self.prefix_hasher
+                .update(serde_json::to_string(&name).map_err(|error| {
+                    format!("Could not encode the manifest resource plan: {error}")
+                })?);
+            self.prefix_count += 1;
+        }
+        let mut done = self.prefix_hasher.clone();
+        done.update(b"]");
+        Ok(digest_hex(&done.finalize()))
+    }
+
     pub(crate) async fn append_next_outcome(
         &mut self,
         abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     ) -> Result<AppendNextOutcome, String> {
-        let Some(resource_name) = self.resources.get(self.next_resource_index) else {
+        let Some(resource_name) = self.resources.get(self.next_resource_index).cloned() else {
             return Err("All manifest resources have already been committed".to_string());
         };
-        let resource_path = self.directory.join(resource_name);
+        let resource_path = self.directory.join(&resource_name);
         let metadata = tokio::fs::symlink_metadata(&resource_path)
             .await
             .map_err(|error| format!("Could not inspect a staged manifest segment: {error}"))?;
@@ -880,16 +918,17 @@ impl OrderedTrackWriter {
             .next_resource_index
             .checked_add(1)
             .ok_or_else(|| "The manifest resource index overflowed".to_string())?;
+        let plan_fingerprint = if self.append_only {
+            self.prefixed_plan_fingerprint(next_resource_index)?
+        } else {
+            self.fingerprint.clone()
+        };
         persist_checkpoint(
             &self.checkpoint_path,
             &self.directory,
             &WriterCheckpoint {
                 version: CHECKPOINT_VERSION,
-                plan_fingerprint: if self.append_only {
-                    plan_fingerprint(&self.resources[..next_resource_index])?
-                } else {
-                    self.fingerprint.clone()
-                },
+                plan_fingerprint,
                 next_resource_index,
                 committed_offset: next_offset,
                 append_only: self.append_only,
@@ -900,7 +939,7 @@ impl OrderedTrackWriter {
         self.committed_offset = next_offset;
         self.next_resource_index = next_resource_index;
         if self.checkpoint_policy == CheckpointPolicy::RetainAfterPublish {
-            remove_committed_source_file_after_commit(&self.directory.join(resource_name)).await?;
+            remove_committed_source_file_after_commit(&self.directory.join(&resource_name)).await?;
         }
         Ok(AppendNextOutcome::Committed)
     }

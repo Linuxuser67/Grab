@@ -337,6 +337,26 @@ pub(crate) fn http_client() -> Result<reqwest::Client, String> {
     client_builder(None).build().map_err(|e| e.to_string())
 }
 
+/// Fail closed when a proxy would bypass public-only DNS filtering: with a
+/// proxy installed, reqwest resolves only the proxy host, so
+/// `GuardedResolver` never sees (and cannot filter) the target answers.
+/// Any destination registered for public-only resolution therefore refuses
+/// the whole guarded client while a proxy is configured.
+fn guarded_proxy_refusal(proxy: Option<&ResolvedProxy>) -> Result<(), String> {
+    if !proxy.is_some_and(|proxy| !proxy.proxies.is_empty()) {
+        return Ok(());
+    }
+    maybe_prune_unreferenced_handoff_hosts();
+    let hosts = lock_recover(UNTRUSTED_HANDOFF_HOSTS.get_or_init(Default::default));
+    if hosts.is_empty() {
+        return Ok(());
+    }
+    Err(
+        "Refusing this guarded download while a proxy is configured: the proxy would resolve the destination itself, bypassing public-only DNS filtering"
+            .to_string(),
+    )
+}
+
 /// Apply the resolved proxy chain consistently to every attempt-scoped client.
 fn apply_proxies(
     mut builder: reqwest::ClientBuilder,
@@ -357,6 +377,7 @@ pub(crate) fn http_client_for(
     proxy: Option<&ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> Result<reqwest::Client, String> {
+    guarded_proxy_refusal(proxy)?;
     apply_proxies(client_builder(referer_context), proxy)
         .build()
         .map_err(|error| error.to_string())
@@ -368,6 +389,7 @@ pub(crate) fn http_client_for(
 pub(crate) fn http_client_for_manual_redirects(
     proxy: Option<&ResolvedProxy>,
 ) -> Result<reqwest::Client, String> {
+    guarded_proxy_refusal(proxy)?;
     let (_, resolver) = guarded_network_policy();
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver);
     apply_proxies(builder, proxy)
@@ -665,6 +687,7 @@ pub(crate) fn http_client_with_jar(
     jar: std::sync::Arc<reqwest::cookie::Jar>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> Result<reqwest::Client, String> {
+    guarded_proxy_refusal(proxy)?;
     apply_proxies(client_builder(referer_context).cookie_provider(jar), proxy)
         .build()
         .map_err(|error| error.to_string())
@@ -677,6 +700,7 @@ pub(crate) fn http_client_with_jar_and_user_agent(
     user_agent: &str,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> Result<reqwest::Client, String> {
+    guarded_proxy_refusal(proxy)?;
     apply_proxies(
         client_builder(referer_context)
             .cookie_provider(jar)
@@ -697,6 +721,7 @@ pub(crate) fn http_clients_with_shared_dns_policy(
     user_agent: Option<&str>,
     primary_headers: reqwest::header::HeaderMap,
 ) -> Result<(reqwest::Client, reqwest::Client), String> {
+    guarded_proxy_refusal(proxy)?;
     if user_agent.is_some() && jar.is_none() {
         return Err("A browser User-Agent requires its matching manifest cookie jar".to_string());
     }
@@ -732,6 +757,7 @@ pub(crate) fn http_client_with_jar_and_user_agent_manual_redirects(
     jar: std::sync::Arc<reqwest::cookie::Jar>,
     user_agent: &str,
 ) -> Result<reqwest::Client, String> {
+    guarded_proxy_refusal(proxy)?;
     let (_, resolver) = guarded_network_policy();
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver)
         .cookie_provider(jar)
@@ -2446,5 +2472,25 @@ mod tests {
             "the redirected request must be rejected before a second socket is opened"
         );
         assert!(dns_override_hits.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn guarded_client_refuses_proxy_with_registered_public_hosts() {
+        let lease = acquire_public_resolution("guarded-proxy.example")
+            .expect("register a public-only host");
+        let proxy = ResolvedProxy {
+            proxies: vec![reqwest::Proxy::http("http://127.0.0.1:9050").expect("valid proxy")],
+            cli_url: "http://127.0.0.1:9050".to_string(),
+            no_proxy_env: "localhost".to_string(),
+        };
+        assert!(
+            guarded_proxy_refusal(Some(&proxy)).is_err(),
+            "a proxy on a guarded client must fail closed while public-only hosts are registered"
+        );
+        assert!(
+            guarded_proxy_refusal(None).is_ok(),
+            "direct clients keep GuardedResolver filtering"
+        );
+        drop(lease);
     }
 }

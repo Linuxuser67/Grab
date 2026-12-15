@@ -880,11 +880,16 @@ pub(crate) fn probe_cookie_identity(browser: &str, url: &str) -> Option<String> 
     {
         return None;
     }
-    let cookie_path = args
+    let Some(cookie_path) = args
         .windows(2)
         .find(|pair| pair[0] == "--cookies")
         .map(|pair| pair[1].as_str())
-        .or_else(|| args.iter().find_map(|arg| arg.strip_prefix("--cookies=")))?;
+        .or_else(|| args.iter().find_map(|arg| arg.strip_prefix("--cookies=")))
+    else {
+        // No cookie source in the identity at all: anonymous extraction,
+        // cacheable under the bare key.
+        return Some(String::new());
+    };
     let bytes = std::fs::read(cookie_path).ok()?;
     let digest = sha2::Sha256::digest(&bytes);
     Some(format!(

@@ -4919,9 +4919,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             // so they are never cached.
                             let final_url = crate::download::normalize_url(probe.page_url())
                                 .unwrap_or_else(|_| probe.page_url().to_string());
-                            if let Some(cookie_identity) =
-                                crate::download::probe_cookie_identity(&browser_for_cache, &final_url)
-                            {
+                            if let Some(cookie_identity) = crate::download::probe_cookie_identity(
+                                &browser_for_cache,
+                                &final_url,
+                            ) {
                                 let final_key = (
                                     final_url,
                                     format!("{}{}", probe_json_key.1, cookie_identity),

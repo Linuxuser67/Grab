@@ -369,7 +369,7 @@ fn ensure_lib_dir_blocking(dir: &Path) -> std::io::Result<()> {
 /// must never chmod) the check is read-only `validate_secure_dir`
 /// semantics: owned and not group/world-writable is usable as-is.
 #[cfg(unix)]
-fn secure_lib_dir(dir: &Path, tighten: bool) -> bool {
+pub(crate) fn secure_lib_dir(dir: &Path, tighten: bool) -> bool {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     let mut candidates = vec![dir];
     if let Some(parent) = dir.parent() {
@@ -404,7 +404,7 @@ fn secure_lib_dir(dir: &Path, tighten: bool) -> bool {
 }
 
 #[cfg(not(unix))]
-fn secure_lib_dir(_dir: &Path, _tighten: bool) -> bool {
+pub(crate) fn secure_lib_dir(_dir: &Path, _tighten: bool) -> bool {
     true
 }
 

@@ -3492,3 +3492,34 @@ async fn valid_captions_are_accepted_and_preserved() {
     assert_eq!(handoff.captions[1].language, "und");
     assert_eq!(handoff.captions[1].format, "SRT");
 }
+
+#[test]
+fn handoff_fallback_requires_same_scheme_and_port() {
+    let _g = exclusive_blocking();
+    clear_handoff_cookies();
+    let staged_url = "https://origin-fallback.example.test:8443/collection";
+    let path =
+        write_handoff_cookies(staged_url, &[cookie("sid", "secret")]).expect("staged jar");
+    store_handoff_cookies(staged_url, path.clone(), None);
+
+    // Same host, same effective origin (explicit default port): fallback hits.
+    let same_origin = handoff_entry("https://origin-fallback.example.test:8443/item");
+    assert_eq!(
+        same_origin.as_ref().map(|entry| &entry.path),
+        Some(&path),
+        "same scheme+port on the host must use the staged jar"
+    );
+
+    // Same host, different scheme/port: the jar must not cross origins.
+    let cross_scheme = handoff_entry("http://origin-fallback.example.test/item");
+    assert!(
+        cross_scheme.is_none(),
+        "http on the same host must not receive the https:8443 jar"
+    );
+    let cross_port = handoff_entry("https://origin-fallback.example.test/item");
+    assert!(
+        cross_port.is_none(),
+        "the default https port must not receive the :8443 jar"
+    );
+    clear_handoff_cookies();
+}

@@ -2949,13 +2949,7 @@ fn prepend_path_skips_symlinked_user_lib_dir() {
     std::os::unix::fs::symlink(&real_libs, grab.join("libs")).unwrap();
     let _env = ScopedEnv::apply(system.to_str().expect("UTF-8 temp path"), &xdg);
 
-    let mut cmd = tokio::process::Command::new("true");
-    crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
-    let path = cmd
-        .get_envs()
-        .find(|(key, _)| *key == "PATH")
-        .and_then(|(_, value)| value)
-        .map(|value| value.to_owned());
+    let path = crate::video_spawn::child_path_with_user_lib();
     assert_eq!(
         path.as_deref(),
         Some(system.as_os_str()),
@@ -2965,13 +2959,7 @@ fn prepend_path_skips_symlinked_user_lib_dir() {
     // A real, owned, non-writable-by-others dir still prepends.
     std::fs::remove_file(grab.join("libs")).unwrap();
     std::fs::create_dir_all(grab.join("libs")).unwrap();
-    let mut cmd = tokio::process::Command::new("true");
-    crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
-    let path = cmd
-        .get_envs()
-        .find(|(key, _)| *key == "PATH")
-        .and_then(|(_, value)| value)
-        .map(|value| value.to_owned());
+    let path = crate::video_spawn::child_path_with_user_lib();
     assert_eq!(
         path,
         std::env::join_paths([grab.join("libs"), system.clone()]).ok(),

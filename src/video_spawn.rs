@@ -18,12 +18,19 @@ pub(crate) use crate::runtime::{MAX_STDERR_BYTES, MAX_STDOUT_BYTES, read_bounded
 
 /// Prepend Grab-managed tools to PATH without hiding system tools. gallery-dl may
 /// delegate HLS/DASH transfers to yt-dlp, which otherwise is invisible in Flatpak.
-pub(crate) fn prepend_user_lib_to_path(cmd: &mut tokio::process::Command) {
+pub(crate) fn child_path_with_user_lib() -> Option<std::ffi::OsString> {
     let mut paths = vec![crate::video_tools::user_lib_dir()];
     if let Some(path) = std::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&path));
     }
-    if let Ok(path) = std::env::join_paths(paths) {
+    if paths.is_empty() {
+        return None;
+    }
+    std::env::join_paths(paths).ok()
+}
+
+pub(crate) fn prepend_user_lib_to_path(cmd: &mut tokio::process::Command) {
+    if let Some(path) = child_path_with_user_lib() {
         cmd.env("PATH", path);
     }
 }

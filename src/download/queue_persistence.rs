@@ -35,23 +35,19 @@ pub(super) fn next_queue_write_seq() -> u64 {
 /// the write, so a planted parent cannot capture the persisted queue.
 /// Open the queue parent as a directory descriptor and verify it on
 /// the descriptor: real directory, current-uid owned, tightened to
-/// 0700 via `fchmod` when loose. Transitional stub: the open does not
-/// yet refuse a symlinked leaf.
+/// 0700 via `fchmod` when loose. `O_NOFOLLOW` refuses a symlinked
+/// leaf at open, so the descriptor is the directory that was checked.
 #[cfg(unix)]
 fn open_private_queue_dir(parent: &std::path::Path) -> Option<std::os::fd::OwnedFd> {
     std::fs::create_dir_all(parent).ok()?;
     let fd = rustix::fs::open(
         parent,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
         rustix::fs::Mode::empty(),
     )
     .ok()?;
     let stat = rustix::fs::fstat(&fd).ok()?;
-    if stat.st_mode & 0o170000 != 0o040000
-        || stat.st_uid != crate::download_net::current_uid()
-    {
+    if stat.st_mode & 0o170000 != 0o040000 || stat.st_uid != crate::download_net::current_uid() {
         return None;
     }
     if stat.st_mode & 0o777 != 0o700 {
@@ -423,6 +419,10 @@ impl DownloadManager {
         // task, synchronously in unit tests, or on the GTK thread for the
         // rare ack-gated persists.
         let queue_file = Self::queue_file();
+        #[cfg(unix)]
+        if let Some(parent) = queue_file.parent() {
+            return Self::write_queue_file_bound(parent, &queue_file, text, seq);
+        }
         if let Some(parent) = queue_file.parent()
             && !ensure_private_queue_dir(parent)
         {
@@ -484,6 +484,89 @@ impl DownloadManager {
         }
         true
     }
+
+    /// Dirfd-bound variant of [`Self::write_queue_file`]: the temp file
+    /// is created, renamed, and unlinked relative to the verified
+    /// queue directory descriptor, so a pathname swap after the check
+    /// cannot redirect the write or the rename through a symlink.
+    #[cfg(unix)]
+    fn write_queue_file_bound(
+        parent: &std::path::Path,
+        queue_file: &std::path::Path,
+        text: &str,
+        seq: u64,
+    ) -> bool {
+        use std::os::unix::ffi::OsStrExt as _;
+        let Some(dir_fd) = open_private_queue_dir(parent) else {
+            tracing::error!(
+                "download queue directory is not private to this user; refusing to persist"
+            );
+            return false;
+        };
+        let tmp_name = queue_file.with_extension(format!(
+            "json.tmp.{}.{}",
+            std::process::id(),
+            QUEUE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (Some(tmp_os), Some(queue_os)) = (tmp_name.file_name(), queue_file.file_name())
+        else {
+            return false;
+        };
+        let (Ok(tmp_c), Ok(queue_c)) = (
+            std::ffi::CString::new(tmp_os.as_bytes()),
+            std::ffi::CString::new(queue_os.as_bytes()),
+        ) else {
+            return false;
+        };
+        let write_tmp = || -> std::io::Result<()> {
+            use std::io::Write as _;
+            let fd = rustix::fs::openat(
+                &dir_fd,
+                &tmp_c,
+                rustix::fs::OFlags::WRONLY
+                    | rustix::fs::OFlags::CREAT
+                    | rustix::fs::OFlags::EXCL
+                    | rustix::fs::OFlags::CLOEXEC
+                    | rustix::fs::OFlags::NOFOLLOW,
+                rustix::fs::Mode::from_raw_mode(0o600),
+            )?;
+            let mut f = std::fs::File::from(fd);
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            Ok(())
+        };
+        match write_tmp() {
+            Ok(()) => {
+                let _write_guard = crate::runtime::lock_strict(&QUEUE_WRITE_LOCK);
+                if seq <= QUEUE_LAST_WRITTEN_SEQ.load(Ordering::Relaxed) {
+                    let _ = rustix::fs::unlinkat(
+                        &dir_fd,
+                        &tmp_c,
+                        rustix::fs::AtFlags::empty(),
+                    );
+                    return true;
+                }
+                if let Err(e) = rustix::fs::renameat(&dir_fd, &tmp_c, &dir_fd, &queue_c) {
+                    tracing::error!("could not replace download queue: {e}");
+                    let _ = rustix::fs::unlinkat(
+                        &dir_fd,
+                        &tmp_c,
+                        rustix::fs::AtFlags::empty(),
+                    );
+                    return false;
+                }
+                QUEUE_LAST_WRITTEN_SEQ.store(seq, Ordering::Relaxed);
+                let _ = rustix::fs::fsync(&dir_fd);
+            }
+            Err(e) => {
+                let _ =
+                    rustix::fs::unlinkat(&dir_fd, &tmp_c, rustix::fs::AtFlags::empty());
+                tracing::error!("could not persist download queue: {e}");
+                return false;
+            }
+        }
+        true
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -509,8 +592,7 @@ mod queue_dir_ownership_tests {
 
     #[test]
     fn open_private_queue_dir_refuses_symlink_and_tightens_loose() {
-        let root =
-            std::env::temp_dir().join(format!("grab-queue-dirfd-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("grab-queue-dirfd-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let target = root.join("target");
         std::fs::create_dir_all(&target).unwrap();

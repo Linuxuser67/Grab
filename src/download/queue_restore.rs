@@ -464,6 +464,10 @@ impl DownloadManager {
 
     /// File reading, size/version caps, JSON parsing, and pure stored-item
     /// validation run on a blocking worker. No GTK/GObject values are created.
+    fn open_restore_queue_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+        std::fs::File::open(path)
+    }
+
     fn load_restore_queue(
         queue_file: std::path::PathBuf,
     ) -> std::io::Result<Option<Vec<PendingRestore>>> {
@@ -507,7 +511,7 @@ impl DownloadManager {
         // applies. One byte past the ceiling distinguishes "at limit" from
         // "over limit".
         let mut bytes = Vec::new();
-        let read = std::fs::File::open(&queue_file)
+        let read = Self::open_restore_queue_file(&queue_file)
             .and_then(|file| file.take(MAX_QUEUE_READ_BYTES + 1).read_to_end(&mut bytes));
         match read {
             Ok(_) if bytes.len() as u64 > MAX_QUEUE_READ_BYTES => {
@@ -736,6 +740,28 @@ mod path_validation_tests {
 mod queue_read_tests {
     use super::{DownloadManager, MAX_QUEUE_BYTES, MAX_QUEUE_ITEMS, MAX_QUEUE_READ_BYTES};
     use crate::download_store::{QUEUE_VERSION, StoredItem};
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_open_refuses_symlink_and_directory() {
+        let directory = tempfile::tempdir().expect("create queue directory");
+        let target = directory.path().join("target.json");
+        std::fs::write(&target, "{}").expect("write queue target");
+        let link = directory.path().join("queue.json");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink queue");
+        assert!(
+            DownloadManager::open_restore_queue_file(&link).is_err(),
+            "a swapped-in symlink must not be followed at open"
+        );
+        assert!(
+            DownloadManager::open_restore_queue_file(directory.path()).is_err(),
+            "a directory must be refused by the opened-fd recheck"
+        );
+        assert!(
+            DownloadManager::open_restore_queue_file(&target).is_ok(),
+            "a regular owned queue file opens"
+        );
+    }
 
     #[test]
     fn non_utf8_queue_is_quarantined_as_corrupt_data() {

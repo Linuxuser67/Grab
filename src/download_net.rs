@@ -375,6 +375,108 @@ pub(crate) fn http_client_for_manual_redirects(
         .map_err(|error| error.to_string())
 }
 
+/// Manual-redirect client paired with the public-DNS policy set its
+/// resolver shares, for callers that follow redirects themselves via
+/// [`execute_following_redirects`] (which needs the policy to register
+/// changed public hosts hop by hop).
+pub(crate) fn http_client_and_policy_for_manual_redirects(
+    proxy: Option<&ResolvedProxy>,
+) -> Result<(reqwest::Client, PublicDnsPolicy), String> {
+    let hosts = public_dns_policy();
+    let (_, resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
+    let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver);
+    let client = apply_proxies(builder, proxy)
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok((client, hosts))
+}
+
+/// Jar-backed manual-redirect client paired with its public-DNS policy.
+pub(crate) fn http_client_and_policy_with_jar(
+    proxy: Option<&ResolvedProxy>,
+    jar: std::sync::Arc<reqwest::cookie::Jar>,
+) -> Result<(reqwest::Client, PublicDnsPolicy), String> {
+    let hosts = public_dns_policy();
+    let (_, resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
+    let builder =
+        client_builder_with_policy(reqwest::redirect::Policy::none(), resolver).cookie_provider(jar);
+    let client = apply_proxies(builder, proxy)
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok((client, hosts))
+}
+
+fn same_origin(left: &url::Url, right: &url::Url) -> bool {
+    left.scheme() == right.scheme()
+        && left.host_str() == right.host_str()
+        && left.port_or_known_default() == right.port_or_known_default()
+}
+
+/// Execute a request on a manual-redirect (`Policy::none`) client,
+/// following at most five redirects with the same refusals as the
+/// guarded redirect policy (downgrade, public-to-private/loopback
+/// bounce, unregistered changed public host). On any origin change
+/// (scheme, host, or effective port) the source-context headers are
+/// stripped, mirroring the caption path: reqwest's sensitive marking
+/// alone only strips on host changes.
+pub(crate) async fn execute_following_redirects(
+    client: &reqwest::Client,
+    mut request: reqwest::Request,
+    hosts: &PublicDnsPolicy,
+) -> Result<reqwest::Response, String> {
+    for hop in 0..=5 {
+        let response = client
+            .execute(
+                request
+                    .try_clone()
+                    .ok_or_else(|| "download request cannot be replayed across a redirect".to_string())?,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(response);
+        }
+        if hop == 5 {
+            return Err("Too many redirects".to_string());
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| "redirect had no valid Location header".to_string())?;
+        let next_url = request
+            .url()
+            .join(location)
+            .map_err(|_| "redirect URL was invalid".to_string())?;
+        let downgrade =
+            request.url().scheme() == "https" && next_url.scheme() == "http";
+        let to_private = next_url.host_str().is_some_and(is_local_or_private_host);
+        let from_private = request.url().host_str().is_some_and(is_local_or_private_host);
+        let to_loopback = next_url.host_str().is_some_and(is_loopback_host);
+        let from_loopback = request.url().host_str().is_some_and(is_loopback_host);
+        if downgrade || (to_private && !from_private) || (to_loopback && !from_loopback) {
+            return Err("redirect refused".to_string());
+        }
+        if let Some(target) = next_url.host_str()
+            && redirect_needs_dns_filter(to_private)
+            && !require_public_dns_filter(hosts, target)
+        {
+            return Err("redirect refused".to_string());
+        }
+        if !same_origin(request.url(), &next_url) {
+            for header in [
+                reqwest::header::AUTHORIZATION,
+                reqwest::header::ORIGIN,
+                reqwest::header::REFERER,
+            ] {
+                request.headers_mut().remove(header);
+            }
+        }
+        *request.url_mut() = next_url;
+    }
+    Err("Too many redirects".to_string())
+}
+
 #[cfg(test)]
 mod browser_referer_tests {
     use super::{DEFAULT_USER_AGENT, http_client_for, source_context_headers};
@@ -1096,10 +1198,10 @@ struct PublicDnsHosts {
     hosts: std::collections::HashSet<String>,
 }
 
-type PublicDnsPolicy = Arc<Mutex<PublicDnsHosts>>;
+pub(crate) type PublicDnsPolicy = Arc<Mutex<PublicDnsHosts>>;
 const PUBLIC_DNS_HOSTS_CAP: usize = 4096;
 
-fn public_dns_policy() -> PublicDnsPolicy {
+pub(crate) fn public_dns_policy() -> PublicDnsPolicy {
     Arc::new(Mutex::new(PublicDnsHosts::default()))
 }
 

@@ -60,6 +60,8 @@ enum TorrentFetchError {
 /// the toast/picker plumbing so the timeout and the cap are unit-testable.
 async fn fetch_remote_torrent_bytes(
     client: &reqwest::Client,
+    hosts: &crate::download_net::PublicDnsPolicy,
+    headers: reqwest::header::HeaderMap,
     url: &str,
     timeout: std::time::Duration,
 ) -> Result<Vec<u8>, TorrentFetchError> {
@@ -72,20 +74,27 @@ async fn fetch_remote_torrent_bytes(
             TorrentFetchError::Failed(e.to_string())
         }
     };
-    let resp = client
-        .get(url)
-        .timeout(timeout)
-        .send()
-        .await
-        .map_err(failed)?;
+    let started = std::time::Instant::now();
+    let request = client.get(url).headers(headers).build().map_err(failed)?;
+    let resp = tokio::time::timeout(
+        timeout,
+        crate::download_net::execute_following_redirects(client, request, hosts),
+    )
+    .await
+    .map_err(|_| TorrentFetchError::TimedOut)?
+    .map_err(TorrentFetchError::Failed)?;
     let resp = resp.error_for_status().map_err(failed)?;
     // Enforce the cap while streaming: content_length is advisory, so a
     // hostile endpoint must not be able to fill memory before we notice.
+    // The overall deadline still bounds the body read.
     let mut bytes = Vec::new();
     {
         use futures_util::StreamExt as _;
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
+            if started.elapsed() > timeout {
+                return Err(TorrentFetchError::TimedOut);
+            }
             let chunk = chunk.map_err(failed)?;
             if (bytes.len() as u64) + (chunk.len() as u64) > MAX_TORRENT_BYTES {
                 return Err(TorrentFetchError::TooLarge);
@@ -104,6 +113,8 @@ async fn intake_remote_torrent(
     toasts: Rc<adw::ToastOverlay>,
     add_card: crate::inline_add::AddCard,
     client: reqwest::Client,
+    hosts: crate::download_net::PublicDnsPolicy,
+    headers: reqwest::header::HeaderMap,
     url: String,
     file_name: String,
 ) -> Routed {
@@ -113,7 +124,14 @@ async fn intake_remote_torrent(
     let fetch_url = url.clone();
     let fetch_client = client.clone();
     let fetch = crate::runtime::tokio_rt().spawn(async move {
-        fetch_remote_torrent_bytes(&fetch_client, &fetch_url, TORRENT_FETCH_TIMEOUT).await
+        fetch_remote_torrent_bytes(
+            &fetch_client,
+            &hosts,
+            headers,
+            &fetch_url,
+            TORRENT_FETCH_TIMEOUT,
+        )
+        .await
     });
     let fetched = match fetch.await {
         Ok(result) => result,
@@ -380,8 +398,7 @@ async fn route_open_uri(
                     return Routed::Failed;
                 }
             };
-        let client = match crate::download_net::http_client_for(
-            proxy.as_ref(),
+        let headers = crate::download_net::source_context_headers(
             handoff
                 .referer
                 .as_deref()
@@ -389,17 +406,20 @@ async fn route_open_uri(
                     source,
                     target: uri.as_str(),
                 }),
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                toasts.add_toast(crate::ui_util::plain_toast(&e));
-                return Routed::Failed;
-            }
-        };
+        );
+        let (client, hosts) =
+            match crate::download_net::http_client_and_policy_for_manual_redirects(proxy.as_ref()) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    toasts.add_toast(crate::ui_util::plain_toast(&e));
+                    return Routed::Failed;
+                }
+            };
         // Fetch the torrent first; the intake returns the appropriate Routed
         // outcome (Queued/OpenedCard/Failed). The extension deletes the browser
         // copy only on 200 (Queued).
-        return intake_remote_torrent(manager, toasts, add_card, client, url, file_name).await;
+        return intake_remote_torrent(manager, toasts, add_card, client, hosts, headers, url, file_name)
+            .await;
     }
     // Anything over http(s) that isn't obviously a direct file takes the
     // inline card path (pre-filled): the card probes it with yt-dlp exactly
@@ -1836,6 +1856,8 @@ mod tests {
         });
         let out = fetch_remote_torrent_bytes(
             &test_client(),
+            &crate::download_net::public_dns_policy(),
+            reqwest::header::HeaderMap::new(),
             &format!("http://{addr}/x.torrent"),
             std::time::Duration::from_secs(30),
         )
@@ -1870,6 +1892,8 @@ mod tests {
         });
         let out = fetch_remote_torrent_bytes(
             &test_client(),
+            &crate::download_net::public_dns_policy(),
+            reqwest::header::HeaderMap::new(),
             &format!("http://{addr}/x.torrent"),
             std::time::Duration::from_millis(300),
         )
@@ -1900,6 +1924,8 @@ mod tests {
         });
         let out = fetch_remote_torrent_bytes(
             &test_client(),
+            &crate::download_net::public_dns_policy(),
+            reqwest::header::HeaderMap::new(),
             &format!("http://{addr}/x.torrent"),
             std::time::Duration::from_secs(30),
         )

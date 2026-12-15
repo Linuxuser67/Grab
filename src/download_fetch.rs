@@ -3058,7 +3058,6 @@ mod destination_ownership_tests {
     }
 }
 
-
 #[cfg(test)]
 mod signed_query_fresh_download_tests {
     use super::{FetchCtx, StartMode, run_download};
@@ -3092,13 +3091,11 @@ mod signed_query_fresh_download_tests {
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
             loop {
-                let (mut stream, _) = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    listener.accept(),
-                )
-                .await
-                .expect("download request arrives")
-                .expect("accept download request");
+                let (mut stream, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .expect("download request arrives")
+                        .expect("accept download request");
                 let request = read_request_headers(&mut stream).await;
                 let has_range = request
                     .lines()

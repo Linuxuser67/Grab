@@ -19,11 +19,25 @@ use std::collections::HashMap;
 const APPLICATION: &str = "grab";
 const SCHEMA_NAME: &str = "io.github.linuxuser67.Grab";
 
-/// The lookup key for a page URL: its host, or `None` when the text has
-/// none. Credentials pre-fill only on an exact host match.
-pub fn host_key(url: &str) -> Option<String> {
-    let host = crate::video_probe::page_host(url.trim());
-    (!host.is_empty()).then_some(host)
+/// The lookup key for a page URL: its canonical origin (scheme, host,
+/// effective port), or `None` when the text has none. Credentials
+/// pre-fill only on an exact origin match, like browsers — a login
+/// saved for one origin must never be submitted to a sibling origin
+/// on the same host. The libsecret attribute is still named `host`;
+/// its value is this origin string.
+pub fn origin_key(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    if parsed.host_str().is_none_or(|host| host.is_empty()) {
+        return None;
+    }
+    Some(parsed.origin().ascii_serialization())
+}
+
+/// The pre-origin-denominated key for an origin key: its bare host.
+/// Items stored before origin keying live under this key.
+fn legacy_host_key(origin: &str) -> Option<String> {
+    let host = url::Url::parse(origin).ok()?.host_str()?.to_string();
+    (!host.is_empty() && host != origin).then_some(host)
 }
 
 fn schema() -> libsecret::Schema {
@@ -61,60 +75,83 @@ pub fn decode_secret(text: &str) -> Option<LoginCredentials> {
     )
 }
 
-/// Stored credentials for `host` (most recently stored user), if any.
-pub async fn lookup(host: &str) -> Option<LoginCredentials> {
-    let found = libsecret::password_lookup_future(Some(&schema()), attributes(host))
+async fn lookup_key(key: &str) -> Option<LoginCredentials> {
+    libsecret::password_lookup_future(Some(&schema()), attributes(key))
         .await
         .ok()
         .flatten()
-        .and_then(|secret| decode_secret(&secret));
-    if found.is_none() {
-        tracing::debug!(host, "no remembered login found");
-    }
-    found
+        .and_then(|secret| decode_secret(&secret))
 }
 
-/// Remember `login` for `host`. Best-effort: failures are logged without
+/// Stored credentials for `origin` (most recently stored user), if any.
+/// A miss falls back to the legacy host-only key: the found login is
+/// re-stored under the origin key and one legacy item is cleared, so
+/// the next lookup is origin-scoped. `forget` clears both keys, so a
+/// forgotten login cannot resurrect through this migration.
+pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
+    let found = lookup_key(origin).await;
+    if found.is_some() {
+        return found;
+    }
+    let legacy_host = legacy_host_key(origin)?;
+    let legacy = lookup_key(&legacy_host).await?;
+    store(origin, &legacy).await;
+    let _ =
+        libsecret::password_clear_future(Some(&schema()), attributes(&legacy_host)).await;
+    Some(legacy)
+}
+
+/// Remember `login` for `origin`. Best-effort: failures are logged without
 /// secret material and leave the session-only attempt untouched.
-pub async fn store(host: &str, login: &LoginCredentials) {
-    let label = format!("Grab login for {host}");
+pub async fn store(origin: &str, login: &LoginCredentials) {
+    let label = format!("Grab login for {origin}");
     let secret = encode_secret(login);
     if let Err(error) = libsecret::password_store_future(
         Some(&schema()),
-        attributes(host),
+        attributes(origin),
         Some(libsecret::COLLECTION_DEFAULT),
         &label,
         &secret,
     )
     .await
     {
-        tracing::debug!(host, error = %error, "remembering login failed");
+        tracing::debug!(origin, error = %error, "remembering login failed");
     }
 }
 
 /// Whether a stored entry is the forget target. Store trims usernames
 /// (`LoginCredentials::try_new`), so the requested name is trimmed too.
 fn is_forget_target(stored_username: &str, requested: &str) -> bool {
-    stored_username == requested
+    stored_username == requested.trim()
 }
 
-/// Forget remembered logins for this host+user. Duplicates per host are
-/// possible and lookup surfaces one at a time in no guaranteed order, so
-/// stopping at the first non-matching entry would bury the target under
-/// another user's newer entry. Instead: collect every other user's
-/// login (clearing as we go), then re-store the survivors. Bounded;
-/// best-effort like the rest of this module.
-pub async fn forget(host: &str, username: &str) {
+/// Forget remembered logins for this origin+user, under both the
+/// origin key and the legacy host-only key (so a forgotten login
+/// cannot resurrect through the lookup migration).
+pub async fn forget(origin: &str, username: &str) {
+    let username = username.trim();
     if username.is_empty() {
         return;
     }
+    forget_for_key(origin, username).await;
+    if let Some(host) = legacy_host_key(origin) {
+        forget_for_key(&host, username).await;
+    }
+}
+
+/// Duplicates per key are possible and lookup surfaces one at a time in
+/// no guaranteed order, so stopping at the first non-matching entry
+/// would bury the target under another user's newer entry. Instead:
+/// collect every other user's login (clearing as we go), then re-store
+/// the survivors. Bounded; best-effort like the rest of this module.
+async fn forget_for_key(key: &str, username: &str) {
     let mut keep: Vec<LoginCredentials> = Vec::new();
     for _ in 0..8 {
-        let Some(current) = lookup(host).await else {
+        let Some(current) = lookup_key(key).await else {
             break;
         };
         let is_target = is_forget_target(current.username(), username);
-        if libsecret::password_clear_future(Some(&schema()), attributes(host))
+        if libsecret::password_clear_future(Some(&schema()), attributes(key))
             .await
             .is_err()
         {
@@ -130,14 +167,14 @@ pub async fn forget(host: &str, username: &str) {
         }
     }
     for login in &keep {
-        store(host, login).await;
+        store(key, login).await;
     }
-    if !keep.is_empty() && lookup(host).await.is_none() {
+    if !keep.is_empty() && lookup_key(key).await.is_none() {
         // The collect-clear-restore above is not atomic: if every re-store
         // failed, the survivors are gone from the keyring. Surface it at
         // warn rather than losing them silently.
         tracing::warn!(
-            host,
+            key,
             kept = keep.len(),
             "restoring logins after forget failed; entries may be lost"
         );
@@ -213,23 +250,23 @@ mod tests {
     #[test]
     fn host_key_is_the_canonical_origin() {
         assert_eq!(
-            host_key("https://example.com/watch?v=1"),
+            origin_key("https://example.com/watch?v=1"),
             Some("https://example.com".to_string())
         );
         assert_eq!(
-            host_key("http://example.com/watch"),
+            origin_key("http://example.com/watch"),
             Some("http://example.com".to_string())
         );
         assert_eq!(
-            host_key("https://example.com:443/watch"),
+            origin_key("https://example.com:443/watch"),
             Some("https://example.com".to_string())
         );
         assert_eq!(
-            host_key("https://example.com:8443/watch"),
+            origin_key("https://example.com:8443/watch"),
             Some("https://example.com:8443".to_string())
         );
-        assert_eq!(host_key(""), None);
-        assert_eq!(host_key("   "), None);
+        assert_eq!(origin_key(""), None);
+        assert_eq!(origin_key("   "), None);
     }
 
     #[test]

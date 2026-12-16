@@ -641,55 +641,31 @@ mod pre_muxed_hls_ts_tests {
     fn encrypted_live_hls_uses_ffmpeg_only_for_a_direct_single_track_capture() {
         let encrypted_live = hls_plan(true, true);
         let encrypted_live_tracks = tracks(encrypted_live.clone(), None, None);
-        assert!(
-            encrypted_live_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL)
-        );
-        assert!(
-            !encrypted_live_tracks.should_delegate_live_hls_to_ffmpeg(true, DIRECT_HLS_URL)
-        );
+        assert!(encrypted_live_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
+        assert!(!encrypted_live_tracks.should_delegate_live_hls_to_ffmpeg(true, DIRECT_HLS_URL));
 
         let clear_live_tracks = tracks(hls_plan(false, true), None, None);
-        assert!(
-            !clear_live_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL)
-        );
+        assert!(!clear_live_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
 
         let encrypted_vod_tracks = tracks(hls_plan(true, false), None, None);
-        assert!(
-            !encrypted_vod_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL)
-        );
+        assert!(!encrypted_vod_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
 
-        let encrypted_audio_tracks = tracks(
-            hls_plan(false, true),
-            Some(encrypted_live.clone()),
-            None,
-        );
-        assert!(
-            !encrypted_audio_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL)
-        );
+        let encrypted_audio_tracks =
+            tracks(hls_plan(false, true), Some(encrypted_live.clone()), None);
+        assert!(!encrypted_audio_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
 
-        let selected_subtitle_tracks = tracks(
-            encrypted_live.clone(),
-            None,
-            Some(hls_plan(false, true)),
-        );
+        let selected_subtitle_tracks =
+            tracks(encrypted_live.clone(), None, Some(hls_plan(false, true)));
         assert!(
-            !selected_subtitle_tracks
-                .should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL)
+            !selected_subtitle_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL)
         );
 
         let selected_variant_tracks = tracks(
-            hls_plan_at(
-                "https://cdn.example.test/selected-variant.m3u8",
-                true,
-                true,
-            ),
+            hls_plan_at("https://cdn.example.test/selected-variant.m3u8", true, true),
             None,
             None,
         );
-        assert!(
-            !selected_variant_tracks
-                .should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL)
-        );
+        assert!(!selected_variant_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
     }
 
     #[tokio::test]

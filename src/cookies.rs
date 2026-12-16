@@ -436,6 +436,34 @@ async fn stage_cookie_file(
     Some(staged)
 }
 
+#[cfg(test)]
+mod cached_cookie_export_tests {
+    use super::{CachedJar, JAR_TTL, cached_export_text};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    #[test]
+    fn cached_export_snapshot_releases_the_mutex_before_parsing() {
+        let cache = Mutex::new(HashMap::from([(
+            "firefox".to_string(),
+            CachedJar {
+                text: "# Netscape HTTP Cookie File\n".to_string(),
+                at: Instant::now(),
+            },
+        )]));
+
+        let snapshot = cached_export_text(&cache, "firefox");
+
+        assert_eq!(snapshot.as_deref(), Some("# Netscape HTTP Cookie File\n"));
+        assert!(
+            cache.try_lock().is_ok(),
+            "the process-wide cache mutex must be released before the caller parses the snapshot"
+        );
+        assert!(JAR_TTL > std::time::Duration::ZERO);
+    }
+}
+
 /// Cookie jar for one browser spec, cached briefly; `None` means plain requests.
 /// The jar is built fresh from the cached export text on each call, so it is
 /// writable per attempt: Set-Cookie during a download stays in that attempt's

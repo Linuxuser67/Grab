@@ -961,7 +961,7 @@ fn cookie_identity_suffix(bytes: &[u8]) -> String {
     let digest = sha2::Sha256::digest(bytes);
     format!(
         "#cookies:{}",
-        digest[..16]
+        digest[..4]
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()

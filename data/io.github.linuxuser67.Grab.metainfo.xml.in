@@ -63,6 +63,7 @@
         <ul>
           <li>Downloads retain more useful source names: generic URLs preserve non-video filenames, and quality-labelled media keep parent and host context so similarly named items remain distinguishable.</li>
           <li>Signed-link detection is more precise: ordinary short IDs, file paths and revision hashes keep multi-connection downloads, while compact credential-like tokens still avoid a preliminary range request. Proxy refusal messages identify the affected download, and manually followed redirects keep their requests paired with the matching public-DNS policy.</li>
+          <li>Proxied direct downloads are refused while an extension handoff host is registered, because proxy-side DNS resolution bypasses Grab's public-only filtering.</li>
           <li>Remembered website logins migrate from legacy host-only records only when they can be safely mapped to the HTTPS default origin.</li>
           <li>Torrent startup uses a generic loading label. Torrent archive cleanup preserves non-UTF-8 filenames, and private directory opens reject symlinks.</li>
           <li>The header Add action now uses the standard plus icon.</li>

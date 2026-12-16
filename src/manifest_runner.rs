@@ -546,10 +546,34 @@ impl Tracks {
     /// Require the selected media playlist to be the original source URL.
     fn should_delegate_live_hls_to_ffmpeg(
         &self,
-        _has_prior_capture: bool,
-        _source_url: &str,
+        has_prior_capture: bool,
+        source_url: &str,
     ) -> bool {
-        false
+        if has_prior_capture {
+            return false;
+        }
+        let Self::Hls {
+            video,
+            audio,
+            subtitle,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        if audio.is_some() || subtitle.is_some() {
+            return false;
+        }
+        let Ok(source_url) = Url::parse(source_url) else {
+            return false;
+        };
+        video.is_live
+            && video.low_latency.is_none()
+            && video.requested_playlist_url == source_url
+            && video
+                .resources
+                .iter()
+                .any(|resource| resource.kind == HlsResourceKind::Key)
     }
 
     fn uses_destination_parts(&self) -> bool {

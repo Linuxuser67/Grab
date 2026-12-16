@@ -960,14 +960,9 @@ pub(crate) type ProbeJsonKey = (
 /// Stable content identity for an exported cookie file. Only a digest is
 /// retained in cache keys; plaintext cookie contents never enter the key.
 fn cookie_identity_suffix(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    let digest = sha2::Sha256::digest(bytes);
     format!(
         "#cookies:{}",
-        digest[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
+        crate::download_auth::sha256_hex_prefix(bytes)
     )
 }
 

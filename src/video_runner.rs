@@ -21,9 +21,9 @@ use crate::video_progress::{
 };
 use crate::video_quality::default_video_filename;
 use crate::video_spawn::{
-    LiveScratchGuard, ProcessGroupGuard, ProcessGroupId, RawDumpOptions, discover_ytdlp_output,
-    drain_stderr_to_tail, fetch_raw_dump_json, fetch_video_page, join_drain, reap_child,
-    spawn_piped_ytdlp, ytdlp_command,
+    LiveScratchGuard, ProcessGroupGuard, ProcessGroupId, RawDumpOptions, VideoPageFetchOptions,
+    discover_ytdlp_output, drain_stderr_to_tail, fetch_raw_dump_json, fetch_video_page, join_drain,
+    reap_child, spawn_piped_ytdlp, ytdlp_command,
 };
 use crate::video_staging::{
     ResumePlan, ResumeQuery, VideoManifest, clean_staging_files, collect_sidecar, dest_part_path,
@@ -871,12 +871,14 @@ async fn run_video_download_inner(
                 fetch_video_page(
                     &youtube_bin,
                     &job.page_url,
-                    job.referer.as_deref(),
-                    &job.cookies_browser,
-                    job.login_config.as_deref(),
-                    Duration::from_secs(300),
-                    job.proxy.as_ref(),
-                    job.playlist_item_id.as_deref(),
+                    VideoPageFetchOptions {
+                        referer: job.referer.as_deref(),
+                        cookies_browser: &job.cookies_browser,
+                        login_config: job.login_config.as_deref(),
+                        timeout: Duration::from_secs(300),
+                        fetch_proxy: job.proxy.as_ref(),
+                        playlist_item_id: job.playlist_item_id.as_deref(),
+                    },
                 ),
             )
             .await

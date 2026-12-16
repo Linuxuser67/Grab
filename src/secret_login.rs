@@ -83,29 +83,42 @@ async fn lookup_key(key: &str) -> Option<LoginCredentials> {
         .and_then(|secret| decode_secret(&secret))
 }
 
-/// Candidate keys used when looking up credentials for an origin.
-///
-/// Legacy host-only entries are deliberately excluded: they cannot identify
-/// the scheme or port of the origin that originally stored them.
-fn credential_lookup_keys(origin: &str) -> Vec<String> {
-    vec![origin.to_string()]
-}
-
 /// Host-only key whose pre-6.7.1 entries exact-origin lookup never reads
 /// again; `lookup` clears them opportunistically on an exact miss so
 /// they do not linger as orphans forever.
 fn legacy_cleanup_key(origin: &str) -> Option<String> {
-    None
+    legacy_host_key(origin)
 }
 
 /// Stored credentials for the exact `origin` (most recently stored user), if any.
+/// Legacy host-only entries are deliberately not consulted: they cannot
+/// identify the scheme or port of the origin that originally stored them.
+/// On an exact miss those orphaned entries are cleared best-effort.
 pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
-    for key in credential_lookup_keys(origin) {
-        if let Some(found) = lookup_key(&key).await {
-            return Some(found);
-        }
+    if let Some(found) = lookup_key(origin).await {
+        return Some(found);
+    }
+    if let Some(host) = legacy_cleanup_key(origin) {
+        clear_legacy_entries(&host).await;
     }
     None
+}
+
+/// Remove every host-only entry under `host` (bounded like `forget`).
+/// Best-effort: entries that no longer decode or refuse to clear are
+/// left for `forget` to remove later.
+async fn clear_legacy_entries(host: &str) {
+    for _ in 0..8 {
+        if lookup_key(host).await.is_none() {
+            break;
+        }
+        if libsecret::password_clear_future(Some(&schema()), attributes(host))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
 }
 
 /// Remember `login` for `origin`. Best-effort: failures are logged without
@@ -133,8 +146,9 @@ fn is_forget_target(stored_username: &str, requested: &str) -> bool {
 }
 
 /// Forget remembered logins for this origin+user, under both the
-/// origin key and the legacy host-only key (so a forgotten login
-/// cannot resurrect through the lookup migration).
+/// origin key and the legacy host-only key (lookups no longer read
+/// host-only entries, so clearing them removes the orphaned
+/// pre-6.7.1 copy instead of resurrecting anything).
 pub async fn forget(origin: &str, username: &str) {
     let username = username.trim();
     if username.is_empty() {
@@ -262,14 +276,6 @@ mod tests {
         );
         assert_eq!(legacy_cleanup_key("example.com"), None);
         assert_eq!(legacy_cleanup_key("not a url"), None);
-    }
-
-    #[test]
-    fn credential_lookup_is_scoped_to_the_exact_origin() {
-        assert_eq!(
-            credential_lookup_keys("https://example.com:8443"),
-            vec!["https://example.com:8443".to_string()]
-        );
     }
 
     #[test]

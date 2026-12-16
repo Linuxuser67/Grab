@@ -1199,6 +1199,12 @@ fn same_handoff_origin(a: &str, b: &str) -> bool {
 /// but the cookies were staged for the collection page. The cookie file itself
 /// enforces domain/path scoping, so the host fallback can't leak cookies to a
 /// wrong scope.
+///
+/// This lookup is intentionally non-consuming. One download can spawn yt-dlp
+/// for the initial metadata probe, an optional subtitle probe, and the media
+/// transfer; all must be able to reuse the staged `--cookies` file. The
+/// queue/download lifecycle owns its cleanup when that work finishes or is
+/// discarded.
 fn handoff_entry(url: &str) -> Option<HandoffCookies> {
     let key = handoff_key(url)?;
     let store = lock_handoff_cookies();

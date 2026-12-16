@@ -8,6 +8,7 @@ mod cookies;
 mod dash_subtitle;
 mod dash_subtitle_stpp;
 mod direct_resource_intake;
+mod dir_fd;
 mod download;
 mod download_auth;
 mod download_fetch;

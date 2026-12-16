@@ -36,15 +36,7 @@ pub(super) fn next_queue_write_seq() -> u64 {
 #[cfg(unix)]
 fn open_private_queue_dir(parent: &std::path::Path) -> Option<std::os::fd::OwnedFd> {
     std::fs::create_dir_all(parent).ok()?;
-    let fd = rustix::fs::open(
-        parent,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    )
-    .ok()?;
+    let fd = crate::dir_fd::open_dir_nofollow(parent).ok()?;
     let stat = rustix::fs::fstat(&fd).ok()?;
     if stat.st_mode & 0o170000 != 0o040000 || stat.st_uid != crate::download_net::current_uid() {
         return None;

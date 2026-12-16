@@ -45,10 +45,18 @@ pub(crate) fn tighten_owned_file_mode(
     metadata: &fs::Metadata,
     require_owned_0600: bool,
 ) -> io::Result<()> {
-    tighten_owned_file_mode_with(metadata, require_owned_0600, || {
-        rustix::fs::fchmod(file, rustix::fs::Mode::from_raw_mode(0o600))
-            .map_err(io::Error::from)
-    })
+    #[cfg(unix)]
+    {
+        tighten_owned_file_mode_with(metadata, require_owned_0600, || {
+            rustix::fs::fchmod(file, rustix::fs::Mode::from_raw_mode(0o600))
+                .map_err(io::Error::from)
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, metadata, require_owned_0600);
+        Ok(())
+    }
 }
 
 /// Read a regular file without following symlinks or allowing an unbounded read.

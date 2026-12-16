@@ -7504,6 +7504,26 @@ mod tests {
     }
 
     #[test]
+    fn same_origin_url_edits_keep_origin_scoped_credentials() {
+        let last = "https://example.com/a?token=old";
+        assert!(
+            !settled_edit_wipes_credentials(last, "https://example.com/b?token=new"),
+            "path and query changes do not change the credential origin"
+        );
+        assert!(
+            !settled_edit_wipes_credentials(
+                last,
+                "https://example.com:443/another-path"
+            ),
+            "an explicit default port is the same effective origin"
+        );
+        assert!(settled_edit_wipes_credentials(last, "http://example.com/a"));
+        assert!(settled_edit_wipes_credentials(last, "https://example.com:8443/a"));
+        assert!(settled_edit_wipes_credentials(last, "https://other.example.com/a"));
+        assert!(settled_edit_wipes_credentials(last, ""));
+    }
+
+    #[test]
     fn settled_url_edit_without_lookup_wipes_credentials() {
         let last = "https://example.com/a";
         assert!(settled_edit_wipes_credentials(

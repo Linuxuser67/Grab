@@ -693,7 +693,8 @@ async fn clients_with_handoff_jar(
     let user_agent = user_agent
         .as_deref()
         .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
-    build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context, raw_url).map(Some)
+    build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context, raw_url)
+        .map(Some)
 }
 
 /// Load the staged handoff jar once for a caller that needs the captured UA too.

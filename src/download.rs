@@ -4512,8 +4512,8 @@ mod stamp_contained_mtime_tests {
     fn fifo_leaf_is_rejected_without_waiting_for_a_writer() {
         let directory = tempfile::tempdir().expect("create destination directory");
         let fifo = directory.path().join("queued-file");
-        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes())
-            .expect("FIFO path contains no NUL");
+        let c_path =
+            std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("FIFO path contains no NUL");
         // SAFETY: c_path is a valid NUL-terminated path and the test owns
         // the temporary directory for the lifetime of the FIFO.
         let created = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };

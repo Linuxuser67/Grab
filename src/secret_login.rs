@@ -83,21 +83,27 @@ async fn lookup_key(key: &str) -> Option<LoginCredentials> {
         .and_then(|secret| decode_secret(&secret))
 }
 
-/// Stored credentials for `origin` (most recently stored user), if any.
-/// A miss falls back to the legacy host-only key: the found login is
-/// re-stored under the origin key and one legacy item is cleared, so
-/// the next lookup is origin-scoped. `forget` clears both keys, so a
-/// forgotten login cannot resurrect through this migration.
-pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
-    let found = lookup_key(origin).await;
-    if found.is_some() {
-        return found;
+/// Candidate keys used when looking up credentials for an origin.
+fn credential_lookup_keys(origin: &str) -> Vec<String> {
+    let mut keys = vec![origin.to_string()];
+    if let Some(legacy) = legacy_host_key(origin) {
+        keys.push(legacy);
     }
-    let legacy_host = legacy_host_key(origin)?;
-    let legacy = lookup_key(&legacy_host).await?;
-    store(origin, &legacy).await;
-    let _ = libsecret::password_clear_future(Some(&schema()), attributes(&legacy_host)).await;
-    Some(legacy)
+    keys
+}
+
+/// Stored credentials for `origin` (most recently stored user), if any.
+/// A miss falls back to the legacy host-only key and migrates that entry.
+pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
+    let keys = credential_lookup_keys(origin);
+    let Some(found) = lookup_key(origin).await else {
+        let legacy_host = keys.get(1)?;
+        let legacy = lookup_key(legacy_host).await?;
+        store(origin, &legacy).await;
+        let _ = libsecret::password_clear_future(Some(&schema()), attributes(legacy_host)).await;
+        return Some(legacy);
+    };
+    Some(found)
 }
 
 /// Remember `login` for `origin`. Best-effort: failures are logged without
@@ -245,6 +251,14 @@ async fn close_session(conn: &gio::DBusConnection, session: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_lookup_is_scoped_to_the_exact_origin() {
+        assert_eq!(
+            credential_lookup_keys("https://example.com:8443"),
+            vec!["https://example.com:8443".to_string()]
+        );
+    }
 
     #[test]
     fn host_key_is_the_canonical_origin() {

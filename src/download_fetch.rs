@@ -3271,4 +3271,28 @@ mod free_space_status_tests {
             FreeSpaceStatus::Fits
         );
     }
+
+    #[test]
+    fn declared_total_covers_remaining_and_unknown() {
+        let mib = 1024 * 1024;
+        let exceeds = |total, downloaded, free| {
+            free_space_status(total, downloaded, free) != FreeSpaceStatus::Fits
+        };
+        // Declared total: remaining plus the 8 MiB floor reserve must fit.
+        assert!(!exceeds(Some(100 * mib), 0, Some(108 * mib)));
+        assert!(exceeds(Some(100 * mib), 0, Some(107 * mib)));
+        // Near completion only the remaining bytes plus the floor count.
+        assert!(!exceeds(Some(100 * mib), 99 * mib, Some(9 * mib)));
+        assert!(exceeds(Some(100 * mib), 99 * mib, Some(8 * mib)));
+        // Unreported free space fails closed for both total kinds.
+        assert!(exceeds(Some(100), 0, None));
+        assert!(exceeds(None, 0, None));
+        // Unknown total keeps the existing reserve scaling.
+        assert!(!exceeds(None, 0, Some(8 * mib)));
+        assert!(exceeds(None, 0, Some(8 * mib - 1)));
+        assert!(!exceeds(None, 64 * mib, Some(64 * mib)));
+        assert!(exceeds(None, 64 * mib, Some(63 * mib)));
+        // Already past the declared total saturates the remaining count.
+        assert!(!exceeds(Some(100), 200, Some(8 * mib)));
+    }
 }

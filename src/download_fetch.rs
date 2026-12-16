@@ -208,8 +208,8 @@ const ONE_SHOT_QUERY_NAMES: &[&str] = &[
 /// credentials. Excluding them avoids treating long file paths and revisions
 /// as one-shot tokens.
 const NON_CREDENTIAL_QUERY_NAMES: &[&str] = &[
-    "file", "filename", "filepath", "path", "revision", "rev", "commit", "sha", "hash", "ref",
-    "source", "src", "url", "uri", "redirect", "next", "return", "name", "title",
+    "file", "filename", "filepath", "path", "revision", "rev", "commit", "ref", "source", "src",
+    "url", "uri", "redirect", "next", "return", "name", "title",
 ];
 
 fn query_value_looks_path_like(value: &str) -> bool {
@@ -237,13 +237,16 @@ fn query_value_looks_like_sha1(value: &str) -> bool {
 /// Opaque tokens commonly use compact base64/hex-like characters. A 32-byte
 /// minimum catches hashes and short credentials while leaving ordinary IDs
 /// alone. Known credential parameter names still take precedence.
-fn query_value_looks_like_token(value: &str) -> bool {
+fn query_value_looks_like_compact_token(value: &str) -> bool {
     value.len() >= 32
-        && !query_value_looks_like_sha1(value)
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
                 || matches!(byte, b'-' | b'_' | b'+' | b'/' | b'=' | b'.' | b'~')
         })
+}
+
+fn query_value_looks_like_token(value: &str) -> bool {
+    query_value_looks_like_compact_token(value) && !query_value_looks_like_sha1(value)
 }
 
 fn query_parameter_looks_one_shot(name: &str, value: &str) -> bool {
@@ -251,7 +254,16 @@ fn query_parameter_looks_one_shot(name: &str, value: &str) -> bool {
     if ONE_SHOT_QUERY_NAMES.contains(&name.as_str()) {
         return true;
     }
-    if NON_CREDENTIAL_QUERY_NAMES.contains(&name.as_str()) || query_value_looks_path_like(value) {
+    if query_value_looks_path_like(value) {
+        return false;
+    }
+    if matches!(name.as_str(), "sha" | "hash") {
+        // These ambiguous names also carry signatures. Prefer avoiding a
+        // credential-consuming range probe for compact values, even when a
+        // 40-character hexadecimal value could also be a SHA-1 revision.
+        return query_value_looks_like_compact_token(value);
+    }
+    if NON_CREDENTIAL_QUERY_NAMES.contains(&name.as_str()) {
         return false;
     }
 
@@ -261,9 +273,7 @@ fn query_parameter_looks_one_shot(name: &str, value: &str) -> bool {
         // Some signed URLs encode expiry as an epoch in the single-letter e
         // parameter. Accept that shape, or a compact token, not arbitrary text.
         "e" => query_value_looks_like_expiry(value) || query_value_looks_like_token(value),
-        // A 40-character hexadecimal value is also a common Git SHA-1
-        // revision. Do not mistake it for an opaque credential under an
-        // otherwise unknown parameter name.
+        // Unknown names are one-shot only when the value resembles a compact token.
         _ => query_value_looks_like_token(value),
     }
 }
@@ -271,8 +281,8 @@ fn query_parameter_looks_one_shot(name: &str, value: &str) -> bool {
 /// True when a URL's query looks like it carries a one-shot or signed
 /// credential that a preliminary range request could consume. Known
 /// credential names are authoritative; ambiguous names and unknown names
-/// require token-shaped values. Ordinary path, revision, and ID parameters
-/// keep multi-connection downloads.
+/// require token-shaped values. Compact values under `sha` and `hash` are
+/// conservatively treated as one-shot because those names also carry signatures.
 fn query_looks_one_shot(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
@@ -3312,6 +3322,31 @@ mod signed_query_fresh_download_tests {
         assert!(query_looks_one_shot(
             "https://cdn.example.com/file.mp4?x=AbCd0123_EfGh4567-AbCd0123_EfGh4567"
         ));
+    }
+
+    #[test]
+    fn hash_and_sha_query_signatures_are_treated_as_one_shot() {
+        for url in [
+            "https://cdn.example.com/file.mp4?hash=AbCd0123_EfGh4567-AbCd0123_EfGh4567",
+            "https://cdn.example.com/file.mp4?sha=0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert!(
+                query_looks_one_shot(url),
+                "credential-shaped hash parameters must skip range preflight: {url}"
+            );
+        }
+        assert!(
+            !query_looks_one_shot("https://cdn.example.com/file.mp4?hash=/media/movie.mp4"),
+            "path-shaped values must remain eligible for parallel downloads"
+        );
+        let long_path = format!(
+            "https://cdn.example.com/file.mp4?hash=/media/{}.mp4",
+            "a".repeat(40)
+        );
+        assert!(
+            !query_looks_one_shot(&long_path),
+            "long path-shaped values must remain eligible for parallel downloads"
+        );
     }
 
     #[tokio::test]

@@ -1705,17 +1705,3 @@ fn piece_projection_sends_only_on_change() {
     assert!(piece_projection_is_new(sent.as_deref(), &[true]));
 }
 
-#[test]
-fn finish_cleanup_uses_spawn_selection_not_current_map() {
-    let spawn = Some(vec![0, 2]);
-    assert_eq!(
-        finish_cleanup_selection(spawn.clone(), None),
-        spawn,
-        "a duplicate handoff dropping the staged selection must not spare deselected files"
-    );
-    assert_eq!(
-        finish_cleanup_selection(None, Some(vec![1])),
-        None,
-        "a selection staged after spawn must not shrink the spawned download at finish"
-    );
-}

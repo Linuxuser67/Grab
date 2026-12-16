@@ -474,6 +474,10 @@ async fn single_loop(
                         ctx.tx.send(EngineMsg::FailedDestination(problem)).ok();
                         return;
                     }
+                    AttemptFail::Fatal(message) => {
+                        ctx.tx.send(EngineMsg::Failed(message)).ok();
+                        return;
+                    }
                     AttemptFail::Retryable(e) | AttemptFail::Throttled(e) => e,
                 };
                 *tries -= 1;
@@ -569,6 +573,10 @@ async fn multi_loop(
                 ctx.tx.send(EngineMsg::FailedDestination(problem)).ok();
                 return false;
             }
+            Err(AttemptFail::Fatal(message)) => {
+                ctx.tx.send(EngineMsg::Failed(message)).ok();
+                return false;
+            }
             Err(AttemptFail::Retryable(e)) => {
                 *tries -= 1;
                 if *tries <= 0 {
@@ -639,6 +647,7 @@ async fn attempt_multi(
     let destination_problem: Arc<Mutex<Option<DestinationProblem>>> = Arc::new(Mutex::new(None));
     let throttled = Arc::new(AtomicBool::new(false));
     let changed = Arc::new(AtomicBool::new(false));
+    let fatal = Arc::new(AtomicBool::new(false));
     // Bound in-flight BYTES, not pieces (big pieces would pin hundreds of MB on a slow disk).
     let depth = ((8 * PIECE_MIN) / piece_len(total)).clamp(2, 8) as usize;
     let (wtx, wrx) = tokio::sync::mpsc::channel::<(u64, Vec<u8>, u64)>(depth);
@@ -649,7 +658,7 @@ async fn attempt_multi(
         .clamp(1, 16);
     let mut workers = Vec::with_capacity(n_workers);
     for _ in 0..n_workers {
-        let (ctx, wtx, queue, failed, first_err, destination_problem, throttled, changed) = (
+        let (ctx, wtx, queue, failed, first_err, destination_problem, throttled, changed, fatal) = (
             ctx,
             wtx.clone(),
             Arc::clone(&queue),
@@ -658,6 +667,7 @@ async fn attempt_multi(
             Arc::clone(&destination_problem),
             Arc::clone(&throttled),
             Arc::clone(&changed),
+            Arc::clone(&fatal),
         );
         workers.push(async move {
             loop {
@@ -687,6 +697,12 @@ async fn attempt_multi(
                     Err(AttemptFail::Destination(problem)) => {
                         *lock_recover(&destination_problem) = Some(problem);
                         lock_recover(&first_err).get_or_insert(problem.message());
+                        failed.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    Err(AttemptFail::Fatal(msg)) => {
+                        lock_recover(&first_err).get_or_insert(msg);
+                        fatal.store(true, Ordering::SeqCst);
                         failed.store(true, Ordering::SeqCst);
                         break;
                     }
@@ -823,6 +839,9 @@ async fn attempt_multi(
     }
     if let Some(problem) = lock_recover(&destination_problem).take() {
         return Err(AttemptFail::Destination(problem));
+    }
+    if fatal.load(Ordering::SeqCst) {
+        return Err(AttemptFail::Fatal(take_first_err(&first_err)));
     }
     if changed.load(Ordering::SeqCst) {
         return Err(AttemptFail::Changed(take_first_err(&first_err)));
@@ -1104,11 +1123,7 @@ async fn attempt_once(
         }
         let mut downloaded = if partial { start } else { 0 };
         ctx.tx.send(progress_msg(downloaded, total)).ok();
-        if declared_total_exceeds_free_space(total, downloaded, free_space_at(&ctx.dest)) {
-            return Err(AttemptFail::Retryable(gettext(
-                "Not enough free space to finish the download",
-            )));
-        }
+        ensure_declared_free_space(total, downloaded, &ctx.dest)?;
         let mut stream = resp.bytes_stream();
         let mut pace_state = PaceState::new();
         let mut last_sent = Instant::now();
@@ -1186,11 +1201,7 @@ async fn attempt_once(
                 // instead of downloading the rest of the body into an
                 // unlinked or foreign inode.
                 claim.verify(&ctx.dest).await?;
-                if declared_total_exceeds_free_space(total, downloaded, free_space_at(&ctx.dest)) {
-                    return Err(AttemptFail::Retryable(gettext(
-                        "Not enough free space to finish the download",
-                    )));
-                }
+                ensure_declared_free_space(total, downloaded, &ctx.dest)?;
                 last_destination_check = Instant::now();
             }
             pace_state.pace(chunk.len()).await;
@@ -1667,11 +1678,7 @@ async fn ensure_sized(
         .metadata()
         .await
         .map_err(|error| AttemptFail::Retryable(format!("Cannot inspect file: {error}")))?;
-    if declared_total_exceeds_free_space(Some(total), metadata.len(), free_space_at(dest)) {
-        return Err(AttemptFail::Retryable(gettext(
-            "Not enough free space to finish the download",
-        )));
-    }
+    ensure_declared_free_space(Some(total), metadata.len(), dest)?;
     if metadata.len() != total
         && let Err(error) = file.set_len(total).await
     {
@@ -2032,27 +2039,66 @@ fn validator_match(
     }
 }
 
-/// True when accepting `chunk_len` more bytes would pass the declared
-/// total. Unknown totals are unbounded here; the write loop guards those
-/// with a free-space reserve instead.
+/// Result of checking the destination's available byte count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FreeSpaceStatus {
+    Fits,
+    Insufficient,
+    Unavailable,
+}
+
+fn free_space_status(total: Option<u64>, downloaded: u64, free: Option<u64>) -> FreeSpaceStatus {
+    let Some(free) = free else {
+        return FreeSpaceStatus::Unavailable;
+    };
+    let exceeds = match total {
+        Some(total) => {
+            let remaining = total.saturating_sub(downloaded);
+            free < remaining.saturating_add(MIN_UNKNOWN_TOTAL_RESERVE_BYTES)
+        }
+        None => free < unknown_total_reserve(downloaded),
+    };
+    if exceeds {
+        FreeSpaceStatus::Insufficient
+    } else {
+        FreeSpaceStatus::Fits
+    }
+}
+
 /// True when the destination filesystem cannot hold the rest of a
 /// download (declared remaining plus the floor reserve, or the
 /// unknown-total reserve), including when free space is unreported.
+#[cfg(test)]
 pub(crate) fn declared_total_exceeds_free_space(
     total: Option<u64>,
     downloaded: u64,
     free: Option<u64>,
 ) -> bool {
-    match (total, free) {
-        (_, None) => true,
-        (Some(total), Some(free)) => {
-            let remaining = total.saturating_sub(downloaded);
-            free < remaining.saturating_add(MIN_UNKNOWN_TOTAL_RESERVE_BYTES)
-        }
-        (None, Some(free)) => free < unknown_total_reserve(downloaded),
+    free_space_status(total, downloaded, free) != FreeSpaceStatus::Fits
+}
+
+/// Check free space without conflating an unreported capacity with a full disk.
+/// Both cases fail closed, but an unavailable measurement is terminal because
+/// repeating the same filesystem query cannot create a reliable capacity value.
+fn ensure_declared_free_space(
+    total: Option<u64>,
+    downloaded: u64,
+    path: &std::path::Path,
+) -> Result<(), AttemptFail> {
+    match free_space_status(total, downloaded, free_space_at(path)) {
+        FreeSpaceStatus::Fits => Ok(()),
+        FreeSpaceStatus::Insufficient => Err(AttemptFail::Retryable(gettext(
+            "Not enough free space to finish the download",
+        ))),
+        FreeSpaceStatus::Unavailable => Err(AttemptFail::Fatal(gettext(
+            "Could not determine available free disk space; download stopped",
+        ))),
     }
 }
 
+/// True when accepting `chunk_len` more bytes would pass the declared
+/// total. Unknown totals are unbounded here; the write loop guards those
+/// with a free-space reserve instead.
 pub(crate) fn exceeds_declared_total(
     downloaded: u64,
     chunk_len: usize,
@@ -2227,13 +2273,17 @@ pub(crate) enum AttemptFail {
     Retryable(String),
     Throttled(String),
     Changed(String),
+    Fatal(String),
     Destination(DestinationProblem),
 }
 
 impl AttemptFail {
     fn into_message(self) -> String {
         match self {
-            Self::Retryable(message) | Self::Throttled(message) | Self::Changed(message) => message,
+            Self::Retryable(message)
+            | Self::Throttled(message)
+            | Self::Changed(message)
+            | Self::Fatal(message) => message,
             Self::Destination(problem) => problem.message(),
         }
     }
@@ -3194,6 +3244,31 @@ mod signed_query_fresh_download_tests {
                 .await
                 .expect("read downloaded file"),
             b"DATA"
+        );
+    }
+}
+
+#[cfg(test)]
+mod free_space_status_tests {
+    use super::{FreeSpaceStatus, free_space_status};
+
+    #[test]
+    fn unavailable_filesystem_capacity_is_distinct_from_insufficient_space() {
+        assert_eq!(
+            free_space_status(Some(1_000), 0, None),
+            FreeSpaceStatus::Unavailable
+        );
+    }
+
+    #[test]
+    fn known_insufficient_space_and_sufficient_space_remain_distinct() {
+        assert_eq!(
+            free_space_status(Some(1_000), 0, Some(1_000)),
+            FreeSpaceStatus::Insufficient
+        );
+        assert_eq!(
+            free_space_status(Some(1_000), 0, Some(9_000_000)),
+            FreeSpaceStatus::Fits
         );
     }
 }

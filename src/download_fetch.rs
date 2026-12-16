@@ -3287,14 +3287,26 @@ mod signed_query_fresh_download_tests {
     }
 
     #[test]
-    fn path_and_revision_query_values_are_not_mistaken_for_credentials() {
+    fn path_and_sha1_query_values_under_unknown_names_are_not_credentials() {
         for url in [
-            "https://cdn.example.com/file.mp4?file=%2Fopt%2Fmedia%2Farchive%2F2026%2Freleases%2Fstable%2Fsample-video-file.mp4",
-            "https://cdn.example.com/file.mp4?revision=0123456789abcdef0123456789abcdef01234567",
+            "https://cdn.example.com/file.mp4?resource=%2Fopt%2Fmedia%2Farchive%2F2026%2Freleases%2Fstable%2Fsample-video-file.mp4",
+            "https://cdn.example.com/file.mp4?build=0123456789abcdef0123456789abcdef01234567",
         ] {
             assert!(
                 !query_looks_one_shot(url),
-                "path-like and Git revision values are not one-shot credentials: {url}"
+                "path-like and SHA-1-shaped values under unknown names are not credentials: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn sha1_shaped_values_under_ambiguous_names_are_not_opaque_tokens() {
+        let sha1 = "0123456789abcdef0123456789abcdef01234567";
+        for name in ["s", "e", "key", "h"] {
+            let url = format!("https://cdn.example.com/file.mp4?{name}={sha1}");
+            assert!(
+                !query_looks_one_shot(&url),
+                "SHA-1-shaped revision values should not trigger single-connection mode: {url}"
             );
         }
     }

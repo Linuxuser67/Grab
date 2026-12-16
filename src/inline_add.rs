@@ -7522,15 +7522,18 @@ mod tests {
             "path and query changes do not change the credential origin"
         );
         assert!(
-            !settled_edit_wipes_credentials(
-                last,
-                "https://example.com:443/another-path"
-            ),
+            !settled_edit_wipes_credentials(last, "https://example.com:443/another-path"),
             "an explicit default port is the same effective origin"
         );
         assert!(settled_edit_wipes_credentials(last, "http://example.com/a"));
-        assert!(settled_edit_wipes_credentials(last, "https://example.com:8443/a"));
-        assert!(settled_edit_wipes_credentials(last, "https://other.example.com/a"));
+        assert!(settled_edit_wipes_credentials(
+            last,
+            "https://example.com:8443/a"
+        ));
+        assert!(settled_edit_wipes_credentials(
+            last,
+            "https://other.example.com/a"
+        ));
         assert!(settled_edit_wipes_credentials(last, ""));
     }
 

@@ -3314,6 +3314,23 @@ mod signed_query_fresh_download_tests {
         ));
     }
 
+    #[test]
+    fn hash_and_sha_query_signatures_are_treated_as_one_shot() {
+        for url in [
+            "https://cdn.example.com/file.mp4?hash=AbCd0123_EfGh4567-AbCd0123_EfGh4567",
+            "https://cdn.example.com/file.mp4?sha=0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert!(
+                query_looks_one_shot(url),
+                "credential-shaped hash parameters must skip range preflight: {url}"
+            );
+        }
+        assert!(
+            !query_looks_one_shot("https://cdn.example.com/file.mp4?hash=/media/movie.mp4"),
+            "path-shaped values must remain eligible for parallel downloads"
+        );
+    }
+
     #[tokio::test]
     async fn fresh_query_signed_download_uses_transfer_get_without_range_preflight() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))

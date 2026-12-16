@@ -59,8 +59,7 @@ enum TorrentFetchError {
 /// Fetch a remote .torrent's bytes with a streaming size cap. Separated from
 /// the toast/picker plumbing so the timeout and the cap are unit-testable.
 async fn fetch_remote_torrent_bytes(
-    client: &reqwest::Client,
-    hosts: &crate::download_net::PublicDnsPolicy,
+    guarded_client: &crate::download_net::GuardedClient,
     headers: reqwest::header::HeaderMap,
     url: &str,
     timeout: std::time::Duration,
@@ -75,10 +74,10 @@ async fn fetch_remote_torrent_bytes(
         }
     };
     let started = std::time::Instant::now();
-    let request = client.get(url).headers(headers).build().map_err(failed)?;
+    let request = guarded_client.get(url).headers(headers).build().map_err(failed)?;
     let resp = tokio::time::timeout(
         timeout,
-        crate::download_net::execute_following_redirects(client, request, hosts),
+        guarded_client.execute(request),
     )
     .await
     .map_err(|_| TorrentFetchError::TimedOut)?
@@ -120,8 +119,7 @@ async fn intake_remote_torrent(
     manager: Rc<DownloadManager>,
     toasts: Rc<adw::ToastOverlay>,
     add_card: crate::inline_add::AddCard,
-    client: reqwest::Client,
-    hosts: crate::download_net::PublicDnsPolicy,
+    guarded_client: crate::download_net::GuardedClient,
     headers: reqwest::header::HeaderMap,
     url: String,
     file_name: String,
@@ -130,11 +128,10 @@ async fn intake_remote_torrent(
         toasts.add_toast(crate::ui_util::plain_toast(&msg));
     };
     let fetch_url = url.clone();
-    let fetch_client = client.clone();
+    let fetch_guarded_client = guarded_client.clone();
     let fetch = crate::runtime::tokio_rt().spawn(async move {
         fetch_remote_torrent_bytes(
-            &fetch_client,
-            &hosts,
+            &fetch_guarded_client,
             headers,
             &fetch_url,
             TORRENT_FETCH_TIMEOUT,
@@ -413,7 +410,7 @@ async fn route_open_uri(
                     target: uri.as_str(),
                 }
             }));
-        let (client, hosts) = match crate::download_net::http_client_and_policy_for_manual_redirects(
+        let guarded_client = match crate::download_net::http_client_and_policy_for_manual_redirects(
             proxy.as_ref(),
             uri.as_str(),
         ) {
@@ -427,7 +424,7 @@ async fn route_open_uri(
         // outcome (Queued/OpenedCard/Failed). The extension deletes the browser
         // copy only on 200 (Queued).
         return intake_remote_torrent(
-            manager, toasts, add_card, client, hosts, headers, url, file_name,
+            manager, toasts, add_card, guarded_client, headers, url, file_name,
         )
         .await;
     }
@@ -1872,8 +1869,9 @@ mod tests {
         }
     }
 
-    fn test_client() -> reqwest::Client {
-        reqwest::Client::builder().build().unwrap()
+    fn test_guarded_client(url: &str) -> crate::download_net::GuardedClient {
+        crate::download_net::http_client_and_policy_for_manual_redirects(None, url)
+            .expect("build test guarded client")
     }
 
     #[tokio::test]
@@ -1891,8 +1889,7 @@ mod tests {
             .ok();
         });
         let out = fetch_remote_torrent_bytes(
-            &test_client(),
-            &crate::download_net::public_dns_policy(),
+            &test_guarded_client(&format!("http://{addr}/x.torrent")),
             reqwest::header::HeaderMap::new(),
             &format!("http://{addr}/x.torrent"),
             std::time::Duration::from_secs(30),
@@ -1927,8 +1924,7 @@ mod tests {
             }
         });
         let out = fetch_remote_torrent_bytes(
-            &test_client(),
-            &crate::download_net::public_dns_policy(),
+            &test_guarded_client(&format!("http://{addr}/x.torrent")),
             reqwest::header::HeaderMap::new(),
             &format!("http://{addr}/x.torrent"),
             std::time::Duration::from_millis(300),
@@ -1967,8 +1963,7 @@ mod tests {
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             fetch_remote_torrent_bytes(
-                &test_client(),
-                &crate::download_net::public_dns_policy(),
+                &test_guarded_client(&format!("http://{addr}/x.torrent")),
                 reqwest::header::HeaderMap::new(),
                 &format!("http://{addr}/x.torrent"),
                 std::time::Duration::from_millis(250),
@@ -2001,8 +1996,7 @@ mod tests {
             }
         });
         let out = fetch_remote_torrent_bytes(
-            &test_client(),
-            &crate::download_net::public_dns_policy(),
+            &test_guarded_client(&format!("http://{addr}/x.torrent")),
             reqwest::header::HeaderMap::new(),
             &format!("http://{addr}/x.torrent"),
             std::time::Duration::from_secs(30),

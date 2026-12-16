@@ -78,10 +78,8 @@ fn take_first_err(first_err: &Mutex<Option<String>>) -> String {
 
 /// Shared inputs for one download's engine task.
 pub(crate) struct FetchCtx {
-    pub(crate) client: reqwest::Client,
-    /// Public-DNS policy shared with `client`'s resolver; stamped
-    /// requests follow redirects manually against this set.
-    pub(crate) public_dns_hosts: crate::download_net::PublicDnsPolicy,
+    /// Manual-redirect client and its associated public-DNS policy.
+    pub(crate) guarded_client: crate::download_net::GuardedClient,
     pub(crate) url: String,
     pub(crate) dest: std::path::PathBuf,
     pub(crate) item_id: u64,
@@ -313,9 +311,8 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
             }
         };
         match crate::download_net::http_client_and_policy_with_jar(proxy.as_ref(), jar, &ctx.url) {
-            Ok((client, hosts)) => {
-                ctx.client = client;
-                ctx.public_dns_hosts = hosts;
+            Ok(guarded_client) => {
+                ctx.guarded_client = guarded_client;
             }
             Err(e) => {
                 ctx.tx.send(EngineMsg::Failed(e)).ok();
@@ -346,8 +343,7 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
                 return;
             }
             match probe_ranges(
-                &ctx.client,
-                &ctx.public_dns_hosts,
+                &ctx.guarded_client,
                 &ctx.url,
                 &ctx.user_agent,
                 ctx.referer_context(),
@@ -953,7 +949,7 @@ async fn attempt_once(
         };
 
         let mut req = stamp_request(
-            ctx.client.get(&ctx.url),
+            ctx.guarded_client.get(&ctx.url),
             &ctx.user_agent,
             ctx.referer_context(),
         );
@@ -966,7 +962,7 @@ async fn attempt_once(
                 req = req.header("If-Range", v);
             }
         }
-        let resp = execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, req, ctx.timeout)
+        let resp = execute_with_timeout(&ctx.guarded_client, req, ctx.timeout)
             .await
             .map_err(AttemptFail::Retryable)?;
         let status = resp.status();
@@ -1012,12 +1008,12 @@ async fn attempt_once(
                 // confirm the length (and validator, when HEAD carries one)
                 // before resetting.
                 let hreq = stamp_request(
-                    ctx.client.head(&ctx.url),
+                    ctx.guarded_client.head(&ctx.url),
                     &ctx.user_agent,
                     ctx.referer_context(),
                 );
                 if let Ok(hresp) =
-                    execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, hreq, ctx.timeout)
+                    execute_with_timeout(&ctx.guarded_client, hreq, ctx.timeout)
                         .await
                 {
                     let (_, etag, last_modified) = response_validators(&hresp);
@@ -1876,12 +1872,12 @@ mod request_referer_tests {
         });
 
         let target = format!("http://{first_address}/media");
-        let (client, hosts) =
+        let guarded_client =
             crate::download_net::http_client_and_policy_for_manual_redirects(None, &target)
                 .expect("build guarded client");
         let source = format!("http://{first_address}/watch?token=private");
         let request = super::stamp_request(
-            client.get(&target),
+            guarded_client.get(&target),
             "Grab-Test-UA",
             Some(RefererContext {
                 source: &source,
@@ -1889,8 +1885,7 @@ mod request_referer_tests {
             }),
         );
         let response = super::execute_with_timeout(
-            &client,
-            &hosts,
+            &guarded_client,
             request,
             std::time::Duration::from_secs(3),
         )
@@ -2012,24 +2007,18 @@ pub(crate) fn stamp_request(
     req
 }
 
-/// Execute one stamped request under a timeout, following redirects
-/// manually so source headers strip on any origin change (the client
-/// must be a manual-redirect client paired with `hosts`).
+/// Execute a stamped request under a timeout, following redirects manually
+/// with the DNS policy paired in `GuardedClient`, so source headers are
+/// stripped on any origin change.
 async fn execute_with_timeout(
-    client: &reqwest::Client,
-    hosts: &crate::download_net::PublicDnsPolicy,
+    guarded_client: &crate::download_net::GuardedClient,
     req: reqwest::RequestBuilder,
     timeout: Duration,
 ) -> Result<reqwest::Response, String> {
     let built = req.build().map_err(|e| e.to_string())?;
-    match tokio::time::timeout(
-        timeout,
-        crate::download_net::execute_following_redirects(client, built, hosts),
-    )
-    .await
-    {
-        Ok(Ok(r)) => Ok(r),
-        Ok(Err(e)) => Err(e),
+    match tokio::time::timeout(timeout, guarded_client.execute(built)).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => Err(error),
         Err(_) => Err(gettext("Connection timed out")),
     }
 }
@@ -2194,19 +2183,18 @@ fn response_validators(
 /// One `Range: bytes=0-0` round trip: proves range support AND yields the total. Any error falls back to single-stream.
 /// Returns the total and the validators for persistence.
 async fn probe_ranges(
-    client: &reqwest::Client,
-    public_dns_hosts: &crate::download_net::PublicDnsPolicy,
+    guarded_client: &crate::download_net::GuardedClient,
     url: &str,
     user_agent: &str,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     timeout: Duration,
 ) -> Result<(u64, crate::engine_msg::ValidatorInfo), String> {
     let req = stamp_request(
-        client.get(url).header("Range", "bytes=0-0"),
+        guarded_client.get(url).header("Range", "bytes=0-0"),
         user_agent,
         referer_context,
     );
-    let resp = execute_with_timeout(client, public_dns_hosts, req, timeout).await?;
+    let resp = execute_with_timeout(guarded_client, req, timeout).await?;
     if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
         return Err(gettext("Range requests not supported"));
     }
@@ -2341,7 +2329,7 @@ pub(crate) async fn fetch_piece(
         }
         let req = stamp_request(builder, &ctx.user_agent, ctx.referer_context());
         let resp =
-            match execute_with_timeout(&ctx.client, &ctx.public_dns_hosts, req, timeout).await {
+            match execute_with_timeout(&ctx.guarded_client, req, timeout).await {
                 Ok(r) => r,
                 Err(e) => {
                     last_err = Retryable(e);
@@ -2557,12 +2545,11 @@ mod destination_ownership_tests {
         tx: tokio::sync::mpsc::UnboundedSender<crate::engine_msg::EngineMsg>,
     ) -> FetchCtx {
         FetchCtx {
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("create test HTTP client"),
-            public_dns_hosts: crate::download_net::public_dns_policy(),
+            guarded_client: crate::download_net::http_client_and_policy_for_manual_redirects(
+                None,
+                &url,
+            )
+            .expect("create test guarded HTTP client"),
             url,
             dest,
             item_id: 0,
@@ -3253,7 +3240,7 @@ mod signed_query_fresh_download_tests {
             requests
         });
 
-        let (client, public_dns_hosts) =
+        let guarded_client =
             crate::download_net::http_client_and_policy_for_manual_redirects(
                 None,
                 &format!("http://{address}/opaque?token=single-use"),
@@ -3263,8 +3250,7 @@ mod signed_query_fresh_download_tests {
         let destination = directory.path().join("opaque.bin");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let ctx = FetchCtx {
-            client,
-            public_dns_hosts,
+            guarded_client,
             url: format!("http://{address}/opaque?token=single-use"),
             dest: destination.clone(),
             item_id: 42,

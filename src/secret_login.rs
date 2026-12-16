@@ -83,21 +83,22 @@ async fn lookup_key(key: &str) -> Option<LoginCredentials> {
         .and_then(|secret| decode_secret(&secret))
 }
 
-/// Stored credentials for `origin` (most recently stored user), if any.
-/// A miss falls back to the legacy host-only key: the found login is
-/// re-stored under the origin key and one legacy item is cleared, so
-/// the next lookup is origin-scoped. `forget` clears both keys, so a
-/// forgotten login cannot resurrect through this migration.
+/// Candidate keys used when looking up credentials for an origin.
+///
+/// Legacy host-only entries are deliberately excluded: they cannot identify
+/// the scheme or port of the origin that originally stored them.
+fn credential_lookup_keys(origin: &str) -> Vec<String> {
+    vec![origin.to_string()]
+}
+
+/// Stored credentials for the exact `origin` (most recently stored user), if any.
 pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
-    let found = lookup_key(origin).await;
-    if found.is_some() {
-        return found;
+    for key in credential_lookup_keys(origin) {
+        if let Some(found) = lookup_key(&key).await {
+            return Some(found);
+        }
     }
-    let legacy_host = legacy_host_key(origin)?;
-    let legacy = lookup_key(&legacy_host).await?;
-    store(origin, &legacy).await;
-    let _ = libsecret::password_clear_future(Some(&schema()), attributes(&legacy_host)).await;
-    Some(legacy)
+    None
 }
 
 /// Remember `login` for `origin`. Best-effort: failures are logged without
@@ -245,6 +246,14 @@ async fn close_session(conn: &gio::DBusConnection, session: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_lookup_is_scoped_to_the_exact_origin() {
+        assert_eq!(
+            credential_lookup_keys("https://example.com:8443"),
+            vec!["https://example.com:8443".to_string()]
+        );
+    }
 
     #[test]
     fn host_key_is_the_canonical_origin() {

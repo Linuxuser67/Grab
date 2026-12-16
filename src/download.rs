@@ -4546,18 +4546,22 @@ mod stamp_contained_mtime_tests {
         let created = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
         assert_eq!(created, 0, "create FIFO test entry");
 
-        // Without O_NONBLOCK, opening the FIFO for reading blocks until this
-        // delayed writer arrives. With O_NONBLOCK, the tested function must
-        // reject the non-regular descriptor immediately. The writer delay
-        // and assertion bound keep seconds of margin on loaded CI runners;
-        // a blocking regression still fails (it returns only at ~5s).
+        // Without O_NONBLOCK, opening the FIFO for reading blocks until a
+        // writer arrives. The watchdog opens it after a short timeout only
+        // when the operation is stuck; the normal path cancels it immediately.
+        let (release_writer, wait_for_writer) = std::sync::mpsc::channel();
         let writer_path = fifo.clone();
         let writer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(5));
-            std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-                .open(writer_path)
+            if wait_for_writer
+                .recv_timeout(Duration::from_millis(800))
+                .is_err()
+            {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+                    .open(writer_path)
+                    .ok();
+            }
         });
 
         let started = Instant::now();
@@ -4573,9 +4577,10 @@ mod stamp_contained_mtime_tests {
             "a FIFO must be refused as a non-regular file"
         );
         assert!(
-            elapsed < Duration::from_secs(2),
+            elapsed < Duration::from_millis(400),
             "FIFO open blocked for {elapsed:?}; it must be nonblocking"
         );
-        let _ = writer.join().expect("join delayed writer");
+        let _ = release_writer.send(());
+        writer.join().expect("join FIFO watchdog");
     }
 }

@@ -3174,3 +3174,28 @@ mod signed_query_fresh_download_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod free_space_status_tests {
+    use super::{FreeSpaceStatus, free_space_status};
+
+    #[test]
+    fn unavailable_filesystem_capacity_is_distinct_from_insufficient_space() {
+        assert_eq!(
+            free_space_status(Some(1_000), 0, None),
+            FreeSpaceStatus::Unavailable
+        );
+    }
+
+    #[test]
+    fn known_insufficient_space_and_sufficient_space_remain_distinct() {
+        assert_eq!(
+            free_space_status(Some(1_000), 0, Some(1_000)),
+            FreeSpaceStatus::Insufficient
+        );
+        assert_eq!(
+            free_space_status(Some(1_000), 0, Some(9_000_000)),
+            FreeSpaceStatus::Fits
+        );
+    }
+}

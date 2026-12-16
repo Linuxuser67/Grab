@@ -157,10 +157,7 @@ fn ensure_manifest_mux_space(
 /// True when the next unwritten chunk does not fit in the filesystem's
 /// currently available bytes. Already-written staged resources are already
 /// accounted for by statvfs and must not be added again.
-pub(crate) fn staged_write_exceeds_free_space(
-    free: Option<u64>,
-    next_chunk: u64,
-) -> bool {
+pub(crate) fn staged_write_exceeds_free_space(free: Option<u64>, next_chunk: u64) -> bool {
     match free {
         None => true,
         Some(free) => next_chunk > free,
@@ -169,10 +166,7 @@ pub(crate) fn staged_write_exceeds_free_space(
 
 /// Fail closed when the directory filesystem cannot hold the next
 /// unwritten chunk according to its current available-byte count.
-fn ensure_staged_write_space(
-    dir: &Path,
-    next_chunk: u64,
-) -> Result<(), ManifestRunError> {
+fn ensure_staged_write_space(dir: &Path, next_chunk: u64) -> Result<(), ManifestRunError> {
     let stats = rustix::fs::statvfs(dir).map_err(|error| {
         ManifestRunError::Failed(format!(
             "Could not check available disk space at {}: {error}",

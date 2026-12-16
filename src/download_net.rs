@@ -2558,7 +2558,11 @@ mod tests {
 
     #[test]
     fn redirect_refusal_variants_name_the_policy_that_stopped_the_hop() {
-        assert!(RedirectRefusal::Downgrade.message().contains("HTTPS downgrade"));
+        assert!(
+            RedirectRefusal::Downgrade
+                .message()
+                .contains("HTTPS downgrade")
+        );
         assert!(RedirectRefusal::PrivateBounce.message().contains("private"));
         assert!(RedirectRefusal::UnregisteredHost.message().contains("not registered"));
     }

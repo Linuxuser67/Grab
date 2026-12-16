@@ -292,6 +292,17 @@ pub(crate) fn caption_sidecar_paths_for_media(media: &Path, suffixes: &[String])
     paths
 }
 
+/// Build the ffmpeg argv that muxes published direct-download caption
+/// sidecars into a copy of the media. `None` when the container cannot
+/// carry text subtitles or no sidecars were supplied.
+pub(crate) fn direct_subtitle_embed_argv(
+    _media: &Path,
+    _sidecars: &[PathBuf],
+    _output: &Path,
+) -> Option<Vec<String>> {
+    None
+}
+
 /// Rename a completed media file and only its recorded browser-caption
 /// sidecars as one no-clobber operation. Call only from a blocking worker,
 /// never from the GTK main context.
@@ -2135,6 +2146,79 @@ mod tests {
                 .await
                 .expect("existing sidecar bytes"),
             b"WEBVTT\nfirst\n"
+        );
+    }
+
+    #[test]
+    fn direct_subtitle_embed_argv_muxes_sidecars_into_mp4() {
+        let media = Path::new("/downloads/episode.mp4");
+        let sidecars = vec![
+            PathBuf::from("/downloads/episode.en.vtt"),
+            PathBuf::from("/downloads/episode.fr.srt"),
+        ];
+        let output = Path::new("/downloads/.grab-embed-7.part.mp4");
+        let args =
+            direct_subtitle_embed_argv(media, &sidecars, output).expect("mp4 embed argv");
+        assert!(args.windows(2).any(|pair| pair == ["-map", "0:v:0?"]));
+        assert!(args.windows(2).any(|pair| pair == ["-map", "1:s:0"]));
+        assert!(args.windows(2).any(|pair| pair == ["-map", "2:s:0"]));
+        assert!(
+            args.windows(2).any(|pair| pair == ["-c:s", "mov_text"]),
+            "mp4 text captions must use mov_text: {args:?}"
+        );
+        assert!(args.iter().any(|arg| arg == "language=en"), "{args:?}");
+        assert!(args.iter().any(|arg| arg == "language=fr"), "{args:?}");
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-disposition:s:0", "default"]),
+            "{args:?}"
+        );
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("/downloads/.grab-embed-7.part.mp4")
+        );
+    }
+
+    #[test]
+    fn direct_subtitle_embed_argv_uses_container_codecs_and_rejects_others() {
+        let sidecars = vec![PathBuf::from("/downloads/episode.en.vtt")];
+        let mkv = direct_subtitle_embed_argv(
+            Path::new("/downloads/episode.mkv"),
+            &sidecars,
+            Path::new("/downloads/.grab-embed-7.part.mkv"),
+        )
+        .expect("mkv embed argv");
+        assert!(
+            mkv.windows(2).any(|pair| pair == ["-c:s", "copy"]),
+            "matroska keeps the text subtitle codec: {mkv:?}"
+        );
+        let webm = direct_subtitle_embed_argv(
+            Path::new("/downloads/episode.webm"),
+            &sidecars,
+            Path::new("/downloads/.grab-embed-7.part.webm"),
+        )
+        .expect("webm embed argv");
+        assert!(
+            webm.windows(2).any(|pair| pair == ["-c:s", "webvtt"]),
+            "webm uses webvtt subtitles: {webm:?}"
+        );
+        assert!(
+            direct_subtitle_embed_argv(
+                Path::new("/downloads/episode.zip"),
+                &sidecars,
+                Path::new("/downloads/.grab-embed-7.part.zip"),
+            )
+            .is_none(),
+            "non-media containers never embed"
+        );
+        assert!(
+            direct_subtitle_embed_argv(
+                Path::new("/downloads/episode.mp4"),
+                &[],
+                Path::new("/downloads/.grab-embed-7.part.mp4"),
+            )
+            .is_none(),
+            "no sidecars means no embed pass"
         );
     }
 

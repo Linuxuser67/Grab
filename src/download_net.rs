@@ -351,10 +351,18 @@ fn guarded_proxy_refusal(proxy: Option<&ResolvedProxy>) -> Result<(), String> {
     if hosts.is_empty() {
         return Ok(());
     }
-    Err(
-        "Refusing this guarded download while a proxy is configured: the proxy would resolve the destination itself, bypassing public-only DNS filtering"
-            .to_string(),
-    )
+    // Name the guarded hosts the refusal protects (map keys are sorted);
+    // the full set can be thousands of hosts, so cap the list.
+    let mut named = hosts.keys().take(3).cloned().collect::<Vec<_>>().join(", ");
+    if hosts.len() > 3 {
+        named.push_str(&format!(" (+{} more)", hosts.len() - 3));
+    }
+    Err(format!(
+        "{}: {named}",
+        gettext(
+            "Refusing this guarded download while a proxy is configured: the proxy would resolve the destination itself, bypassing public-only DNS filtering"
+        )
+    ))
 }
 
 /// Apply the resolved proxy chain consistently to every attempt-scoped client.
@@ -448,8 +456,16 @@ fn redirect_refusal_reason(
     private_bounce: bool,
     unregistered_host: bool,
 ) -> Option<String> {
-    if downgrade || private_bounce || unregistered_host {
-        Some("redirect refused".to_string())
+    if downgrade {
+        Some(gettext("redirect refused: HTTPS downgrade to HTTP"))
+    } else if private_bounce {
+        Some(gettext(
+            "redirect refused: destination is a private or loopback address",
+        ))
+    } else if unregistered_host {
+        Some(gettext(
+            "redirect refused: redirect host is not registered for public DNS filtering",
+        ))
     } else {
         None
     }
@@ -490,8 +506,7 @@ pub(crate) async fn execute_following_redirects(
             .is_some_and(is_local_or_private_host);
         let to_loopback = next_url.host_str().is_some_and(is_loopback_host);
         let from_loopback = request.url().host_str().is_some_and(is_loopback_host);
-        let private_bounce =
-            (to_private && !from_private) || (to_loopback && !from_loopback);
+        let private_bounce = (to_private && !from_private) || (to_loopback && !from_loopback);
         if let Some(reason) = redirect_refusal_reason(downgrade, private_bounce, false) {
             return Err(reason);
         }
@@ -2493,18 +2508,14 @@ mod tests {
 
     #[test]
     fn redirect_refusal_reasons_name_the_policy_that_stopped_the_hop() {
-        let downgrade =
-            redirect_refusal_reason(true, false, false).expect("downgrade refusal");
+        let downgrade = redirect_refusal_reason(true, false, false).expect("downgrade refusal");
         assert!(downgrade.contains("downgrade"), "{downgrade}");
         let bounce =
             redirect_refusal_reason(false, true, false).expect("private bounce refusal");
         assert!(bounce.contains("private"), "{bounce}");
         let unregistered =
             redirect_refusal_reason(false, false, true).expect("unregistered host refusal");
-        assert!(
-            unregistered.contains("not registered"),
-            "{unregistered}"
-        );
+        assert!(unregistered.contains("not registered"), "{unregistered}");
         assert!(redirect_refusal_reason(false, false, false).is_none());
     }
 

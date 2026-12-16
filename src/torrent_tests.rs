@@ -1704,4 +1704,3 @@ fn piece_projection_sends_only_on_change() {
     assert!(piece_projection_is_new(sent.as_deref(), &[true, true]));
     assert!(piece_projection_is_new(sent.as_deref(), &[true]));
 }
-

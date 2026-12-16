@@ -541,8 +541,12 @@ impl Tracks {
         video_supported && audio_supported && (video_incremental || audio_incremental)
     }
 
-    /// Whether a fresh encrypted live HLS capture should use the FFmpeg HLS downloader.
-    fn should_delegate_live_hls_to_ffmpeg(&self, _has_prior_capture: bool) -> bool {
+    /// Whether a fresh, direct AES-128 live HLS capture can use the FFmpeg HLS downloader.
+    fn should_delegate_live_hls_to_ffmpeg(
+        &self,
+        _has_prior_capture: bool,
+        _source_url: &str,
+    ) -> bool {
         false
     }
 
@@ -614,38 +618,65 @@ mod pre_muxed_hls_ts_tests {
         }
     }
 
-    fn hls_plan(encrypted: bool, live: bool) -> HlsPlan {
+    const DIRECT_HLS_URL: &str = "https://cdn.example.test/media.m3u8";
+
+    fn hls_plan_at(url: &str, encrypted: bool, live: bool) -> HlsPlan {
         let key = if encrypted {
-            "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n"
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\\n"
         } else {
             ""
         };
-        let end_list = if live { "" } else { "#EXT-X-ENDLIST\n" };
+        let end_list = if live { "" } else { "#EXT-X-ENDLIST\\n" };
         let body = format!(
-            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n{key}#EXTINF:2.0,\nsegment.ts\n{end_list}"
+            "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n{key}#EXTINF:2.0,\\nsegment.ts\\n{end_list}"
         );
-        crate::manifest::plan_hls_media_playlist(
-            "https://cdn.example.test/media.m3u8",
-            body.as_bytes(),
-        )
-        .expect("HLS fixture should plan")
+        crate::manifest::plan_hls_media_playlist(url, body.as_bytes())
+            .expect("HLS fixture should plan")
+    }
+
+    fn hls_plan(encrypted: bool, live: bool) -> HlsPlan {
+        hls_plan_at(DIRECT_HLS_URL, encrypted, live)
     }
 
     #[test]
-    fn encrypted_live_hls_uses_ffmpeg_unless_resuming_an_existing_capture() {
+    fn encrypted_live_hls_uses_ffmpeg_only_for_a_direct_single_track_capture() {
         let encrypted_live = hls_plan(true, true);
         let encrypted_live_tracks = tracks(encrypted_live.clone(), None, None);
-        assert!(encrypted_live_tracks.should_delegate_live_hls_to_ffmpeg(false));
-        assert!(!encrypted_live_tracks.should_delegate_live_hls_to_ffmpeg(true));
+        assert!(encrypted_live_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
+        assert!(!encrypted_live_tracks.should_delegate_live_hls_to_ffmpeg(true, DIRECT_HLS_URL));
 
         let clear_live_tracks = tracks(hls_plan(false, true), None, None);
-        assert!(!clear_live_tracks.should_delegate_live_hls_to_ffmpeg(false));
+        assert!(!clear_live_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
 
         let encrypted_vod_tracks = tracks(hls_plan(true, false), None, None);
-        assert!(!encrypted_vod_tracks.should_delegate_live_hls_to_ffmpeg(false));
+        assert!(!encrypted_vod_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
 
-        let encrypted_audio_tracks = tracks(hls_plan(false, true), Some(encrypted_live), None);
-        assert!(encrypted_audio_tracks.should_delegate_live_hls_to_ffmpeg(false));
+        let encrypted_audio_tracks = tracks(
+            hls_plan(false, true),
+            Some(encrypted_live.clone()),
+            None,
+        );
+        assert!(!encrypted_audio_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
+
+        let selected_subtitle_tracks = tracks(
+            encrypted_live.clone(),
+            None,
+            Some(hls_plan(false, true)),
+        );
+        assert!(!selected_subtitle_tracks
+            .should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
+
+        let selected_variant_tracks = tracks(
+            hls_plan_at(
+                "https://cdn.example.test/selected-variant.m3u8",
+                true,
+                true,
+            ),
+            None,
+            None,
+        );
+        assert!(!selected_variant_tracks
+            .should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
     }
 
     #[tokio::test]

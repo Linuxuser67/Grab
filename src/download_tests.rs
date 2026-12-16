@@ -8199,8 +8199,22 @@ fn proxy_clients_are_built_per_download_policy_scope() {
         .proxy_config()
         .expect("valid")
         .expect("proxied");
-    assert!(http_client_for(Some(&proxy), None, "https://proxy-client-test.example.test/file").is_ok());
-    assert!(http_client_for(Some(&proxy), None, "https://proxy-client-test.example.test/file").is_ok());
+    assert!(
+        http_client_for(
+            Some(&proxy),
+            None,
+            "https://proxy-client-test.example.test/file"
+        )
+        .is_ok()
+    );
+    assert!(
+        http_client_for(
+            Some(&proxy),
+            None,
+            "https://proxy-client-test.example.test/file"
+        )
+        .is_ok()
+    );
 }
 
 #[test]

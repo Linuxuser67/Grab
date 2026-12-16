@@ -3680,13 +3680,9 @@ video/720.m3u8
         let cookie_url = Url::parse("http://manifest.example.test/").expect("cookie origin URL");
         let jar = Arc::new(reqwest::cookie::Jar::default());
         jar.add_cookie_str("sid=manifest-fixture", &cookie_url);
-        let client = crate::download_net::http_client_with_jar(
-            Some(&proxy),
-            jar,
-            None,
-            cookie_url.as_str(),
-        )
-            .expect("build manifest client with proxy and cookie provider");
+        let client =
+            crate::download_net::http_client_with_jar(Some(&proxy), jar, None, cookie_url.as_str())
+                .expect("build manifest client with proxy and cookie provider");
 
         let lookup_result = tokio::time::timeout(
             Duration::from_secs(5),
@@ -4492,7 +4488,7 @@ mod manifest_attempt_client_tests {
             None,
             "https://cdn.example.test/master.m3u8",
         )
-            .expect("build anonymous manifest client");
+        .expect("build anonymous manifest client");
         assert!(without_source.without_source_headers.is_none());
 
         let downgraded_source = build_manifest_attempt_clients(

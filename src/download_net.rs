@@ -2510,8 +2510,7 @@ mod tests {
     fn redirect_refusal_reasons_name_the_policy_that_stopped_the_hop() {
         let downgrade = redirect_refusal_reason(true, false, false).expect("downgrade refusal");
         assert!(downgrade.contains("downgrade"), "{downgrade}");
-        let bounce =
-            redirect_refusal_reason(false, true, false).expect("private bounce refusal");
+        let bounce = redirect_refusal_reason(false, true, false).expect("private bounce refusal");
         assert!(bounce.contains("private"), "{bounce}");
         let unregistered =
             redirect_refusal_reason(false, false, true).expect("unregistered host refusal");

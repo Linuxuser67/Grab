@@ -266,7 +266,7 @@ fn query_parameter_looks_one_shot(name: &str, value: &str) -> bool {
         // A 40-character hexadecimal value is also a common Git SHA-1
         // revision. Do not mistake it for an opaque credential under an
         // otherwise unknown parameter name.
-        _ => query_value_looks_like_token(value)
+        _ => query_value_looks_like_token(value),
     }
 }
 

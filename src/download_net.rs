@@ -471,9 +471,9 @@ impl RedirectRefusal {
     fn message(self) -> String {
         match self {
             Self::Downgrade => gettext("redirect refused: HTTPS downgrade to HTTP"),
-            Self::PrivateBounce => gettext(
-                "redirect refused: destination is a private or loopback address",
-            ),
+            Self::PrivateBounce => {
+                gettext("redirect refused: destination is a private or loopback address")
+            }
             Self::UnregisteredHost => gettext(
                 "redirect refused: redirect host is not registered for public DNS filtering",
             ),

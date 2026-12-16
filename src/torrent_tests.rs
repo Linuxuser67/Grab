@@ -842,6 +842,34 @@ fn sweep_archives_refuses_a_symlinked_root() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+
+#[cfg(unix)]
+#[test]
+fn sweep_archives_removes_unreferenced_non_utf8_torrent_names() {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let dir = std::env::temp_dir().join(format!(
+        "grab-torrent-sweep-nonutf8-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after Unix epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create archive directory");
+    let file_name = std::ffi::OsString::from_vec(b"stale-\xff.torrent".to_vec());
+    let archive = dir.join(file_name);
+    std::fs::write(&archive, b"unreferenced").expect("write non-UTF-8 archive entry");
+
+    sweep_archives_in(&dir, &std::collections::HashSet::new());
+
+    assert!(
+        !archive.exists(),
+        "the sweep must unlink the original non-UTF-8 name without lossy conversion"
+    );
+    std::fs::remove_dir_all(&dir).expect("remove test archive directory");
+}
+
 #[test]
 fn sweep_archives_keeps_referenced_only() {
     use std::collections::HashSet;

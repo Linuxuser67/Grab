@@ -40,6 +40,12 @@ fn legacy_host_key(origin: &str) -> Option<String> {
     (!host.is_empty() && host != origin).then_some(host)
 }
 
+/// Legacy credentials were stored under the bare host. That key is
+/// unambiguous only for the HTTPS default origin used by the migration path.
+fn legacy_migration_key(origin: &str) -> Option<String> {
+    legacy_host_key(origin)
+}
+
 fn schema() -> libsecret::Schema {
     libsecret::Schema::new(
         SCHEMA_NAME,
@@ -267,6 +273,16 @@ async fn close_session(conn: &gio::DBusConnection, session: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_migration_is_limited_to_https_default_port() {
+        assert_eq!(
+            legacy_migration_key("https://example.com"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(legacy_migration_key("http://example.com"), None);
+        assert_eq!(legacy_migration_key("https://example.com:8443"), None);
+    }
 
     #[test]
     fn legacy_cleanup_key_is_the_host_of_the_origin() {

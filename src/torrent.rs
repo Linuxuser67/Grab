@@ -432,19 +432,18 @@ impl ArchiveDir {
         }
     }
 
-    fn unlink(&self, name: &str) {
+    fn unlink(&self, name: &std::ffi::OsStr) -> io::Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt as _;
-            if let Ok(c_name) =
-                std::ffi::CString::new(std::path::Path::new(name).as_os_str().as_bytes())
-            {
-                let _ = rustix::fs::unlinkat(&self.fd, &c_name, rustix::fs::AtFlags::empty());
-            }
+            let c_name = std::ffi::CString::new(name.as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid archive name"))?;
+            rustix::fs::unlinkat(&self.fd, &c_name, rustix::fs::AtFlags::empty())?;
+            Ok(())
         }
         #[cfg(not(unix))]
         {
-            let _ = std::fs::remove_file(self.path.join(name));
+            std::fs::remove_file(self.path.join(name))
         }
     }
 
@@ -539,7 +538,15 @@ pub fn archive_torrent_file(file_name: &str, bytes: &[u8]) -> Result<String, Tor
                 // Clean up partial file on write/sync failure: a corrupt
                 // archive would otherwise linger and collide later.
                 if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
-                    archive.unlink(&candidate);
+                    if let Err(cleanup_error) =
+                        archive.unlink(std::ffi::OsStr::new(&candidate))
+                    {
+                        tracing::debug!(
+                            name = candidate,
+                            error = %cleanup_error,
+                            "could not remove partial torrent archive"
+                        );
+                    }
                     return Err(TorrentError::Store {
                         message: gettext("Cannot store torrent file"),
                         source: e,
@@ -616,8 +623,14 @@ where
     let mut temporary = archive.create_new(temp_name)?;
     let result = write(&mut temporary).and_then(|()| temporary.sync_all());
     drop(temporary);
-    if result.is_err() {
-        archive.unlink(temp_name);
+    if result.is_err()
+        && let Err(cleanup_error) = archive.unlink(std::ffi::OsStr::new(temp_name))
+    {
+        tracing::debug!(
+            name = temp_name,
+            error = %cleanup_error,
+            "could not remove partial magnet metadata"
+        );
     }
     result
 }
@@ -667,7 +680,13 @@ fn persist_magnet_metadata(info_hash: &str, bytes: &[u8]) -> Result<(), TorrentE
         source,
     })?;
     archive.rename(&temp_name, &dest_name).map_err(|source| {
-        archive.unlink(&temp_name);
+        if let Err(cleanup_error) = archive.unlink(std::ffi::OsStr::new(&temp_name)) {
+            tracing::debug!(
+                name = temp_name,
+                error = %cleanup_error,
+                "could not remove unpublished magnet metadata"
+            );
+        }
         TorrentError::MetadataStorage {
             message: gettext("Cannot publish magnet metadata"),
             source,
@@ -952,10 +971,11 @@ fn sweep_archives_in_before(
     // that descriptor: a swapped leaf cannot redirect sweep deletions.
     let archive = match ArchiveDir::open(dir) {
         Ok(archive) => archive,
-        Err(_) => {
+        Err(error) => {
             tracing::warn!(
                 path = %dir.display(),
-                "torrent archive sweep refused a non-directory or symlinked root"
+                error = %error,
+                "torrent archive sweep could not open its verified root"
             );
             return;
         }
@@ -966,17 +986,54 @@ fn sweep_archives_in_before(
         .filter(|url| is_magnet(url))
         .filter_map(|url| parse_magnet(url).ok()?.as_id20().map(|id| id.as_string()))
         .collect();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(
+                path = %dir.display(),
+                error = %error,
+                "torrent archive sweep could not list its root"
+            );
+            return;
+        }
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(
+                    path = %dir.display(),
+                    error = %error,
+                    "torrent archive sweep could not read a directory entry"
+                );
+                continue;
+            }
+        };
         let path = entry.path();
+        let file_name = entry.file_name();
         if let Some(snapshot_time) = snapshot_time {
-            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-                continue;
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        name = ?file_name,
+                        error = %error,
+                        "torrent archive sweep could not inspect an entry"
+                    );
+                    continue;
+                }
             };
-            let Ok(modified) = metadata.modified() else {
-                continue;
+            let modified = match metadata.modified() {
+                Ok(modified) => modified,
+                Err(error) => {
+                    tracing::warn!(
+                        name = ?file_name,
+                        error = %error,
+                        "torrent archive sweep could not read an entry timestamp"
+                    );
+                    continue;
+                }
             };
             if modified >= snapshot_time {
                 continue;
@@ -985,8 +1042,14 @@ fn sweep_archives_in_before(
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("torrent") => {
                 let url = format!("torrent:{}", path.to_string_lossy());
-                if !referenced.contains(&url) {
-                    archive.unlink(&entry.file_name().to_string_lossy());
+                if !referenced.contains(&url)
+                    && let Err(error) = archive.unlink(&file_name)
+                {
+                    tracing::warn!(
+                        name = ?file_name,
+                        error = %error,
+                        "torrent archive sweep could not remove an unreferenced archive"
+                    );
                 }
             }
             Some("meta") => {
@@ -995,8 +1058,14 @@ fn sweep_archives_in_before(
                     .and_then(|stem| stem.to_str())
                     .and_then(|stem| stem.strip_prefix("magnet-"))
                     .is_some_and(|hash| referenced_magnets.contains(&hash.to_ascii_lowercase()));
-                if !keep {
-                    archive.unlink(&entry.file_name().to_string_lossy());
+                if !keep
+                    && let Err(error) = archive.unlink(&file_name)
+                {
+                    tracing::warn!(
+                        name = ?file_name,
+                        error = %error,
+                        "torrent archive sweep could not remove unreferenced magnet metadata"
+                    );
                 }
             }
             _ => {}

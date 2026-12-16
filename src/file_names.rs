@@ -1385,6 +1385,51 @@ mod url_title_tests {
     }
 
     #[test]
+    fn manifest_title_qualifies_quality_only_basenames_with_the_parent() {
+        // Sites like RedGIFs serve every video as `{id}/sd.m3u8` / `{id}/hd.m3u8`:
+        // the quality label alone collides across videos, so the nearest
+        // descriptive parent segment qualifies it.
+        assert_eq!(
+            title_from_manifest_url("https://cdn.example.test/v2/gifs/expertuntimelybaiji/sd.m3u8"),
+            "expertuntimelybaiji sd"
+        );
+        assert_eq!(
+            title_from_manifest_url("https://cdn.example.test/v2/gifs/expertuntimelybaiji/hd.m3u8"),
+            "expertuntimelybaiji hd"
+        );
+        assert_eq!(
+            title_from_manifest_url("https://cdn.example.test/media/feature/720p.m3u8"),
+            "feature 720p"
+        );
+        // No descriptive parent: the label stands alone.
+        assert_eq!(
+            title_from_manifest_url("https://cdn.example.test/sd.m3u8"),
+            "sd"
+        );
+        // Generic endpoints still collapse to the parent alone.
+        assert_eq!(
+            title_from_manifest_url("https://cdn.example.test/media/feature/1080p/index.m3u8"),
+            "feature"
+        );
+    }
+
+    #[test]
+    fn media_filename_from_url_qualifies_quality_only_basenames() {
+        assert_eq!(
+            media_filename_from_url("https://cdn.example.test/v2/gifs/expertuntimelybaiji/sd.mp4"),
+            "expertuntimelybaiji-sd.mp4"
+        );
+        assert_eq!(
+            media_filename_from_url("https://cdn.example.test/media/my_video.mp4"),
+            "my_video.mp4"
+        );
+        assert_eq!(
+            media_filename_from_url("https://cdn.example.test/sd.mp4"),
+            "sd.mp4"
+        );
+    }
+
+    #[test]
     fn title_from_url_uses_collection_query_id_or_readable_path_slug() {
         assert_eq!(
             title_from_url("https://www.youtube.com/playlist?list=PLabc123"),

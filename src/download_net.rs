@@ -2563,20 +2563,18 @@ mod tests {
     }
 
     #[test]
-    fn guarded_proxy_refusal_names_the_registered_hosts() {
-        let lease = acquire_public_resolution("guarded-proxy-named.example")
+    fn guarded_proxy_refusal_names_the_current_download_target() {
+        let lease = acquire_public_resolution("unrelated-download.example")
             .expect("register a public-only host");
         let proxy = ResolvedProxy {
             proxies: vec![reqwest::Proxy::http("http://127.0.0.1:9050").expect("valid proxy")],
             cli_url: "http://127.0.0.1:9050".to_string(),
             no_proxy_env: "localhost".to_string(),
         };
-        let error = guarded_proxy_refusal(Some(&proxy))
+        let error = guarded_proxy_refusal(Some(&proxy), "download.example")
             .expect_err("a proxy on a guarded client must fail closed");
-        assert!(
-            error.contains("guarded-proxy-named.example"),
-            "the refusal names the guarded hosts it protects: {error}"
-        );
+        assert!(error.contains("download.example"), "{error}");
+        assert!(!error.contains("unrelated-download.example"), "{error}");
         drop(lease);
     }
 
@@ -2590,11 +2588,11 @@ mod tests {
             no_proxy_env: "localhost".to_string(),
         };
         assert!(
-            guarded_proxy_refusal(Some(&proxy)).is_err(),
+            guarded_proxy_refusal(Some(&proxy), "download.example").is_err(),
             "a proxy on a guarded client must fail closed while public-only hosts are registered"
         );
         assert!(
-            guarded_proxy_refusal(None).is_ok(),
+            guarded_proxy_refusal(None, "download.example").is_ok(),
             "direct clients keep GuardedResolver filtering"
         );
         drop(lease);

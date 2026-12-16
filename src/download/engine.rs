@@ -35,6 +35,21 @@ fn can_apply_playlist_file_event(
 
 /// Keep a torrent's recorded output directory aligned with a finished-name
 /// move when the original path could not be restored.
+/// Resolve the optional preview JSON without letting an idle GLib context
+/// hold a video worker indefinitely. A cache miss only costs a re-extraction.
+const PROBE_JSON_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn receive_probe_json(
+    receiver: tokio::sync::oneshot::Receiver<Option<serde_json::Value>>,
+    timeout: Duration,
+) -> Option<serde_json::Value> {
+    tokio::time::timeout(timeout, receiver)
+        .await
+        .ok()?
+        .ok()
+        .flatten()
+}
+
 fn update_output_dir_after_finished_rename(item: &DownloadItem, old_path: &std::path::Path) {
     if item.output_dir() == old_path.to_string_lossy() {
         let renamed = item.file_path();
@@ -2472,16 +2487,15 @@ impl DownloadManager {
         // Probe JSON is reusable only under the same page, authentication,
         // proxy, and source-page context used for the preview.
         let cookies_browser = self.settings.cookies_browser();
+        let browser_for_probe = cookies_browser.clone();
+        let page_url_for_probe = page_url.clone();
         let referer = item.referer_opt();
         let probe_json_key = crate::download::probe_json_key(
             page_url.clone(),
             format!(
-                "{}{}{}",
+                "{}{}",
                 cookies_browser,
-                crate::download_auth::probe_identity_suffix(login.as_ref()),
-                crate::download::probe_cookie_identity(&cookies_browser, &page_url)
-                    .as_deref()
-                    .unwrap_or("#cookies:browser-profile")
+                crate::download_auth::probe_identity_suffix(login.as_ref())
             ),
             proxy.as_ref().map(|p| p.cli_url.clone()),
             referer.as_deref(),
@@ -2530,20 +2544,36 @@ impl DownloadManager {
             // Lets the download use --load-info-json instead of re-extracting.
             // Reject a cached JSON whose reported page URL does not
             // normalize to this row's URL (retarget mismatch).
-            info_json: self.take_probe_json(&probe_json_key).filter(|json| {
+            // Filled after the current cookie export has been fingerprinted
+            // off-thread; the cache itself remains owned by the GLib context.
+            info_json: None,
+        };
+        let (probe_json_tx, probe_json_rx) = tokio::sync::oneshot::channel();
+        let manager_for_probe = self.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let cookie_identity =
+                crate::download::probe_cookie_identity(&browser_for_probe, &page_url_for_probe)
+                    .await;
+            let suffix = cookie_identity.unwrap_or_else(|| "#cookies:browser-profile".to_string());
+            let mut key = probe_json_key;
+            key.1.push_str(&suffix);
+            let info_json = manager_for_probe.take_probe_json(&key).filter(|json| {
                 json.get("webpage_url")
                     .and_then(|value| value.as_str())
                     .is_none_or(|webpage| {
                         let normalize = |raw: &str| {
                             crate::download::normalize_url(raw).unwrap_or_else(|_| raw.to_string())
                         };
-                        normalize(webpage) == normalize(&page_url)
+                        normalize(webpage) == normalize(&page_url_for_probe)
                     })
-            }),
-        };
+            });
+            let _ = probe_json_tx.send(info_json);
+        });
         let handle = tokio_rt().spawn(async move {
             // Keep the staged credential config alive for the whole attempt.
             let _login_config_guard = login_config_guard;
+            let mut job = job;
+            job.info_json = receive_probe_json(probe_json_rx, PROBE_JSON_LOOKUP_TIMEOUT).await;
             let worker_tx = tx.clone();
             match crate::video::run_video_download(job, &gate, abort_rx, worker_tx).await {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {
@@ -3451,6 +3481,21 @@ mod manifest_fallback_terminal_tests {
 
         drop(manager);
         let _ = std::fs::remove_dir_all(destination);
+    }
+
+    #[tokio::test]
+    async fn probe_json_wait_does_not_block_when_the_main_context_is_idle() {
+        let (_sender, receiver) = tokio::sync::oneshot::channel();
+        let result = tokio::time::timeout(
+            Duration::from_millis(100),
+            receive_probe_json(receiver, Duration::from_millis(10)),
+        )
+        .await;
+        assert_eq!(
+            result,
+            Ok(None),
+            "a delayed main-context lookup must degrade to a cache miss"
+        );
     }
 
     #[test]

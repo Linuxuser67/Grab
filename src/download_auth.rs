@@ -583,7 +583,7 @@ pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
             format!(
                 "#login:{}:{}",
                 login.username(),
-                digest[..4]
+                digest[..16]
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect::<String>()
@@ -596,6 +596,19 @@ pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_probe_identity_uses_a_128_bit_digest_suffix() {
+        let login = LoginCredentials::new("alice@example.com".into(), "password-one".into())
+            .expect("valid credentials");
+        let suffix = probe_identity_suffix(Some(&login));
+        let digest = suffix.rsplit(':').next().expect("digest suffix");
+        assert_eq!(
+            digest.len(),
+            32,
+            "cache identity should retain 128 digest bits"
+        );
+    }
 
     #[test]
     fn hint_matches_youtube_bot_check() {

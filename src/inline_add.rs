@@ -4970,7 +4970,9 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                             if let Some(cookie_identity) = crate::download::probe_cookie_identity(
                                 &browser_for_cache,
                                 &final_url,
-                            ) {
+                            )
+                            .await
+                            {
                                 let final_key = (
                                     final_url,
                                     format!("{}{}", probe_json_key.1, cookie_identity),

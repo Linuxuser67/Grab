@@ -184,15 +184,19 @@ async fn finish_download(ctx: &FetchCtx, mut size: u64) {
         .ok();
 }
 
+/// True when a URL's query looks like it carries a one-shot or signed
+/// credential that a preliminary range request could consume.
+fn query_looks_one_shot(url: &str) -> bool {
+    url::Url::parse(url)
+        .is_ok_and(|parsed| parsed.query().is_some_and(|query| !query.is_empty()))
+}
+
 pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: StartMode) {
     let timeout = Duration::from_secs(30);
     // A query may carry a one-shot credential under an opaque parameter name.
     // Do not consume it with the preliminary range request; let the first GET
     // be the actual transfer instead.
-    let connections = if matches!(&mode, StartMode::Fresh)
-        && url::Url::parse(&ctx.url)
-            .is_ok_and(|parsed| parsed.query().is_some_and(|query| !query.is_empty()))
-    {
+    let connections = if matches!(&mode, StartMode::Fresh) && query_looks_one_shot(&ctx.url) {
         1
     } else {
         connections
@@ -3144,7 +3148,7 @@ mod destination_ownership_tests {
 
 #[cfg(test)]
 mod signed_query_fresh_download_tests {
-    use super::{FetchCtx, StartMode, run_download};
+    use super::{FetchCtx, StartMode, query_looks_one_shot, run_download};
     use crate::download_net::DownloadOptions;
     use std::sync::{Arc, OnceLock};
     use std::time::Duration;
@@ -3164,6 +3168,32 @@ mod signed_query_fresh_download_tests {
             request.extend_from_slice(&buffer[..read]);
         }
         String::from_utf8(request).expect("HTTP request headers are UTF-8")
+    }
+
+    #[test]
+    fn only_signature_like_queries_look_one_shot() {
+        for url in [
+            "https://cdn.example.com/file.zip?dl=1",
+            "https://cdn.example.com/file.zip?id=12345",
+            "https://cdn.example.com/file.zip?v=2&ref=newsletter",
+            "https://cdn.example.com/file.zip",
+        ] {
+            assert!(
+                !query_looks_one_shot(url),
+                "ordinary query parameters keep multi-connection downloads: {url}"
+            );
+        }
+        for url in [
+            "https://example.com/media/file.mp4?m=playlist.mpd&e=9999999999&s=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "https://example.com/f.zip?X-Amz-Signature=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&X-Amz-Expires=300",
+            "https://cdn.example.com/f.zip?token=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "https://cdn.example.com/f.zip?sig=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            assert!(
+                query_looks_one_shot(url),
+                "signed or token-bearing queries stay single-connection: {url}"
+            );
+        }
     }
 
     #[tokio::test]

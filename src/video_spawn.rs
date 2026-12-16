@@ -1134,7 +1134,10 @@ pub(crate) fn discover_ytdlp_output(dest: &Path, after_move: Option<&str>) -> Op
             // yt-dlp can leave many unrelated sidecars beside the output; only
             // names matching this destination need canonicalization.
             let entry_name = entry.file_name();
-            if !entry_name.to_str().is_some_and(|name| name.starts_with(&prefix)) {
+            if !entry_name
+                .to_str()
+                .is_some_and(|name| name.starts_with(&prefix))
+            {
                 return None;
             }
             let canonical = std::fs::canonicalize(entry.path()).ok()?;

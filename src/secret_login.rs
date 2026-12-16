@@ -84,26 +84,21 @@ async fn lookup_key(key: &str) -> Option<LoginCredentials> {
 }
 
 /// Candidate keys used when looking up credentials for an origin.
+///
+/// Legacy host-only entries are deliberately excluded: they cannot identify
+/// the scheme or port of the origin that originally stored them.
 fn credential_lookup_keys(origin: &str) -> Vec<String> {
-    let mut keys = vec![origin.to_string()];
-    if let Some(legacy) = legacy_host_key(origin) {
-        keys.push(legacy);
-    }
-    keys
+    vec![origin.to_string()]
 }
 
-/// Stored credentials for `origin` (most recently stored user), if any.
-/// A miss falls back to the legacy host-only key and migrates that entry.
+/// Stored credentials for the exact `origin` (most recently stored user), if any.
 pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
-    let keys = credential_lookup_keys(origin);
-    let Some(found) = lookup_key(origin).await else {
-        let legacy_host = keys.get(1)?;
-        let legacy = lookup_key(legacy_host).await?;
-        store(origin, &legacy).await;
-        let _ = libsecret::password_clear_future(Some(&schema()), attributes(legacy_host)).await;
-        return Some(legacy);
-    };
-    Some(found)
+    for key in credential_lookup_keys(origin) {
+        if let Some(found) = lookup_key(&key).await {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Remember `login` for `origin`. Best-effort: failures are logged without

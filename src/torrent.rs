@@ -538,8 +538,8 @@ pub fn archive_torrent_file(file_name: &str, bytes: &[u8]) -> Result<String, Tor
                 // Clean up partial file on write/sync failure: a corrupt
                 // archive would otherwise linger and collide later.
                 if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
-                    if let Err(cleanup_error) =
-                        archive.unlink(std::ffi::OsStr::new(&candidate))
+                    if let Err(cleanup_error) = archive.unlink(std::ffi::OsStr::new(&candidate))
+                        && cleanup_error.kind() != io::ErrorKind::NotFound
                     {
                         tracing::debug!(
                             name = candidate,
@@ -625,6 +625,7 @@ where
     drop(temporary);
     if result.is_err()
         && let Err(cleanup_error) = archive.unlink(std::ffi::OsStr::new(temp_name))
+        && cleanup_error.kind() != io::ErrorKind::NotFound
     {
         tracing::debug!(
             name = temp_name,
@@ -680,7 +681,9 @@ fn persist_magnet_metadata(info_hash: &str, bytes: &[u8]) -> Result<(), TorrentE
         source,
     })?;
     archive.rename(&temp_name, &dest_name).map_err(|source| {
-        if let Err(cleanup_error) = archive.unlink(std::ffi::OsStr::new(&temp_name)) {
+        if let Err(cleanup_error) = archive.unlink(std::ffi::OsStr::new(&temp_name))
+            && cleanup_error.kind() != io::ErrorKind::NotFound
+        {
             tracing::debug!(
                 name = temp_name,
                 error = %cleanup_error,
@@ -1044,6 +1047,7 @@ fn sweep_archives_in_before(
                 let url = format!("torrent:{}", path.to_string_lossy());
                 if !referenced.contains(&url)
                     && let Err(error) = archive.unlink(&file_name)
+                    && error.kind() != io::ErrorKind::NotFound
                 {
                     tracing::warn!(
                         name = ?file_name,
@@ -1060,6 +1064,7 @@ fn sweep_archives_in_before(
                     .is_some_and(|hash| referenced_magnets.contains(&hash.to_ascii_lowercase()));
                 if !keep
                     && let Err(error) = archive.unlink(&file_name)
+                    && error.kind() != io::ErrorKind::NotFound
                 {
                     tracing::warn!(
                         name = ?file_name,

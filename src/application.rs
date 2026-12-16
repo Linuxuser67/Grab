@@ -84,17 +84,21 @@ async fn fetch_remote_torrent_bytes(
     .map_err(|_| TorrentFetchError::TimedOut)?
     .map_err(TorrentFetchError::Failed)?;
     let resp = resp.error_for_status().map_err(failed)?;
-    // Enforce the cap while streaming: content_length is advisory, so a
-    // hostile endpoint must not be able to fill memory before we notice.
-    // The overall deadline still bounds the body read.
+    // Enforce both the response-size cap and one end-to-end deadline
+    // while streaming: content_length is advisory, and the body can stall
+    // after headers have already arrived.
     let mut bytes = Vec::new();
     {
         use futures_util::StreamExt as _;
         let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            if started.elapsed() > timeout {
-                return Err(TorrentFetchError::TimedOut);
-            }
+        let body_deadline = tokio::time::Instant::now() + timeout.saturating_sub(started.elapsed());
+        loop {
+            let next = tokio::time::timeout_at(body_deadline, stream.next())
+                .await
+                .map_err(|_| TorrentFetchError::TimedOut)?;
+            let Some(chunk) = next else {
+                break;
+            };
             let chunk = chunk.map_err(failed)?;
             if (bytes.len() as u64) + (chunk.len() as u64) > MAX_TORRENT_BYTES {
                 return Err(TorrentFetchError::TooLarge);
@@ -1929,6 +1933,48 @@ mod tests {
             std::time::Duration::from_millis(300),
         )
         .await;
+        assert_eq!(out, Err(TorrentFetchError::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn torrent_fetch_times_out_when_body_stalls_after_headers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request_headers(&mut stream);
+            // Headers and a short body prefix arrive promptly; the response
+            // then remains open without completing its declared body.
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nx",
+                )
+                .unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .ok();
+            let mut buf = [0u8; 1024];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            fetch_remote_torrent_bytes(
+                &test_client(),
+                &crate::download_net::public_dns_policy(),
+                reqwest::header::HeaderMap::new(),
+                &format!("http://{addr}/x.torrent"),
+                std::time::Duration::from_millis(250),
+            ),
+        )
+        .await
+        .expect("the body read must finish within the test guard");
         assert_eq!(out, Err(TorrentFetchError::TimedOut));
     }
 

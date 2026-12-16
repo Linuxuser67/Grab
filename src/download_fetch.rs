@@ -184,11 +184,48 @@ async fn finish_download(ctx: &FetchCtx, mut size: u64) {
         .ok();
 }
 
+/// Query parameter names that carry signed or one-shot credentials:
+/// a preliminary range request could consume the credential, so fresh
+/// downloads under these stay single-connection.
+const ONE_SHOT_QUERY_NAMES: [&str; 19] = [
+    "sig",
+    "signature",
+    "token",
+    "access_token",
+    "auth",
+    "expires",
+    "expiry",
+    "expire",
+    "e",
+    "s",
+    "key",
+    "credential",
+    "session_token",
+    "x-amz-signature",
+    "x-goog-signature",
+    "x-amz-credential",
+    "x-amz-security-token",
+    "awsaccesskeyid",
+    "policy",
+];
+
 /// True when a URL's query looks like it carries a one-shot or signed
-/// credential that a preliminary range request could consume.
+/// credential that a preliminary range request could consume: a known
+/// credential parameter name, or a long token-shaped value under any
+/// name (signed CDN URLs often use opaque single-letter names). Ordinary
+/// query parameters (`dl=1`, `id=...`) keep multi-connection downloads.
 fn query_looks_one_shot(url: &str) -> bool {
-    url::Url::parse(url)
-        .is_ok_and(|parsed| parsed.query().is_some_and(|query| !query.is_empty()))
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    parsed.query_pairs().any(|(name, value)| {
+        ONE_SHOT_QUERY_NAMES.contains(&name.to_ascii_lowercase().as_str())
+            || (value.len() >= 40
+                && value.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric()
+                        || matches!(byte, b'-' | b'_' | b'+' | b'/' | b'=' | b'.' | b'~')
+                }))
+    })
 }
 
 pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: StartMode) {

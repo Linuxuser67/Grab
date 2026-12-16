@@ -4,6 +4,24 @@ use pretty_assertions::assert_eq;
 const MAGNET: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&dn=test+file";
 const BARE_HASH: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
 
+#[cfg(unix)]
+#[test]
+fn archive_directory_sync_propagates_fsync_errors() {
+    use std::os::fd::OwnedFd;
+
+    // fsync on /dev/null returns EINVAL on Linux; it exercises the descriptor
+    // error path without relying on a failing disk or privileged mount.
+    let fd: OwnedFd = std::fs::File::open("/dev/null")
+        .expect("open null device")
+        .into();
+    let archive = ArchiveDir { fd };
+
+    assert!(
+        archive.sync().is_err(),
+        "directory sync errors must be returned to the metadata writer"
+    );
+}
+
 #[test]
 fn resumed_metadata_absence_fails_closed() {
     // A session-restored handle whose metadata has not loaded must be

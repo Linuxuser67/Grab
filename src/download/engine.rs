@@ -33,8 +33,6 @@ fn can_apply_playlist_file_event(
     attempt_is_current && is_collection_owner && status == DownloadStatus::Downloading
 }
 
-/// Keep a torrent's recorded output directory aligned with a finished-name
-/// move when the original path could not be restored.
 /// Resolve the optional preview JSON without letting an idle GLib context
 /// hold a video worker indefinitely. A cache miss only costs a re-extraction.
 const PROBE_JSON_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -50,6 +48,8 @@ async fn receive_probe_json(
         .flatten()
 }
 
+/// Keep a torrent's recorded output directory aligned with a finished-name
+/// move when the original path could not be restored.
 fn update_output_dir_after_finished_rename(item: &DownloadItem, old_path: &std::path::Path) {
     if item.output_dir() == old_path.to_string_lossy() {
         let renamed = item.file_path();

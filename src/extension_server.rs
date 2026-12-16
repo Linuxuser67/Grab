@@ -1477,8 +1477,7 @@ pub(crate) fn handoff_cookies_expired_without_browser_at(
     now: SystemTime,
 ) -> bool {
     (cookies_browser.is_empty() || cookies_browser == "none")
-        && handoff_entry(page_url)
-            .is_some_and(|entry| !handoff_jar_usable_at(&entry, now))
+        && handoff_entry(page_url).is_some_and(|entry| !handoff_jar_usable_at(&entry, now))
 }
 
 pub(crate) fn handoff_cookies_expired_without_browser(

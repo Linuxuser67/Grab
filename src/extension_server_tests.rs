@@ -1332,6 +1332,29 @@ fn handoff_jar_usable_only_while_fresh() {
 }
 
 #[test]
+fn expired_handoff_is_reported_only_without_a_configured_browser() {
+    let _g = exclusive_blocking();
+    let url = "https://expired-handoff.example.com/video";
+    let path = write_handoff_cookies(url, &[cookie("session", "value")]).expect("path");
+    store_handoff_cookies(url, path, Some("UA/1".into()));
+
+    let fresh_at = SystemTime::now();
+    let stale_at = fresh_at + HANDOFF_FRESH + Duration::from_secs(1);
+
+    assert!(!handoff_cookies_expired_without_browser_at(
+        "none", url, fresh_at
+    ));
+    assert!(handoff_cookies_expired_without_browser_at(
+        "none", url, stale_at
+    ));
+    assert!(!handoff_cookies_expired_without_browser_at(
+        "brave", url, stale_at
+    ));
+
+    clear_handoff_cookies();
+}
+
+#[test]
 fn live_handoff_identity_uses_the_jar_freshness_policy() {
     let _g = exclusive_blocking();
     let url = "https://ua-freshness.example.com/file";

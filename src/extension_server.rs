@@ -1468,6 +1468,25 @@ fn handoff_jar_usable_at(entry: &HandoffCookies, now: SystemTime) -> bool {
         .is_ok_and(|age| age < HANDOFF_FRESH)
 }
 
+/// True when a staged extension jar has expired and no configured browser
+/// export can replace it. The stale jar remains unusable; this only exposes
+/// the reason that the extractor would otherwise continue anonymously.
+pub(crate) fn handoff_cookies_expired_without_browser_at(
+    cookies_browser: &str,
+    page_url: &str,
+    now: SystemTime,
+) -> bool {
+    (cookies_browser.is_empty() || cookies_browser == "none")
+        && handoff_entry(page_url).is_some_and(|entry| !handoff_jar_usable_at(&entry, now))
+}
+
+pub(crate) fn handoff_cookies_expired_without_browser(
+    cookies_browser: &str,
+    page_url: &str,
+) -> bool {
+    handoff_cookies_expired_without_browser_at(cookies_browser, page_url, SystemTime::now())
+}
+
 pub(crate) fn ytdlp_spawn_identity_at(
     cookies_browser: &str,
     page_url: &str,

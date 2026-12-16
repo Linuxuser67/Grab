@@ -2970,6 +2970,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A bare filename has no parent directory to bind the write to;
+    /// `write_private_blocking(None, ..)` must fail closed instead of
+    /// opening and `fchmod`ing the process working directory.
+    #[cfg(unix)]
+    #[test]
+    fn write_private_without_parent_directory_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bare = Path::new("grab-write-private-no-parent.json");
+        let cwd = Path::new(".");
+        let cwd_mode = std::fs::metadata(cwd)
+            .expect("inspect cwd")
+            .permissions()
+            .mode()
+            & 0o777;
+        let result = write_private_blocking(None, bare, b"{}");
+        // Pre-fix the call writes the bare file and chmods the cwd;
+        // undo both so the regression assertion leaves no trace.
+        let _ = std::fs::remove_file(bare);
+        let _ = std::fs::set_permissions(
+            cwd,
+            std::fs::Permissions::from_mode(cwd_mode),
+        );
+        assert!(
+            result.is_err(),
+            "a parentless private write must fail instead of binding to \".\""
+        );
+    }
+
     /// A symlink planted at the temp-file path must never be followed: the
     /// write replaces the link itself, and the file it pointed at is left
     /// untouched. The exclusive open itself is pinned by

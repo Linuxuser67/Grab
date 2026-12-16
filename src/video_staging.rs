@@ -2135,7 +2135,13 @@ fn write_private_blocking(parent: Option<&Path>, path: &Path, bytes: &[u8]) -> s
             ensure_private_dir(parent)?;
             open_private_dir_fd(parent)?
         }
-        None => open_private_dir_fd(Path::new("."))?,
+        // A bare filename has no directory to bind to; refuse instead of
+        // opening (and fchmodding) the process working directory.
+        None => {
+            return Err(std::io::Error::other(
+                "private file path has no parent directory",
+            ));
+        }
     };
     let temp = private_temp_path(path);
     let (Some(tmp_os), Some(name_os)) = (temp.file_name(), path.file_name()) else {
@@ -2968,6 +2974,31 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "info-JSON temp file must be owner-only");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A bare filename has no parent directory to bind the write to;
+    /// `write_private_blocking(None, ..)` must fail closed instead of
+    /// opening and `fchmod`ing the process working directory.
+    #[cfg(unix)]
+    #[test]
+    fn write_private_without_parent_directory_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bare = Path::new("grab-write-private-no-parent.json");
+        let cwd = Path::new(".");
+        let cwd_mode = std::fs::metadata(cwd)
+            .expect("inspect cwd")
+            .permissions()
+            .mode()
+            & 0o777;
+        let result = write_private_blocking(None, bare, b"{}");
+        // Pre-fix the call writes the bare file and chmods the cwd;
+        // undo both so the regression assertion leaves no trace.
+        let _ = std::fs::remove_file(bare);
+        let _ = std::fs::set_permissions(cwd, std::fs::Permissions::from_mode(cwd_mode));
+        assert!(
+            result.is_err(),
+            "a parentless private write must fail instead of binding to \".\""
+        );
     }
 
     /// A symlink planted at the temp-file path must never be followed: the

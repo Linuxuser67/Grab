@@ -4499,3 +4499,54 @@ mod probe_json_key_tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+mod stamp_contained_mtime_tests {
+    use super::stamp_contained_mtime;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::time::{Duration, Instant, SystemTime};
+
+    #[test]
+    fn fifo_leaf_is_rejected_without_waiting_for_a_writer() {
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let fifo = directory.path().join("queued-file");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes())
+            .expect("FIFO path contains no NUL");
+        // SAFETY: c_path is a valid NUL-terminated path and the test owns
+        // the temporary directory for the lifetime of the FIFO.
+        let created = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(created, 0, "create FIFO test entry");
+
+        // Without O_NONBLOCK, opening the FIFO for reading blocks until this
+        // delayed writer arrives. With O_NONBLOCK, the tested function must
+        // reject the non-regular descriptor immediately.
+        let writer_path = fifo.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(writer_path)
+        });
+
+        let started = Instant::now();
+        let result = stamp_contained_mtime(
+            directory.path(),
+            OsStr::new("queued-file"),
+            SystemTime::now(),
+        );
+        let elapsed = started.elapsed();
+
+        assert!(
+            matches!(result, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied),
+            "a FIFO must be refused as a non-regular file"
+        );
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "FIFO open blocked for {elapsed:?}; it must be nonblocking"
+        );
+        let _ = writer.join().expect("join delayed writer");
+    }
+}

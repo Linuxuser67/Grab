@@ -465,16 +465,14 @@ impl ArchiveDir {
         }
     }
 
-    fn sync(&self) {
+    fn sync(&self) -> io::Result<()> {
         #[cfg(unix)]
         {
-            let _ = rustix::fs::fsync(&self.fd);
+            rustix::fs::fsync(&self.fd).map_err(io::Error::from)
         }
         #[cfg(not(unix))]
         {
-            if let Ok(dir) = std::fs::File::open(&self.path) {
-                let _ = dir.sync_all();
-            }
+            std::fs::File::open(&self.path)?.sync_all()
         }
     }
 }
@@ -675,7 +673,12 @@ fn persist_magnet_metadata(info_hash: &str, bytes: &[u8]) -> Result<(), TorrentE
             source,
         }
     })?;
-    archive.sync();
+    archive
+        .sync()
+        .map_err(|source| TorrentError::MetadataStorage {
+            message: gettext("Cannot sync magnet metadata directory"),
+            source,
+        })?;
     Ok(())
 }
 

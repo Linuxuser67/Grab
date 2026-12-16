@@ -164,8 +164,7 @@ mod tests {
         let path = directory.path().join("marker.json");
         fs::write(&path, b"{}").expect("write marker");
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
-            .expect("make marker loose");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("make marker loose");
         let metadata = fs::metadata(&path).expect("inspect marker");
 
         let result = tighten_owned_file_mode_with(&metadata, true, || {

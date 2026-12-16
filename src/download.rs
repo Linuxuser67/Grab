@@ -1560,7 +1560,7 @@ impl DownloadManager {
                     // Real name arrives with metadata; the info-hash stub labels the row until SuggestName renames it.
                     crate::torrent::stub_name(&url).unwrap_or_else(|| filename_from_url(&url))
                 } else {
-                    filename_from_url(&url)
+                    crate::file_names::media_filename_from_url(&url)
                 }
             });
         let name = shorten_filename(&name);
@@ -1870,7 +1870,7 @@ impl DownloadManager {
             &filename
                 .filter(|s| sane_filename(s))
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| filename_from_url(&url)),
+                .unwrap_or_else(|| crate::file_names::media_filename_from_url(&url)),
         );
         let name = dedupe_filename(&name, |n| {
             let p = std::path::Path::new(dir).join(n);

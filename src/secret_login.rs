@@ -40,6 +40,16 @@ fn legacy_host_key(origin: &str) -> Option<String> {
     (!host.is_empty() && host != origin).then_some(host)
 }
 
+/// Legacy credentials were stored under the bare host. That key is
+/// unambiguous only for the HTTPS default origin used by the migration path.
+fn legacy_migration_key(origin: &str) -> Option<String> {
+    let parsed = url::Url::parse(origin).ok()?;
+    if parsed.scheme() != "https" || parsed.port_or_known_default() != Some(443) {
+        return None;
+    }
+    legacy_host_key(origin)
+}
+
 fn schema() -> libsecret::Schema {
     libsecret::Schema::new(
         SCHEMA_NAME,
@@ -83,50 +93,36 @@ async fn lookup_key(key: &str) -> Option<LoginCredentials> {
         .and_then(|secret| decode_secret(&secret))
 }
 
-/// Host-only key whose pre-6.7.1 entries exact-origin lookup never reads
-/// again; `lookup` clears them opportunistically on an exact miss so
-/// they do not linger as orphans forever.
-fn legacy_cleanup_key(origin: &str) -> Option<String> {
-    legacy_host_key(origin)
-}
-
 /// Stored credentials for the exact `origin` (most recently stored user), if any.
-/// Legacy host-only entries are deliberately not consulted: they cannot
-/// identify the scheme or port of the origin that originally stored them.
-/// On an exact miss those orphaned entries are cleared best-effort.
+///
+/// Legacy host-only keys are ambiguous across schemes and ports, so they are
+/// migrated only for HTTPS on its effective default port. Persist the new
+/// origin-scoped entry before removing the old copy; failed persistence leaves
+/// the old entry intact so the next lookup can retry.
 pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
     if let Some(found) = lookup_key(origin).await {
         return Some(found);
     }
-    if let Some(host) = legacy_cleanup_key(origin) {
-        clear_legacy_entries(&host).await;
-    }
-    None
-}
-
-/// Remove every host-only entry under `host` (bounded like `forget`).
-/// Best-effort: entries that no longer decode or refuse to clear are
-/// left for `forget` to remove later.
-async fn clear_legacy_entries(host: &str) {
-    for _ in 0..8 {
-        if lookup_key(host).await.is_none() {
-            break;
-        }
-        if libsecret::password_clear_future(Some(&schema()), attributes(host))
+    let host = legacy_migration_key(origin)?;
+    let legacy = lookup_key(&host).await?;
+    if store(origin, &legacy).await
+        && libsecret::password_clear_future(Some(&schema()), attributes(&host))
             .await
             .is_err()
-        {
-            break;
-        }
+    {
+        tracing::debug!(origin, "migrated login but could not clear legacy key");
     }
+    Some(legacy)
 }
 
 /// Remember `login` for `origin`. Best-effort: failures are logged without
 /// secret material and leave the session-only attempt untouched.
-pub async fn store(origin: &str, login: &LoginCredentials) {
+/// Returns whether Secret Service confirmed the write; migration uses this
+/// result to avoid clearing the only copy after a failed store.
+pub async fn store(origin: &str, login: &LoginCredentials) -> bool {
     let label = format!("Grab login for {origin}");
     let secret = encode_secret(login);
-    if let Err(error) = libsecret::password_store_future(
+    match libsecret::password_store_future(
         Some(&schema()),
         attributes(origin),
         Some(libsecret::COLLECTION_DEFAULT),
@@ -135,7 +131,11 @@ pub async fn store(origin: &str, login: &LoginCredentials) {
     )
     .await
     {
-        tracing::debug!(origin, error = %error, "remembering login failed");
+        Ok(()) => true,
+        Err(error) => {
+            tracing::debug!(origin, error = %error, "remembering login failed");
+            false
+        }
     }
 }
 
@@ -269,13 +269,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_cleanup_key_is_the_host_of_the_origin() {
+    fn legacy_migration_is_limited_to_https_default_port() {
         assert_eq!(
-            legacy_cleanup_key("https://example.com:8443"),
+            legacy_migration_key("https://example.com"),
             Some("example.com".to_string())
         );
-        assert_eq!(legacy_cleanup_key("example.com"), None);
-        assert_eq!(legacy_cleanup_key("not a url"), None);
+        assert_eq!(
+            legacy_migration_key("https://example.com:443"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(legacy_migration_key("http://example.com"), None);
+        assert_eq!(legacy_migration_key("https://example.com:8443"), None);
+        assert_eq!(legacy_migration_key("not a url"), None);
     }
 
     #[test]

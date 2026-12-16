@@ -1481,6 +1481,18 @@ mod url_title_tests {
     }
 
     #[test]
+    fn media_filename_from_url_preserves_non_video_quality_named_files() {
+        assert_eq!(
+            media_filename_from_url("https://cdn.example.test/reports/hd.pdf"),
+            "hd.pdf"
+        );
+        assert_eq!(
+            media_filename_from_url("https://cdn.example.test/backups/720p.zip"),
+            "720p.zip"
+        );
+    }
+
+    #[test]
     fn media_filename_from_url_qualifies_quality_only_basenames() {
         assert_eq!(
             media_filename_from_url("https://cdn.example.test/v2/gifs/expertuntimelybaiji/sd.mp4"),

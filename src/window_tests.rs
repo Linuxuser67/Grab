@@ -975,6 +975,11 @@ fn status_views_use_gnome_adaptive_view_switcher() {
         let add_button = find_widget_by_name(window.upcast_ref(), "add-download-button")
             .expect("New Download remains in the header");
         assert_eq!(
+            add_button.property::<String>("icon-name"),
+            "list-add-symbolic",
+            "New Download uses the standard list-add symbolic icon"
+        );
+        assert_eq!(
             add_button
                 .next_sibling()
                 .map(|widget| widget.widget_name().to_string())

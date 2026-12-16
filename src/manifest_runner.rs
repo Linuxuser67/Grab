@@ -544,6 +544,7 @@ impl Tracks {
     /// Whether a fresh, direct AES-128 live HLS capture can use the FFmpeg HLS downloader.
     /// Keep selected master renditions native; the fallback resolves again from the source URL.
     /// Require the selected media playlist to be the original source URL.
+    /// The existing fallback preserves the row's authentication and process lifecycle.
     fn should_delegate_live_hls_to_ffmpeg(
         &self,
         has_prior_capture: bool,

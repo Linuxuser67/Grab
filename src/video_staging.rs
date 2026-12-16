@@ -2070,7 +2070,7 @@ fn read_manifest_file(path: &Path) -> Option<VideoManifest> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        use std::os::unix::fs::MetadataExt as _;
         if metadata.uid() != crate::download_net::current_uid() {
             return None;
         }

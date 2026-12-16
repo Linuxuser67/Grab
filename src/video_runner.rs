@@ -22,9 +22,8 @@ use crate::video_progress::{
 use crate::video_quality::default_video_filename;
 use crate::video_spawn::{
     LiveScratchGuard, ProcessGroupGuard, ProcessGroupId, RawDumpOptions, VideoPageFetchOptions,
-    discover_ytdlp_output,
-    drain_stderr_to_tail, fetch_raw_dump_json, fetch_video_page, join_drain, reap_child,
-    spawn_piped_ytdlp, ytdlp_command,
+    discover_ytdlp_output, drain_stderr_to_tail, fetch_raw_dump_json, fetch_video_page, join_drain,
+    reap_child, spawn_piped_ytdlp, ytdlp_command,
 };
 use crate::video_staging::{
     ResumePlan, ResumeQuery, VideoManifest, clean_staging_files, collect_sidecar, dest_part_path,

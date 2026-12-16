@@ -465,7 +465,11 @@ pub(crate) fn title_from_manifest_url(url_str: &str) -> String {
             .find(|stem| !stem.is_empty() && !is_generic_manifest_stem(stem));
         let candidate = match parent {
             Some(parent) => format!("{parent} {last}"),
-            None => last.to_string(),
+            None => {
+                let host = parsed.host_str().unwrap_or("video");
+                let host = host.strip_prefix("www.").unwrap_or(host);
+                format!("{} {last}", host.replace('.', " "))
+            }
         };
         return finish(candidate);
     }
@@ -535,9 +539,15 @@ pub(crate) fn media_filename_from_url(url_str: &str) -> String {
             (!decoded.is_empty() && !is_generic_manifest_stem(decoded))
                 .then(|| sanitize_folder_name(decoded))
         });
+    let parent = parent.or_else(|| {
+        let parsed = url::Url::parse(url_str).ok()?;
+        let host = parsed.host_str()?;
+        let host = host.strip_prefix("www.").unwrap_or(host);
+        Some(sanitize_folder_name(host))
+    });
     match parent {
-        Some(parent) => format!("{parent}-{stem}.{extension}"),
-        None => base,
+        Some(parent) if !parent.is_empty() => format!("{parent}-{stem}.{extension}"),
+        _ => base,
     }
 }
 

@@ -84,17 +84,22 @@ async fn fetch_remote_torrent_bytes(
     .map_err(|_| TorrentFetchError::TimedOut)?
     .map_err(TorrentFetchError::Failed)?;
     let resp = resp.error_for_status().map_err(failed)?;
-    // Enforce the cap while streaming: content_length is advisory, so a
-    // hostile endpoint must not be able to fill memory before we notice.
-    // The overall deadline still bounds the body read.
+    // Enforce both the response-size cap and one end-to-end deadline
+    // while streaming: content_length is advisory, and the body can stall
+    // after headers have already arrived.
     let mut bytes = Vec::new();
     {
         use futures_util::StreamExt as _;
         let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            if started.elapsed() > timeout {
-                return Err(TorrentFetchError::TimedOut);
-            }
+        let body_deadline =
+            tokio::time::Instant::now() + timeout.saturating_sub(started.elapsed());
+        loop {
+            let next = tokio::time::timeout_at(body_deadline, stream.next())
+                .await
+                .map_err(|_| TorrentFetchError::TimedOut)?;
+            let Some(chunk) = next else {
+                break;
+            };
             let chunk = chunk.map_err(failed)?;
             if (bytes.len() as u64) + (chunk.len() as u64) > MAX_TORRENT_BYTES {
                 return Err(TorrentFetchError::TooLarge);

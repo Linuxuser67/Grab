@@ -3045,6 +3045,118 @@ mod destination_part_tests {
         }
     }
 
+    #[tokio::test]
+    async fn live_aes128_mpegts_capture_writes_a_destination_progress_part() {
+        use crate::manifest::HlsResourceKind;
+
+        let temporary = tempfile::tempdir().expect("create live HLS test root");
+        let staging = temporary.path().join("state");
+        let video_dir = staging.join("video");
+        let audio_dir = staging.join("audio");
+        let destination_dir = temporary.path().join("downloads");
+        tokio::fs::create_dir_all(&video_dir)
+            .await
+            .expect("create live HLS video staging");
+        tokio::fs::create_dir_all(&audio_dir)
+            .await
+            .expect("create live HLS audio staging");
+        tokio::fs::create_dir_all(&destination_dir)
+            .await
+            .expect("create live HLS destination");
+
+        let destination = destination_dir.join("recording.ts");
+        let item_id = 8_271;
+        crate::manifest_destination::ensure_plan(
+            &staging,
+            &destination,
+            item_id,
+            false,
+            false,
+        )
+        .expect("write destination ownership plan");
+
+        let playlist = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:2,\n10.ts\n#EXTINF:2,\n11.ts\n";
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, playlist)
+            .expect("plan AES-128 live MPEG-TS playlist");
+        assert!(plan.is_live);
+        assert_eq!(
+            plan.output_container(),
+            Some(crate::media_types::ManifestContainer::Ts)
+        );
+
+        let mut expected = Vec::new();
+        let mut seed = 10;
+        for resource in &plan.resources {
+            let bytes = match resource.kind {
+                HlsResourceKind::Key => vec![0x5a; 16],
+                HlsResourceKind::Segment => {
+                    let body = transport_stream(seed);
+                    seed += 1;
+                    expected.extend_from_slice(&body);
+                    body
+                }
+                HlsResourceKind::InitMap => {
+                    panic!("AES-128 MPEG-TS playlist must not contain an init map")
+                }
+            };
+            tokio::fs::write(video_dir.join(&resource.filename), bytes)
+                .await
+                .expect("stage live HLS resource");
+        }
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let transfer = LiveManifestTransfer {
+            client: &client,
+            resource_retry_client: None,
+            concurrency: 1,
+            tx: &tx,
+            downloaded: &downloaded,
+        };
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+
+        let capture = run_live_hls_tracks(LiveHlsTrackRun {
+            transfer,
+            source_url: BASE_URL,
+            destination_dir: &destination_dir,
+            destination: &destination,
+            item_id,
+            staging: &staging,
+            video_plan: &plan,
+            audio_plan: None,
+            finish_only: true,
+            video_dir: &video_dir,
+            audio_dir: &audio_dir,
+            guarded_child_hosts: &mut guarded_child_hosts,
+            abort: &mut abort,
+        })
+        .await
+        .expect("capture the initial live HLS window");
+
+        assert_eq!(capture.outcome, LiveHlsCaptureOutcome::Finish);
+        assert_eq!(
+            capture.output,
+            LiveHlsOutput::LocalPlaylist,
+            "encrypted progress bytes must not be mistaken for a playable final track"
+        );
+        let part = crate::manifest_destination::part_path(
+            &staging,
+            &destination,
+            item_id,
+            TrackKind::Video,
+        )
+        .expect("resolve the destination-side progress part");
+        let visible = tokio::fs::read(part)
+            .await
+            .expect("live capture should create a visible destination-side part");
+        assert_eq!(
+            visible, expected,
+            "the progress part contains ordered media segments, never encryption-key bytes"
+        );
+    }
+
     async fn stage_unstaged_resources(
         resources: &[HlsResource],
         directory: &Path,

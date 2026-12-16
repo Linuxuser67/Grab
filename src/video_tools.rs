@@ -569,6 +569,13 @@ pub fn resolve_libraries() -> Result<Libraries, VideoError> {
     Ok(Libraries::new(youtube, ffmpeg_dir.join("ffmpeg")))
 }
 
+/// FFmpeg binary from the managed toolchain pair, without resolving the
+/// rest of the media toolchain. Callers that only mux already-downloaded
+/// media (caption embed) use this instead of a bare `ffmpeg` on PATH.
+pub(crate) fn ffmpeg_binary() -> Option<PathBuf> {
+    toolchain_dir_in(&ffmpeg_search_dirs()).map(|dir| dir.join("ffmpeg"))
+}
+
 /// Resolve the media toolchain on Tokio's blocking pool for async callers.
 pub(crate) async fn resolve_libraries_off_thread() -> Result<Libraries, VideoError> {
     tokio::task::spawn_blocking(resolve_libraries)
@@ -2897,6 +2904,16 @@ mod tests {
         std::fs::write(path, contents).unwrap();
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn ffmpeg_binary_resolves_the_managed_toolchain_pair() {
+        let bin = ffmpeg_binary().expect("ffmpeg/ffprobe pair resolves");
+        assert_eq!(
+            bin.file_name().and_then(|name| name.to_str()),
+            Some("ffmpeg")
+        );
+        assert!(bin.is_file(), "{}", bin.display());
     }
 
     #[tokio::test]

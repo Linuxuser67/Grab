@@ -458,12 +458,16 @@ pub(crate) fn title_from_manifest_url(url_str: &str) -> String {
     };
     if let Some(last) = stems.last()
         && is_quality_label(last)
-        && let Some(parent) = stems[..stems.len() - 1]
+    {
+        let parent = stems[..stems.len() - 1]
             .iter()
             .rev()
-            .find(|stem| !stem.is_empty() && !is_generic_manifest_stem(stem))
-    {
-        return finish(format!("{parent} {last}"));
+            .find(|stem| !stem.is_empty() && !is_generic_manifest_stem(stem));
+        let candidate = match parent {
+            Some(parent) => format!("{parent} {last}"),
+            None => last.to_string(),
+        };
+        return finish(candidate);
     }
     let path_title = stems.iter().rev().find_map(|stem| {
         (!stem.is_empty() && !is_generic_manifest_stem(stem)).then(|| stem.to_string())
@@ -528,7 +532,8 @@ pub(crate) fn media_filename_from_url(url_str: &str) -> String {
         .find_map(|segment| {
             let decoded = percent_decode(segment);
             let decoded = decoded.trim_matches('.');
-            (!decoded.is_empty() && !is_generic_manifest_stem(decoded)).then(|| decoded.to_string())
+            (!decoded.is_empty() && !is_generic_manifest_stem(decoded))
+                .then(|| sanitize_folder_name(decoded))
         });
     match parent {
         Some(parent) => format!("{parent}-{stem}.{extension}"),

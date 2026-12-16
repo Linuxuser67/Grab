@@ -954,6 +954,7 @@ pub(crate) type ProbeJsonKey = (
     crate::referrer::SourceIdentity,
 );
 
+/// Build the identity shared by a media probe and the eventual download.
 /// Cookie-content identity for probe-JSON caching: `Some` suffix to
 /// fold into the key (empty when anonymous), `None` when the identity
 /// comes from a bare browser profile that cannot be content-bound.
@@ -994,7 +995,6 @@ pub(crate) fn probe_cookie_identity(browser: &str, url: &str) -> Option<String> 
     ))
 }
 
-/// Build the identity shared by a media probe and the eventual download.
 pub(crate) fn probe_json_key(
     page_url: String,
     cookies_browser: String,

@@ -1686,6 +1686,20 @@ mod tests {
     }
 
     #[test]
+    fn redirect_refusal_reasons_are_explicit_variants() {
+        assert!(RedirectRefusal::Downgrade.message().contains("HTTPS downgrade"));
+        assert!(RedirectRefusal::PrivateBounce.message().contains("private"));
+        assert!(RedirectRefusal::UnregisteredHost.message().contains("not registered"));
+    }
+
+    #[test]
+    fn proxy_refusal_message_names_the_download_target() {
+        let message = guarded_proxy_refusal_message("download.example");
+        assert!(message.contains("download.example"), "{message}");
+        assert!(!message.contains("another-download.example"), "{message}");
+    }
+
+    #[test]
     fn loopback_bypass_is_kept_when_gnome_ignore_hosts_are_set() {
         assert_eq!(merge_loopback_bypass(""), LOOPBACK_BYPASS);
         assert_eq!(

@@ -1176,11 +1176,6 @@ fn store_handoff_cookies_at_gen(
 /// `--cookies` argv for a URL's staged handoff cookies, if any. Peeks: the
 /// entry stays staged until the download finishes (or is evicted), because
 /// the probe, the subtitle probe and the media download each spawn yt-dlp
-/// Staged entry for `url`, if any. Exact URL first, then any staged entry
-/// for the same host: playlist items are queued under their own URLs, but
-/// the cookies were staged for the collection page. The cookie file itself
-/// enforces domain/path scoping, so the host fallback can't leak cookies
-/// to a wrong scope.
 /// True when both URLs share scheme, host, and effective port. The
 /// same-host handoff fallback must not cross origins: the staged jar's
 /// Netscape serialization carries no port, and cookie domain/path/Secure
@@ -1202,6 +1197,11 @@ fn same_handoff_origin(a: &str, b: &str) -> bool {
         && effective_port(&a) == effective_port(&b)
 }
 
+/// Staged entry for `url`, if any. Exact URL first, then the newest staged
+/// entry for the same host: playlist items are queued under their own URLs,
+/// but the cookies were staged for the collection page. The cookie file itself
+/// enforces domain/path scoping, so the host fallback can't leak cookies to a
+/// wrong scope.
 fn handoff_entry(url: &str) -> Option<HandoffCookies> {
     let key = handoff_key(url)?;
     let store = lock_handoff_cookies();

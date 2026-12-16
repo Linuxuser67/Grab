@@ -424,11 +424,6 @@ fn tool_path_dirs_from(path: &std::ffi::OsStr) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Tool search dirs for the self-updating tools, in priority order: the user's
-/// own installs first (so Update takes effect over a bundled copy), then
-/// `/app/bin` (Flatpak), then PATH. A stale user copy cannot pin old tools — the
-/// version floor refuses it. FFmpeg uses [`ffmpeg_search_dirs`] instead: under
-/// Flatpak a user copy must not shadow the runtime.
 /// The user lib dir when it passes the same secure-dir gate tool
 /// resolution applies; `None` when it is symlinked, foreign-owned, or
 /// group/world-writable and must not be trusted with subprocess PATH.
@@ -437,6 +432,11 @@ pub(crate) fn secure_user_lib_dir() -> Option<PathBuf> {
     secure_lib_dir(&dir, false).then_some(dir)
 }
 
+/// Tool search dirs for the self-updating tools, in priority order: the user's
+/// own installs first (so Update takes effect over a bundled copy), then
+/// `/app/bin` (Flatpak), then PATH. A stale user copy cannot pin old tools — the
+/// version floor refuses it. FFmpeg uses [`ffmpeg_search_dirs`] instead: under
+/// Flatpak a user copy must not shadow the runtime.
 pub(crate) fn tool_search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     // Only search the user lib dir when it is a private real directory: a

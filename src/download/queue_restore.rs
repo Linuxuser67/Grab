@@ -464,8 +464,8 @@ impl DownloadManager {
         self.restore_ready.send_replace(true);
     }
 
-    /// File reading, size/version caps, JSON parsing, and pure stored-item
-    /// validation run on a blocking worker. No GTK/GObject values are created.
+    /// Open the queue file without following its final symlink component.
+    /// The opened descriptor is rechecked for regular-file type and ownership.
     fn open_restore_queue_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
@@ -495,6 +495,9 @@ impl DownloadManager {
         Ok(file)
     }
 
+    /// Read and validate the queue on a blocking worker. Size/version caps,
+    /// JSON parsing, and pure stored-item validation complete before any
+    /// GTK/GObject values are created.
     fn load_restore_queue(
         queue_file: std::path::PathBuf,
     ) -> std::io::Result<Option<Vec<PendingRestore>>> {

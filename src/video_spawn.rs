@@ -16,8 +16,8 @@ use yt_dlp::model::Video;
 
 pub(crate) use crate::runtime::{MAX_STDERR_BYTES, MAX_STDOUT_BYTES, read_bounded};
 
-/// Prepend Grab-managed tools to PATH without hiding system tools. gallery-dl may
-/// delegate HLS/DASH transfers to yt-dlp, which otherwise is invisible in Flatpak.
+/// Build a PATH value with Grab's validated managed-tools directory first,
+/// while retaining the system PATH entries.
 pub(crate) fn child_path_with_user_lib() -> Option<std::ffi::OsString> {
     // Only a dir that passes the secure-dir gate tool resolution uses
     // may lead a subprocess PATH: a loosened or symlinked lib dir must
@@ -35,6 +35,8 @@ pub(crate) fn child_path_with_user_lib() -> Option<std::ffi::OsString> {
     std::env::join_paths(paths).ok()
 }
 
+/// Prepend Grab-managed tools to PATH without hiding system tools. gallery-dl may
+/// delegate HLS/DASH transfers to yt-dlp, which otherwise is invisible in Flatpak.
 pub(crate) fn prepend_user_lib_to_path(cmd: &mut tokio::process::Command) {
     if let Some(path) = child_path_with_user_lib() {
         cmd.env("PATH", path);

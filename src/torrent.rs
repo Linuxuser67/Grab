@@ -1317,7 +1317,6 @@ fn should_delete_hostile_entry(metadata_hostile: Option<bool>) -> bool {
     metadata_hostile == Some(true)
 }
 
-/// Whether a torrent entry path may escape its folder (hostile entries are never joined).
 /// Whether any existing interior component below `folder` on an
 /// entry's parent path is a symlink (or non-directory): writes would
 /// follow it outside the guarded folder. Missing components cannot
@@ -1346,6 +1345,8 @@ fn torrent_interior_symlink_escape(
     false
 }
 
+/// Whether a torrent entry path may escape its folder. Hostile entries
+/// are never joined to the selected output directory.
 fn is_hostile_entry(path: &str) -> bool {
     path.split('/')
         .any(|c| c.is_empty() || c == "." || c == "..")

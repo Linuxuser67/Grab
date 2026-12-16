@@ -842,7 +842,6 @@ fn sweep_archives_refuses_a_symlinked_root() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-
 #[cfg(unix)]
 #[test]
 fn sweep_archives_removes_unreferenced_non_utf8_torrent_names() {

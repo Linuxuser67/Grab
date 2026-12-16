@@ -609,6 +609,21 @@ fn magnet_metadata_path_in(dir: &Path, info_hash: &str) -> Option<PathBuf> {
     Some(dir.join(format!("magnet-{}.meta", info_hash.to_ascii_lowercase())))
 }
 
+/// Write magnet metadata to a newly-created archive entry and sync its contents.
+/// The caller owns cleanup of a partial entry if this operation fails.
+fn write_magnet_metadata_temp<F>(archive: &ArchiveDir, temp_name: &str, write: F) -> io::Result<()>
+where
+    F: FnOnce(&mut std::fs::File) -> io::Result<()>,
+{
+    let mut temporary = archive.create_new(temp_name)?;
+    let result = write(&mut temporary).and_then(|()| temporary.sync_all());
+    drop(temporary);
+    if result.is_err() {
+        archive.unlink(temp_name);
+    }
+    result
+}
+
 /// Persist validated magnet metainfo atomically so completion cleanup and later queue actions can resolve file paths.
 fn persist_magnet_metadata(info_hash: &str, bytes: &[u8]) -> Result<(), TorrentError> {
     if bytes.len() as u64 > MAX_TORRENT_BYTES {
@@ -645,13 +660,11 @@ fn persist_magnet_metadata(info_hash: &str, bytes: &[u8]) -> Result<(), TorrentE
         std::process::id(),
         TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
-    let write_temp = || -> io::Result<()> {
+    write_magnet_metadata_temp(&archive, &temp_name, |temporary| {
         use std::io::Write as _;
-        let mut temporary = archive.create_new(&temp_name)?;
-        temporary.write_all(bytes)?;
-        temporary.sync_all()
-    };
-    write_temp().map_err(|source| TorrentError::MetadataStorage {
+        temporary.write_all(bytes)
+    })
+    .map_err(|source| TorrentError::MetadataStorage {
         message: gettext("Cannot write magnet metadata"),
         source,
     })?;

@@ -5,6 +5,34 @@ const MAGNET: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbb
 const BARE_HASH: &str = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
 
 #[test]
+fn failed_magnet_metadata_temp_write_removes_partial_file() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after Unix epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "grab-magnet-temp-cleanup-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).expect("create archive root");
+    let archive = ArchiveDir::open(&root).expect("open archive root");
+    let temp_name = "metadata.tmp";
+    let path = root.join(temp_name);
+
+    let result = write_magnet_metadata_temp(&archive, temp_name, |_file| {
+        Err(std::io::Error::other("injected write failure"))
+    });
+
+    assert!(result.is_err(), "the injected write failure must propagate");
+    assert!(
+        !path.exists(),
+        "a failed metadata write must not leave a partial archive entry"
+    );
+    drop(archive);
+    std::fs::remove_dir_all(&root).expect("remove test archive");
+}
+
+#[test]
 fn resumed_metadata_absence_fails_closed() {
     // A session-restored handle whose metadata has not loaded must be
     // treated as unverified, never as clean.

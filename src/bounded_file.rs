@@ -30,9 +30,7 @@ where
     {
         use std::os::unix::fs::PermissionsExt as _;
         if require_owned_0600 && metadata.permissions().mode() & 0o777 != 0o600 {
-            // RED-stage mutation: reproduce the original bug by ignoring
-            // descriptor-mode update failures before returning success.
-            let _ = set_mode();
+            set_mode()?;
         }
     }
     #[cfg(not(unix))]

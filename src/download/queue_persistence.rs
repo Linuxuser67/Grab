@@ -29,10 +29,6 @@ pub(super) fn next_queue_write_seq() -> u64 {
     QUEUE_WRITE_SEQ.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-/// Create the queue parent if needed and require it to be a real directory
-/// owned by the current user and owner-only. Loose-but-owned dirs (older
-/// installs) are tightened to 0700; symlinked or foreign-owned dirs refuse
-/// the write, so a planted parent cannot capture the persisted queue.
 /// Open the queue parent as a directory descriptor and verify it on
 /// the descriptor: real directory, current-uid owned, tightened to
 /// 0700 via `fchmod` when loose. `O_NOFOLLOW` refuses a symlinked
@@ -59,6 +55,10 @@ fn open_private_queue_dir(parent: &std::path::Path) -> Option<std::os::fd::Owned
     Some(fd)
 }
 
+/// Create the queue parent if needed and require it to be a real directory
+/// owned by the current user and owner-only. Loose-but-owned dirs (older
+/// installs) are tightened to 0700; symlinked or foreign-owned dirs refuse
+/// the write, so a planted parent cannot capture the persisted queue.
 fn ensure_private_queue_dir(parent: &std::path::Path) -> bool {
     #[cfg(unix)]
     {

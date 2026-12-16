@@ -364,14 +364,7 @@ impl ArchiveDir {
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)?;
-            let fd = rustix::fs::open(
-                dir,
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::DIRECTORY
-                    | rustix::fs::OFlags::CLOEXEC
-                    | rustix::fs::OFlags::NOFOLLOW,
-                rustix::fs::Mode::empty(),
-            )?;
+            let fd = crate::dir_fd::open_dir_nofollow(dir)?;
             let stat = rustix::fs::fstat(&fd)?;
             if stat.st_mode & 0o170000 != 0o040000 {
                 return Err(io::Error::new(
@@ -1469,14 +1462,7 @@ fn remove_beneath(path: &std::path::Path, folder: &std::path::Path, unlink_targe
     };
 
     // Open the root without following a symlink in its final component.
-    let root = match rustix::fs::open(
-        folder,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    ) {
+    let root = match crate::dir_fd::open_dir_nofollow(folder) {
         Ok(root) => root,
         Err(error) => {
             tracing::debug!(path = %folder.display(), error = %error, "torrent cleanup could not open root directory");

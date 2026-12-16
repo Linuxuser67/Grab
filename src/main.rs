@@ -7,6 +7,7 @@ mod content_range;
 mod cookies;
 mod dash_subtitle;
 mod dash_subtitle_stpp;
+mod dir_fd;
 mod direct_resource_intake;
 mod download;
 mod download_auth;

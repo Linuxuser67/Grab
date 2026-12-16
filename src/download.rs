@@ -526,14 +526,7 @@ pub(crate) fn remove_contained_file(
     file_name: &std::ffi::OsStr,
 ) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
-    let dir_fd = rustix::fs::open(
-        parent,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    )?;
+    let dir_fd = crate::dir_fd::open_dir_nofollow(parent)?;
     let name = std::ffi::CString::new(file_name.as_bytes())
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?;
     // Verify the leaf on the descriptor before unlinking: symlinks are
@@ -568,14 +561,7 @@ pub(crate) fn stamp_contained_mtime(
     time: std::time::SystemTime,
 ) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
-    let dir_fd = rustix::fs::open(
-        parent,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    )?;
+    let dir_fd = crate::dir_fd::open_dir_nofollow(parent)?;
     let name = std::ffi::CString::new(file_name.as_bytes())
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?;
     let fd = rustix::fs::openat(

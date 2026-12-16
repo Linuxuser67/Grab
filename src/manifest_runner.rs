@@ -2840,7 +2840,7 @@ pub(crate) async fn run_manifest_download(
     };
     let has_prior_live_capture = finish_requested
         || (live_hls && staged_regular_file_exists(&video_dir.join("local.m3u8")).await);
-    if tracks.should_delegate_live_hls_to_ffmpeg(has_prior_live_capture) {
+    if tracks.should_delegate_live_hls_to_ffmpeg(has_prior_live_capture, &job.source.url) {
         return Err(ManifestRunError::Unsupported(gettextrs::gettext(
             "Encrypted live HLS is handled by the FFmpeg HLS downloader",
         )));

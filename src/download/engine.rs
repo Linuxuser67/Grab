@@ -548,15 +548,15 @@ impl DownloadManager {
             proxy.as_ref(),
             &url,
         ) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    item.set_detail(e);
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
-                    return;
-                }
-            };
+            Ok(pair) => pair,
+            Err(e) => {
+                item.set_detail(e);
+                item.set_status(DownloadStatus::Failed);
+                self.changed();
+                self.start_next();
+                return;
+            }
+        };
         let ctx = FetchCtx {
             guarded_client,
             url: url.clone(),

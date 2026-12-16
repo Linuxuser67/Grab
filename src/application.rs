@@ -82,7 +82,7 @@ async fn fetch_remote_torrent_bytes(
     let resp = tokio::time::timeout(timeout, guarded_client.execute(request))
         .await
         .map_err(|_| TorrentFetchError::TimedOut)?
-    .map_err(TorrentFetchError::Failed)?;
+        .map_err(TorrentFetchError::Failed)?;
     let resp = resp.error_for_status().map_err(failed)?;
     // Enforce both the response-size cap and one end-to-end deadline
     // while streaming: content_length is advisory, and the body can stall

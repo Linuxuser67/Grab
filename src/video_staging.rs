@@ -2994,10 +2994,7 @@ mod tests {
         // Pre-fix the call writes the bare file and chmods the cwd;
         // undo both so the regression assertion leaves no trace.
         let _ = std::fs::remove_file(bare);
-        let _ = std::fs::set_permissions(
-            cwd,
-            std::fs::Permissions::from_mode(cwd_mode),
-        );
+        let _ = std::fs::set_permissions(cwd, std::fs::Permissions::from_mode(cwd_mode));
         assert!(
             result.is_err(),
             "a parentless private write must fail instead of binding to \".\""

@@ -577,6 +577,11 @@ pub(crate) fn sha256_hex_prefix(bytes: &[u8]) -> String {
         .collect()
 }
 
+#[cfg(test)]
+fn sha256_hex_prefix_parts(_parts: &[&[u8]]) -> String {
+    String::new()
+}
+
 /// Suffix distinguishing a login probe's info-JSON cache key from the
 /// anonymous one. Username only — never the password.
 pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
@@ -601,6 +606,19 @@ pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_probe_digest_parts_match_the_concatenated_credential_digest() {
+        let username = b"alice@example.com";
+        let separator = [0];
+        let password = b"password-one";
+        let combined = [username.as_slice(), &separator, password.as_slice()].concat();
+        assert_eq!(
+            sha256_hex_prefix_parts(&[username, &separator, password]),
+            sha256_hex_prefix(&combined),
+            "incremental parts must hash to the existing username-NUL-password identity"
+        );
+    }
 
     #[test]
     fn sha256_hex_prefix_is_the_first_16_digest_bytes_in_hex() {

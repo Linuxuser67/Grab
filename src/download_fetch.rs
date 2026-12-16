@@ -210,25 +210,8 @@ const ONE_SHOT_QUERY_NAMES: &[&str] = &[
 /// credentials. Excluding them avoids treating long file paths and revisions
 /// as one-shot tokens.
 const NON_CREDENTIAL_QUERY_NAMES: &[&str] = &[
-    "file",
-    "filename",
-    "filepath",
-    "path",
-    "revision",
-    "rev",
-    "commit",
-    "sha",
-    "hash",
-    "ref",
-    "source",
-    "src",
-    "url",
-    "uri",
-    "redirect",
-    "next",
-    "return",
-    "name",
-    "title",
+    "file", "filename", "filepath", "path", "revision", "rev", "commit", "sha", "hash", "ref",
+    "source", "src", "url", "uri", "redirect", "next", "return", "name", "title",
 ];
 
 fn query_value_looks_path_like(value: &str) -> bool {
@@ -277,8 +260,7 @@ fn query_parameter_looks_one_shot(name: &str, value: &str) -> bool {
         // otherwise unknown parameter name.
         _ => {
             query_value_looks_like_token(value)
-                && !(value.len() == 40
-                    && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                && !(value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         }
     }
 }

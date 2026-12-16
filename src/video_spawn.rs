@@ -1412,16 +1412,16 @@ mod tests {
         tx.send(()).expect("receiver alive");
         let youtube_bin = std::path::PathBuf::from("/nonexistent/yt-dlp");
         let r = crate::runtime::tokio_rt().block_on(fetch_video_infos(
-VideoProbeRequest {
-            youtube_bin,
-            url: "https://example.com/video".to_string(),
-            cookies_browser: String::new(),
-            login_config: None,
-            newest_first: false,
-            fetch_proxy: None,
-            referer: None,
-            cancel: Some(rx),
-        }
+            VideoProbeRequest {
+                youtube_bin,
+                url: "https://example.com/video".to_string(),
+                cookies_browser: String::new(),
+                login_config: None,
+                newest_first: false,
+                fetch_proxy: None,
+                referer: None,
+                cancel: Some(rx),
+            },
         ));
         assert!(
             matches!(r, Err(VideoError::Cancelled)),

@@ -3042,16 +3042,17 @@ fn fetch_video_infos_succeeds_with_yt_dlp_only_and_no_staging_root() {
 
     let _env = ScopedEnv::apply(path_only.to_str().expect("UTF-8 temp path"), &xdg);
     assert!(crate::video_tools::resolve_libraries().is_err());
-    let result = crate::runtime::tokio_rt().block_on(crate::video::fetch_video_infos(crate::video::VideoProbeRequest {
-        youtube_bin,
-        url: "https://example.com/v".to_string(),
-        cookies_browser: "none".to_string(),
-        login_config: None,
-        newest_first: false,
-        fetch_proxy: None,
-        referer: None,
-        cancel: None,
-    }
+    let result = crate::runtime::tokio_rt().block_on(crate::video::fetch_video_infos(
+        crate::video::VideoProbeRequest {
+            youtube_bin: youtube,
+            url: "https://example.com/v".to_string(),
+            cookies_browser: "none".to_string(),
+            login_config: None,
+            newest_first: false,
+            fetch_proxy: None,
+            referer: None,
+            cancel: None,
+        },
     ));
     let (probe, raw) = result.expect("yt-dlp metadata should not require FFmpeg or staging");
     assert!(matches!(probe, crate::video::ProbeResult::Single(_)));

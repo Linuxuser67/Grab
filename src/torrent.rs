@@ -617,8 +617,12 @@ where
     F: FnOnce(&mut std::fs::File) -> io::Result<()>,
 {
     let mut temporary = archive.create_new(temp_name)?;
-    write(&mut temporary)?;
-    temporary.sync_all()
+    let result = write(&mut temporary).and_then(|()| temporary.sync_all());
+    drop(temporary);
+    if result.is_err() {
+        archive.unlink(temp_name);
+    }
+    result
 }
 
 fn persist_magnet_metadata(info_hash: &str, bytes: &[u8]) -> Result<(), TorrentError> {

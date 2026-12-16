@@ -41,6 +41,12 @@ pub enum VideoError {
 }
 
 impl VideoError {
+    pub(crate) fn expired_handoff_cookies() -> Self {
+        Self::Fetch(gettext(
+            "The browser cookies received from Grab's extension have expired. Re-send the page from your browser to continue.",
+        ))
+    }
+
     pub(crate) fn missing_tools() -> Self {
         Self::MissingLibraries(gettext("Media downloads need the yt-dlp support tools"))
     }

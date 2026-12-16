@@ -427,7 +427,14 @@ pub(crate) async fn embed_published_caption_sidecars(
         remove_temp(&temp);
         return Ok(false);
     };
-    let status = tokio::process::Command::new("ffmpeg")
+    // Resolve through the managed toolchain (Flatpak dirs, ffmpeg/ffprobe
+    // pair) like every other spawn; a bare PATH lookup could pick an
+    // unrelated binary or bypass the pair requirement.
+    let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
+        remove_temp(&temp);
+        return Ok(false);
+    };
+    let status = tokio::process::Command::new(&ffmpeg)
         .args(&argv)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -454,23 +461,13 @@ pub(crate) async fn embed_published_caption_sidecars(
         remove_temp(&temp);
         return Err("ffmpeg subtitle embed produced an empty file".to_string());
     }
-    let Some(backup) = reserve_embed_scratch(directory, item_id, "bak", extension) else {
-        remove_temp(&temp);
-        return Ok(false);
-    };
-    // Swap through a reserved backup name: the completed media is ours, so
-    // replacing it is the point; any failure rolls the original back.
-    if tokio::fs::rename(media, &backup).await.is_err() {
-        remove_temp(&temp);
-        remove_temp(&backup);
-        return Err("could not set completed media aside for subtitle embed".to_string());
-    }
+    // Single atomic rename over the completed media (same directory):
+    // either the embedded copy is in place or the original is untouched,
+    // with no window where the media is missing under its real name.
     if tokio::fs::rename(&temp, media).await.is_err() {
-        let _ = tokio::fs::rename(&backup, media).await;
         remove_temp(&temp);
         return Err("could not publish subtitle-embedded media".to_string());
     }
-    let _ = tokio::fs::remove_file(&backup).await;
     for sidecar in &sidecars {
         if let Err(error) = tokio::fs::remove_file(sidecar).await {
             tracing::warn!(item_id, path = %sidecar.display(), error = %error, "embedded caption sidecar could not be removed");

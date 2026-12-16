@@ -573,7 +573,7 @@ pub fn resolve_libraries() -> Result<Libraries, VideoError> {
 /// rest of the media toolchain. Callers that only mux already-downloaded
 /// media (caption embed) use this instead of a bare `ffmpeg` on PATH.
 pub(crate) fn ffmpeg_binary() -> Option<PathBuf> {
-    None
+    toolchain_dir_in(&ffmpeg_search_dirs()).map(|dir| dir.join("ffmpeg"))
 }
 
 /// Resolve the media toolchain on Tokio's blocking pool for async callers.
@@ -2909,7 +2909,10 @@ mod tests {
     #[test]
     fn ffmpeg_binary_resolves_the_managed_toolchain_pair() {
         let bin = ffmpeg_binary().expect("ffmpeg/ffprobe pair resolves");
-        assert_eq!(bin.file_name().and_then(|name| name.to_str()), Some("ffmpeg"));
+        assert_eq!(
+            bin.file_name().and_then(|name| name.to_str()),
+            Some("ffmpeg")
+        );
         assert!(bin.is_file(), "{}", bin.display());
     }
 

@@ -2065,18 +2065,6 @@ fn free_space_status(total: Option<u64>, downloaded: u64, free: Option<u64>) -> 
     }
 }
 
-/// True when the destination filesystem cannot hold the rest of a
-/// download (declared remaining plus the floor reserve, or the
-/// unknown-total reserve), including when free space is unreported.
-#[cfg(test)]
-pub(crate) fn declared_total_exceeds_free_space(
-    total: Option<u64>,
-    downloaded: u64,
-    free: Option<u64>,
-) -> bool {
-    free_space_status(total, downloaded, free) != FreeSpaceStatus::Fits
-}
-
 /// Check free space without conflating an unreported capacity with a full disk.
 /// Both cases fail closed, but an unavailable measurement is terminal because
 /// repeating the same filesystem query cannot create a reliable capacity value.

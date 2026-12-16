@@ -156,6 +156,16 @@ fn read_bounded_inner(
 mod tests {
     use super::*;
 
+    #[test]
+    fn not_owned_error_names_only_the_uid_requirement() {
+        // Ownership is the uid check; the 0600 mode is tightened after the
+        // open, not a precondition, so the message must not claim both.
+        assert_eq!(
+            BoundedFileError::NotOwned.to_string(),
+            "file is not owned by the current user"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn failed_owner_only_mode_tightening_is_reported_to_the_caller() {

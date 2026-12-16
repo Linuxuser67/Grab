@@ -229,11 +229,19 @@ fn query_value_looks_like_expiry(value: &str) -> bool {
     (9..=13).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// A 40-character hexadecimal value is commonly a SHA-1 revision. Do not
+/// mistake that exact shape for an opaque credential under an ambiguous or
+/// unrecognised parameter name.
+fn query_value_looks_like_sha1(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// Opaque tokens commonly use compact base64/hex-like characters. A 32-byte
 /// minimum catches hashes and short credentials while leaving ordinary IDs
 /// alone. Known credential parameter names still take precedence.
 fn query_value_looks_like_token(value: &str) -> bool {
     value.len() >= 32
+        && !query_value_looks_like_sha1(value)
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
                 || matches!(byte, b'-' | b'_' | b'+' | b'/' | b'=' | b'.' | b'~')
@@ -258,10 +266,7 @@ fn query_parameter_looks_one_shot(name: &str, value: &str) -> bool {
         // A 40-character hexadecimal value is also a common Git SHA-1
         // revision. Do not mistake it for an opaque credential under an
         // otherwise unknown parameter name.
-        _ => {
-            query_value_looks_like_token(value)
-                && !(value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        }
+        _ => query_value_looks_like_token(value)
     }
 }
 

@@ -2009,6 +2009,9 @@ fn validator_match(
     }
 }
 
+/// True when accepting `chunk_len` more bytes would pass the declared
+/// total. Unknown totals are unbounded here; the write loop guards those
+/// with a free-space reserve instead.
 /// True when the destination filesystem cannot hold the rest of a
 /// download (declared remaining plus the floor reserve, or the
 /// unknown-total reserve), including when free space is unreported.
@@ -2027,9 +2030,6 @@ pub(crate) fn declared_total_exceeds_free_space(
     }
 }
 
-/// True when accepting `chunk_len` more bytes would pass the declared
-/// total. Unknown totals are unbounded here; the write loop guards those
-/// with a free-space reserve instead.
 pub(crate) fn exceeds_declared_total(
     downloaded: u64,
     chunk_len: usize,

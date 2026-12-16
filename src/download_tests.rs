@@ -8127,10 +8127,20 @@ fn proxy_manual_builds_remote_dns_socks() {
         .expect("proxied");
     assert_ne!(proxy.cli_url, other.cli_url);
     assert!(
-        http_client_for(Some(&proxy), None, "https://proxy-client-test.example.test/file").is_ok()
+        http_client_for(
+            Some(&proxy),
+            None,
+            "https://proxy-client-test.example.test/file"
+        )
+        .is_ok()
     );
     assert!(
-        http_client_for(Some(&again), None, "https://proxy-client-test.example.test/file").is_ok()
+        http_client_for(
+            Some(&again),
+            None,
+            "https://proxy-client-test.example.test/file"
+        )
+        .is_ok()
     );
 }
 

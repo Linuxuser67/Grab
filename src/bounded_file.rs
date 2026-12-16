@@ -135,8 +135,7 @@ fn read_bounded_inner(
         return Err(BoundedFileError::NotRegularFile);
     }
     check_owned(&metadata, require_owned_0600)?;
-    tighten_owned_file_mode(&file, &metadata, require_owned_0600)
-        .map_err(BoundedFileError::Io)?;
+    tighten_owned_file_mode(&file, &metadata, require_owned_0600).map_err(BoundedFileError::Io)?;
     if metadata.len() > max_bytes {
         return Err(BoundedFileError::TooLarge);
     }

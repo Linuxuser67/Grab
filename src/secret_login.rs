@@ -91,6 +91,13 @@ fn credential_lookup_keys(origin: &str) -> Vec<String> {
     vec![origin.to_string()]
 }
 
+/// Host-only key whose pre-6.7.1 entries exact-origin lookup never reads
+/// again; `lookup` clears them opportunistically on an exact miss so
+/// they do not linger as orphans forever.
+fn legacy_cleanup_key(origin: &str) -> Option<String> {
+    None
+}
+
 /// Stored credentials for the exact `origin` (most recently stored user), if any.
 pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
     for key in credential_lookup_keys(origin) {
@@ -246,6 +253,16 @@ async fn close_session(conn: &gio::DBusConnection, session: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_cleanup_key_is_the_host_of_the_origin() {
+        assert_eq!(
+            legacy_cleanup_key("https://example.com:8443"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(legacy_cleanup_key("example.com"), None);
+        assert_eq!(legacy_cleanup_key("not a url"), None);
+    }
 
     #[test]
     fn credential_lookup_is_scoped_to_the_exact_origin() {

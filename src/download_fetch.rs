@@ -194,9 +194,6 @@ const ONE_SHOT_QUERY_NAMES: &[&str] = &[
     "expires",
     "expiry",
     "expire",
-    "e",
-    "s",
-    "key",
     "credential",
     "session_token",
     "x-amz-signature",
@@ -207,23 +204,82 @@ const ONE_SHOT_QUERY_NAMES: &[&str] = &[
     "policy",
 ];
 
+/// Parameter names whose values describe media or navigation rather than
+/// credentials. Excluding them avoids treating long file paths and revisions
+/// as one-shot tokens.
+const NON_CREDENTIAL_QUERY_NAMES: &[&str] = &[
+    "file", "filename", "filepath", "path", "revision", "rev", "commit", "sha", "hash", "ref",
+    "source", "src", "url", "uri", "redirect", "next", "return", "name", "title",
+];
+
+fn query_value_looks_path_like(value: &str) -> bool {
+    value.starts_with('/')
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || (value.contains('/')
+            && value
+                .rsplit('/')
+                .next()
+                .is_some_and(|component| component.contains('.')))
+}
+
+fn query_value_looks_like_expiry(value: &str) -> bool {
+    (9..=13).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// A 40-character hexadecimal value is commonly a SHA-1 revision. Do not
+/// mistake that exact shape for an opaque credential under an ambiguous or
+/// unrecognised parameter name.
+fn query_value_looks_like_sha1(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Opaque tokens commonly use compact base64/hex-like characters. A 32-byte
+/// minimum catches hashes and short credentials while leaving ordinary IDs
+/// alone. Known credential parameter names still take precedence.
+fn query_value_looks_like_token(value: &str) -> bool {
+    value.len() >= 32
+        && !query_value_looks_like_sha1(value)
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'-' | b'_' | b'+' | b'/' | b'=' | b'.' | b'~')
+        })
+}
+
+fn query_parameter_looks_one_shot(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if ONE_SHOT_QUERY_NAMES.contains(&name.as_str()) {
+        return true;
+    }
+    if NON_CREDENTIAL_QUERY_NAMES.contains(&name.as_str()) || query_value_looks_path_like(value) {
+        return false;
+    }
+
+    match name.as_str() {
+        // Short names are ambiguous unless the value resembles a token.
+        "s" | "key" | "h" => query_value_looks_like_token(value),
+        // Some signed URLs encode expiry as an epoch in the single-letter e
+        // parameter. Accept that shape, or a compact token, not arbitrary text.
+        "e" => query_value_looks_like_expiry(value) || query_value_looks_like_token(value),
+        // A 40-character hexadecimal value is also a common Git SHA-1
+        // revision. Do not mistake it for an opaque credential under an
+        // otherwise unknown parameter name.
+        _ => query_value_looks_like_token(value),
+    }
+}
+
 /// True when a URL's query looks like it carries a one-shot or signed
-/// credential that a preliminary range request could consume: a known
-/// credential parameter name, or a long token-shaped value under any
-/// name (signed CDN URLs often use opaque single-letter names). Ordinary
-/// query parameters (`dl=1`, `id=...`) keep multi-connection downloads.
+/// credential that a preliminary range request could consume. Known
+/// credential names are authoritative; ambiguous names and unknown names
+/// require token-shaped values. Ordinary path, revision, and ID parameters
+/// keep multi-connection downloads.
 fn query_looks_one_shot(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
     };
-    parsed.query_pairs().any(|(name, value)| {
-        ONE_SHOT_QUERY_NAMES.contains(&name.to_ascii_lowercase().as_str())
-            || (value.len() >= 40
-                && value.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric()
-                        || matches!(byte, b'-' | b'_' | b'+' | b'/' | b'=' | b'.' | b'~')
-                }))
-    })
+    parsed
+        .query_pairs()
+        .any(|(name, value)| query_parameter_looks_one_shot(&name, &value))
 }
 
 pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: StartMode) {
@@ -3203,6 +3259,59 @@ mod signed_query_fresh_download_tests {
                 "signed or token-bearing queries stay single-connection: {url}"
             );
         }
+    }
+
+    #[test]
+    fn ambiguous_query_names_need_credential_shaped_values() {
+        for url in [
+            "https://cdn.example.com/file.mp4?s=section",
+            "https://cdn.example.com/file.mp4?e=108",
+            "https://cdn.example.com/file.mp4?key=logo",
+        ] {
+            assert!(
+                !query_looks_one_shot(url),
+                "short ambiguous values must not force single-connection downloads: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_and_sha1_query_values_under_unknown_names_are_not_credentials() {
+        for url in [
+            "https://cdn.example.com/file.mp4?resource=%2Fopt%2Fmedia%2Farchive%2F2026%2Freleases%2Fstable%2Fsample-video-file.mp4",
+            "https://cdn.example.com/file.mp4?build=0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert!(
+                !query_looks_one_shot(url),
+                "path-like and SHA-1-shaped values under unknown names are not credentials: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn sha1_shaped_values_under_ambiguous_names_are_not_opaque_tokens() {
+        let sha1 = "0123456789abcdef0123456789abcdef01234567";
+        for name in ["s", "e", "key", "h"] {
+            let url = format!("https://cdn.example.com/file.mp4?{name}={sha1}");
+            assert!(
+                !query_looks_one_shot(&url),
+                "SHA-1-shaped revision values should not trigger single-connection mode: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_opaque_hash_parameter_is_treated_as_one_shot() {
+        assert!(query_looks_one_shot(
+            "https://cdn.example.com/file.mp4?h=0123456789abcdef0123456789abcdef"
+        ));
+    }
+
+    #[test]
+    fn long_compact_opaque_token_under_an_unknown_name_is_treated_as_one_shot() {
+        assert!(query_looks_one_shot(
+            "https://cdn.example.com/file.mp4?x=AbCd0123_EfGh4567-AbCd0123_EfGh4567"
+        ));
     }
 
     #[tokio::test]

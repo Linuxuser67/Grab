@@ -4553,10 +4553,12 @@ mod stamp_contained_mtime_tests {
 
         // Without O_NONBLOCK, opening the FIFO for reading blocks until this
         // delayed writer arrives. With O_NONBLOCK, the tested function must
-        // reject the non-regular descriptor immediately.
+        // reject the non-regular descriptor immediately. The writer delay
+        // and assertion bound keep seconds of margin on loaded CI runners;
+        // a blocking regression still fails (it returns only at ~5s).
         let writer_path = fifo.clone();
         let writer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_secs(5));
             std::fs::OpenOptions::new()
                 .write(true)
                 .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -4576,7 +4578,7 @@ mod stamp_contained_mtime_tests {
             "a FIFO must be refused as a non-regular file"
         );
         assert!(
-            elapsed < Duration::from_millis(200),
+            elapsed < Duration::from_secs(2),
             "FIFO open blocked for {elapsed:?}; it must be nonblocking"
         );
         let _ = writer.join().expect("join delayed writer");

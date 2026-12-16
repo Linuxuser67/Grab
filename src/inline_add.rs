@@ -1216,18 +1216,18 @@ async fn lookup_ytdlp_only_inner(
         ),
         None => None,
     };
-    let ytdlp_result = crate::video::fetch_video_infos(
+    let ytdlp_result = crate::video::fetch_video_infos(crate::video::VideoProbeRequest {
         youtube_bin,
         url,
-        browser,
-        login_config_guard
+        cookies_browser: browser,
+        login_config: login_config_guard
             .as_ref()
             .map(|guard| guard.path().to_path_buf()),
         newest_first,
-        proxy,
+        fetch_proxy: proxy,
         referer,
-        None,
-    )
+        cancel: None,
+    })
     .await;
 
     Ok(MediaLookupOutcome::Video(Box::new(VideoLookupResult {
@@ -1370,18 +1370,18 @@ async fn lookup_extractors_inner(
             None => None,
         };
         (
-            crate::video::fetch_video_infos(
+            crate::video::fetch_video_infos(crate::video::VideoProbeRequest {
                 youtube_bin,
-                url.clone(),
-                browser,
-                login_config_guard
+                url: url.clone(),
+                cookies_browser: browser,
+                login_config: login_config_guard
                     .as_ref()
                     .map(|guard| guard.path().to_path_buf()),
                 newest_first,
-                proxy,
+                fetch_proxy: proxy,
                 referer,
-                None,
-            )
+                cancel: None,
+            })
             .await,
             None,
         )

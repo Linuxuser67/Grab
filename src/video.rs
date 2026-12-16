@@ -60,7 +60,7 @@ mod stop_intent_tests {
 /// Facade: spawn plumbing + fetch resolve live in
 /// [`video_spawn`](crate::video_spawn) now.
 /// yt-dlp metadata lookup.
-pub use crate::video_spawn::fetch_video_infos;
+pub(crate) use crate::video_spawn::{fetch_video_infos, VideoProbeRequest};
 #[cfg(test)]
 pub use crate::video_staging::clean_staging;
 pub use crate::video_staging::clean_staging_files;

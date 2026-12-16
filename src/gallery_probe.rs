@@ -15,6 +15,17 @@ use crate::video_spawn::ProcessGroupGuard;
 /// Timeout for the gallery-dl probe (same as the yt-dlp probe).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Inputs for one gallery-dl preview probe.
+#[derive(Default)]
+pub(crate) struct GalleryProbeOptions<'a> {
+    pub(crate) cookies_file: Option<&'a Path>,
+    pub(crate) cookies_browser: Option<&'a str>,
+    pub(crate) user_agent: Option<&'a str>,
+    pub(crate) proxy: Option<&'a crate::net_types::ResolvedProxy>,
+    pub(crate) referer_context: Option<crate::referrer::RefererContext<'a>>,
+    pub(crate) login_config: Option<&'a Path>,
+}
+
 /// Maximum number of items returned by the fast inline preview.
 pub(crate) const GALLERY_PREVIEW_ITEM_LIMIT: usize = 5;
 
@@ -263,23 +274,31 @@ pub async fn probe_gallery(
     cookies_file: Option<&Path>,
     user_agent: Option<&str>,
 ) -> Result<Option<Vec<GalleryItem>>, GalleryError> {
-    probe_gallery_with_proxy(tool, url, cookies_file, None, user_agent, None, None, None).await
+    probe_gallery_with_proxy(
+        tool,
+        url,
+        GalleryProbeOptions {
+            cookies_file,
+            user_agent,
+            ..GalleryProbeOptions::default()
+        },
+    )
+    .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "login joined the established probe parameter list; grouping them would churn every caller"
-)]
-pub async fn probe_gallery_with_proxy(
+pub(crate) async fn probe_gallery_with_proxy(
     tool: &Path,
     url: &str,
-    cookies_file: Option<&Path>,
-    cookies_browser: Option<&str>,
-    user_agent: Option<&str>,
-    proxy: Option<&crate::net_types::ResolvedProxy>,
-    referer_context: Option<crate::referrer::RefererContext<'_>>,
-    login_config: Option<&Path>,
+    options: GalleryProbeOptions<'_>,
 ) -> Result<Option<Vec<GalleryItem>>, GalleryError> {
+    let GalleryProbeOptions {
+        cookies_file,
+        cookies_browser,
+        user_agent,
+        proxy,
+        referer_context,
+        login_config,
+    } = options;
     let mut cmd = tokio::process::Command::new(tool);
     crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
     // A timed-out probe must not leave gallery-dl running: dropping the
@@ -1983,12 +2002,10 @@ done
         let _ = probe_gallery_with_proxy(
             &script,
             "https://example.com/",
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(config),
+            GalleryProbeOptions {
+                login_config: Some(config),
+                ..GalleryProbeOptions::default()
+            },
         )
         .await;
         let argv = std::fs::read_to_string(&argvfile).expect("fake tool never ran");
@@ -2028,12 +2045,7 @@ done
         let err = probe_gallery_with_proxy(
             &script,
             "https://example.com/",
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            GalleryProbeOptions::default(),
         )
         .await
         .expect_err("failed probe must error");

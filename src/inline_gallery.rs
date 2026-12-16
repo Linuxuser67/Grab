@@ -292,18 +292,18 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
     };
     // yt-dlp starts immediately: it uses the handoff jar or
     // --cookies-from-browser, not the exported file below.
-    let ytdlp_fut = crate::video::fetch_video_infos(
-        ctx.youtube_bin,
-        url.clone(),
-        ctx.browser.clone(),
-        ytdlp_config_guard
+    let ytdlp_fut = crate::video::fetch_video_infos(crate::video::VideoProbeRequest {
+        youtube_bin: ctx.youtube_bin,
+        url: url.clone(),
+        cookies_browser: ctx.browser.clone(),
+        login_config: ytdlp_config_guard
             .as_ref()
             .map(|guard| guard.path().to_path_buf()),
-        ctx.newest_first,
-        ctx.proxy.clone(),
-        ctx.referer.clone(),
-        None,
-    );
+        newest_first: ctx.newest_first,
+        fetch_proxy: ctx.proxy.clone(),
+        referer: ctx.referer.clone(),
+        cancel: None,
+    });
     // Resolve a handoff jar or browser selector without spawning an export
     // process, so gallery-dl and yt-dlp can probe concurrently.
     let gallery_fut = async {
@@ -327,12 +327,14 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
             let r = crate::gallery_probe::probe_gallery_with_proxy(
                 &ctx.tool,
                 &url,
-                auth.cookies_path.as_deref(),
-                auth.cookies_browser.as_deref(),
-                auth.user_agent.as_deref(),
-                ctx.proxy.as_ref(),
-                referer_context,
-                gallery_config_guard.as_ref().map(|guard| guard.path()),
+                crate::gallery_probe::GalleryProbeOptions {
+                    cookies_file: auth.cookies_path.as_deref(),
+                    cookies_browser: auth.cookies_browser.as_deref(),
+                    user_agent: auth.user_agent.as_deref(),
+                    proxy: ctx.proxy.as_ref(),
+                    referer_context,
+                    login_config: gallery_config_guard.as_ref().map(|guard| guard.path()),
+                },
             )
             .await
             .map_err(|e| {

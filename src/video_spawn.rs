@@ -268,21 +268,30 @@ pub(crate) async fn fetch_raw_dump_json(
     Ok(value)
 }
 
+/// Borrowed inputs for resolving one video page in the download worker.
+pub(crate) struct VideoPageFetchOptions<'a> {
+    pub(crate) referer: Option<&'a str>,
+    pub(crate) cookies_browser: &'a str,
+    pub(crate) login_config: Option<&'a Path>,
+    pub(crate) timeout: Duration,
+    pub(crate) fetch_proxy: Option<&'a crate::net_types::ResolvedProxy>,
+    pub(crate) playlist_item_id: Option<&'a str>,
+}
+
 /// Strict single-video model for the download worker (full extraction; playlist output selects the picked entry or expands worker-side).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "login joined the established probe parameter list; grouping them would churn every caller"
-)]
 pub(crate) async fn fetch_video_page(
     youtube_bin: &Path,
     url: &str,
-    referer: Option<&str>,
-    cookies_browser: &str,
-    login_config: Option<&Path>,
-    timeout: Duration,
-    fetch_proxy: Option<&crate::net_types::ResolvedProxy>,
-    playlist_item_id: Option<&str>,
+    options: VideoPageFetchOptions<'_>,
 ) -> Result<FetchedVideo, VideoError> {
+    let VideoPageFetchOptions {
+        referer,
+        cookies_browser,
+        login_config,
+        timeout,
+        fetch_proxy,
+        playlist_item_id,
+    } = options;
     let value = fetch_raw_dump_json(
         youtube_bin,
         url,
@@ -343,20 +352,31 @@ impl Drop for AbortOnDrop {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "login joined the established probe parameter list; grouping them would churn every caller"
-)]
-pub async fn fetch_video_infos(
-    youtube_bin: PathBuf,
-    url: String,
-    cookies_browser: String,
-    login_config: Option<PathBuf>,
-    newest_first: bool,
-    fetch_proxy: Option<crate::net_types::ResolvedProxy>,
-    referer: Option<String>,
-    cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+/// Owned inputs for one asynchronous yt-dlp metadata lookup.
+pub(crate) struct VideoProbeRequest {
+    pub(crate) youtube_bin: PathBuf,
+    pub(crate) url: String,
+    pub(crate) cookies_browser: String,
+    pub(crate) login_config: Option<PathBuf>,
+    pub(crate) newest_first: bool,
+    pub(crate) fetch_proxy: Option<crate::net_types::ResolvedProxy>,
+    pub(crate) referer: Option<String>,
+    pub(crate) cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+pub(crate) async fn fetch_video_infos(
+    request: VideoProbeRequest,
 ) -> Result<(ProbeResult, Option<serde_json::Value>), VideoError> {
+    let VideoProbeRequest {
+        youtube_bin,
+        url,
+        cookies_browser,
+        login_config,
+        newest_first,
+        fetch_proxy,
+        referer,
+        cancel,
+    } = request;
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let total_started = std::time::Instant::now();
         let mut version_ms = 0u64;

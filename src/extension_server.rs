@@ -1173,9 +1173,6 @@ fn store_handoff_cookies_at_gen(
     true
 }
 
-/// `--cookies` argv for a URL's staged handoff cookies, if any. Peeks: the
-/// entry stays staged until the download finishes (or is evicted), because
-/// the probe, the subtitle probe and the media download each spawn yt-dlp
 /// True when both URLs share scheme, host, and effective port. The
 /// same-host handoff fallback must not cross origins: the staged jar's
 /// Netscape serialization carries no port, and cookie domain/path/Secure

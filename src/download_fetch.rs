@@ -187,7 +187,7 @@ async fn finish_download(ctx: &FetchCtx, mut size: u64) {
 /// Query parameter names that carry signed or one-shot credentials:
 /// a preliminary range request could consume the credential, so fresh
 /// downloads under these stay single-connection.
-const ONE_SHOT_QUERY_NAMES: [&str; 19] = [
+const ONE_SHOT_QUERY_NAMES: &[&str] = &[
     "sig",
     "signature",
     "token",

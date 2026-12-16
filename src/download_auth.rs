@@ -583,7 +583,7 @@ pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
             format!(
                 "#login:{}:{}",
                 login.username(),
-                digest[..4]
+                digest[..16]
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect::<String>()

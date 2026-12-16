@@ -4451,7 +4451,11 @@ mod probe_json_key_tests {
     fn cookie_probe_identity_uses_a_128_bit_digest_suffix() {
         let suffix = super::cookie_identity_suffix(b"stable test cookie export");
         let digest = suffix.strip_prefix("#cookies:").expect("cookie digest");
-        assert_eq!(digest.len(), 32, "cache identity should retain 128 digest bits");
+        assert_eq!(
+            digest.len(),
+            32,
+            "cache identity should retain 128 digest bits"
+        );
     }
 
     #[test]

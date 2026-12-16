@@ -660,10 +660,12 @@ fn persist_magnet_metadata(info_hash: &str, bytes: &[u8]) -> Result<(), TorrentE
             source,
         }
     })?;
-    archive.sync().map_err(|source| TorrentError::MetadataStorage {
-        message: gettext("Cannot sync magnet metadata directory"),
-        source,
-    })?;
+    archive
+        .sync()
+        .map_err(|source| TorrentError::MetadataStorage {
+            message: gettext("Cannot sync magnet metadata directory"),
+            source,
+        })?;
     Ok(())
 }
 

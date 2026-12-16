@@ -23,6 +23,18 @@ fn jar_cache() -> &'static Mutex<std::collections::HashMap<String, CachedJar>> {
     CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+/// Clone a fresh export under the cache lock, then return the text so parsing
+/// and jar construction happen after the process-wide mutex has been released.
+fn cached_export_text(
+    cache: &Mutex<std::collections::HashMap<String, CachedJar>>,
+    cookies_browser: &str,
+) -> Option<String> {
+    crate::runtime::lock_recover(cache)
+        .get(cookies_browser)
+        .filter(|cached| cached.at.elapsed() < JAR_TTL)
+        .map(|cached| cached.text.clone())
+}
+
 /// Single-flight lock for one browser spec's export: concurrent attempts
 /// queue behind the in-flight export and reuse its snapshot instead of
 /// racing their own subprocess reads against each other.
@@ -436,6 +448,34 @@ async fn stage_cookie_file(
     Some(staged)
 }
 
+#[cfg(test)]
+mod cached_cookie_export_tests {
+    use super::{CachedJar, JAR_TTL, cached_export_text};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    #[test]
+    fn cached_export_snapshot_releases_the_mutex_before_parsing() {
+        let cache = Mutex::new(HashMap::from([(
+            "firefox".to_string(),
+            CachedJar {
+                text: "# Netscape HTTP Cookie File\n".to_string(),
+                at: Instant::now(),
+            },
+        )]));
+
+        let snapshot = cached_export_text(&cache, "firefox");
+
+        assert_eq!(snapshot.as_deref(), Some("# Netscape HTTP Cookie File\n"));
+        assert!(
+            cache.try_lock().is_ok(),
+            "the process-wide cache mutex must be released before the caller parses the snapshot"
+        );
+        assert!(JAR_TTL > std::time::Duration::ZERO);
+    }
+}
+
 /// Cookie jar for one browser spec, cached briefly; `None` means plain requests.
 /// The jar is built fresh from the cached export text on each call, so it is
 /// writable per attempt: Set-Cookie during a download stays in that attempt's
@@ -449,11 +489,8 @@ pub(crate) async fn jar_for_browser(
     if cookies_browser.is_empty() || cookies_browser == "none" {
         return None;
     }
-    if let Some(cached) = crate::runtime::lock_recover(jar_cache())
-        .get(cookies_browser)
-        .filter(|c| c.at.elapsed() < JAR_TTL)
-    {
-        let (jar, _) = jar_from_export(&cached.text);
+    if let Some(export_text) = cached_export_text(jar_cache(), cookies_browser) {
+        let (jar, _) = jar_from_export(&export_text);
         return Some(jar);
     }
     // Validated here (not inside the exporter) so an unknown browser still
@@ -463,11 +500,8 @@ pub(crate) async fn jar_for_browser(
     // its snapshot when it landed fresh instead of exporting again.
     let flight = export_flight(cookies_browser);
     let _flight_guard = flight.lock().await;
-    if let Some(cached) = crate::runtime::lock_recover(jar_cache())
-        .get(cookies_browser)
-        .filter(|c| c.at.elapsed() < JAR_TTL)
-    {
-        let (jar, _) = jar_from_export(&cached.text);
+    if let Some(export_text) = cached_export_text(jar_cache(), cookies_browser) {
+        let (jar, _) = jar_from_export(&export_text);
         return Some(jar);
     }
     // Stamp the export start: a fresher entry that lands while this export
@@ -484,20 +518,27 @@ pub(crate) async fn jar_for_browser(
     .await?;
     let (jar, count) = jar_from_export(&text);
     tracing::debug!(cookies = count, "exported browser cookies");
-    let mut cache = crate::runtime::lock_recover(jar_cache());
-    if let Some(existing) = cache.get(cookies_browser)
-        && existing.at > export_started_at
-    {
-        let (fresh_jar, _) = jar_from_export(&existing.text);
+    let fresher_export = {
+        let mut cache = crate::runtime::lock_recover(jar_cache());
+        if let Some(existing) = cache.get(cookies_browser)
+            && existing.at > export_started_at
+        {
+            Some(existing.text.clone())
+        } else {
+            cache.insert(
+                cookies_browser.to_string(),
+                CachedJar {
+                    text,
+                    at: export_started_at,
+                },
+            );
+            None
+        }
+    };
+    if let Some(export_text) = fresher_export {
+        let (fresh_jar, _) = jar_from_export(&export_text);
         return Some(fresh_jar);
     }
-    cache.insert(
-        cookies_browser.to_string(),
-        CachedJar {
-            text,
-            at: export_started_at,
-        },
-    );
     // Empty jar is valid (logged-out profile): send no Cookie header.
     Some(jar)
 }

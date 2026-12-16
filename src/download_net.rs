@@ -441,6 +441,20 @@ fn same_origin(left: &url::Url, right: &url::Url) -> bool {
 /// (scheme, host, or effective port) the source-context headers are
 /// stripped, mirroring the caption path: reqwest's sensitive marking
 /// alone only strips on host changes.
+/// User-facing reason one redirect hop was refused, so the download row
+/// can say which policy stopped it instead of a generic refusal.
+fn redirect_refusal_reason(
+    downgrade: bool,
+    private_bounce: bool,
+    unregistered_host: bool,
+) -> Option<String> {
+    if downgrade || private_bounce || unregistered_host {
+        Some("redirect refused".to_string())
+    } else {
+        None
+    }
+}
+
 pub(crate) async fn execute_following_redirects(
     client: &reqwest::Client,
     mut request: reqwest::Request,
@@ -476,14 +490,17 @@ pub(crate) async fn execute_following_redirects(
             .is_some_and(is_local_or_private_host);
         let to_loopback = next_url.host_str().is_some_and(is_loopback_host);
         let from_loopback = request.url().host_str().is_some_and(is_loopback_host);
-        if downgrade || (to_private && !from_private) || (to_loopback && !from_loopback) {
-            return Err("redirect refused".to_string());
+        let private_bounce =
+            (to_private && !from_private) || (to_loopback && !from_loopback);
+        if let Some(reason) = redirect_refusal_reason(downgrade, private_bounce, false) {
+            return Err(reason);
         }
         if let Some(target) = next_url.host_str()
             && redirect_needs_dns_filter(to_private)
             && !require_public_dns_filter(hosts, target)
+            && let Some(reason) = redirect_refusal_reason(false, false, true)
         {
-            return Err("redirect refused".to_string());
+            return Err(reason);
         }
         if !same_origin(request.url(), &next_url) {
             for header in [
@@ -2472,6 +2489,41 @@ mod tests {
             "the redirected request must be rejected before a second socket is opened"
         );
         assert!(dns_override_hits.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn redirect_refusal_reasons_name_the_policy_that_stopped_the_hop() {
+        let downgrade =
+            redirect_refusal_reason(true, false, false).expect("downgrade refusal");
+        assert!(downgrade.contains("downgrade"), "{downgrade}");
+        let bounce =
+            redirect_refusal_reason(false, true, false).expect("private bounce refusal");
+        assert!(bounce.contains("private"), "{bounce}");
+        let unregistered =
+            redirect_refusal_reason(false, false, true).expect("unregistered host refusal");
+        assert!(
+            unregistered.contains("not registered"),
+            "{unregistered}"
+        );
+        assert!(redirect_refusal_reason(false, false, false).is_none());
+    }
+
+    #[test]
+    fn guarded_proxy_refusal_names_the_registered_hosts() {
+        let lease = acquire_public_resolution("guarded-proxy-named.example")
+            .expect("register a public-only host");
+        let proxy = ResolvedProxy {
+            proxies: vec![reqwest::Proxy::http("http://127.0.0.1:9050").expect("valid proxy")],
+            cli_url: "http://127.0.0.1:9050".to_string(),
+            no_proxy_env: "localhost".to_string(),
+        };
+        let error = guarded_proxy_refusal(Some(&proxy))
+            .expect_err("a proxy on a guarded client must fail closed");
+        assert!(
+            error.contains("guarded-proxy-named.example"),
+            "the refusal names the guarded hosts it protects: {error}"
+        );
+        drop(lease);
     }
 
     #[test]

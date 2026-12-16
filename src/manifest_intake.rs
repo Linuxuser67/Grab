@@ -647,7 +647,9 @@ fn build_manifest_client(
             referer_context,
             target_url,
         ),
-        (Some(jar), None) => crate::download_net::http_client_with_jar(proxy, jar, referer_context, target_url),
+        (Some(jar), None) => {
+            crate::download_net::http_client_with_jar(proxy, jar, referer_context, target_url)
+        }
         (None, None) => crate::download_net::http_client_for(proxy, referer_context, target_url),
         (None, Some(_)) => {
             Err("A browser User-Agent requires its matching manifest cookie jar".to_string())

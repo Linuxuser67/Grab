@@ -10998,6 +10998,10 @@ segment-2.m4s
         assert!(!staged_write_exceeds_free_space(Some(100), 0, 40));
         assert!(!staged_write_exceeds_free_space(Some(100), 60, 40));
         assert!(staged_write_exceeds_free_space(Some(100), 61, 40));
+        // statvfs reports free bytes after earlier staged writes have
+        // already consumed their space. Only the next unwritten chunk
+        // belongs in this check; adding already_staged double-counts it.
+        assert!(!staged_write_exceeds_free_space(Some(40), 60, 40));
         assert!(!staged_write_exceeds_free_space(Some(0), 0, 0));
         assert!(staged_write_exceeds_free_space(None, 0, 1));
         assert!(staged_write_exceeds_free_space(Some(100), u64::MAX, 1));

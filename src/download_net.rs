@@ -598,7 +598,8 @@ mod browser_referer_tests {
             request
         });
 
-        let client = http_client_for(None, None).expect("build native HTTP client");
+        let client = http_client_for(None, None, &format!("http://{address}/manifest.m3u8"))
+            .expect("build native HTTP client");
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(3),
             client.get(format!("http://{address}/manifest.m3u8")).send(),
@@ -2551,15 +2552,10 @@ mod tests {
     }
 
     #[test]
-    fn redirect_refusal_reasons_name_the_policy_that_stopped_the_hop() {
-        let downgrade = redirect_refusal_reason(true, false, false).expect("downgrade refusal");
-        assert!(downgrade.contains("downgrade"), "{downgrade}");
-        let bounce = redirect_refusal_reason(false, true, false).expect("private bounce refusal");
-        assert!(bounce.contains("private"), "{bounce}");
-        let unregistered =
-            redirect_refusal_reason(false, false, true).expect("unregistered host refusal");
-        assert!(unregistered.contains("not registered"), "{unregistered}");
-        assert!(redirect_refusal_reason(false, false, false).is_none());
+    fn redirect_refusal_variants_name_the_policy_that_stopped_the_hop() {
+        assert!(RedirectRefusal::Downgrade.message().contains("HTTPS downgrade"));
+        assert!(RedirectRefusal::PrivateBounce.message().contains("private"));
+        assert!(RedirectRefusal::UnregisteredHost.message().contains("not registered"));
     }
 
     #[test]

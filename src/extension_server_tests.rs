@@ -1341,9 +1341,15 @@ fn expired_handoff_is_reported_only_without_a_configured_browser() {
     let fresh_at = SystemTime::now();
     let stale_at = fresh_at + HANDOFF_FRESH + Duration::from_secs(1);
 
-    assert!(!handoff_cookies_expired_without_browser_at("none", url, fresh_at));
-    assert!(handoff_cookies_expired_without_browser_at("none", url, stale_at));
-    assert!(!handoff_cookies_expired_without_browser_at("brave", url, stale_at));
+    assert!(!handoff_cookies_expired_without_browser_at(
+        "none", url, fresh_at
+    ));
+    assert!(handoff_cookies_expired_without_browser_at(
+        "none", url, stale_at
+    ));
+    assert!(!handoff_cookies_expired_without_browser_at(
+        "brave", url, stale_at
+    ));
 
     clear_handoff_cookies();
 }

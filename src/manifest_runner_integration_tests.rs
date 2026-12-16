@@ -5663,6 +5663,7 @@ fn source_header_fixture_clients(
             source: "http://api.redgifs.com/watch",
             target: &target,
         }),
+        &target,
     )
     .expect("build primary and headerless resource clients");
     assert!(

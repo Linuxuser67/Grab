@@ -1765,9 +1765,9 @@ mod request_referer_tests {
     #[test]
     fn stamp_request_adds_origin_to_cookie_provider_requests() {
         let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
-        let client = crate::download_net::http_client_with_jar(None, jar, None)
-            .expect("build cookie-backed client");
         let target = "https://media.example.test/video";
+        let client = crate::download_net::http_client_with_jar(None, jar, None, target)
+            .expect("build cookie-backed client");
         let request = super::stamp_request(
             client.get(target),
             "Grab-Test-UA",

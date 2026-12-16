@@ -882,7 +882,7 @@ async fn client_with_browser_jar(
     .await
     {
         Ok(Ok(Some(jar))) => {
-            build_manifest_attempt_clients(proxy, Some(jar), None, referer_context).map(Some)
+            build_manifest_attempt_clients(proxy, Some(jar), None, referer_context, raw_url).map(Some)
         }
         Ok(Ok(None)) => Ok(None),
         Ok(Err(error)) => {
@@ -3679,7 +3679,7 @@ video/720.m3u8
         let cookie_url = Url::parse("http://manifest.example.test/").expect("cookie origin URL");
         let jar = Arc::new(reqwest::cookie::Jar::default());
         jar.add_cookie_str("sid=manifest-fixture", &cookie_url);
-        let client = crate::download_net::http_client_with_jar(Some(&proxy), jar, None)
+        let client = crate::download_net::http_client_with_jar(Some(&proxy), jar, None, cookie_url.as_str())
             .expect("build manifest client with proxy and cookie provider");
 
         let lookup_result = tokio::time::timeout(
@@ -4471,6 +4471,7 @@ mod manifest_attempt_client_tests {
                 "https://player.example.test/watch",
                 "https://cdn.example.test/master.m3u8",
             )),
+            "https://cdn.example.test/master.m3u8",
         )
         .expect("build manifest client pair");
         assert!(
@@ -4478,7 +4479,7 @@ mod manifest_attempt_client_tests {
             "source headers require a headerless resource fallback"
         );
 
-        let without_source = build_manifest_attempt_clients(None, None, None, None)
+        let without_source = build_manifest_attempt_clients(None, None, None, None, "https://cdn.example.test/master.m3u8")
             .expect("build anonymous manifest client");
         assert!(without_source.without_source_headers.is_none());
 
@@ -4490,6 +4491,7 @@ mod manifest_attempt_client_tests {
                 "https://player.example.test/watch",
                 "http://cdn.example.test/master.m3u8",
             )),
+            "http://cdn.example.test/master.m3u8",
         )
         .expect("build client for a target where source headers are suppressed");
         assert!(

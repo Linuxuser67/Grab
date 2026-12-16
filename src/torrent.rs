@@ -1482,15 +1482,7 @@ fn remove_beneath(path: &std::path::Path, folder: &std::path::Path, unlink_targe
         let Some(parent) = stack.last() else {
             return;
         };
-        let fd = match rustix::fs::openat(
-            &parent.fd,
-            component.as_c_str(),
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::DIRECTORY
-                | rustix::fs::OFlags::CLOEXEC
-                | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::empty(),
-        ) {
+        let fd = match crate::dir_fd::openat_dir_nofollow(&parent.fd, component.as_c_str()) {
             Ok(fd) => fd,
             Err(error) => {
                 tracing::debug!(error = %error, "torrent cleanup refused an unsafe or missing parent component");

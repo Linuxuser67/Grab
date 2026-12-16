@@ -151,12 +151,10 @@ fn ensure_manifest_mux_space(
     check_manifest_mux_space(available_bytes, staged_bytes)
 }
 
-/// True when writing `next_chunk` on top of `already_staged` bytes
-/// would exceed the destination filesystem's reported free space.
-/// Unreported free space fails closed.
 /// True when the next unwritten chunk does not fit in the filesystem's
 /// currently available bytes. Already-written staged resources are already
 /// accounted for by statvfs and must not be added again.
+/// Unreported free space fails closed.
 pub(crate) fn staged_write_exceeds_free_space(free: Option<u64>, next_chunk: u64) -> bool {
     match free {
         None => true,

@@ -343,15 +343,6 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Identity argv for a probe at spawn time. The probe-start snapshot keys
-/// the caches, but a handoff arriving during Deno provisioning (including
-/// a cookieless suppression) must be reflected in the yt-dlp spawn itself,
-/// so the spawn identity is resolved again after provisioning instead of
-/// reusing the snapshot verbatim.
-fn spawn_identity_args(_snapshot: &[String], cookies_browser: &str, url: &str) -> Vec<String> {
-    crate::extension_server::ytdlp_spawn_identity(cookies_browser, url)
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "login joined the established probe parameter list; grouping them would churn every caller"
@@ -474,7 +465,7 @@ pub async fn fetch_video_infos(
             deno_result?;
             let phase_started = std::time::Instant::now();
             let spawn_identity_args =
-                spawn_identity_args(&identity_args, &cookies_browser, &url);
+                crate::extension_server::ytdlp_spawn_identity(&cookies_browser, &url);
             // A refreshed identity must not store its result under the
             // snapshot identity's cache keys.
             let (cache_key, playlist_cache_key) = if spawn_identity_args == identity_args {
@@ -1587,7 +1578,7 @@ Traceback (most recent call last):
 
 #[cfg(test)]
 mod raw_dump_tests {
-    use super::{RawDumpOptions, fetch_raw_dump_json, raw_dump_argv, spawn_identity_args};
+    use super::{RawDumpOptions, fetch_raw_dump_json, raw_dump_argv};
     use std::time::Duration;
 
     fn options<'a>(
@@ -1761,7 +1752,7 @@ mod raw_dump_tests {
             std::path::PathBuf::from("/tmp/grab-probe-jar-b"),
             Some("UA-B/2".into()),
         );
-        let refreshed = spawn_identity_args(&snapshot, "none", url);
+        let refreshed = crate::extension_server::ytdlp_spawn_identity("none", url);
         assert!(
             refreshed.iter().any(|arg| arg == "/tmp/grab-probe-jar-b"),
             "spawn identity must be re-resolved, not the pre-suppression snapshot: {refreshed:?}"

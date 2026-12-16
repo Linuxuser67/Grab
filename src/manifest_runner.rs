@@ -676,6 +676,19 @@ mod pre_muxed_hls_ts_tests {
         let encrypted_vod_tracks = tracks(hls_plan(true, false), None, None);
         assert!(!encrypted_vod_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
 
+        let mut low_latency_plan = encrypted_live.clone();
+        low_latency_plan.low_latency = Some(crate::manifest::HlsLowLatencyPlan {
+            unit_ids: Vec::new().into_boxed_slice(),
+            part_target: Some(Duration::from_millis(500)),
+            can_skip_until: None,
+            skipped_segments: None,
+            blocking_reload: None,
+            first_part_independent: None,
+            rendition_reports: Vec::new().into_boxed_slice(),
+        });
+        let low_latency_tracks = tracks(low_latency_plan, None, None);
+        assert!(!low_latency_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));
+
         let encrypted_audio_tracks =
             tracks(hls_plan(false, true), Some(encrypted_live.clone()), None);
         assert!(!encrypted_audio_tracks.should_delegate_live_hls_to_ffmpeg(false, DIRECT_HLS_URL));

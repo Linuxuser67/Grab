@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.2" type="development" date="2026-12-16">
+      <description>
+        <ul>
+          <li>Direct downloads can now embed supplied captions into the finished file when Embed subtitles is on, instead of leaving sidecar files only. Multi-connection downloads are preserved for ordinary query URLs and only paused for signature- or token-bearing queries, and redirect refusals now say whether the stop was an HTTPS downgrade, a private-address bounce, or an unregistered host.</li>
+          <li>Remembered website logins are scoped to the exact origin (scheme, host and port) across same-origin URL edits, credentials are no longer wiped by unrelated URL edits, and orphaned host-only logins saved before this release are cleaned up automatically.</li>
+          <li>Disk-space failures are reported accurately: unreadable free-space reports are terminal errors instead of misleading out-of-space failures, staged downloads are checked chunk by chunk against measured free space, and private metadata files must be owned by the current user before restore trusts them.</li>
+          <li>Caption embedding resolves FFmpeg through the managed toolchain, parentless private writes fail instead of chmodding the working directory, cookie and login cache identities share one digest helper, and several displaced documentation comments were repaired.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.1" type="development" date="2026-12-15">
       <description>
         <ul>

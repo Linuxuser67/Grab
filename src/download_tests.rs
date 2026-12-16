@@ -51,6 +51,12 @@ fn test_locks() -> (
     (lock_queue_file(), lock_main_loop())
 }
 
+/// Build a manual-redirect test client whose DNS policy stays paired with it.
+fn guarded_test_client(url: &str) -> crate::download_net::GuardedClient {
+    crate::download_net::http_client_and_policy_for_manual_redirects(None, url)
+        .expect("build test guarded HTTP client")
+}
+
 #[test]
 fn claim_public_policy_degrades_when_registration_cap_is_full() {
     // Fill the global handoff-host registry to its cap with filler
@@ -6066,11 +6072,11 @@ fn piece_rejects_changed_file_version() {
         server,
     } = spawn_fixture("verc", "v.bin", 300_000, "0", &[], 43);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
-        client: http_client().expect("http client").clone(),
-        public_dns_hosts: crate::download_net::public_dns_policy(),
-        url: format!("http://127.0.0.1:{port}/v.bin"),
+        guarded_client: guarded_test_client(&url),
+        url,
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
@@ -6893,8 +6899,7 @@ fn segmented_destination_mutation_stops_download(mutation: DestinationMutation) 
     let file = dl.join("t.bin");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let ctx = FetchCtx {
-        client: http_client().expect("http client").clone(),
-        public_dns_hosts: crate::download_net::public_dns_policy(),
+        guarded_client: guarded_test_client(&url),
         url,
         dest: file.clone(),
         item_id: 0,
@@ -8499,11 +8504,11 @@ fn direct_mode_ignores_proxy_env() {
     }
     let _env = EnvGuard;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
-        client: http_client().expect("http client").clone(),
-        public_dns_hosts: crate::download_net::public_dns_policy(),
-        url: format!("http://127.0.0.1:{port}/v.bin"),
+        guarded_client: guarded_test_client(&url),
+        url,
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
@@ -8593,11 +8598,11 @@ fn single_connection_skips_probe() {
         server,
     } = spawn_fixture("noprobe", "v.bin", 20_000, "0", &[], 45);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
-        client: http_client().expect("http client").clone(),
-        public_dns_hosts: crate::download_net::public_dns_policy(),
-        url: format!("http://127.0.0.1:{port}/v.bin"),
+        guarded_client: guarded_test_client(&url),
+        url,
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
@@ -10793,11 +10798,11 @@ fn piece_sends_if_range_when_validator_set() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
     let _ = if_range.set("\"test-etag-123\"".to_string());
+    let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
-        client: http_client().expect("http client").clone(),
-        public_dns_hosts: crate::download_net::public_dns_policy(),
-        url: format!("http://127.0.0.1:{port}/v.bin"),
+        guarded_client: guarded_test_client(&url),
+        url,
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
@@ -10849,11 +10854,11 @@ fn piece_rejects_200_after_if_range_mismatch() {
     let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
     // Our validator differs from the server's ETag.
     let _ = if_range.set("\"client-etag\"".to_string());
+    let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
-        client: http_client().expect("http client").clone(),
-        public_dns_hosts: crate::download_net::public_dns_policy(),
-        url: format!("http://127.0.0.1:{port}/v.bin"),
+        guarded_client: guarded_test_client(&url),
+        url,
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
@@ -10911,11 +10916,11 @@ fn piece_rejects_206_with_mismatched_validator() {
     let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
     // Our validator differs from the server's ETag ("server-etag-v2").
     let _ = if_range.set("\"client-etag-v1\"".to_string());
+    let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
-        client: http_client().expect("http client").clone(),
-        public_dns_hosts: crate::download_net::public_dns_policy(),
-        url: format!("http://127.0.0.1:{port}/v.bin"),
+        guarded_client: guarded_test_client(&url),
+        url,
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
@@ -10961,11 +10966,11 @@ fn piece_binds_first_validator_when_session_starts_empty() {
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
+    let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
-        client: http_client().expect("http client").clone(),
-        public_dns_hosts: crate::download_net::public_dns_policy(),
-        url: format!("http://127.0.0.1:{port}/v.bin"),
+        guarded_client: guarded_test_client(&url),
+        url,
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),
@@ -11011,11 +11016,11 @@ fn probe_validator_sent_before_workers() {
         47,
     );
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
-        client: http_client().expect("http client").clone(),
-        public_dns_hosts: crate::download_net::public_dns_policy(),
-        url: format!("http://127.0.0.1:{port}/v.bin"),
+        guarded_client: guarded_test_client(&url),
+        url,
         dest: dl.join("v.bin"),
         item_id: 0,
         handoff_captions: Vec::new(),

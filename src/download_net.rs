@@ -423,7 +423,7 @@ pub(crate) fn http_client_for_manual_redirects(
 pub(crate) fn http_client_and_policy_for_manual_redirects(
     proxy: Option<&ResolvedProxy>,
     target_url: &str,
-) -> Result<(reqwest::Client, PublicDnsPolicy), String> {
+) -> Result<GuardedClient, String> {
     let target_host = target_host_for_proxy_refusal(target_url);
     guarded_proxy_refusal(proxy, &target_host)?;
     let hosts = public_dns_policy();
@@ -432,7 +432,7 @@ pub(crate) fn http_client_and_policy_for_manual_redirects(
     let client = apply_proxies(builder, proxy)
         .build()
         .map_err(|error| error.to_string())?;
-    Ok((client, hosts))
+    Ok(GuardedClient { client, hosts })
 }
 
 /// Jar-backed manual-redirect client paired with its public-DNS policy.
@@ -440,7 +440,7 @@ pub(crate) fn http_client_and_policy_with_jar(
     proxy: Option<&ResolvedProxy>,
     jar: std::sync::Arc<reqwest::cookie::Jar>,
     target_url: &str,
-) -> Result<(reqwest::Client, PublicDnsPolicy), String> {
+) -> Result<GuardedClient, String> {
     let target_host = target_host_for_proxy_refusal(target_url);
     guarded_proxy_refusal(proxy, &target_host)?;
     let hosts = public_dns_policy();
@@ -450,7 +450,7 @@ pub(crate) fn http_client_and_policy_with_jar(
     let client = apply_proxies(builder, proxy)
         .build()
         .map_err(|error| error.to_string())?;
-    Ok((client, hosts))
+    Ok(GuardedClient { client, hosts })
 }
 
 fn same_origin(left: &url::Url, right: &url::Url) -> bool {
@@ -488,7 +488,7 @@ impl RedirectRefusal {
 /// (scheme, host, or effective port) the source-context headers are
 /// stripped, mirroring the caption path: reqwest's sensitive marking
 /// alone only strips on host changes.
-pub(crate) async fn execute_following_redirects(
+async fn execute_following_redirects(
     client: &reqwest::Client,
     mut request: reqwest::Request,
     hosts: &PublicDnsPolicy,
@@ -1285,6 +1285,32 @@ pub(crate) struct PublicDnsHosts {
 }
 
 pub(crate) type PublicDnsPolicy = Arc<Mutex<PublicDnsHosts>>;
+
+/// A manual-redirect HTTP client paired with the DNS policy used by its resolver.
+/// Keeping both values together prevents callers from executing requests with
+/// a policy belonging to another download attempt.
+#[derive(Clone)]
+pub(crate) struct GuardedClient {
+    client: reqwest::Client,
+    hosts: PublicDnsPolicy,
+}
+
+impl GuardedClient {
+    pub(crate) fn get(&self, url: &str) -> reqwest::RequestBuilder {
+        self.client.get(url)
+    }
+
+    pub(crate) fn head(&self, url: &str) -> reqwest::RequestBuilder {
+        self.client.head(url)
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        request: reqwest::Request,
+    ) -> Result<reqwest::Response, String> {
+        execute_following_redirects(&self.client, request, &self.hosts).await
+    }
+}
 const PUBLIC_DNS_HOSTS_CAP: usize = 4096;
 
 pub(crate) fn public_dns_policy() -> PublicDnsPolicy {

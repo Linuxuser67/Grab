@@ -544,23 +544,21 @@ impl DownloadManager {
                 return;
             }
         };
-        let (client, public_dns_hosts) =
-            match crate::download_net::http_client_and_policy_for_manual_redirects(
-                proxy.as_ref(),
-                &url,
-            ) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    item.set_detail(e);
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
-                    return;
-                }
-            };
+        let guarded_client = match crate::download_net::http_client_and_policy_for_manual_redirects(
+            proxy.as_ref(),
+            &url,
+        ) {
+            Ok(pair) => pair,
+            Err(e) => {
+                item.set_detail(e);
+                item.set_status(DownloadStatus::Failed);
+                self.changed();
+                self.start_next();
+                return;
+            }
+        };
         let ctx = FetchCtx {
-            client,
-            public_dns_hosts,
+            guarded_client,
             url: url.clone(),
             dest,
             item_id: item.id(),

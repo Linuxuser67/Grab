@@ -109,7 +109,7 @@ struct PumpState {
     url: String,
     sel_suffix: String,
     // File selection captured at spawn: finish-time cleanup obeys this
-    // snapshot, not the mutable staged map (see finish_cleanup_selection).
+    // snapshot, not the mutable staged map.
     selection: Option<Vec<usize>>,
     last_playlist_progress_refresh: Option<Instant>,
     // Last UI state emitted to the debug log (see `ui_state_should_log`).
@@ -1343,14 +1343,7 @@ impl DownloadManager {
             let mtime = this.server_mtime.borrow_mut().remove(&id);
             let keep_server_date = this.settings.keep_server_date();
             // Snapshot the filter before dropping its row-scoped state.
-            let cleanup_selection = cleanup_torrent
-                .then(|| {
-                    crate::torrent::finish_cleanup_selection(
-                        st.selection.clone(),
-                        crate::torrent::get_selection(&st.url),
-                    )
-                })
-                .flatten();
+            let cleanup_selection = cleanup_torrent.then(|| st.selection.clone()).flatten();
             let finished_path = item.file_path();
             let torrent_dest_dir = item.dest_dir().to_string();
             let torrent_output_dir = item.output_dir().to_string();

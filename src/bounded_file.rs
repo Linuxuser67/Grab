@@ -17,6 +17,40 @@ pub(crate) enum BoundedFileError {
     Io(#[source] io::Error),
 }
 
+/// Tighten an opened, owned metadata file to mode 0600 when required.
+pub(crate) fn tighten_owned_file_mode_with<F>(
+    metadata: &fs::Metadata,
+    require_owned_0600: bool,
+    set_mode: F,
+) -> io::Result<()>
+where
+    F: FnOnce() -> io::Result<()>,
+{
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if require_owned_0600 && metadata.permissions().mode() & 0o777 != 0o600 {
+            set_mode()?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (metadata, require_owned_0600, set_mode);
+    Ok(())
+}
+
+/// Tighten an opened descriptor. The descriptor, not a re-resolved path,
+/// identifies the file whose permissions are changed.
+pub(crate) fn tighten_owned_file_mode(
+    file: &std::fs::File,
+    metadata: &fs::Metadata,
+    require_owned_0600: bool,
+) -> io::Result<()> {
+    tighten_owned_file_mode_with(metadata, require_owned_0600, || {
+        rustix::fs::fchmod(file, rustix::fs::Mode::from_raw_mode(0o600))
+            .map_err(io::Error::from)
+    })
+}
+
 /// Read a regular file without following symlinks or allowing an unbounded read.
 ///
 /// The path is checked before opening to reject special files cheaply. The open
@@ -60,20 +94,6 @@ fn read_bounded_inner(
         Ok(())
     }
 
-    /// Tighten a loose owned file to `0600` on its opened descriptor,
-    /// mirroring the queue-restore precedent for legacy files.
-    fn tighten_owned(file: &std::fs::File, metadata: &fs::Metadata, require_owned_0600: bool) {
-        #[cfg(unix)]
-        if require_owned_0600 {
-            use std::os::unix::fs::PermissionsExt as _;
-            if metadata.permissions().mode() & 0o777 != 0o600 {
-                let _ = rustix::fs::fchmod(file, rustix::fs::Mode::from_raw_mode(0o600));
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = (file, metadata, require_owned_0600);
-    }
-
     let max_bytes = u64::try_from(max_bytes).map_err(|_| BoundedFileError::TooLarge)?;
     let path_metadata = fs::symlink_metadata(path).map_err(BoundedFileError::Io)?;
     if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
@@ -107,7 +127,8 @@ fn read_bounded_inner(
         return Err(BoundedFileError::NotRegularFile);
     }
     check_owned(&metadata, require_owned_0600)?;
-    tighten_owned(&file, &metadata, require_owned_0600);
+    tighten_owned_file_mode(&file, &metadata, require_owned_0600)
+        .map_err(BoundedFileError::Io)?;
     if metadata.len() > max_bytes {
         return Err(BoundedFileError::TooLarge);
     }

@@ -48,6 +48,7 @@ mod settings;
 mod staged_file;
 mod subprocess_proxy;
 mod torrent;
+mod torrent_storage;
 mod ui_util;
 mod update_cache;
 // gallery-dl: image galleries + fallback video downloads.

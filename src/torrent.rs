@@ -1689,11 +1689,20 @@ async fn ensure_session(cfg: SessionConfig) -> Result<Arc<Session>, TorrentError
                 source,
             })?;
             // Fast resume: persist bitfields + session torrents across restarts (orphans swept once the queue is restored).
+            let session_dir = dir.join("session");
+            let default_storage_factory =
+                crate::torrent_storage::factory_for_restores(&session_dir).map_err(|source| {
+                    TorrentError::SessionDirectory {
+                        message: gettext("Cannot read persisted torrent output folders"),
+                        source,
+                    }
+                })?;
             let mut opts = SessionOptions {
                 fastresume: true,
                 persistence: Some(SessionPersistenceConfig::Json {
-                    folder: Some(dir.join("session")),
+                    folder: Some(session_dir),
                 }),
+                default_storage_factory: Some(default_storage_factory),
                 peer_limit,
                 ..Default::default()
             };
@@ -2821,6 +2830,10 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     );
     let opts = AddTorrentOptions {
         output_folder: Some(folder.to_string_lossy().into_owned()),
+        storage_factory: Some(crate::torrent_storage::factory_for_folder(
+            folder.clone(),
+            overwrite,
+        )),
         overwrite,
         // Current preference at add time: running torrents keep theirs.
         peer_limit,

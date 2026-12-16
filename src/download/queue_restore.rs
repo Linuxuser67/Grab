@@ -472,7 +472,7 @@ impl DownloadManager {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            options.custom_flags(libc::O_NOFOLLOW);
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
         let file = options.open(path)?;
         #[cfg(unix)]
@@ -520,7 +520,7 @@ impl DownloadManager {
         // descriptor is tightened and rechecked immediately before reading.
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            use std::os::unix::fs::MetadataExt as _;
             if metadata.uid() != crate::download_net::current_uid() {
                 tracing::warn!("refusing download queue owned by another user");
                 return Ok(None);

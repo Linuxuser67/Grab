@@ -360,10 +360,7 @@ fn guarded_proxy_refusal_message(target_host: &str) -> String {
     )
 }
 
-fn guarded_proxy_refusal(
-    proxy: Option<&ResolvedProxy>,
-    target_host: &str,
-) -> Result<(), String> {
+fn guarded_proxy_refusal(proxy: Option<&ResolvedProxy>, target_host: &str) -> Result<(), String> {
     if !proxy.is_some_and(|proxy| !proxy.proxies.is_empty()) {
         return Ok(());
     }

@@ -581,7 +581,10 @@ pub(crate) fn stamp_contained_mtime(
     let fd = rustix::fs::openat(
         &dir_fd,
         &name,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK,
         rustix::fs::Mode::empty(),
     )?;
     let stat = rustix::fs::fstat(&fd)?;

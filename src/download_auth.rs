@@ -603,7 +603,11 @@ mod tests {
             .expect("valid credentials");
         let suffix = probe_identity_suffix(Some(&login));
         let digest = suffix.rsplit(':').next().expect("digest suffix");
-        assert_eq!(digest.len(), 32, "cache identity should retain 128 digest bits");
+        assert_eq!(
+            digest.len(),
+            32,
+            "cache identity should retain 128 digest bits"
+        );
     }
 
     #[test]

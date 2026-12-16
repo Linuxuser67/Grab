@@ -517,7 +517,11 @@ pub(crate) fn media_filename_from_url(url_str: &str) -> String {
     let Some((stem, extension)) = base.rsplit_once('.') else {
         return base;
     };
-    if stem.is_empty() || !is_quality_label(stem) {
+    let video_extension = extension.to_ascii_lowercase();
+    if stem.is_empty()
+        || !is_quality_label(stem)
+        || !crate::gallery_argv::VIDEO_EXTENSIONS.contains(&video_extension.as_str())
+    {
         return base;
     }
     let mut segments: Vec<String> = Vec::new();

@@ -958,6 +958,19 @@ pub(crate) type ProbeJsonKey = (
 /// Cookie-content identity for probe-JSON caching: `Some` suffix to
 /// fold into the key (empty when anonymous), `None` when the identity
 /// comes from a bare browser profile that cannot be content-bound.
+/// Stable content identity for an exported cookie file. Only a digest is
+/// retained in cache keys; plaintext cookie contents never enter the key.
+fn cookie_identity_suffix(bytes: &[u8]) -> String {
+    let digest = sha2::Sha256::digest(bytes);
+    format!(
+        "#cookies:{}",
+        digest[..4]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
 pub(crate) fn probe_cookie_identity(browser: &str, url: &str) -> Option<String> {
     use sha2::Digest as _;
     let args = crate::extension_server::ytdlp_spawn_identity_at(
@@ -985,14 +998,7 @@ pub(crate) fn probe_cookie_identity(browser: &str, url: &str) -> Option<String> 
         return Some(String::new());
     };
     let bytes = std::fs::read(cookie_path).ok()?;
-    let digest = sha2::Sha256::digest(&bytes);
-    Some(format!(
-        "#cookies:{}",
-        digest[..4]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    ))
+    Some(cookie_identity_suffix(&bytes))
 }
 
 pub(crate) fn probe_json_key(
@@ -4440,6 +4446,13 @@ mod tests;
 mod probe_json_key_tests {
     use super::{probe_cookie_identity, probe_json_key};
     use crate::referrer::SourceIdentity;
+
+    #[test]
+    fn cookie_probe_identity_uses_a_128_bit_digest_suffix() {
+        let suffix = super::cookie_identity_suffix(b"stable test cookie export");
+        let digest = suffix.strip_prefix("#cookies:").expect("cookie digest");
+        assert_eq!(digest.len(), 32, "cache identity should retain 128 digest bits");
+    }
 
     #[test]
     fn probe_cookie_identity_refuses_bare_browser_profile() {

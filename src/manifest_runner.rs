@@ -153,13 +153,11 @@ fn ensure_manifest_mux_space(
 
 /// True when the next unwritten chunk does not fit in the filesystem's
 /// currently available bytes. Already-written staged resources are already
-/// accounted for by statvfs and must not be added again.
-/// Unreported free space fails closed.
-pub(crate) fn staged_write_exceeds_free_space(free: Option<u64>, next_chunk: u64) -> bool {
-    match free {
-        None => true,
-        Some(free) => next_chunk > free,
-    }
+/// accounted for by statvfs and must not be added again. Callers pass the
+/// measured available bytes; unreported space fails closed at the statvfs
+/// call site before this predicate runs.
+pub(crate) fn staged_write_exceeds_free_space(free: u64, next_chunk: u64) -> bool {
+    next_chunk > free
 }
 
 /// Fail closed when the directory filesystem cannot hold the next
@@ -174,10 +172,9 @@ fn ensure_staged_write_space(dir: &Path, next_chunk: u64) -> Result<(), Manifest
     let free = stats.f_bavail.checked_mul(stats.f_frsize).ok_or_else(|| {
         ManifestRunError::Failed("The available disk-space byte count overflowed".to_string())
     })?;
-    if staged_write_exceeds_free_space(Some(free), next_chunk) {
-        let needed = next_chunk;
+    if staged_write_exceeds_free_space(free, next_chunk) {
         return Err(ManifestRunError::Failed(format!(
-            "Not enough free disk space to save this stream (about {needed} bytes are needed; {free} bytes are available)"
+            "Not enough free disk space to save this stream ({free} bytes are available; the next chunk needs {next_chunk} bytes)"
         )));
     }
     Ok(())
@@ -10980,12 +10977,12 @@ segment-2.m4s
 
     #[test]
     fn staged_write_check_uses_remaining_free_space_and_fails_closed() {
-        assert!(!staged_write_exceeds_free_space(Some(100), 40));
-        assert!(!staged_write_exceeds_free_space(Some(40), 40));
-        assert!(staged_write_exceeds_free_space(Some(39), 40));
-        assert!(!staged_write_exceeds_free_space(Some(0), 0));
-        assert!(staged_write_exceeds_free_space(None, 1));
-        assert!(staged_write_exceeds_free_space(Some(100), u64::MAX));
+        assert!(!staged_write_exceeds_free_space(100, 40));
+        assert!(!staged_write_exceeds_free_space(40, 40));
+        assert!(staged_write_exceeds_free_space(39, 40));
+        assert!(!staged_write_exceeds_free_space(0, 0));
+        assert!(staged_write_exceeds_free_space(0, 1));
+        assert!(staged_write_exceeds_free_space(100, u64::MAX));
     }
 
     #[test]

@@ -1721,7 +1721,11 @@ mod tests {
                 .contains("HTTPS downgrade")
         );
         assert!(RedirectRefusal::PrivateBounce.message().contains("private"));
-        assert!(RedirectRefusal::UnregisteredHost.message().contains("not registered"));
+        assert!(
+            RedirectRefusal::UnregisteredHost
+                .message()
+                .contains("not registered")
+        );
     }
 
     #[test]

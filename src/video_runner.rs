@@ -205,6 +205,12 @@ pub async fn run_video_download(
     tx: tokio::sync::mpsc::UnboundedSender<crate::engine_msg::EngineMsg>,
 ) -> Result<VideoOutcome, VideoError> {
     let page_url = job.page_url.clone();
+    if crate::extension_server::handoff_cookies_expired_without_browser(
+        &job.cookies_browser,
+        &job.page_url,
+    ) {
+        return Err(VideoError::expired_handoff_cookies());
+    }
     let outcome = run_video_download_inner(job, gate, abort, tx).await;
     if matches!(outcome, Ok(VideoOutcome::Finished(_))) {
         crate::extension_server::discard_handoff_cookies_async(&page_url);
@@ -223,6 +229,12 @@ pub async fn run_video_playlist_download(
     tx: tokio::sync::mpsc::UnboundedSender<crate::engine_msg::EngineMsg>,
 ) -> Result<VideoOutcome, VideoError> {
     let page_url = job.page_url.clone();
+    if crate::extension_server::handoff_cookies_expired_without_browser(
+        &job.cookies_browser,
+        &job.page_url,
+    ) {
+        return Err(VideoError::expired_handoff_cookies());
+    }
     let outcome = run_video_playlist_download_inner(job, state, gate, abort, tx).await;
     if matches!(outcome, Ok(VideoOutcome::Finished(_))) {
         crate::extension_server::discard_handoff_cookies_async(&page_url);

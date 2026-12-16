@@ -11,7 +11,7 @@ pub(crate) enum BoundedFileError {
     NotRegularFile,
     #[error("file exceeds the configured size limit")]
     TooLarge,
-    #[error("file is not owned by the current user with owner-only permissions")]
+    #[error("file is not owned by the current user")]
     NotOwned,
     #[error("file read failed: {0}")]
     Io(#[source] io::Error),
@@ -72,9 +72,11 @@ pub(crate) fn read_regular_file_bounded(
     read_bounded_inner(path, max_bytes, false)
 }
 
-/// [`read_regular_file_bounded`] plus a current-uid + `0600` requirement,
-/// checked before open and again on the opened descriptor. For private
-/// metadata records whose contents authorize cleanup or adoption.
+/// [`read_regular_file_bounded`] plus a current-uid requirement, checked
+/// before open and again on the opened descriptor, and `0600` tightening
+/// applied to the opened file (mode is enforced by tightening, not by
+/// rejecting a loose-but-owned file). For private metadata records whose
+/// contents authorize cleanup or adoption.
 pub(crate) fn read_owned_regular_file_bounded(
     path: &Path,
     max_bytes: usize,
@@ -135,6 +137,10 @@ fn read_bounded_inner(
         return Err(BoundedFileError::NotRegularFile);
     }
     check_owned(&metadata, require_owned_0600)?;
+    // Tightening failure is fatal on purpose (#1577): a filesystem that
+    // refuses fchmod (vfat/exFAT, some FUSE mounts) cannot hold private
+    // metadata at 0600, so restore treats the record as unreadable rather
+    // than trusting a loose file.
     tighten_owned_file_mode(&file, &metadata, require_owned_0600).map_err(BoundedFileError::Io)?;
     if metadata.len() > max_bytes {
         return Err(BoundedFileError::TooLarge);

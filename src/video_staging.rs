@@ -326,10 +326,6 @@ pub(crate) fn ensure_real_staging_leaf(dir: &Path) -> Result<(), VideoError> {
     }
 }
 
-/// The staging root itself must be a real directory. Canonicalizing a symlinked
-/// root would make the containment check self-validating (the link target
-/// trivially starts with itself), so a planted `.grab-video` link could divert
-/// staging writes — and, worse, orphan-sweep deletions — anywhere.
 /// A real staging root owned by the current uid. A missing root is
 /// fine (nothing to sweep); a foreign-owned root is not trusted with
 /// deletions. Loose-but-owned legacy roots still sweep: manifest
@@ -355,6 +351,10 @@ fn staging_root_is_owned(root: &Path) -> bool {
     }
 }
 
+/// The staging root itself must be a real directory. Canonicalizing a symlinked
+/// root would make the containment check self-validating (the link target
+/// trivially starts with itself), so a planted `.grab-video` link could divert
+/// staging writes — and, worse, orphan-sweep deletions — anywhere.
 fn staging_root_is_real(root: &Path) -> bool {
     match std::fs::symlink_metadata(root) {
         // symlink_metadata does not follow the final component, so a symlink

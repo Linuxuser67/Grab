@@ -2317,7 +2317,7 @@ pub(crate) async fn fetch_piece(
     let mut last_err = Retryable(gettext("Empty response"));
     for _ in 0..PIECE_TRIES {
         let mut builder = ctx
-            .client
+            .guarded_client
             .get(&ctx.url)
             .header("Range", format!("bytes={start}-{end}"));
         // If-Range: a changed object returns 200 instead of 206, which the

@@ -1803,7 +1803,18 @@ fn edit_invalidates_lookup(last: &str, text: &str, looking_up: bool) -> bool {
 /// True when a settled URL edit must wipe sign-in credentials typed for
 /// the previous URL, whether or not a lookup was in flight.
 fn settled_edit_wipes_credentials(last: &str, text: &str) -> bool {
-    text != last
+    if text == last {
+        return false;
+    }
+    match (
+        crate::secret_login::origin_key(last),
+        crate::secret_login::origin_key(text),
+    ) {
+        (Some(last_origin), Some(new_origin)) => last_origin != new_origin,
+        // If either side is not a URL with a usable origin, fail closed:
+        // a text change must not carry credentials into an unknown target.
+        _ => true,
+    }
 }
 
 /// Flip the lookup state and lock editing while it resolves. An accidental
@@ -7524,11 +7535,15 @@ mod tests {
     }
 
     #[test]
-    fn settled_url_edit_without_lookup_wipes_credentials() {
+    fn settled_url_edit_without_lookup_preserves_same_origin_credentials() {
         let last = "https://example.com/a";
-        assert!(settled_edit_wipes_credentials(
+        assert!(!settled_edit_wipes_credentials(
             last,
             "https://example.com/b"
+        ));
+        assert!(settled_edit_wipes_credentials(
+            last,
+            "https://other.example.com/b"
         ));
         assert!(!settled_edit_wipes_credentials(last, last));
         assert!(settled_edit_wipes_credentials(last, ""));

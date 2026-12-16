@@ -90,8 +90,11 @@ flatpak run org.flatpak.Builder --user --install \
   build build-aux/io.github.linuxuser67.Grab.json
 flatpak run io.github.linuxuser67.Grab --help
 # 4. Publish the release; CI (.github/workflows/flatpak.yml) clean-builds
-#    the bundle from the tag and attaches Grab.flatpak itself:
-gh release create <tag> --title "Grab <tag>" --notes "..."
+#    the bundle from the tag and attaches Grab.flatpak itself. Follow
+#    previous releases: the title is the bare tag, and the notes are the
+#    new metainfo entry's bullets under "## What's Changed", ending with
+#    the Full Changelog compare link (no hand-written prose body):
+gh release create <tag> --title "<tag>" --notes-file <notes>
 # Rebuild/attach again later without a new release:
 gh workflow run flatpak.yml -f tag=<tag>
 ```

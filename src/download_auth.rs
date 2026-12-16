@@ -598,6 +598,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn login_probe_identity_uses_a_128_bit_digest_suffix() {
+        let login = LoginCredentials::new("alice@example.com".into(), "password-one".into())
+            .expect("valid credentials");
+        let suffix = probe_identity_suffix(Some(&login));
+        let digest = suffix.rsplit(':').next().expect("digest suffix");
+        assert_eq!(digest.len(), 32, "cache identity should retain 128 digest bits");
+    }
+
+    #[test]
     fn hint_matches_youtube_bot_check() {
         let hint = auth_failure_hint(
             "ERROR: [youtube] abc: Sign in to confirm you're not a bot. \

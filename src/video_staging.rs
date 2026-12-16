@@ -2135,7 +2135,13 @@ fn write_private_blocking(parent: Option<&Path>, path: &Path, bytes: &[u8]) -> s
             ensure_private_dir(parent)?;
             open_private_dir_fd(parent)?
         }
-        None => open_private_dir_fd(Path::new("."))?,
+        // A bare filename has no directory to bind to; refuse instead of
+        // opening (and fchmodding) the process working directory.
+        None => {
+            return Err(std::io::Error::other(
+                "private file path has no parent directory",
+            ));
+        }
     };
     let temp = private_temp_path(path);
     let (Some(tmp_os), Some(name_os)) = (temp.file_name(), path.file_name()) else {

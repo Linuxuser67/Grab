@@ -115,13 +115,13 @@ impl FetchCtx {
 
 /// Stage and publish optional browser captions before the queue marks the row
 /// complete. Caption failures are deliberately isolated from the media result.
-async fn finish_download(ctx: &FetchCtx, size: u64) {
+async fn finish_download(ctx: &FetchCtx, mut size: u64) {
     // Tracks stamped before a pairing rotation belong to the revoked
     // secret: never fetch or publish them after the rotation.
     let stale_pairing_captions = ctx.handoff_captions.first().is_some_and(|caption| {
         caption.pairing_generation != crate::extension_server::pairing_generation()
     });
-    let caption_sidecars = if ctx.handoff_captions.is_empty() || stale_pairing_captions {
+    let mut caption_sidecars = if ctx.handoff_captions.is_empty() || stale_pairing_captions {
         Vec::new()
     } else {
         // Resolve into an owned String first: an AppSettings temporary held
@@ -152,6 +152,29 @@ async fn finish_download(ctx: &FetchCtx, size: u64) {
             }
         }
     };
+    // Direct downloads keep published captions as sidecars unless the user
+    // opted into embedding; embedding drops the sidecars it consumed.
+    let embed_subs = crate::settings::AppSettings::new().embed_subs();
+    if embed_subs && !caption_sidecars.is_empty() {
+        match crate::caption_intake::embed_published_caption_sidecars(
+            &ctx.dest,
+            &caption_sidecars,
+            ctx.item_id,
+        )
+        .await
+        {
+            Ok(true) => {
+                caption_sidecars.clear();
+                if let Ok(metadata) = tokio::fs::metadata(&ctx.dest).await {
+                    size = metadata.len();
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(item_id = ctx.item_id, error = %error, "direct-download caption embed skipped; keeping sidecars");
+            }
+        }
+    }
     crate::extension_server::discard_handoff_cookies_async(&ctx.url);
     ctx.tx
         .send(EngineMsg::Finished {

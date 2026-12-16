@@ -1943,7 +1943,9 @@ mod tests {
             // Headers and a short body prefix arrive promptly; the response
             // then remains open without completing its declared body.
             stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nx")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nx",
+                )
                 .unwrap();
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(3)))

@@ -612,11 +612,7 @@ fn magnet_metadata_path_in(dir: &Path, info_hash: &str) -> Option<PathBuf> {
 /// Persist validated magnet metainfo atomically so completion cleanup and later queue actions can resolve file paths.
 /// Write magnet metadata to a newly-created archive entry and sync its contents.
 /// The caller owns cleanup of a partial entry if this operation fails.
-fn write_magnet_metadata_temp<F>(
-    archive: &ArchiveDir,
-    temp_name: &str,
-    write: F,
-) -> io::Result<()>
+fn write_magnet_metadata_temp<F>(archive: &ArchiveDir, temp_name: &str, write: F) -> io::Result<()>
 where
     F: FnOnce(&mut std::fs::File) -> io::Result<()>,
 {

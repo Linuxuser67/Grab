@@ -3221,6 +3221,47 @@ mod signed_query_fresh_download_tests {
         }
     }
 
+    #[test]
+    fn ambiguous_query_names_need_credential_shaped_values() {
+        for url in [
+            "https://cdn.example.com/file.mp4?s=section",
+            "https://cdn.example.com/file.mp4?e=108",
+            "https://cdn.example.com/file.mp4?key=logo",
+        ] {
+            assert!(
+                !query_looks_one_shot(url),
+                "short ambiguous values must not force single-connection downloads: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_and_revision_query_values_are_not_mistaken_for_credentials() {
+        for url in [
+            "https://cdn.example.com/file.mp4?file=%2Fopt%2Fmedia%2Farchive%2F2026%2Freleases%2Fstable%2Fsample-video-file.mp4",
+            "https://cdn.example.com/file.mp4?revision=0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert!(
+                !query_looks_one_shot(url),
+                "path-like and Git revision values are not one-shot credentials: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_opaque_hash_parameter_is_treated_as_one_shot() {
+        assert!(query_looks_one_shot(
+            "https://cdn.example.com/file.mp4?h=0123456789abcdef0123456789abcdef"
+        ));
+    }
+
+    #[test]
+    fn long_compact_opaque_token_under_an_unknown_name_is_treated_as_one_shot() {
+        assert!(query_looks_one_shot(
+            "https://cdn.example.com/file.mp4?x=AbCd0123_EfGh4567-AbCd0123_EfGh4567"
+        ));
+    }
+
     #[tokio::test]
     async fn fresh_query_signed_download_uses_transfer_get_without_range_preflight() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))

@@ -517,7 +517,11 @@ pub(crate) fn media_filename_from_url(url_str: &str) -> String {
     let Some((stem, extension)) = base.rsplit_once('.') else {
         return base;
     };
-    if stem.is_empty() || !is_quality_label(stem) {
+    let video_extension = extension.to_ascii_lowercase();
+    if stem.is_empty()
+        || !is_quality_label(stem)
+        || !crate::gallery_argv::VIDEO_EXTENSIONS.contains(&video_extension.as_str())
+    {
         return base;
     }
     let mut segments: Vec<String> = Vec::new();
@@ -1477,6 +1481,18 @@ mod url_title_tests {
         assert_eq!(
             title_from_manifest_url("https://cdn.example.test/media/feature/1080p/index.m3u8"),
             "feature"
+        );
+    }
+
+    #[test]
+    fn media_filename_from_url_preserves_non_video_quality_named_files() {
+        assert_eq!(
+            media_filename_from_url("https://cdn.example.test/reports/hd.pdf"),
+            "hd.pdf"
+        );
+        assert_eq!(
+            media_filename_from_url("https://cdn.example.test/backups/720p.zip"),
+            "720p.zip"
         );
     }
 

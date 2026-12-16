@@ -451,6 +451,10 @@ async fn single_loop(
                         ctx.tx.send(EngineMsg::FailedDestination(problem)).ok();
                         return;
                     }
+                    AttemptFail::Fatal(message) => {
+                        ctx.tx.send(EngineMsg::Failed(message)).ok();
+                        return;
+                    }
                     AttemptFail::Retryable(e) | AttemptFail::Throttled(e) => e,
                 };
                 *tries -= 1;
@@ -544,6 +548,10 @@ async fn multi_loop(
             }
             Err(AttemptFail::Destination(problem)) => {
                 ctx.tx.send(EngineMsg::FailedDestination(problem)).ok();
+                return false;
+            }
+            Err(AttemptFail::Fatal(message)) => {
+                ctx.tx.send(EngineMsg::Failed(message)).ok();
                 return false;
             }
             Err(AttemptFail::Retryable(e)) => {
@@ -2012,6 +2020,32 @@ fn validator_match(
 /// True when accepting `chunk_len` more bytes would pass the declared
 /// total. Unknown totals are unbounded here; the write loop guards those
 /// with a free-space reserve instead.
+/// Result of checking the destination's available byte count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FreeSpaceStatus {
+    Fits,
+    Insufficient,
+    Unavailable,
+}
+
+fn free_space_status(total: Option<u64>, downloaded: u64, free: Option<u64>) -> FreeSpaceStatus {
+    let Some(free) = free else {
+        return FreeSpaceStatus::Unavailable;
+    };
+    let exceeds = match total {
+        Some(total) => {
+            let remaining = total.saturating_sub(downloaded);
+            free < remaining.saturating_add(MIN_UNKNOWN_TOTAL_RESERVE_BYTES)
+        }
+        None => free < unknown_total_reserve(downloaded),
+    };
+    if exceeds {
+        FreeSpaceStatus::Insufficient
+    } else {
+        FreeSpaceStatus::Fits
+    }
+}
+
 /// True when the destination filesystem cannot hold the rest of a
 /// download (declared remaining plus the floor reserve, or the
 /// unknown-total reserve), including when free space is unreported.
@@ -2020,13 +2054,25 @@ pub(crate) fn declared_total_exceeds_free_space(
     downloaded: u64,
     free: Option<u64>,
 ) -> bool {
-    match (total, free) {
-        (_, None) => true,
-        (Some(total), Some(free)) => {
-            let remaining = total.saturating_sub(downloaded);
-            free < remaining.saturating_add(MIN_UNKNOWN_TOTAL_RESERVE_BYTES)
-        }
-        (None, Some(free)) => free < unknown_total_reserve(downloaded),
+    free_space_status(total, downloaded, free) != FreeSpaceStatus::Fits
+}
+
+/// Check free space without conflating an unreported capacity with a full disk.
+/// Both cases fail closed, but an unavailable measurement is terminal because
+/// repeating the same filesystem query cannot create a reliable capacity value.
+fn ensure_declared_free_space(
+    total: Option<u64>,
+    downloaded: u64,
+    path: &std::path::Path,
+) -> Result<(), AttemptFail> {
+    match free_space_status(total, downloaded, free_space_at(path)) {
+        FreeSpaceStatus::Fits => Ok(()),
+        FreeSpaceStatus::Insufficient => Err(AttemptFail::Retryable(gettext(
+            "Not enough free space to finish the download",
+        ))),
+        FreeSpaceStatus::Unavailable => Err(AttemptFail::Fatal(gettext(
+            "Could not determine available free disk space; download stopped",
+        ))),
     }
 }
 
@@ -2204,13 +2250,17 @@ pub(crate) enum AttemptFail {
     Retryable(String),
     Throttled(String),
     Changed(String),
+    Fatal(String),
     Destination(DestinationProblem),
 }
 
 impl AttemptFail {
     fn into_message(self) -> String {
         match self {
-            Self::Retryable(message) | Self::Throttled(message) | Self::Changed(message) => message,
+            Self::Retryable(message)
+            | Self::Throttled(message)
+            | Self::Changed(message)
+            | Self::Fatal(message) => message,
             Self::Destination(problem) => problem.message(),
         }
     }

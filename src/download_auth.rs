@@ -598,6 +598,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sha256_hex_prefix_is_the_first_16_digest_bytes_in_hex() {
+        use sha2::Digest as _;
+        for input in [&b"stable test cookie export"[..], b""] {
+            let digest = sha2::Sha256::digest(input);
+            let expected: String = digest[..16]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(sha256_hex_prefix(input), expected);
+        }
+    }
+
+    #[test]
     fn login_probe_identity_uses_a_128_bit_digest_suffix() {
         let login = LoginCredentials::new("alice@example.com".into(), "password-one".into())
             .expect("valid credentials");

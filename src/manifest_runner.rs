@@ -10980,12 +10980,12 @@ segment-2.m4s
 
     #[test]
     fn staged_write_check_uses_remaining_free_space_and_fails_closed() {
-        assert!(!staged_write_exceeds_free_space(Some(100), 40));
-        assert!(!staged_write_exceeds_free_space(Some(40), 40));
-        assert!(staged_write_exceeds_free_space(Some(39), 40));
-        assert!(!staged_write_exceeds_free_space(Some(0), 0));
-        assert!(staged_write_exceeds_free_space(None, 1));
-        assert!(staged_write_exceeds_free_space(Some(100), u64::MAX));
+        assert!(!staged_write_exceeds_free_space(100, 40));
+        assert!(!staged_write_exceeds_free_space(40, 40));
+        assert!(staged_write_exceeds_free_space(39, 40));
+        assert!(!staged_write_exceeds_free_space(0, 0));
+        assert!(staged_write_exceeds_free_space(0, 1));
+        assert!(staged_write_exceeds_free_space(100, u64::MAX));
     }
 
     #[test]

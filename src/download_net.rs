@@ -2637,7 +2637,10 @@ mod tests {
         )
         .err()
         .expect("manual-redirect direct download must fail closed with a proxy");
-        assert!(error.contains("manual-redirect-download.example"), "{error}");
+        assert!(
+            error.contains("manual-redirect-download.example"),
+            "{error}"
+        );
         drop(lease);
     }
 
@@ -2658,8 +2661,10 @@ mod tests {
         )
         .err()
         .expect("jar-backed manual-redirect direct download must fail closed with a proxy");
-        assert!(error.contains("jar-manual-redirect-download.example"), "{error}");
+        assert!(
+            error.contains("jar-manual-redirect-download.example"),
+            "{error}"
+        );
         drop(lease);
     }
-
 }

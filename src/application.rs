@@ -91,8 +91,7 @@ async fn fetch_remote_torrent_bytes(
     {
         use futures_util::StreamExt as _;
         let mut stream = resp.bytes_stream();
-        let body_deadline =
-            tokio::time::Instant::now() + timeout.saturating_sub(started.elapsed());
+        let body_deadline = tokio::time::Instant::now() + timeout.saturating_sub(started.elapsed());
         loop {
             let next = tokio::time::timeout_at(body_deadline, stream.next())
                 .await

@@ -1715,7 +1715,11 @@ mod tests {
 
     #[test]
     fn redirect_refusal_reasons_are_explicit_variants() {
-        assert!(RedirectRefusal::Downgrade.message().contains("HTTPS downgrade"));
+        assert!(
+            RedirectRefusal::Downgrade
+                .message()
+                .contains("HTTPS downgrade")
+        );
         assert!(RedirectRefusal::PrivateBounce.message().contains("private"));
         assert!(RedirectRefusal::UnregisteredHost.message().contains("not registered"));
     }

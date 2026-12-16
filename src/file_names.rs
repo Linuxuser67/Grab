@@ -399,12 +399,12 @@ pub(crate) fn title_from_url(url_str: &str) -> String {
 /// every video on such a site shares it, so it cannot identify a file alone.
 fn is_quality_label(stem: &str) -> bool {
     let lower = stem.to_ascii_lowercase();
-    matches!(lower.as_str(), "sd" | "hd" | "fhd" | "uhd" | "ld" | "2k" | "4k" | "8k")
-        || lower.strip_suffix('p').is_some_and(|height| {
-            !height.is_empty()
-                && height.len() <= 4
-                && height.bytes().all(|byte| byte.is_ascii_digit())
-        })
+    matches!(
+        lower.as_str(),
+        "sd" | "hd" | "fhd" | "uhd" | "ld" | "2k" | "4k" | "8k"
+    ) || lower.strip_suffix('p').is_some_and(|height| {
+        !height.is_empty() && height.len() <= 4 && height.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// True when a path stem carries no identity: a generic manifest endpoint
@@ -465,12 +465,9 @@ pub(crate) fn title_from_manifest_url(url_str: &str) -> String {
     {
         return finish(format!("{parent} {last}"));
     }
-    let path_title = stems
-        .iter()
-        .rev()
-        .find_map(|stem| {
-            (!stem.is_empty() && !is_generic_manifest_stem(stem)).then(|| stem.to_string())
-        });
+    let path_title = stems.iter().rev().find_map(|stem| {
+        (!stem.is_empty() && !is_generic_manifest_stem(stem)).then(|| stem.to_string())
+    });
     let candidate = path_title.unwrap_or_else(|| {
         let host = parsed.host_str().unwrap_or("video").strip_prefix("www.");
         host.unwrap_or_else(|| parsed.host_str().unwrap_or("video"))
@@ -531,8 +528,7 @@ pub(crate) fn media_filename_from_url(url_str: &str) -> String {
         .find_map(|segment| {
             let decoded = percent_decode(segment);
             let decoded = decoded.trim_matches('.');
-            (!decoded.is_empty() && !is_generic_manifest_stem(decoded))
-                .then(|| decoded.to_string())
+            (!decoded.is_empty() && !is_generic_manifest_stem(decoded)).then(|| decoded.to_string())
         });
     match parent {
         Some(parent) => format!("{parent}-{stem}.{extension}"),
@@ -1497,9 +1493,8 @@ mod url_title_tests {
 
     #[test]
     fn media_filename_from_url_sanitizes_encoded_parent_separators() {
-        let filename = media_filename_from_url(
-            "https://cdn.example.test/v2/gifs/video%2Fsubfolder/sd.mp4",
-        );
+        let filename =
+            media_filename_from_url("https://cdn.example.test/v2/gifs/video%2Fsubfolder/sd.mp4");
 
         assert_eq!(filename, "video_subfolder-sd.mp4");
         assert!(sane_filename(&filename), "unsafe filename: {filename:?}");

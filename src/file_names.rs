@@ -465,7 +465,11 @@ pub(crate) fn title_from_manifest_url(url_str: &str) -> String {
             .find(|stem| !stem.is_empty() && !is_generic_manifest_stem(stem));
         let candidate = match parent {
             Some(parent) => format!("{parent} {last}"),
-            None => last.to_string(),
+            None => {
+                let host = parsed.host_str().unwrap_or("video");
+                let host = host.strip_prefix("www.").unwrap_or(host);
+                format!("{} {last}", host.replace('.', " "))
+            }
         };
         return finish(candidate);
     }
@@ -539,9 +543,15 @@ pub(crate) fn media_filename_from_url(url_str: &str) -> String {
             (!decoded.is_empty() && !is_generic_manifest_stem(decoded))
                 .then(|| sanitize_folder_name(decoded))
         });
+    let parent = parent.or_else(|| {
+        let parsed = url::Url::parse(url_str).ok()?;
+        let host = parsed.host_str()?;
+        let host = host.strip_prefix("www.").unwrap_or(host);
+        Some(sanitize_folder_name(host))
+    });
     match parent {
-        Some(parent) => format!("{parent}-{stem}.{extension}"),
-        None => base,
+        Some(parent) if !parent.is_empty() => format!("{parent}-{stem}.{extension}"),
+        _ => base,
     }
 }
 
@@ -1472,10 +1482,11 @@ mod url_title_tests {
             title_from_manifest_url("https://cdn.example.test/media/feature/720p.m3u8"),
             "feature 720p"
         );
-        // No descriptive parent: the label stands alone.
+        // No descriptive parent: retain the host-derived context rather
+        // than collapsing every quality-only URL on the CDN to "sd".
         assert_eq!(
             title_from_manifest_url("https://cdn.example.test/sd.m3u8"),
-            "sd"
+            "cdn example test sd"
         );
         // Generic endpoints still collapse to the parent alone.
         assert_eq!(
@@ -1508,7 +1519,7 @@ mod url_title_tests {
         );
         assert_eq!(
             media_filename_from_url("https://cdn.example.test/sd.mp4"),
-            "sd.mp4"
+            "cdn.example.test-sd.mp4"
         );
     }
 

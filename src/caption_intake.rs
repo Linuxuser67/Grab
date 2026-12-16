@@ -296,11 +296,187 @@ pub(crate) fn caption_sidecar_paths_for_media(media: &Path, suffixes: &[String])
 /// sidecars into a copy of the media. `None` when the container cannot
 /// carry text subtitles or no sidecars were supplied.
 pub(crate) fn direct_subtitle_embed_argv(
-    _media: &Path,
-    _sidecars: &[PathBuf],
-    _output: &Path,
+    media: &Path,
+    sidecars: &[PathBuf],
+    output: &Path,
 ) -> Option<Vec<String>> {
+    if sidecars.is_empty() {
+        return None;
+    }
+    let extension = media.extension()?.to_str()?.to_ascii_lowercase();
+    let (subtitle_codec, container_format): (&str, &str) = match extension.as_str() {
+        "mp4" | "m4v" | "mov" => ("mov_text", "mp4"),
+        "mkv" => ("copy", "matroska"),
+        "webm" => ("webvtt", "webm"),
+        _ => return None,
+    };
+    let mut args: Vec<String> = Vec::new();
+    for arg in ["-hide_banner", "-loglevel", "error", "-y", "-i"] {
+        args.push(arg.to_string());
+    }
+    args.push(media.to_string_lossy().into_owned());
+    for sidecar in sidecars {
+        args.push("-i".to_string());
+        args.push(sidecar.to_string_lossy().into_owned());
+    }
+    for arg in ["-map", "0:v:0?", "-map", "0:a?", "-c", "copy"] {
+        args.push(arg.to_string());
+    }
+    for (index, sidecar) in sidecars.iter().enumerate() {
+        args.push("-map".to_string());
+        args.push(format!("{}:s:0", index + 1));
+        args.push(format!("-metadata:s:s:{index}"));
+        args.push(format!("language={}", sidecar_language(sidecar)));
+        args.push(format!("-disposition:s:{index}"));
+        args.push(if index == 0 { "default" } else { "none" }.to_string());
+    }
+    for arg in ["-c:s", subtitle_codec] {
+        args.push(arg.to_string());
+    }
+    if container_format == "mp4" {
+        for arg in ["-movflags", "+faststart"] {
+            args.push(arg.to_string());
+        }
+    }
+    args.push("-f".to_string());
+    args.push(container_format.to_string());
+    args.push(output.to_string_lossy().into_owned());
+    Some(args)
+}
+
+/// Language segment of a published `{stem}.{language}.{format}` sidecar,
+/// sanitized like the intake language; `und` when nothing usable remains.
+fn sidecar_language(sidecar: &Path) -> String {
+    let Some(name) = sidecar.file_name().and_then(|name| name.to_str()) else {
+        return "und".to_string();
+    };
+    let Some((stem, _format)) = name.rsplit_once('.') else {
+        return "und".to_string();
+    };
+    let language: String = stem
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .bytes()
+        .filter(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        .map(char::from)
+        .take(35)
+        .collect();
+    if language.is_empty() {
+        "und".to_string()
+    } else {
+        language
+    }
+}
+
+/// Reserve a `.grab-embed-*` scratch path beside the media with
+/// create-new semantics so a user file is never clobbered.
+fn reserve_embed_scratch(
+    directory: &Path,
+    item_id: u64,
+    tag: &str,
+    extension: &str,
+) -> Option<PathBuf> {
+    for attempt in 0..16u64 {
+        let file_name = format!(".grab-embed-{item_id}-{attempt}.{tag}.{extension}");
+        if !crate::file_names::is_single_component(&file_name) {
+            return None;
+        }
+        let path = directory.join(file_name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        if options.open(&path).is_ok() {
+            return Some(path);
+        }
+    }
     None
+}
+
+/// Mux every recorded sidecar into the completed direct media file and
+/// remove the sidecars. `Ok(false)` means the container or a missing
+/// sidecar makes embedding inapplicable, so the caller keeps the
+/// sidecars; hard failures (ffmpeg, the swap) are `Err` and likewise
+/// leave the original media and sidecars untouched.
+pub(crate) async fn embed_published_caption_sidecars(
+    media: &Path,
+    suffixes: &[String],
+    item_id: u64,
+) -> Result<bool, String> {
+    let sidecars = caption_sidecar_paths_for_media(media, suffixes);
+    if sidecars.len() != suffixes.len() {
+        return Ok(false);
+    }
+    let Some(directory) = media.parent() else {
+        return Ok(false);
+    };
+    let Some(extension) = media.extension().and_then(|ext| ext.to_str()) else {
+        return Ok(false);
+    };
+    let Some(temp) = reserve_embed_scratch(directory, item_id, "part", extension) else {
+        return Ok(false);
+    };
+    let remove_temp = |temp: &Path| {
+        let _ = std::fs::remove_file(temp);
+    };
+    let Some(argv) = direct_subtitle_embed_argv(media, &sidecars, &temp) else {
+        remove_temp(&temp);
+        return Ok(false);
+    };
+    let status = tokio::process::Command::new("ffmpeg")
+        .args(&argv)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await;
+    match status {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            remove_temp(&temp);
+            return Err(format!("ffmpeg subtitle embed exited with {status}"));
+        }
+        Err(error) => {
+            remove_temp(&temp);
+            return Err(format!("could not start ffmpeg subtitle embed: {error}"));
+        }
+    }
+    let embedded_len = tokio::fs::metadata(&temp)
+        .await
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    if embedded_len == 0 {
+        remove_temp(&temp);
+        return Err("ffmpeg subtitle embed produced an empty file".to_string());
+    }
+    let Some(backup) = reserve_embed_scratch(directory, item_id, "bak", extension) else {
+        remove_temp(&temp);
+        return Ok(false);
+    };
+    // Swap through a reserved backup name: the completed media is ours, so
+    // replacing it is the point; any failure rolls the original back.
+    if tokio::fs::rename(media, &backup).await.is_err() {
+        remove_temp(&temp);
+        remove_temp(&backup);
+        return Err("could not set completed media aside for subtitle embed".to_string());
+    }
+    if tokio::fs::rename(&temp, media).await.is_err() {
+        let _ = tokio::fs::rename(&backup, media).await;
+        remove_temp(&temp);
+        return Err("could not publish subtitle-embedded media".to_string());
+    }
+    let _ = tokio::fs::remove_file(&backup).await;
+    for sidecar in &sidecars {
+        if let Err(error) = tokio::fs::remove_file(sidecar).await {
+            tracing::warn!(item_id, path = %sidecar.display(), error = %error, "embedded caption sidecar could not be removed");
+        }
+    }
+    Ok(true)
 }
 
 /// Rename a completed media file and only its recorded browser-caption
@@ -2157,8 +2333,7 @@ mod tests {
             PathBuf::from("/downloads/episode.fr.srt"),
         ];
         let output = Path::new("/downloads/.grab-embed-7.part.mp4");
-        let args =
-            direct_subtitle_embed_argv(media, &sidecars, output).expect("mp4 embed argv");
+        let args = direct_subtitle_embed_argv(media, &sidecars, output).expect("mp4 embed argv");
         assert!(args.windows(2).any(|pair| pair == ["-map", "0:v:0?"]));
         assert!(args.windows(2).any(|pair| pair == ["-map", "1:s:0"]));
         assert!(args.windows(2).any(|pair| pair == ["-map", "2:s:0"]));

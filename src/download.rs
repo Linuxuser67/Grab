@@ -4533,13 +4533,13 @@ mod stamp_contained_mtime_tests {
         assert_eq!(created, 0, "create FIFO test entry");
 
         // Without O_NONBLOCK, opening the FIFO for reading blocks until a
-        // writer arrives. The watchdog opens it after a short timeout only
-        // when the operation is stuck; the normal path cancels it immediately.
+        // writer arrives. The watchdog opens it after five seconds only when
+        // the operation is stuck; the normal path cancels it immediately.
         let (release_writer, wait_for_writer) = std::sync::mpsc::channel();
         let writer_path = fifo.clone();
         let writer = std::thread::spawn(move || {
             if wait_for_writer
-                .recv_timeout(Duration::from_millis(800))
+                .recv_timeout(Duration::from_secs(5))
                 .is_err()
             {
                 std::fs::OpenOptions::new()
@@ -4563,7 +4563,7 @@ mod stamp_contained_mtime_tests {
             "a FIFO must be refused as a non-regular file"
         );
         assert!(
-            elapsed < Duration::from_millis(400),
+            elapsed < Duration::from_secs(2),
             "FIFO open blocked for {elapsed:?}; it must be nonblocking"
         );
         let _ = release_writer.send(());

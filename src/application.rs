@@ -1933,6 +1933,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn torrent_fetch_times_out_when_body_stalls_after_headers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request_headers(&mut stream);
+            // Headers and a short body prefix arrive promptly; the response
+            // then remains open without completing its declared body.
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nx")
+                .unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .ok();
+            let mut buf = [0u8; 1024];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            fetch_remote_torrent_bytes(
+                &test_client(),
+                &crate::download_net::public_dns_policy(),
+                reqwest::header::HeaderMap::new(),
+                &format!("http://{addr}/x.torrent"),
+                std::time::Duration::from_millis(250),
+            ),
+        )
+        .await
+        .expect("the body read must finish within the test guard");
+        assert_eq!(out, Err(TorrentFetchError::TimedOut));
+    }
+
+    #[tokio::test]
     async fn torrent_fetch_rejects_oversize_stream() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();

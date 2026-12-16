@@ -337,18 +337,6 @@ pub(crate) fn http_client() -> Result<reqwest::Client, String> {
     client_builder(None).build().map_err(|e| e.to_string())
 }
 
-/// Fail closed when a proxy would bypass public-only DNS filtering: with a
-/// proxy installed, reqwest resolves only the proxy host, so
-/// `GuardedResolver` never sees (and cannot filter) the target answers.
-/// Any destination registered for public-only resolution therefore refuses
-/// the whole guarded client while a proxy is configured.
-fn target_host_for_proxy_refusal(target_url: &str) -> String {
-    url::Url::parse(target_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_string))
-        .unwrap_or_else(|| gettext("unknown destination"))
-}
-
 /// User-facing proxy refusal for the destination being constructed, not
 /// unrelated hosts that happen to have active guarded downloads.
 fn guarded_proxy_refusal_message(target_host: &str) -> String {
@@ -360,16 +348,25 @@ fn guarded_proxy_refusal_message(target_host: &str) -> String {
     )
 }
 
-fn guarded_proxy_refusal(proxy: Option<&ResolvedProxy>, target_host: &str) -> Result<(), String> {
+/// Fail closed when a proxy would bypass public-only DNS filtering: with a
+/// proxy installed, reqwest resolves only the proxy host, so
+/// `GuardedResolver` never sees (and cannot filter) the target answers.
+/// While any extension handoff host is registered, proxied guarded clients
+/// are refused because the proxy cannot enforce Grab's public-only DNS policy.
+fn guarded_proxy_refusal(proxy: Option<&ResolvedProxy>, target_url: &str) -> Result<(), String> {
     if !proxy.is_some_and(|proxy| !proxy.proxies.is_empty()) {
         return Ok(());
     }
+    let target_host = url::Url::parse(target_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| gettext("unknown destination"));
     maybe_prune_unreferenced_handoff_hosts();
     let hosts = lock_recover(UNTRUSTED_HANDOFF_HOSTS.get_or_init(Default::default));
     if hosts.is_empty() {
         return Ok(());
     }
-    Err(guarded_proxy_refusal_message(target_host))
+    Err(guarded_proxy_refusal_message(&target_host))
 }
 
 /// Apply the resolved proxy chain consistently to every attempt-scoped client.
@@ -393,8 +390,7 @@ pub(crate) fn http_client_for(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    let target_host = target_host_for_proxy_refusal(target_url);
-    guarded_proxy_refusal(proxy, &target_host)?;
+    guarded_proxy_refusal(proxy, target_url)?;
     apply_proxies(client_builder(referer_context), proxy)
         .build()
         .map_err(|error| error.to_string())
@@ -407,8 +403,7 @@ pub(crate) fn http_client_for_manual_redirects(
     proxy: Option<&ResolvedProxy>,
     target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    let target_host = target_host_for_proxy_refusal(target_url);
-    guarded_proxy_refusal(proxy, &target_host)?;
+    guarded_proxy_refusal(proxy, target_url)?;
     let (_, resolver) = guarded_network_policy();
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver);
     apply_proxies(builder, proxy)
@@ -424,8 +419,7 @@ pub(crate) fn http_client_and_policy_for_manual_redirects(
     proxy: Option<&ResolvedProxy>,
     target_url: &str,
 ) -> Result<GuardedClient, String> {
-    let target_host = target_host_for_proxy_refusal(target_url);
-    guarded_proxy_refusal(proxy, &target_host)?;
+    guarded_proxy_refusal(proxy, target_url)?;
     let hosts = public_dns_policy();
     let (_, resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver);
@@ -441,8 +435,7 @@ pub(crate) fn http_client_and_policy_with_jar(
     jar: std::sync::Arc<reqwest::cookie::Jar>,
     target_url: &str,
 ) -> Result<GuardedClient, String> {
-    let target_host = target_host_for_proxy_refusal(target_url);
-    guarded_proxy_refusal(proxy, &target_host)?;
+    guarded_proxy_refusal(proxy, target_url)?;
     let hosts = public_dns_policy();
     let (_, resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver)
@@ -740,8 +733,7 @@ pub(crate) fn http_client_with_jar(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    let target_host = target_host_for_proxy_refusal(target_url);
-    guarded_proxy_refusal(proxy, &target_host)?;
+    guarded_proxy_refusal(proxy, target_url)?;
     apply_proxies(client_builder(referer_context).cookie_provider(jar), proxy)
         .build()
         .map_err(|error| error.to_string())
@@ -755,8 +747,7 @@ pub(crate) fn http_client_with_jar_and_user_agent(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    let target_host = target_host_for_proxy_refusal(target_url);
-    guarded_proxy_refusal(proxy, &target_host)?;
+    guarded_proxy_refusal(proxy, target_url)?;
     apply_proxies(
         client_builder(referer_context)
             .cookie_provider(jar)
@@ -778,8 +769,7 @@ pub(crate) fn http_clients_with_shared_dns_policy(
     primary_headers: reqwest::header::HeaderMap,
     target_url: &str,
 ) -> Result<(reqwest::Client, reqwest::Client), String> {
-    let target_host = target_host_for_proxy_refusal(target_url);
-    guarded_proxy_refusal(proxy, &target_host)?;
+    guarded_proxy_refusal(proxy, target_url)?;
     if user_agent.is_some() && jar.is_none() {
         return Err("A browser User-Agent requires its matching manifest cookie jar".to_string());
     }
@@ -816,8 +806,7 @@ pub(crate) fn http_client_with_jar_and_user_agent_manual_redirects(
     user_agent: &str,
     target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    let target_host = target_host_for_proxy_refusal(target_url);
-    guarded_proxy_refusal(proxy, &target_host)?;
+    guarded_proxy_refusal(proxy, target_url)?;
     let (_, resolver) = guarded_network_policy();
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver)
         .cookie_provider(jar)
@@ -2606,7 +2595,7 @@ mod tests {
             cli_url: "http://127.0.0.1:9050".to_string(),
             no_proxy_env: "localhost".to_string(),
         };
-        let error = guarded_proxy_refusal(Some(&proxy), "download.example")
+        let error = guarded_proxy_refusal(Some(&proxy), "https://download.example/video.mp4")
             .expect_err("a proxy on a guarded client must fail closed");
         assert!(error.contains("download.example"), "{error}");
         assert!(!error.contains("unrelated-download.example"), "{error}");
@@ -2623,12 +2612,58 @@ mod tests {
             no_proxy_env: "localhost".to_string(),
         };
         assert!(
-            guarded_proxy_refusal(Some(&proxy), "download.example").is_err(),
+            guarded_proxy_refusal(Some(&proxy), "https://download.example/video.mp4").is_err(),
             "a proxy on a guarded client must fail closed while public-only hosts are registered"
         );
         assert!(
-            guarded_proxy_refusal(None, "download.example").is_ok(),
+            guarded_proxy_refusal(None, "https://download.example/video.mp4").is_ok(),
             "direct clients keep GuardedResolver filtering"
+        );
+        drop(lease);
+    }
+
+    #[test]
+    fn manual_redirect_policy_client_refuses_proxy_during_extension_handoff() {
+        let lease = acquire_public_resolution("manual-redirect-handoff.example")
+            .expect("register an extension handoff host");
+        let proxy = ResolvedProxy {
+            proxies: vec![reqwest::Proxy::http("http://127.0.0.1:9050").expect("valid proxy")],
+            cli_url: "http://127.0.0.1:9050".to_string(),
+            no_proxy_env: "localhost".to_string(),
+        };
+        let error = http_client_and_policy_for_manual_redirects(
+            Some(&proxy),
+            "https://manual-redirect-download.example/video.mp4",
+        )
+        .err()
+        .expect("manual-redirect direct download must fail closed with a proxy");
+        assert!(
+            error.contains("manual-redirect-download.example"),
+            "{error}"
+        );
+        drop(lease);
+    }
+
+    #[test]
+    fn jar_manual_redirect_policy_client_refuses_proxy_during_extension_handoff() {
+        let lease = acquire_public_resolution("jar-manual-redirect-handoff.example")
+            .expect("register an extension handoff host");
+        let proxy = ResolvedProxy {
+            proxies: vec![reqwest::Proxy::http("http://127.0.0.1:9050").expect("valid proxy")],
+            cli_url: "http://127.0.0.1:9050".to_string(),
+            no_proxy_env: "localhost".to_string(),
+        };
+        let jar = Arc::new(reqwest::cookie::Jar::default());
+        let error = http_client_and_policy_with_jar(
+            Some(&proxy),
+            jar,
+            "https://jar-manual-redirect-download.example/video.mp4",
+        )
+        .err()
+        .expect("jar-backed manual-redirect direct download must fail closed with a proxy");
+        assert!(
+            error.contains("jar-manual-redirect-download.example"),
+            "{error}"
         );
         drop(lease);
     }

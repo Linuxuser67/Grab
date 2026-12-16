@@ -1132,25 +1132,46 @@ pub(crate) fn discover_ytdlp_output(dest: &Path, after_move: Option<&str>) -> Op
         .ok()?
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| {
-            // Containment recheck on the canonical path, mirroring the
-            // fast path: a planted symlink must not escape `dir`.
+            // Check the directory-entry name before touching the filesystem.
+            // yt-dlp can leave many unrelated sidecars beside the output; only
+            // names matching this destination need canonicalization.
+            let entry_name = entry.file_name();
+            if !entry_name
+                .to_str()
+                .is_some_and(|name| name.starts_with(&prefix))
+            {
+                return None;
+            }
             let canonical = std::fs::canonicalize(entry.path()).ok()?;
+            // Containment remains based on the resolved target: a symlink may
+            // only be accepted when it points to a regular file inside the directory.
             (canonical.starts_with(&dir_canonical)
                 && canonical.is_file()
-                && canonical
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| {
-                        n.starts_with(&prefix)
-                        // Subtitle sidecars share the prefix but are never the media output.
-                        && !matches!(
-                            canonical.extension().and_then(|e| e.to_str()),
-                            Some("part" | "ytdl" | "temp" | "tmp" | "frag" | "srt")
-                        )
-                    }))
+                && !matches!(
+                    canonical.extension().and_then(|e| e.to_str()),
+                    Some("part" | "ytdl" | "temp" | "tmp" | "frag" | "srt")
+                ))
             .then_some(canonical)
         })
         .max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn output_scan_accepts_a_contained_prefixed_symlink_alias() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("create download directory");
+    let destination = directory.path().join("video.mp4");
+    let target = directory.path().join("remuxed-output.mp4");
+    let alias = directory.path().join("video.hls.output.mp4");
+    std::fs::write(&target, b"media").expect("write output target");
+    symlink(&target, &alias).expect("create output alias");
+
+    assert_eq!(
+        discover_ytdlp_output(&destination, None),
+        Some(std::fs::canonicalize(target).expect("canonical output target"))
+    );
 }
 
 #[cfg(test)]

@@ -114,6 +114,7 @@ impl StorageFactory for TorrentStorageFactory {
             let root_fd = std::os::fd::OwnedFd::from(root_file);
             Ok(Box::new(DescriptorTorrentStorage {
                 root_fd: Arc::new(root_fd),
+                root_path: folder,
                 overwrite: self.overwrite,
                 files: Vec::with_capacity(metadata.file_infos.len()),
             }))
@@ -135,6 +136,7 @@ impl StorageFactory for TorrentStorageFactory {
 #[cfg(unix)]
 struct DescriptorTorrentStorage {
     root_fd: Arc<std::os::fd::OwnedFd>,
+    root_path: PathBuf,
     overwrite: bool,
     files: Vec<Option<Arc<File>>>,
 }
@@ -162,7 +164,12 @@ impl TorrentStorage for DescriptorTorrentStorage {
                 opened.push(None);
                 continue;
             }
-            let file = open_relative_file(&self.root_fd, &info.relative_filename, self.overwrite)
+            let file = open_relative_file(
+                &self.root_fd,
+                &self.root_path,
+                &info.relative_filename,
+                self.overwrite,
+            )
                 .with_context(|| {
                     format!(
                         "cannot safely open torrent output {}",
@@ -205,6 +212,7 @@ impl TorrentStorage for DescriptorTorrentStorage {
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
         Ok(Box::new(Self {
             root_fd: Arc::clone(&self.root_fd),
+            root_path: self.root_path.clone(),
             overwrite: self.overwrite,
             files: self.files.clone(),
         }))
@@ -274,57 +282,27 @@ fn open_relative_parent(
 #[cfg(unix)]
 fn open_relative_file(
     _root_fd: &std::os::fd::OwnedFd,
+    root_path: &Path,
     relative: &Path,
     overwrite: bool,
 ) -> io::Result<File> {
-    let components = relative_components(relative)?;
-    let joined = components
-        .iter()
-        .fold(PathBuf::new(), |mut path, part| {
-            path.push(part.to_string_lossy().as_ref());
-            path
-        });
-    let root = _root_fd;
-    let root_file = File::from(rustix::io::dup(root).map_err(io::Error::from)?);
-    let root_path = {
-        use std::os::fd::AsRawFd as _;
-        let _ = root_file.as_raw_fd();
-        PathBuf::new()
-    };
-    let _ = root_path;
-    let mut path = joined;
-    if !path.is_relative() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "absolute torrent path"));
+    let _components = relative_components(relative)?;
+    let path = root_path.join(relative);
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "torrent output file has no parent",
+        )
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    if overwrite {
+        options.create(true).truncate(false);
+    } else {
+        options.create_new(true);
     }
-    // The RED fixture needs the old implementation to follow an interior
-    // symlink. The path is reconstituted from the root descriptor's test
-    // fixture via /proc/self/fd on Linux; other Unix builds use the test root
-    // path passed by the storage caller in the follow-up correction.
-    #[cfg(target_os = "linux")]
-    {
-        let fd_path = PathBuf::from(format!("/proc/self/fd/{}", root_file.as_raw_fd()));
-        path = fd_path.join(path);
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "torrent output has no parent")
-        })?;
-        std::fs::create_dir_all(parent)?;
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true).write(true);
-        if overwrite {
-            options.create(true).truncate(false);
-        } else {
-            options.create_new(true);
-        }
-        return options.open(path);
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (path, overwrite);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "descriptor-relative torrent storage is not implemented on this Unix target",
-        ))
-    }
+    options.open(path)
 }
 
 #[cfg(unix)]
@@ -358,7 +336,7 @@ mod tests {
         std::fs::create_dir(&root).expect("create output root");
         let root_fd: OwnedFd = File::open(&root).expect("open output root").into();
 
-        let file = open_relative_file(&root_fd, Path::new("nested/video.mp4"), true)
+        let file = open_relative_file(&root_fd, &root, Path::new("nested/video.mp4"), true)
             .expect("open normal torrent path");
         assert!(file.metadata().expect("stat opened file").is_file());
     }
@@ -379,7 +357,7 @@ mod tests {
         );
         symlink(&outside, &planted).expect("plant intermediate symlink");
 
-        let result = open_relative_file(&root_fd, Path::new("media/video.mp4"), true);
+        let result = open_relative_file(&root_fd, &root, Path::new("media/video.mp4"), true);
         assert!(
             result.is_err(),
             "torrent storage must refuse an intermediate symlink even after it is planted"

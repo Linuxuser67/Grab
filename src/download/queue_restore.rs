@@ -472,12 +472,12 @@ impl DownloadManager {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            options.custom_flags(libc::O_NOFOLLOW);
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
         let file = options.open(path)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            use std::os::unix::fs::MetadataExt as _;
             // Re-verify the opened descriptor itself: a swap after the
             // pathname metadata check must not slip a symlink or a
             // foreign-owned regular file past the planted-queue refusal.
@@ -488,9 +488,7 @@ impl DownloadManager {
                     "download queue is not a regular file owned by the current user",
                 ));
             }
-            if metadata.permissions().mode() & 0o777 != 0o600 {
-                let _ = rustix::fs::fchmod(&file, rustix::fs::Mode::from_raw_mode(0o600));
-            }
+            crate::bounded_file::tighten_owned_file_mode(&file, &metadata, true)?;
         }
         Ok(file)
     }
@@ -521,18 +519,14 @@ impl DownloadManager {
             ));
         }
         // A planted queue in a loose/shared data dir must not restore as the
-        // victim's rows: refuse a foreign-owned file outright, and tighten a
-        // loose owned one (older installs) before reading it.
+        // victim's rows: refuse a foreign-owned file outright. The opened
+        // descriptor is tightened and rechecked immediately before reading.
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            use std::os::unix::fs::MetadataExt as _;
             if metadata.uid() != crate::download_net::current_uid() {
                 tracing::warn!("refusing download queue owned by another user");
                 return Ok(None);
-            }
-            if metadata.permissions().mode() & 0o777 != 0o600 {
-                let _ =
-                    std::fs::set_permissions(&queue_file, std::fs::Permissions::from_mode(0o600));
             }
         }
 

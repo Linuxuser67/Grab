@@ -2070,13 +2070,11 @@ fn read_manifest_file(path: &Path) -> Option<VideoManifest> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        use std::os::unix::fs::MetadataExt as _;
         if metadata.uid() != crate::download_net::current_uid() {
             return None;
         }
-        if metadata.permissions().mode() & 0o777 != 0o600 {
-            let _ = rustix::fs::fchmod(&file, rustix::fs::Mode::from_raw_mode(0o600));
-        }
+        crate::bounded_file::tighten_owned_file_mode(&file, &metadata, true).ok()?;
     }
     let mut text = String::new();
     use std::io::Read as _;

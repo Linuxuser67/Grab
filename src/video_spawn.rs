@@ -371,6 +371,12 @@ pub async fn fetch_video_infos(
         let mut metadata_lookup_ms = 0u64;
         let mut parse_ms = 0u64;
         let result: Result<(ProbeResult, Option<serde_json::Value>), VideoError> = async {
+            if crate::extension_server::handoff_cookies_expired_without_browser(
+                &cookies_browser,
+                &url,
+            ) {
+                return Err(VideoError::expired_handoff_cookies());
+            }
             let phase_started = std::time::Instant::now();
             let version_result = ensure_ytdlp_version(&youtube_bin).await;
             version_ms = phase_started.elapsed().as_millis() as u64;

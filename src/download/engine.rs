@@ -545,7 +545,10 @@ impl DownloadManager {
             }
         };
         let (client, public_dns_hosts) =
-            match crate::download_net::http_client_and_policy_for_manual_redirects(proxy.as_ref()) {
+            match crate::download_net::http_client_and_policy_for_manual_redirects(
+                proxy.as_ref(),
+                &url,
+            ) {
                 Ok(pair) => pair,
                 Err(e) => {
                     item.set_detail(e);

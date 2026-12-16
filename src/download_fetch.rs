@@ -312,7 +312,7 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
                 return;
             }
         };
-        match crate::download_net::http_client_and_policy_with_jar(proxy.as_ref(), jar) {
+        match crate::download_net::http_client_and_policy_with_jar(proxy.as_ref(), jar, &ctx.url) {
             Ok((client, hosts)) => {
                 ctx.client = client;
                 ctx.public_dns_hosts = hosts;
@@ -1765,9 +1765,9 @@ mod request_referer_tests {
     #[test]
     fn stamp_request_adds_origin_to_cookie_provider_requests() {
         let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
-        let client = crate::download_net::http_client_with_jar(None, jar, None)
-            .expect("build cookie-backed client");
         let target = "https://media.example.test/video";
+        let client = crate::download_net::http_client_with_jar(None, jar, None, target)
+            .expect("build cookie-backed client");
         let request = super::stamp_request(
             client.get(target),
             "Grab-Test-UA",
@@ -1875,10 +1875,10 @@ mod request_referer_tests {
             request
         });
 
-        let (client, hosts) =
-            crate::download_net::http_client_and_policy_for_manual_redirects(None)
-                .expect("build guarded client");
         let target = format!("http://{first_address}/media");
+        let (client, hosts) =
+            crate::download_net::http_client_and_policy_for_manual_redirects(None, &target)
+                .expect("build guarded client");
         let source = format!("http://{first_address}/watch?token=private");
         let request = super::stamp_request(
             client.get(&target),
@@ -3254,8 +3254,11 @@ mod signed_query_fresh_download_tests {
         });
 
         let (client, public_dns_hosts) =
-            crate::download_net::http_client_and_policy_for_manual_redirects(None)
-                .expect("build guarded local HTTP client");
+            crate::download_net::http_client_and_policy_for_manual_redirects(
+                None,
+                &format!("http://{address}/opaque?token=single-use"),
+            )
+            .expect("build guarded local HTTP client");
         let directory = tempfile::tempdir().expect("create destination directory");
         let destination = directory.path().join("opaque.bin");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

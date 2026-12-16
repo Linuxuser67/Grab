@@ -342,7 +342,25 @@ pub(crate) fn http_client() -> Result<reqwest::Client, String> {
 /// `GuardedResolver` never sees (and cannot filter) the target answers.
 /// Any destination registered for public-only resolution therefore refuses
 /// the whole guarded client while a proxy is configured.
-fn guarded_proxy_refusal(proxy: Option<&ResolvedProxy>) -> Result<(), String> {
+fn target_host_for_proxy_refusal(target_url: &str) -> String {
+    url::Url::parse(target_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| gettext("unknown destination"))
+}
+
+/// User-facing proxy refusal for the destination being constructed, not
+/// unrelated hosts that happen to have active guarded downloads.
+fn guarded_proxy_refusal_message(target_host: &str) -> String {
+    format!(
+        "{}: {target_host}",
+        gettext(
+            "Refusing this guarded download while a proxy is configured: the proxy would resolve the destination itself, bypassing public-only DNS filtering"
+        )
+    )
+}
+
+fn guarded_proxy_refusal(proxy: Option<&ResolvedProxy>, target_host: &str) -> Result<(), String> {
     if !proxy.is_some_and(|proxy| !proxy.proxies.is_empty()) {
         return Ok(());
     }
@@ -351,18 +369,7 @@ fn guarded_proxy_refusal(proxy: Option<&ResolvedProxy>) -> Result<(), String> {
     if hosts.is_empty() {
         return Ok(());
     }
-    // Name the guarded hosts the refusal protects (map keys are sorted);
-    // the full set can be thousands of hosts, so cap the list.
-    let mut named = hosts.keys().take(3).cloned().collect::<Vec<_>>().join(", ");
-    if hosts.len() > 3 {
-        named.push_str(&format!(" (+{} more)", hosts.len() - 3));
-    }
-    Err(format!(
-        "{}: {named}",
-        gettext(
-            "Refusing this guarded download while a proxy is configured: the proxy would resolve the destination itself, bypassing public-only DNS filtering"
-        )
-    ))
+    Err(guarded_proxy_refusal_message(target_host))
 }
 
 /// Apply the resolved proxy chain consistently to every attempt-scoped client.
@@ -384,8 +391,10 @@ fn apply_proxies(
 pub(crate) fn http_client_for(
     proxy: Option<&ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
+    target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    guarded_proxy_refusal(proxy)?;
+    let target_host = target_host_for_proxy_refusal(target_url);
+    guarded_proxy_refusal(proxy, &target_host)?;
     apply_proxies(client_builder(referer_context), proxy)
         .build()
         .map_err(|error| error.to_string())
@@ -396,8 +405,10 @@ pub(crate) fn http_client_for(
 /// headers can be stripped before a cross-origin hop.
 pub(crate) fn http_client_for_manual_redirects(
     proxy: Option<&ResolvedProxy>,
+    target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    guarded_proxy_refusal(proxy)?;
+    let target_host = target_host_for_proxy_refusal(target_url);
+    guarded_proxy_refusal(proxy, &target_host)?;
     let (_, resolver) = guarded_network_policy();
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver);
     apply_proxies(builder, proxy)
@@ -411,7 +422,10 @@ pub(crate) fn http_client_for_manual_redirects(
 /// changed public hosts hop by hop).
 pub(crate) fn http_client_and_policy_for_manual_redirects(
     proxy: Option<&ResolvedProxy>,
+    target_url: &str,
 ) -> Result<(reqwest::Client, PublicDnsPolicy), String> {
+    let target_host = target_host_for_proxy_refusal(target_url);
+    guarded_proxy_refusal(proxy, &target_host)?;
     let hosts = public_dns_policy();
     let (_, resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver);
@@ -425,7 +439,10 @@ pub(crate) fn http_client_and_policy_for_manual_redirects(
 pub(crate) fn http_client_and_policy_with_jar(
     proxy: Option<&ResolvedProxy>,
     jar: std::sync::Arc<reqwest::cookie::Jar>,
+    target_url: &str,
 ) -> Result<(reqwest::Client, PublicDnsPolicy), String> {
+    let target_host = target_host_for_proxy_refusal(target_url);
+    guarded_proxy_refusal(proxy, &target_host)?;
     let hosts = public_dns_policy();
     let (_, resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver)
@@ -442,6 +459,28 @@ fn same_origin(left: &url::Url, right: &url::Url) -> bool {
         && left.port_or_known_default() == right.port_or_known_default()
 }
 
+/// Reason a manually followed redirect was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RedirectRefusal {
+    Downgrade,
+    PrivateBounce,
+    UnregisteredHost,
+}
+
+impl RedirectRefusal {
+    fn message(self) -> String {
+        match self {
+            Self::Downgrade => gettext("redirect refused: HTTPS downgrade to HTTP"),
+            Self::PrivateBounce => {
+                gettext("redirect refused: destination is a private or loopback address")
+            }
+            Self::UnregisteredHost => gettext(
+                "redirect refused: redirect host is not registered for public DNS filtering",
+            ),
+        }
+    }
+}
+
 /// Execute a request on a manual-redirect (`Policy::none`) client,
 /// following at most five redirects with the same refusals as the
 /// guarded redirect policy (downgrade, public-to-private/loopback
@@ -449,28 +488,6 @@ fn same_origin(left: &url::Url, right: &url::Url) -> bool {
 /// (scheme, host, or effective port) the source-context headers are
 /// stripped, mirroring the caption path: reqwest's sensitive marking
 /// alone only strips on host changes.
-/// User-facing reason one redirect hop was refused, so the download row
-/// can say which policy stopped it instead of a generic refusal.
-fn redirect_refusal_reason(
-    downgrade: bool,
-    private_bounce: bool,
-    unregistered_host: bool,
-) -> Option<String> {
-    if downgrade {
-        Some(gettext("redirect refused: HTTPS downgrade to HTTP"))
-    } else if private_bounce {
-        Some(gettext(
-            "redirect refused: destination is a private or loopback address",
-        ))
-    } else if unregistered_host {
-        Some(gettext(
-            "redirect refused: redirect host is not registered for public DNS filtering",
-        ))
-    } else {
-        None
-    }
-}
-
 pub(crate) async fn execute_following_redirects(
     client: &reqwest::Client,
     mut request: reqwest::Request,
@@ -507,15 +524,17 @@ pub(crate) async fn execute_following_redirects(
         let to_loopback = next_url.host_str().is_some_and(is_loopback_host);
         let from_loopback = request.url().host_str().is_some_and(is_loopback_host);
         let private_bounce = (to_private && !from_private) || (to_loopback && !from_loopback);
-        if let Some(reason) = redirect_refusal_reason(downgrade, private_bounce, false) {
-            return Err(reason);
+        if downgrade {
+            return Err(RedirectRefusal::Downgrade.message());
+        }
+        if private_bounce {
+            return Err(RedirectRefusal::PrivateBounce.message());
         }
         if let Some(target) = next_url.host_str()
             && redirect_needs_dns_filter(to_private)
             && !require_public_dns_filter(hosts, target)
-            && let Some(reason) = redirect_refusal_reason(false, false, true)
         {
-            return Err(reason);
+            return Err(RedirectRefusal::UnregisteredHost.message());
         }
         if !same_origin(request.url(), &next_url) {
             for header in [
@@ -576,7 +595,8 @@ mod browser_referer_tests {
             request
         });
 
-        let client = http_client_for(None, None).expect("build native HTTP client");
+        let client = http_client_for(None, None, &format!("http://{address}/manifest.m3u8"))
+            .expect("build native HTTP client");
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(3),
             client.get(format!("http://{address}/manifest.m3u8")).send(),
@@ -718,8 +738,10 @@ pub(crate) fn http_client_with_jar(
     proxy: Option<&ResolvedProxy>,
     jar: std::sync::Arc<reqwest::cookie::Jar>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
+    target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    guarded_proxy_refusal(proxy)?;
+    let target_host = target_host_for_proxy_refusal(target_url);
+    guarded_proxy_refusal(proxy, &target_host)?;
     apply_proxies(client_builder(referer_context).cookie_provider(jar), proxy)
         .build()
         .map_err(|error| error.to_string())
@@ -731,8 +753,10 @@ pub(crate) fn http_client_with_jar_and_user_agent(
     jar: std::sync::Arc<reqwest::cookie::Jar>,
     user_agent: &str,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
+    target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    guarded_proxy_refusal(proxy)?;
+    let target_host = target_host_for_proxy_refusal(target_url);
+    guarded_proxy_refusal(proxy, &target_host)?;
     apply_proxies(
         client_builder(referer_context)
             .cookie_provider(jar)
@@ -752,8 +776,10 @@ pub(crate) fn http_clients_with_shared_dns_policy(
     jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
     user_agent: Option<&str>,
     primary_headers: reqwest::header::HeaderMap,
+    target_url: &str,
 ) -> Result<(reqwest::Client, reqwest::Client), String> {
-    guarded_proxy_refusal(proxy)?;
+    let target_host = target_host_for_proxy_refusal(target_url);
+    guarded_proxy_refusal(proxy, &target_host)?;
     if user_agent.is_some() && jar.is_none() {
         return Err("A browser User-Agent requires its matching manifest cookie jar".to_string());
     }
@@ -788,8 +814,10 @@ pub(crate) fn http_client_with_jar_and_user_agent_manual_redirects(
     proxy: Option<&ResolvedProxy>,
     jar: std::sync::Arc<reqwest::cookie::Jar>,
     user_agent: &str,
+    target_url: &str,
 ) -> Result<reqwest::Client, String> {
-    guarded_proxy_refusal(proxy)?;
+    let target_host = target_host_for_proxy_refusal(target_url);
+    guarded_proxy_refusal(proxy, &target_host)?;
     let (_, resolver) = guarded_network_policy();
     let builder = client_builder_with_policy(reqwest::redirect::Policy::none(), resolver)
         .cookie_provider(jar)
@@ -1686,6 +1714,28 @@ mod tests {
     }
 
     #[test]
+    fn redirect_refusal_reasons_are_explicit_variants() {
+        assert!(
+            RedirectRefusal::Downgrade
+                .message()
+                .contains("HTTPS downgrade")
+        );
+        assert!(RedirectRefusal::PrivateBounce.message().contains("private"));
+        assert!(
+            RedirectRefusal::UnregisteredHost
+                .message()
+                .contains("not registered")
+        );
+    }
+
+    #[test]
+    fn proxy_refusal_message_names_the_download_target() {
+        let message = guarded_proxy_refusal_message("download.example");
+        assert!(message.contains("download.example"), "{message}");
+        assert!(!message.contains("another-download.example"), "{message}");
+    }
+
+    #[test]
     fn loopback_bypass_is_kept_when_gnome_ignore_hosts_are_set() {
         assert_eq!(merge_loopback_bypass(""), LOOPBACK_BYPASS);
         assert_eq!(
@@ -2507,32 +2557,33 @@ mod tests {
     }
 
     #[test]
-    fn redirect_refusal_reasons_name_the_policy_that_stopped_the_hop() {
-        let downgrade = redirect_refusal_reason(true, false, false).expect("downgrade refusal");
-        assert!(downgrade.contains("downgrade"), "{downgrade}");
-        let bounce = redirect_refusal_reason(false, true, false).expect("private bounce refusal");
-        assert!(bounce.contains("private"), "{bounce}");
-        let unregistered =
-            redirect_refusal_reason(false, false, true).expect("unregistered host refusal");
-        assert!(unregistered.contains("not registered"), "{unregistered}");
-        assert!(redirect_refusal_reason(false, false, false).is_none());
+    fn redirect_refusal_variants_name_the_policy_that_stopped_the_hop() {
+        assert!(
+            RedirectRefusal::Downgrade
+                .message()
+                .contains("HTTPS downgrade")
+        );
+        assert!(RedirectRefusal::PrivateBounce.message().contains("private"));
+        assert!(
+            RedirectRefusal::UnregisteredHost
+                .message()
+                .contains("not registered")
+        );
     }
 
     #[test]
-    fn guarded_proxy_refusal_names_the_registered_hosts() {
-        let lease = acquire_public_resolution("guarded-proxy-named.example")
+    fn guarded_proxy_refusal_names_the_current_download_target() {
+        let lease = acquire_public_resolution("unrelated-download.example")
             .expect("register a public-only host");
         let proxy = ResolvedProxy {
             proxies: vec![reqwest::Proxy::http("http://127.0.0.1:9050").expect("valid proxy")],
             cli_url: "http://127.0.0.1:9050".to_string(),
             no_proxy_env: "localhost".to_string(),
         };
-        let error = guarded_proxy_refusal(Some(&proxy))
+        let error = guarded_proxy_refusal(Some(&proxy), "download.example")
             .expect_err("a proxy on a guarded client must fail closed");
-        assert!(
-            error.contains("guarded-proxy-named.example"),
-            "the refusal names the guarded hosts it protects: {error}"
-        );
+        assert!(error.contains("download.example"), "{error}");
+        assert!(!error.contains("unrelated-download.example"), "{error}");
         drop(lease);
     }
 
@@ -2546,11 +2597,11 @@ mod tests {
             no_proxy_env: "localhost".to_string(),
         };
         assert!(
-            guarded_proxy_refusal(Some(&proxy)).is_err(),
+            guarded_proxy_refusal(Some(&proxy), "download.example").is_err(),
             "a proxy on a guarded client must fail closed while public-only hosts are registered"
         );
         assert!(
-            guarded_proxy_refusal(None).is_ok(),
+            guarded_proxy_refusal(None, "download.example").is_ok(),
             "direct clients keep GuardedResolver filtering"
         );
         drop(lease);

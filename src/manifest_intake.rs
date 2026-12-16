@@ -607,6 +607,7 @@ pub(crate) fn build_manifest_attempt_clients(
     jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
     user_agent: Option<&str>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
+    target_url: &str,
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_context_headers(referer_context);
     if !source_headers.is_empty() {
@@ -616,6 +617,7 @@ pub(crate) fn build_manifest_attempt_clients(
                 jar,
                 user_agent,
                 source_headers,
+                target_url,
             )?;
         return Ok(ManifestAttemptClients {
             primary,
@@ -623,7 +625,7 @@ pub(crate) fn build_manifest_attempt_clients(
         });
     }
 
-    let primary = build_manifest_client(proxy, jar, user_agent, referer_context)?;
+    let primary = build_manifest_client(proxy, jar, user_agent, referer_context, target_url)?;
     Ok(ManifestAttemptClients {
         primary,
         without_source_headers: None,
@@ -635,6 +637,7 @@ fn build_manifest_client(
     jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
     user_agent: Option<&str>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
+    target_url: &str,
 ) -> Result<reqwest::Client, String> {
     match (jar, user_agent) {
         (Some(jar), Some(user_agent)) => crate::download_net::http_client_with_jar_and_user_agent(
@@ -642,9 +645,12 @@ fn build_manifest_client(
             jar,
             user_agent,
             referer_context,
+            target_url,
         ),
-        (Some(jar), None) => crate::download_net::http_client_with_jar(proxy, jar, referer_context),
-        (None, None) => crate::download_net::http_client_for(proxy, referer_context),
+        (Some(jar), None) => {
+            crate::download_net::http_client_with_jar(proxy, jar, referer_context, target_url)
+        }
+        (None, None) => crate::download_net::http_client_for(proxy, referer_context, target_url),
         (None, Some(_)) => {
             Err("A browser User-Agent requires its matching manifest cookie jar".to_string())
         }
@@ -669,7 +675,7 @@ pub(crate) async fn clients_for_manifest(
     {
         return Ok(clients);
     }
-    build_manifest_attempt_clients(proxy, None, None, referer_context)
+    build_manifest_attempt_clients(proxy, None, None, referer_context, raw_url)
         .map_err(|_| gettext("The configured proxy could not be used for this manifest"))
 }
 
@@ -687,7 +693,8 @@ async fn clients_with_handoff_jar(
     let user_agent = user_agent
         .as_deref()
         .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
-    build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context).map(Some)
+    build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context, raw_url)
+        .map(Some)
 }
 
 /// Load the staged handoff jar once for a caller that needs the captured UA too.
@@ -787,7 +794,7 @@ async fn client_with_handoff_jar(
         .as_deref()
         .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
     crate::download_net::http_client_with_jar_and_user_agent_manual_redirects(
-        proxy, jar, user_agent,
+        proxy, jar, user_agent, raw_url,
     )
     .map(Some)
 }
@@ -808,11 +815,16 @@ async fn client_for_preview(
         let user_agent = user_agent
             .as_deref()
             .unwrap_or(crate::download_net::DEFAULT_USER_AGENT);
-        let clients =
-            build_manifest_attempt_clients(proxy, Some(jar), Some(user_agent), referer_context)?;
+        let clients = build_manifest_attempt_clients(
+            proxy,
+            Some(jar),
+            Some(user_agent),
+            referer_context,
+            raw_url,
+        )?;
         return Ok((clients, ManifestClientAuth::Handoff));
     }
-    build_manifest_attempt_clients(proxy, None, None, referer_context)
+    build_manifest_attempt_clients(proxy, None, None, referer_context, raw_url)
         .map(|clients| (clients, ManifestClientAuth::Anonymous))
         .map_err(|_| gettext("The configured proxy could not be used for this manifest"))
 }
@@ -841,7 +853,7 @@ pub(crate) async fn client_for_caption_handoff(
     if let Some(client) = client_with_handoff_jar(raw_url, proxy).await? {
         return Ok(client);
     }
-    crate::download_net::http_client_for_manual_redirects(proxy)
+    crate::download_net::http_client_for_manual_redirects(proxy, raw_url)
         .map_err(|_| gettext("The configured proxy could not be used for this caption fetch"))
 }
 
@@ -870,7 +882,8 @@ async fn client_with_browser_jar(
     .await
     {
         Ok(Ok(Some(jar))) => {
-            build_manifest_attempt_clients(proxy, Some(jar), None, referer_context).map(Some)
+            build_manifest_attempt_clients(proxy, Some(jar), None, referer_context, raw_url)
+                .map(Some)
         }
         Ok(Ok(None)) => Ok(None),
         Ok(Err(error)) => {
@@ -3667,8 +3680,9 @@ video/720.m3u8
         let cookie_url = Url::parse("http://manifest.example.test/").expect("cookie origin URL");
         let jar = Arc::new(reqwest::cookie::Jar::default());
         jar.add_cookie_str("sid=manifest-fixture", &cookie_url);
-        let client = crate::download_net::http_client_with_jar(Some(&proxy), jar, None)
-            .expect("build manifest client with proxy and cookie provider");
+        let client =
+            crate::download_net::http_client_with_jar(Some(&proxy), jar, None, cookie_url.as_str())
+                .expect("build manifest client with proxy and cookie provider");
 
         let lookup_result = tokio::time::timeout(
             Duration::from_secs(5),
@@ -4459,6 +4473,7 @@ mod manifest_attempt_client_tests {
                 "https://player.example.test/watch",
                 "https://cdn.example.test/master.m3u8",
             )),
+            "https://cdn.example.test/master.m3u8",
         )
         .expect("build manifest client pair");
         assert!(
@@ -4466,8 +4481,14 @@ mod manifest_attempt_client_tests {
             "source headers require a headerless resource fallback"
         );
 
-        let without_source = build_manifest_attempt_clients(None, None, None, None)
-            .expect("build anonymous manifest client");
+        let without_source = build_manifest_attempt_clients(
+            None,
+            None,
+            None,
+            None,
+            "https://cdn.example.test/master.m3u8",
+        )
+        .expect("build anonymous manifest client");
         assert!(without_source.without_source_headers.is_none());
 
         let downgraded_source = build_manifest_attempt_clients(
@@ -4478,6 +4499,7 @@ mod manifest_attempt_client_tests {
                 "https://player.example.test/watch",
                 "http://cdn.example.test/master.m3u8",
             )),
+            "http://cdn.example.test/master.m3u8",
         )
         .expect("build client for a target where source headers are suppressed");
         assert!(

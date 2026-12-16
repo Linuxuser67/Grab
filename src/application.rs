@@ -415,6 +415,7 @@ async fn route_open_uri(
             }));
         let (client, hosts) = match crate::download_net::http_client_and_policy_for_manual_redirects(
             proxy.as_ref(),
+            uri.as_str(),
         ) {
             Ok(pair) => pair,
             Err(e) => {

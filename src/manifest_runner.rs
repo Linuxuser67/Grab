@@ -1203,7 +1203,7 @@ async fn prepare_manifest_attempt(
     // here; that path never issues a request through it.
     let client = match client {
         Some(client) => client,
-        None => guarded_manifest_client(job.proxy.as_ref())?,
+        None => guarded_manifest_client(job.proxy.as_ref(), &job.source.url)?,
     };
     if has_audio {
         ensure_track_dir(&audio_dir).await?;
@@ -1291,8 +1291,9 @@ struct ResolvedManifestTracks {
 /// Build the shared guarded client for a caller that has no resolved one.
 fn guarded_manifest_client(
     proxy: Option<&crate::net_types::ResolvedProxy>,
+    target_url: &str,
 ) -> Result<reqwest::Client, ManifestRunError> {
-    crate::download_net::http_client_for(proxy, None).map_err(|error| {
+    crate::download_net::http_client_for(proxy, None, target_url).map_err(|error| {
         ManifestRunError::Failed(format!("Could not configure manifest networking: {error}"))
     })
 }

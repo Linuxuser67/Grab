@@ -2081,7 +2081,7 @@ fn checked_percent(examined: u64, total: u64) -> Option<u64> {
 /// metadata. librqbit resolves magnet metadata inside the add call (and
 /// only inserts the torrent into the session afterwards), so the poll
 /// loop cannot report anything until it returns — without this, the row
-/// sits on the spawn-time "Starting torrent…" for the whole resolution
+/// sits on the spawn-time "Loading…" for the whole resolution
 /// (up to the add timeout). File torrents carry their metadata inline,
 /// so their add returns promptly and needs no pre-phase.
 fn pre_add_phase(is_magnet: bool) -> Option<String> {
@@ -2786,7 +2786,7 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
     };
     // Announce the metadata wait before the add call blocks on it (see
     // `pre_add_phase`): until the add returns there is no poll loop to
-    // send phases, and the row would sit on "Starting torrent…".
+    // send phases, and the row would sit on "Loading…".
     if let Some(phase) = pre_add_phase(add_is_magnet) {
         let _ = tx.send(EngineMsg::Phase(phase));
     }

@@ -7580,12 +7580,12 @@ fn ui_state_logging_follows_visible_changes() {
         None,
         "",
         DownloadStatus::Downloading,
-        "Starting torrent…"
+        "Loading…"
     ));
     // Detail change logs; identical state does not.
     assert!(ui_state_should_log(
         Some(DownloadStatus::Downloading),
-        "Starting torrent…",
+        "Loading…",
         DownloadStatus::Downloading,
         "Fetching metadata…"
     ));

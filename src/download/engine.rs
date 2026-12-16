@@ -152,7 +152,7 @@ impl PumpState {
 /// Whether a pump iteration changed the row's visible state enough to
 /// log it: first sighting, a status change, or a detail-text change.
 /// Diagnosis aid (`RUST_LOG=grab=debug`): the log then shows exactly
-/// what the row displayed (e.g. stuck on "Starting torrent…") and when.
+/// what the row displayed (e.g. stuck on "Loading…") and when.
 pub(crate) fn ui_state_should_log(
     last_status: Option<DownloadStatus>,
     last_detail: &str,
@@ -2391,7 +2391,7 @@ impl DownloadManager {
         // Keep any existing fraction: a resume re-enters at its paused
         // progress (fresh attempts already sit at 0), and the first poll
         // tick/phase replaces this detail within half a second.
-        item.set_detail(gettext("Starting torrent…"));
+        item.set_detail(gettext("Loading…"));
         self.changed();
         self.pump(item, id, generation, rx);
     }

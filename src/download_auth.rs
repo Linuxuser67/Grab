@@ -566,15 +566,25 @@ fn percent_encode(value: &str) -> String {
     out
 }
 
+/// First 16 bytes (128 bits) of the SHA-256 digest of the concatenated parts,
+/// in order, hex-encoded. No intermediate credential buffer is allocated.
+fn sha256_hex_prefix_parts(parts: &[&[u8]]) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    hasher.finalize()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// First 16 bytes (128 bits) of the SHA-256 digest of `bytes`, hex-encoded.
 /// Shared by the cookie-export and login cache identities so the two
 /// digests can never drift apart in length or encoding.
 pub(crate) fn sha256_hex_prefix(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    sha2::Sha256::digest(bytes)[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    sha256_hex_prefix_parts(&[bytes])
 }
 
 /// Suffix distinguishing a login probe's info-JSON cache key from the
@@ -585,13 +595,15 @@ pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
             // Bind the full credential, not just the username: a rotated
             // or revoked password must miss entries extracted under the
             // old one. Hash only — plaintext passwords never enter keys.
-            let mut credential_bytes = login.username().as_bytes().to_vec();
-            credential_bytes.push(0);
-            credential_bytes.extend_from_slice(login.password().as_bytes());
+            let separator = [0];
             format!(
                 "#login:{}:{}",
                 login.username(),
-                sha256_hex_prefix(&credential_bytes)
+                sha256_hex_prefix_parts(&[
+                    login.username().as_bytes(),
+                    &separator,
+                    login.password().as_bytes(),
+                ])
             )
         }
         None => String::new(),
@@ -601,6 +613,19 @@ pub fn probe_identity_suffix(login: Option<&LoginCredentials>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_probe_digest_parts_match_the_concatenated_credential_digest() {
+        let username = b"alice@example.com";
+        let separator = [0];
+        let password = b"password-one";
+        let combined = [username.as_slice(), &separator, password.as_slice()].concat();
+        assert_eq!(
+            sha256_hex_prefix_parts(&[username, &separator, password]),
+            sha256_hex_prefix(&combined),
+            "incremental parts must hash to the existing username-NUL-password identity"
+        );
+    }
 
     #[test]
     fn sha256_hex_prefix_is_the_first_16_digest_bytes_in_hex() {

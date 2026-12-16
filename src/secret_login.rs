@@ -105,13 +105,12 @@ pub async fn lookup(origin: &str) -> Option<LoginCredentials> {
     }
     let host = legacy_migration_key(origin)?;
     let legacy = lookup_key(&host).await?;
-    if store(origin, &legacy).await {
-        if libsecret::password_clear_future(Some(&schema()), attributes(&host))
+    if store(origin, &legacy).await
+        && libsecret::password_clear_future(Some(&schema()), attributes(&host))
             .await
             .is_err()
-        {
-            tracing::debug!(origin, "migrated login but could not clear legacy key");
-        }
+    {
+        tracing::debug!(origin, "migrated login but could not clear legacy key");
     }
     Some(legacy)
 }

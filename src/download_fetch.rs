@@ -2016,9 +2016,6 @@ fn validator_match(
     }
 }
 
-/// True when accepting `chunk_len` more bytes would pass the declared
-/// total. Unknown totals are unbounded here; the write loop guards those
-/// with a free-space reserve instead.
 /// Result of checking the destination's available byte count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FreeSpaceStatus {
@@ -2075,6 +2072,9 @@ fn ensure_declared_free_space(
     }
 }
 
+/// True when accepting `chunk_len` more bytes would pass the declared
+/// total. Unknown totals are unbounded here; the write loop guards those
+/// with a free-space reserve instead.
 pub(crate) fn exceeds_declared_total(
     downloaded: u64,
     chunk_len: usize,

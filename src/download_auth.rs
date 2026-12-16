@@ -566,9 +566,8 @@ fn percent_encode(value: &str) -> String {
     out
 }
 
-/// First 16 bytes (128 bits) of the SHA-256 digest of `bytes`, hex-encoded.
-/// Shared by the cookie-export and login cache identities so the two
-/// digests can never drift apart in length or encoding.
+/// First 16 bytes (128 bits) of the SHA-256 digest of the concatenated parts,
+/// in order, hex-encoded. No intermediate credential buffer is allocated.
 fn sha256_hex_prefix_parts(parts: &[&[u8]]) -> String {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();

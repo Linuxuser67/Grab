@@ -395,22 +395,46 @@ pub(crate) fn title_from_url(url_str: &str) -> String {
 
 /// Derive a displayable filename stem from a direct HLS/DASH manifest URL.
 ///
+/// True when a stem names only a quality rung (`sd`, `hd`, `720p`, `4k`, …):
+/// every video on such a site shares it, so it cannot identify a file alone.
+fn is_quality_label(stem: &str) -> bool {
+    let lower = stem.to_ascii_lowercase();
+    matches!(lower.as_str(), "sd" | "hd" | "fhd" | "uhd" | "ld" | "2k" | "4k" | "8k")
+        || lower.strip_suffix('p').is_some_and(|height| {
+            !height.is_empty()
+                && height.len() <= 4
+                && height.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// True when a path stem carries no identity: a generic manifest endpoint
+/// or a quality-only label.
+fn is_generic_manifest_stem(stem: &str) -> bool {
+    const GENERIC_ENDPOINTS: &[&str] = &[
+        "master", "playlist", "manifest", "index", "stream", "hls", "video", "videos", "dash",
+    ];
+    let lower = stem.to_ascii_lowercase();
+    GENERIC_ENDPOINTS.contains(&lower.as_str())
+        || lower.starts_with("chunklist")
+        || lower.starts_with("index_")
+        || is_quality_label(&lower)
+}
+
 /// Meaningful path components win; generic endpoint and quality components are skipped.
+/// A quality-only final segment is qualified by its nearest descriptive
+/// parent (`{id}/hd.m3u8` → `{id} hd`), since the label alone collides
+/// across every video on the site.
 pub(crate) fn title_from_manifest_url(url_str: &str) -> String {
     let Ok(parsed) = url::Url::parse(url_str) else {
         return "video".to_string();
     };
 
-    const GENERIC_ENDPOINTS: &[&str] = &[
-        "master", "playlist", "manifest", "index", "stream", "hls", "video", "videos", "dash",
-    ];
-    let path_title = parsed
+    let stems: Vec<String> = parsed
         .path_segments()
         .into_iter()
         .flatten()
         .filter(|segment| !segment.is_empty())
-        .rev()
-        .find_map(|segment| {
+        .map(|segment| {
             let decoded = percent_decode(segment);
             let stem = decoded
                 .rsplit_once('.')
@@ -420,30 +444,39 @@ pub(crate) fn title_from_manifest_url(url_str: &str) -> String {
                         || extension.eq_ignore_ascii_case("mpd")
                 })
                 .map_or(decoded.as_str(), |(stem, _)| stem);
-            let stem = stem.trim_matches('.');
-            let lower = stem.to_ascii_lowercase();
-            let quality_variant = lower.strip_suffix('p').is_some_and(|height| {
-                !height.is_empty()
-                    && height.len() <= 4
-                    && height.chars().all(|character| character.is_ascii_digit())
-            });
-            let generic_endpoint = GENERIC_ENDPOINTS.contains(&lower.as_str())
-                || lower.starts_with("chunklist")
-                || lower.starts_with("index_")
-                || quality_variant;
-            (!stem.is_empty() && !generic_endpoint).then(|| stem.to_string())
+            stem.trim_matches('.').to_string()
+        })
+        .collect();
+
+    let finish = |candidate: String| {
+        let title = sanitize_folder_name(&candidate.replace(['-', '_'], " "));
+        if title == "collection" {
+            "video".to_string()
+        } else {
+            title
+        }
+    };
+    if let Some(last) = stems.last()
+        && is_quality_label(last)
+        && let Some(parent) = stems[..stems.len() - 1]
+            .iter()
+            .rev()
+            .find(|stem| !stem.is_empty() && !is_generic_manifest_stem(stem))
+    {
+        return finish(format!("{parent} {last}"));
+    }
+    let path_title = stems
+        .iter()
+        .rev()
+        .find_map(|stem| {
+            (!stem.is_empty() && !is_generic_manifest_stem(stem)).then(|| stem.to_string())
         });
     let candidate = path_title.unwrap_or_else(|| {
         let host = parsed.host_str().unwrap_or("video").strip_prefix("www.");
         host.unwrap_or_else(|| parsed.host_str().unwrap_or("video"))
             .replace('.', " ")
     });
-    let title = sanitize_folder_name(&candidate.replace(['-', '_'], " "));
-    if title == "collection" {
-        "video".to_string()
-    } else {
-        title
-    }
+    finish(candidate)
 }
 
 /// Percent-decode a URL component once. Invalid UTF-8 and decoded NULs retain
@@ -472,6 +505,39 @@ pub fn filename_from_url(url_str: &str) -> String {
         .map(|s| percent_decode(&s))
         .filter(|s| sane_filename(s))
         .unwrap_or_else(|| "index.html".to_string())
+}
+
+/// Direct-media filename from a URL: like [`filename_from_url`], except a
+/// quality-only basename (`sd.mp4`, `hd.mp4`, …) is qualified with the
+/// nearest descriptive parent segment (`{id}-sd.mp4`) so downloads from
+/// sites that reuse the same file name for every video stay distinct.
+pub(crate) fn media_filename_from_url(url_str: &str) -> String {
+    let base = filename_from_url(url_str);
+    let Some((stem, extension)) = base.rsplit_once('.') else {
+        return base;
+    };
+    if stem.is_empty() || !is_quality_label(stem) {
+        return base;
+    }
+    let mut segments: Vec<String> = Vec::new();
+    if let Ok(parsed) = url::Url::parse(url_str)
+        && let Some(segs) = parsed.path_segments()
+    {
+        segments = segs.map(str::to_string).collect();
+    }
+    let parent = segments[..segments.len().saturating_sub(1)]
+        .iter()
+        .rev()
+        .find_map(|segment| {
+            let decoded = percent_decode(segment);
+            let decoded = decoded.trim_matches('.');
+            (!decoded.is_empty() && !is_generic_manifest_stem(decoded))
+                .then(|| decoded.to_string())
+        });
+    match parent {
+        Some(parent) => format!("{parent}-{stem}.{extension}"),
+        None => base,
+    }
 }
 
 /// Human-readable byte size via GLib's `g_format_size` (SI base-1000, localized).

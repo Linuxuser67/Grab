@@ -624,6 +624,7 @@ async fn attempt_multi(
     let destination_problem: Arc<Mutex<Option<DestinationProblem>>> = Arc::new(Mutex::new(None));
     let throttled = Arc::new(AtomicBool::new(false));
     let changed = Arc::new(AtomicBool::new(false));
+    let fatal = Arc::new(AtomicBool::new(false));
     // Bound in-flight BYTES, not pieces (big pieces would pin hundreds of MB on a slow disk).
     let depth = ((8 * PIECE_MIN) / piece_len(total)).clamp(2, 8) as usize;
     let (wtx, wrx) = tokio::sync::mpsc::channel::<(u64, Vec<u8>, u64)>(depth);
@@ -634,7 +635,7 @@ async fn attempt_multi(
         .clamp(1, 16);
     let mut workers = Vec::with_capacity(n_workers);
     for _ in 0..n_workers {
-        let (ctx, wtx, queue, failed, first_err, destination_problem, throttled, changed) = (
+        let (ctx, wtx, queue, failed, first_err, destination_problem, throttled, changed, fatal) = (
             ctx,
             wtx.clone(),
             Arc::clone(&queue),
@@ -643,6 +644,7 @@ async fn attempt_multi(
             Arc::clone(&destination_problem),
             Arc::clone(&throttled),
             Arc::clone(&changed),
+            Arc::clone(&fatal),
         );
         workers.push(async move {
             loop {
@@ -672,6 +674,12 @@ async fn attempt_multi(
                     Err(AttemptFail::Destination(problem)) => {
                         *lock_recover(&destination_problem) = Some(problem);
                         lock_recover(&first_err).get_or_insert(problem.message());
+                        failed.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    Err(AttemptFail::Fatal(msg)) => {
+                        lock_recover(&first_err).get_or_insert(msg);
+                        fatal.store(true, Ordering::SeqCst);
                         failed.store(true, Ordering::SeqCst);
                         break;
                     }
@@ -808,6 +816,9 @@ async fn attempt_multi(
     }
     if let Some(problem) = lock_recover(&destination_problem).take() {
         return Err(AttemptFail::Destination(problem));
+    }
+    if fatal.load(Ordering::SeqCst) {
+        return Err(AttemptFail::Fatal(take_first_err(&first_err)));
     }
     if changed.load(Ordering::SeqCst) {
         return Err(AttemptFail::Changed(take_first_err(&first_err)));
@@ -1089,11 +1100,7 @@ async fn attempt_once(
         }
         let mut downloaded = if partial { start } else { 0 };
         ctx.tx.send(progress_msg(downloaded, total)).ok();
-        if declared_total_exceeds_free_space(total, downloaded, free_space_at(&ctx.dest)) {
-            return Err(AttemptFail::Retryable(gettext(
-                "Not enough free space to finish the download",
-            )));
-        }
+        ensure_declared_free_space(total, downloaded, &ctx.dest)?;
         let mut stream = resp.bytes_stream();
         let mut pace_state = PaceState::new();
         let mut last_sent = Instant::now();
@@ -1171,11 +1178,7 @@ async fn attempt_once(
                 // instead of downloading the rest of the body into an
                 // unlinked or foreign inode.
                 claim.verify(&ctx.dest).await?;
-                if declared_total_exceeds_free_space(total, downloaded, free_space_at(&ctx.dest)) {
-                    return Err(AttemptFail::Retryable(gettext(
-                        "Not enough free space to finish the download",
-                    )));
-                }
+                ensure_declared_free_space(total, downloaded, &ctx.dest)?;
                 last_destination_check = Instant::now();
             }
             pace_state.pace(chunk.len()).await;
@@ -1652,11 +1655,7 @@ async fn ensure_sized(
         .metadata()
         .await
         .map_err(|error| AttemptFail::Retryable(format!("Cannot inspect file: {error}")))?;
-    if declared_total_exceeds_free_space(Some(total), metadata.len(), free_space_at(dest)) {
-        return Err(AttemptFail::Retryable(gettext(
-            "Not enough free space to finish the download",
-        )));
-    }
+    ensure_declared_free_space(Some(total), metadata.len(), dest)?;
     if metadata.len() != total
         && let Err(error) = file.set_len(total).await
     {

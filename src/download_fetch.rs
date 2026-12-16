@@ -1013,8 +1013,7 @@ async fn attempt_once(
                     ctx.referer_context(),
                 );
                 if let Ok(hresp) =
-                    execute_with_timeout(&ctx.guarded_client, hreq, ctx.timeout)
-                        .await
+                    execute_with_timeout(&ctx.guarded_client, hreq, ctx.timeout).await
                 {
                     let (_, etag, last_modified) = response_validators(&hresp);
                     // HEAD responses carry no body: hyper zeroes the decoded
@@ -2328,14 +2327,13 @@ pub(crate) async fn fetch_piece(
             builder = builder.header("If-Range", v);
         }
         let req = stamp_request(builder, &ctx.user_agent, ctx.referer_context());
-        let resp =
-            match execute_with_timeout(&ctx.guarded_client, req, timeout).await {
-                Ok(r) => r,
-                Err(e) => {
-                    last_err = Retryable(e);
-                    continue;
-                }
-            };
+        let resp = match execute_with_timeout(&ctx.guarded_client, req, timeout).await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = Retryable(e);
+                continue;
+            }
+        };
         send_last_modified(&ctx.tx, &resp);
         // Validator binding is deferred until the 206 + Content-Range
         // validation below passes (see bind site after the range match):
@@ -2546,8 +2544,7 @@ mod destination_ownership_tests {
     ) -> FetchCtx {
         FetchCtx {
             guarded_client: crate::download_net::http_client_and_policy_for_manual_redirects(
-                None,
-                &url,
+                None, &url,
             )
             .expect("create test guarded HTTP client"),
             url,
@@ -3240,12 +3237,11 @@ mod signed_query_fresh_download_tests {
             requests
         });
 
-        let guarded_client =
-            crate::download_net::http_client_and_policy_for_manual_redirects(
-                None,
-                &format!("http://{address}/opaque?token=single-use"),
-            )
-            .expect("build guarded local HTTP client");
+        let guarded_client = crate::download_net::http_client_and_policy_for_manual_redirects(
+            None,
+            &format!("http://{address}/opaque?token=single-use"),
+        )
+        .expect("build guarded local HTTP client");
         let directory = tempfile::tempdir().expect("create destination directory");
         let destination = directory.path().join("opaque.bin");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

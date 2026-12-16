@@ -74,13 +74,14 @@ async fn fetch_remote_torrent_bytes(
         }
     };
     let started = std::time::Instant::now();
-    let request = guarded_client.get(url).headers(headers).build().map_err(failed)?;
-    let resp = tokio::time::timeout(
-        timeout,
-        guarded_client.execute(request),
-    )
-    .await
-    .map_err(|_| TorrentFetchError::TimedOut)?
+    let request = guarded_client
+        .get(url)
+        .headers(headers)
+        .build()
+        .map_err(failed)?;
+    let resp = tokio::time::timeout(timeout, guarded_client.execute(request))
+        .await
+        .map_err(|_| TorrentFetchError::TimedOut)?
     .map_err(TorrentFetchError::Failed)?;
     let resp = resp.error_for_status().map_err(failed)?;
     // Enforce both the response-size cap and one end-to-end deadline
@@ -424,7 +425,13 @@ async fn route_open_uri(
         // outcome (Queued/OpenedCard/Failed). The extension deletes the browser
         // copy only on 200 (Queued).
         return intake_remote_torrent(
-            manager, toasts, add_card, guarded_client, headers, url, file_name,
+            manager,
+            toasts,
+            add_card,
+            guarded_client,
+            headers,
+            url,
+            file_name,
         )
         .await;
     }

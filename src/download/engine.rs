@@ -37,11 +37,17 @@ fn can_apply_playlist_file_event(
 /// move when the original path could not be restored.
 /// Resolve the optional preview JSON without letting an idle GLib context
 /// hold a video worker indefinitely. A cache miss only costs a re-extraction.
+const PROBE_JSON_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
 async fn receive_probe_json(
     receiver: tokio::sync::oneshot::Receiver<Option<serde_json::Value>>,
-    _timeout: Duration,
+    timeout: Duration,
 ) -> Option<serde_json::Value> {
-    receiver.await.ok().flatten()
+    tokio::time::timeout(timeout, receiver)
+        .await
+        .ok()?
+        .ok()
+        .flatten()
 }
 
 fn update_output_dir_after_finished_rename(item: &DownloadItem, old_path: &std::path::Path) {
@@ -2574,7 +2580,7 @@ impl DownloadManager {
             // Keep the staged credential config alive for the whole attempt.
             let _login_config_guard = login_config_guard;
             let mut job = job;
-            job.info_json = receive_probe_json(probe_json_rx, Duration::from_secs(2)).await;
+            job.info_json = receive_probe_json(probe_json_rx, PROBE_JSON_LOOKUP_TIMEOUT).await;
             let worker_tx = tx.clone();
             match crate::video::run_video_download(job, &gate, abort_rx, worker_tx).await {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {

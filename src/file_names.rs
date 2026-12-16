@@ -1496,6 +1496,16 @@ mod url_title_tests {
     }
 
     #[test]
+    fn media_filename_from_url_sanitizes_encoded_parent_separators() {
+        let filename = media_filename_from_url(
+            "https://cdn.example.test/v2/gifs/video%2Fsubfolder/sd.mp4",
+        );
+
+        assert_eq!(filename, "video_subfolder-sd.mp4");
+        assert!(sane_filename(&filename), "unsafe filename: {filename:?}");
+    }
+
+    #[test]
     fn title_from_url_uses_collection_query_id_or_readable_path_slug() {
         assert_eq!(
             title_from_url("https://www.youtube.com/playlist?list=PLabc123"),

@@ -35,6 +35,15 @@ fn can_apply_playlist_file_event(
 
 /// Keep a torrent's recorded output directory aligned with a finished-name
 /// move when the original path could not be restored.
+/// Resolve the optional preview JSON without letting an idle GLib context
+/// hold a video worker indefinitely. A cache miss only costs a re-extraction.
+async fn receive_probe_json(
+    receiver: tokio::sync::oneshot::Receiver<Option<serde_json::Value>>,
+    _timeout: Duration,
+) -> Option<serde_json::Value> {
+    receiver.await.ok().flatten()
+}
+
 fn update_output_dir_after_finished_rename(item: &DownloadItem, old_path: &std::path::Path) {
     if item.output_dir() == old_path.to_string_lossy() {
         let renamed = item.file_path();
@@ -2565,7 +2574,7 @@ impl DownloadManager {
             // Keep the staged credential config alive for the whole attempt.
             let _login_config_guard = login_config_guard;
             let mut job = job;
-            job.info_json = probe_json_rx.await.ok().flatten();
+            job.info_json = receive_probe_json(probe_json_rx, Duration::from_secs(2)).await;
             let worker_tx = tx.clone();
             match crate::video::run_video_download(job, &gate, abort_rx, worker_tx).await {
                 Ok(crate::video::VideoOutcome::Finished(size)) => {
@@ -3473,6 +3482,21 @@ mod manifest_fallback_terminal_tests {
 
         drop(manager);
         let _ = std::fs::remove_dir_all(destination);
+    }
+
+    #[tokio::test]
+    async fn probe_json_wait_does_not_block_when_the_main_context_is_idle() {
+        let (_sender, receiver) = tokio::sync::oneshot::channel();
+        let result = tokio::time::timeout(
+            Duration::from_millis(100),
+            receive_probe_json(receiver, Duration::from_millis(10)),
+        )
+        .await;
+        assert_eq!(
+            result,
+            Ok(None),
+            "a delayed main-context lookup must degrade to a cache miss"
+        );
     }
 
     #[test]

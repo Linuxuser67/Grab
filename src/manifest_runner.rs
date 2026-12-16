@@ -154,22 +154,23 @@ fn ensure_manifest_mux_space(
 /// True when writing `next_chunk` on top of `already_staged` bytes
 /// would exceed the destination filesystem's reported free space.
 /// Unreported free space fails closed.
+/// True when the next unwritten chunk does not fit in the filesystem's
+/// currently available bytes. Already-written staged resources are already
+/// accounted for by statvfs and must not be added again.
 pub(crate) fn staged_write_exceeds_free_space(
     free: Option<u64>,
-    already_staged: u64,
     next_chunk: u64,
 ) -> bool {
     match free {
         None => true,
-        Some(free) => already_staged.saturating_add(next_chunk) > free,
+        Some(free) => next_chunk > free,
     }
 }
 
 /// Fail closed when the directory filesystem cannot hold the next
-/// streamed chunk on top of what is already staged.
+/// unwritten chunk according to its current available-byte count.
 fn ensure_staged_write_space(
     dir: &Path,
-    already_staged: u64,
     next_chunk: u64,
 ) -> Result<(), ManifestRunError> {
     let stats = rustix::fs::statvfs(dir).map_err(|error| {
@@ -181,8 +182,8 @@ fn ensure_staged_write_space(
     let free = stats.f_bavail.checked_mul(stats.f_frsize).ok_or_else(|| {
         ManifestRunError::Failed("The available disk-space byte count overflowed".to_string())
     })?;
-    if staged_write_exceeds_free_space(Some(free), already_staged, next_chunk) {
-        let needed = already_staged.saturating_add(next_chunk);
+    if staged_write_exceeds_free_space(Some(free), next_chunk) {
+        let needed = next_chunk;
         return Err(ManifestRunError::Failed(format!(
             "Not enough free disk space to save this stream (about {needed} bytes are needed; {free} bytes are available)"
         )));
@@ -5586,11 +5587,7 @@ async fn fetch_resource_once(
         .open(&part)
         .await
         .map_err(|error| manifest_storage_error("Could not create a segment file", error))?;
-    ensure_staged_write_space(
-        directory,
-        downloaded.load(Ordering::Relaxed),
-        content_length.unwrap_or(0),
-    )?;
+    ensure_staged_write_space(directory, content_length.unwrap_or(0))?;
     let mut stream = response.bytes_stream();
     let mut size = 0_u64;
     let mut pace_state = crate::download_rate::PaceState::new();
@@ -5650,7 +5647,7 @@ async fn fetch_resource_once(
         }
         let total = reservation.reserve(chunk.len() as u64)?;
         if !free_space_checked || last_free_space_check.elapsed() >= Duration::from_secs(1) {
-            ensure_staged_write_space(directory, total, 0)?;
+            ensure_staged_write_space(directory, chunk_len)?;
             free_space_checked = true;
             last_free_space_check = Instant::now();
         }
@@ -6178,11 +6175,7 @@ async fn fetch_hls_resource_to_writer(
             "an HLS byte range",
         )?;
 
-        ensure_staged_write_space(
-            writer.directory(),
-            downloaded.load(Ordering::Relaxed),
-            response.content_length().unwrap_or(0),
-        )?;
+        ensure_staged_write_space(writer.directory(), response.content_length().unwrap_or(0))?;
         let mut stream = response.bytes_stream();
         let mut size = 0_u64;
         let mut response_prefix = Vec::with_capacity(hls_live::LIVE_HLS_RESPONSE_PREFIX_BYTES);
@@ -6253,7 +6246,7 @@ async fn fetch_hls_resource_to_writer(
                 .reserve(chunk_len)
                 .map_err(ManifestRunError::Failed)?;
             if !free_space_checked || last_free_space_check.elapsed() >= Duration::from_secs(1) {
-                ensure_staged_write_space(writer.directory(), total, 0)?;
+                ensure_staged_write_space(writer.directory(), chunk_len)?;
                 free_space_checked = true;
                 last_free_space_check = Instant::now();
             }
@@ -10994,17 +10987,13 @@ segment-2.m4s
     }
 
     #[test]
-    fn staged_write_exceeds_free_space_is_cumulative_and_fails_closed() {
-        assert!(!staged_write_exceeds_free_space(Some(100), 0, 40));
-        assert!(!staged_write_exceeds_free_space(Some(100), 60, 40));
-        assert!(staged_write_exceeds_free_space(Some(100), 61, 40));
-        // statvfs reports free bytes after earlier staged writes have
-        // already consumed their space. Only the next unwritten chunk
-        // belongs in this check; adding already_staged double-counts it.
-        assert!(!staged_write_exceeds_free_space(Some(40), 60, 40));
-        assert!(!staged_write_exceeds_free_space(Some(0), 0, 0));
-        assert!(staged_write_exceeds_free_space(None, 0, 1));
-        assert!(staged_write_exceeds_free_space(Some(100), u64::MAX, 1));
+    fn staged_write_check_uses_remaining_free_space_and_fails_closed() {
+        assert!(!staged_write_exceeds_free_space(Some(100), 40));
+        assert!(!staged_write_exceeds_free_space(Some(40), 40));
+        assert!(staged_write_exceeds_free_space(Some(39), 40));
+        assert!(!staged_write_exceeds_free_space(Some(0), 0));
+        assert!(staged_write_exceeds_free_space(None, 1));
+        assert!(staged_write_exceeds_free_space(Some(100), u64::MAX));
     }
 
     #[test]

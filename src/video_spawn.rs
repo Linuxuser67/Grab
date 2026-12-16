@@ -1151,6 +1151,24 @@ pub(crate) fn discover_ytdlp_output(dest: &Path, after_move: Option<&str>) -> Op
         .max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn output_scan_accepts_a_contained_prefixed_symlink_alias() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("create download directory");
+    let destination = directory.path().join("video.mp4");
+    let target = directory.path().join("remuxed-output.mp4");
+    let alias = directory.path().join("video.hls.output.mp4");
+    std::fs::write(&target, b"media").expect("write output target");
+    symlink(&target, &alias).expect("create output alias");
+
+    assert_eq!(
+        discover_ytdlp_output(&destination, None),
+        Some(std::fs::canonicalize(target).expect("canonical output target"))
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

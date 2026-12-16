@@ -109,8 +109,9 @@ impl StorageFactory for TorrentStorageFactory {
         #[cfg(unix)]
         {
             let folder = self.folder_for(shared)?;
-            let root_file = File::open(&folder)
-                .with_context(|| format!("cannot open torrent output folder {}", folder.display()))?;
+            let root_file = File::open(&folder).with_context(|| {
+                format!("cannot open torrent output folder {}", folder.display())
+            })?;
             let root_fd = std::os::fd::OwnedFd::from(root_file);
             Ok(Box::new(DescriptorTorrentStorage {
                 root_fd: Arc::new(root_fd),
@@ -121,9 +122,8 @@ impl StorageFactory for TorrentStorageFactory {
         }
         #[cfg(not(unix))]
         {
-            let storage =
-                librqbit::storage::filesystem::FilesystemStorageFactory::default()
-                    .create(shared, metadata)?;
+            let storage = librqbit::storage::filesystem::FilesystemStorageFactory::default()
+                .create(shared, metadata)?;
             Ok(Box::new(storage))
         }
     }
@@ -170,12 +170,12 @@ impl TorrentStorage for DescriptorTorrentStorage {
                 &info.relative_filename,
                 self.overwrite,
             )
-                .with_context(|| {
-                    format!(
-                        "cannot safely open torrent output {}",
-                        info.relative_filename.display()
-                    )
-                })?;
+            .with_context(|| {
+                format!(
+                    "cannot safely open torrent output {}",
+                    info.relative_filename.display()
+                )
+            })?;
             opened.push(Some(Arc::new(file)));
         }
         self.files = opened;
@@ -327,7 +327,7 @@ fn unlink_relative(
 #[cfg(all(test, unix))]
 mod tests {
     use super::open_relative_file;
-    use std::{fs::File, os::unix::fs::symlink, os::fd::OwnedFd, path::Path};
+    use std::{fs::File, os::fd::OwnedFd, os::unix::fs::symlink, path::Path};
 
     #[test]
     fn opens_a_normal_relative_torrent_file() {

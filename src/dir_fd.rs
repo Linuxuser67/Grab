@@ -5,9 +5,7 @@
 /// Callers retain responsibility for validating ownership, permissions, and
 /// any leaf-specific invariants after opening the descriptor.
 #[cfg(unix)]
-pub(crate) fn open_dir_nofollow(
-    path: &std::path::Path,
-) -> std::io::Result<std::os::fd::OwnedFd> {
+pub(crate) fn open_dir_nofollow(path: &std::path::Path) -> std::io::Result<std::os::fd::OwnedFd> {
     rustix::fs::open(
         path,
         rustix::fs::OFlags::RDONLY

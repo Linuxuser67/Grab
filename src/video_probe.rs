@@ -76,7 +76,7 @@ pub fn is_http_url(url: &str) -> bool {
 fn url_path_ext(parsed: &url::Url) -> Option<&str> {
     parsed
         .path_segments()
-        .and_then(|mut s| s.next_back())
+        .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
         .and_then(|last| last.rsplit_once('.').map(|(_, e)| e))
         .filter(|e| !e.is_empty())
 }
@@ -846,5 +846,24 @@ mod sanitized_protocol_tests {
             crate::video_plan::StreamSel::from_format(&video.formats[0]).is_err(),
             "an HTTP URL must not be accepted based only on its declared protocol"
         );
+    }
+}
+
+#[cfg(test)]
+mod trailing_slash_direct_url_tests {
+    use super::{is_direct_file_url, is_stream_manifest_url};
+
+    #[test]
+    fn direct_file_extension_before_trailing_slash_is_recognized() {
+        assert!(is_direct_file_url(
+            "https://cdn.example.test/path/video.mp4/?v-acctoken=opaque"
+        ));
+    }
+
+    #[test]
+    fn manifest_extension_before_trailing_slash_is_still_recognized() {
+        assert!(is_stream_manifest_url(
+            "https://cdn.example.test/path/master.m3u8/?token=opaque"
+        ));
     }
 }

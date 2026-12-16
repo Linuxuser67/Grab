@@ -1468,10 +1468,11 @@ mod url_title_tests {
             title_from_manifest_url("https://cdn.example.test/media/feature/720p.m3u8"),
             "feature 720p"
         );
-        // No descriptive parent: the label stands alone.
+        // No descriptive parent: retain the host-derived context rather
+        // than collapsing every quality-only URL on the CDN to "sd".
         assert_eq!(
             title_from_manifest_url("https://cdn.example.test/sd.m3u8"),
-            "sd"
+            "cdn example test sd"
         );
         // Generic endpoints still collapse to the parent alone.
         assert_eq!(
@@ -1492,7 +1493,7 @@ mod url_title_tests {
         );
         assert_eq!(
             media_filename_from_url("https://cdn.example.test/sd.mp4"),
-            "sd.mp4"
+            "cdn.example.test-sd.mp4"
         );
     }
 

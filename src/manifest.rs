@@ -6604,14 +6604,11 @@ segment.ts
             Some(ManifestError::LiveSequenceGap),
             "a MAP byte-range change under a retained segment must halt"
         );
-    }
-
-
-    #[test]
+    }\n\n    #[test]
     fn live_accumulator_reconciles_a_discontinuity_tag_sliding_out_of_the_window() {
         let initial = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-DISCONTINUITY-SEQUENCE:4\\n#EXT-X-MEDIA-SEQUENCE:10\\n#EXTINF:4,\\n10.ts\\n#EXT-X-DISCONTINUITY\\n#EXTINF:4,\\n11.ts\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:4,\n10.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n11.ts\n",
         )
         .expect("initial live snapshot with a discontinuity");
 
@@ -6635,7 +6632,7 @@ segment.ts
         // belongs to epoch 5 and must match the retained segment 11.
         let next = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-DISCONTINUITY-SEQUENCE:5\\n#EXT-X-MEDIA-SEQUENCE:11\\n#EXTINF:4,\\n11.ts\\n#EXTINF:4,\\n12.ts\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:4,\n11.ts\n#EXTINF:4,\n12.ts\n",
         )
         .expect("sliding live snapshot after the discontinuity tag was removed");
         let update = restored

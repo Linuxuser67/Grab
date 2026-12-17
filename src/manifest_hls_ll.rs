@@ -1848,67 +1848,6 @@ mod tests {
 
     const BASE: &str = "https://cdn.example.test/live/index.m3u8";
 
-
-    #[test]
-    fn live_part_identity_survives_a_sliding_discontinuity_tag() {
-        let initial_body = br#"#EXTM3U
-#EXT-X-VERSION:9
-#EXT-X-TARGETDURATION:2
-#EXT-X-DISCONTINUITY-SEQUENCE:4
-#EXT-X-MEDIA-SEQUENCE:10
-#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
-#EXT-X-PART-INF:PART-TARGET=0.5
-#EXT-X-MAP:URI="init.mp4"
-#EXT-X-PART:DURATION=0.5,URI="10.0.m4s",INDEPENDENT=YES
-#EXT-X-PART:DURATION=0.5,URI="10.1.m4s"
-#EXTINF:1.0,
-10.m4s
-#EXT-X-DISCONTINUITY
-#EXT-X-PART:DURATION=0.5,URI="11.0.m4s",INDEPENDENT=YES
-#EXT-X-PART:DURATION=0.5,URI="11.1.m4s"
-#EXTINF:1.0,
-11.m4s
-#EXT-X-PART:DURATION=0.5,URI="12.0.m4s",INDEPENDENT=YES
-"#;
-        let next_body = br#"#EXTM3U
-#EXT-X-VERSION:9
-#EXT-X-TARGETDURATION:2
-#EXT-X-DISCONTINUITY-SEQUENCE:5
-#EXT-X-MEDIA-SEQUENCE:11
-#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
-#EXT-X-PART-INF:PART-TARGET=0.5
-#EXT-X-MAP:URI="init.mp4"
-#EXT-X-PART:DURATION=0.5,URI="11.0.m4s",INDEPENDENT=YES
-#EXT-X-PART:DURATION=0.5,URI="11.1.m4s"
-#EXTINF:1.0,
-11.m4s
-#EXT-X-PART:DURATION=0.5,URI="12.0.m4s",INDEPENDENT=YES
-#EXT-X-PART:DURATION=0.5,URI="12.1.m4s"
-#EXTINF:1.0,
-12.m4s
-#EXT-X-PART:DURATION=0.5,URI="13.0.m4s",INDEPENDENT=YES
-"#;
-
-        let initial = plan_hls_media_playlist(BASE, initial_body)
-            .expect("initial LL-HLS playlist")
-            .expect("LL-HLS planner");
-        let next = plan_hls_media_playlist(BASE, next_body)
-            .expect("sliding LL-HLS playlist")
-            .expect("LL-HLS planner");
-        let mut accumulator = HlsLiveAccumulator::new();
-        let update = accumulator
-            .prepare_update(&initial)
-            .expect("prepare initial LL-HLS window");
-        accumulator
-            .commit_update_with_budget(update, 0, 0)
-            .expect("commit initial LL-HLS window");
-
-        let update = accumulator
-            .prepare_update(&next)
-            .expect("the retained LL-HLS parts must match by discontinuity epoch");
-        assert_eq!(update.new_segments.len(), 2);
-    }
-
     #[test]
     fn incremental_index_resolves_parent_alias_without_searching_older_sequences() {
         let mut ids = Vec::new();

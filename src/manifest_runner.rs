@@ -675,24 +675,21 @@ mod pre_muxed_hls_ts_tests {
             } if selected_video.resources.len() == video.resources.len()
                 && selected_audio.resources.len() == audio.resources.len()
         ));
-    }
-
-
-    #[test]
+    }\n\n    #[test]
     fn separate_hls_renditions_require_matching_discontinuity_epoch_paths() {
         let video = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/video.m3u8",
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-DISCONTINUITY-SEQUENCE:4\\n#EXTINF:1,\\nvideo-0.ts\\n#EXT-X-DISCONTINUITY\\n#EXTINF:1,\\nvideo-1.ts\\n#EXT-X-ENDLIST\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXTINF:1,\nvideo-0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\nvideo-1.ts\n#EXT-X-ENDLIST\n",
         )
         .expect("video rendition with a discontinuity");
         let aligned_audio = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/audio.m3u8",
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-DISCONTINUITY-SEQUENCE:4\\n#EXTINF:1,\\naudio-0.ts\\n#EXT-X-DISCONTINUITY\\n#EXTINF:1,\\naudio-1.ts\\n#EXT-X-ENDLIST\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXTINF:1,\naudio-0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\naudio-1.ts\n#EXT-X-ENDLIST\n",
         )
         .expect("audio rendition with a matching discontinuity");
         let mismatched_audio = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/audio.m3u8",
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-DISCONTINUITY-SEQUENCE:4\\n#EXTINF:1,\\naudio-0.ts\\n#EXTINF:1,\\naudio-1.ts\\n#EXT-X-ENDLIST\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXTINF:1,\naudio-0.ts\n#EXTINF:1,\naudio-1.ts\n#EXT-X-ENDLIST\n",
         )
         .expect("audio rendition without the matching discontinuity");
 
@@ -7437,7 +7434,7 @@ mod tests {
         let path = directory.join("fake-ffmpeg-args");
         std::fs::write(
             &path,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexit 0\n",
+            "#!/bin/sh\nprintf '%s\n' \"$@\" > \"$0.args\"\nexit 0\n",
         )
         .expect("write argument-recording fake FFmpeg executable");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
@@ -7524,7 +7521,7 @@ mod tests {
         std::fs::write(
             &ffprobe,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nprintf 'codec_type=video\\n'\n",
+                "#!/bin/sh\nprintf '%s\n' \"$@\" > {}\nprintf 'codec_type=video\n'\n",
                 args_file.display()
             ),
         )
@@ -7557,7 +7554,7 @@ mod tests {
         let ffprobe = directory.path().join("ffprobe");
         std::fs::write(
             &ffprobe,
-            "#!/bin/sh\nsleep 3\nprintf 'codec_type=video\\n'\n",
+            "#!/bin/sh\nsleep 3\nprintf 'codec_type=video\n'\n",
         )
         .expect("write slow fake ffprobe");
         std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o700))
@@ -7591,7 +7588,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let path = directory.join("ffprobe");
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' '{pts}'\n"))
+        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\n' '{pts}'\n"))
             .expect("write fake ffprobe executable");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
             .expect("make fake ffprobe executable");

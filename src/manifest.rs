@@ -1382,6 +1382,18 @@ impl HlsLiveAccumulator {
         added_resource_bytes: u64,
         other_rendition_bytes: u64,
     ) -> Result<(), ManifestError> {
+        // Encrypted LL-HLS can expose PARTs before the first complete parent
+        // segment. Keep polling without persisting an empty VOD playlist or
+        // freezing its media-sequence base; the first committed parent will
+        // initialize the accumulator.
+        if self.local_playlist.is_none()
+            && update.new_segments.is_empty()
+            && update.resources.is_empty()
+            && update.referenced_resources.is_empty()
+        {
+            return Ok(());
+        }
+
         let next_resource_bytes = self
             .total_resource_bytes
             .checked_add(added_resource_bytes)

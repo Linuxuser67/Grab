@@ -450,8 +450,9 @@ impl HlsPlan {
         let mut retained_map_keys = Vec::with_capacity(local_playlist.segments.len());
         let mut pending_discontinuity = false;
         let mut pending_pdt: Option<chrono::DateTime<chrono::FixedOffset>> = None;
-        for (segment_index, mut segment) in
-            std::mem::take(&mut local_playlist.segments).into_iter().enumerate()
+        for (segment_index, mut segment) in std::mem::take(&mut local_playlist.segments)
+            .into_iter()
+            .enumerate()
         {
             if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
                 if segment.discontinuity {
@@ -3160,9 +3161,7 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
 /// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
 /// valid no-IV form. Inject a collision-free parser-only IV, then remove it
 /// from the parsed representation before applying Grab's encryption policy.
-fn parse_hls_map_encryption_keys(
-    body: &[u8],
-) -> Result<Vec<Option<m3u8_rs::Key>>, ManifestError> {
+fn parse_hls_map_encryption_keys(body: &[u8]) -> Result<Vec<Option<m3u8_rs::Key>>, ManifestError> {
     let mut key_tags = Vec::<Vec<u8>>::new();
     let mut active_key_index = None;
     let mut active_map_key_index = None;
@@ -3184,7 +3183,8 @@ fn parse_hls_map_encryption_keys(
         return Ok(vec![None; map_key_indexes.len()]);
     }
 
-    let mut synthetic = Vec::with_capacity(body.len().saturating_add(key_tags.len().saturating_mul(32)));
+    let mut synthetic =
+        Vec::with_capacity(body.len().saturating_add(key_tags.len().saturating_mul(32)));
     synthetic.extend_from_slice(b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
     for (index, key_tag) in key_tags.iter().enumerate() {
         synthetic.extend_from_slice(key_tag);

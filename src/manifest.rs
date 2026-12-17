@@ -1777,13 +1777,7 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::EmptyPlaylist);
         }
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        playlist.write_to(&mut output).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidData {
-                ManifestError::LiveCaptureLimit
-            } else {
-                ManifestError::Serialize
-            }
-        })?;
+        write_live_hls_playlist(playlist, &mut output).map_err(map_live_playlist_io_error)?;
         Ok(output.into_inner())
     }
 

@@ -1082,6 +1082,14 @@ impl HlsLiveAccumulator {
             .segments
             .iter()
             .any(|segment| segment.uri.starts_with("segment-ll-"));
+        // Local typed playlists cannot prove whether MAP preceded KEY in the
+        // source. METHOD=NONE can also be the only retained trace of a key
+        // that protected an earlier MAP, so do not resume ambiguous journals.
+        let has_initialization_map = playlist.segments.iter().any(|segment| segment.map.is_some());
+        let has_key_state = playlist.segments.iter().any(|segment| segment.key.is_some());
+        if has_initialization_map && has_key_state {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
         let mut seen_resources = HashSet::new();
         let mut seen_key_resources = HashSet::new();
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
@@ -1127,7 +1135,6 @@ impl HlsLiveAccumulator {
                     }
                 } else {
                     if key.method != KeyMethod::AES128
-                        || (segment.map.is_some() && key.iv.is_none())
                         || key
                             .keyformat
                             .as_deref()
@@ -2781,22 +2788,20 @@ enum HlsPlaylistKind {
     Media,
 }
 
-/// Return the KEYFORMAT of one EXT-X-KEY attribute list (implicit
-/// "identity" when absent), quote-aware like the other attribute scans.
-fn hls_key_keyformat(attributes: &[u8]) -> Vec<u8> {
-    fn entry_format(entry: &[u8]) -> Option<Vec<u8>> {
+/// Return one attribute value from an HLS attribute list, respecting quoted commas.
+fn hls_attribute_value<'a>(attributes: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    fn entry_value<'a>(entry: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
         let entry = entry.trim_ascii();
         let equals = entry.iter().position(|byte| *byte == b'=')?;
-        if entry[..equals].trim_ascii() != b"KEYFORMAT" {
+        if entry[..equals].trim_ascii() != name {
             return None;
         }
         let value = entry[equals + 1..].trim_ascii();
-        let value = if value.len() >= 2 && value[0] == b'"' && value[value.len() - 1] == b'"' {
-            &value[1..value.len() - 1]
+        if value.len() >= 2 && value[0] == b'"' && value[value.len() - 1] == b'"' {
+            Some(&value[1..value.len() - 1])
         } else {
-            value
-        };
-        Some(value.to_vec())
+            Some(value)
+        }
     }
 
     let mut quoted = false;
@@ -2805,15 +2810,22 @@ fn hls_key_keyformat(attributes: &[u8]) -> Vec<u8> {
         match byte {
             b'"' => quoted = !quoted,
             b',' if !quoted => {
-                if let Some(format) = entry_format(&attributes[start..index]) {
-                    return format;
+                if let Some(value) = entry_value(&attributes[start..index], name) {
+                    return Some(value);
                 }
                 start = index + 1;
             }
             _ => {}
         }
     }
-    entry_format(&attributes[start..]).unwrap_or_else(|| b"identity".to_vec())
+    entry_value(&attributes[start..], name)
+}
+
+/// Return the KEYFORMAT of one EXT-X-KEY attribute list (implicit identity).
+fn hls_key_keyformat(attributes: &[u8]) -> Vec<u8> {
+    hls_attribute_value(attributes, b"KEYFORMAT")
+        .unwrap_or(b"identity")
+        .to_vec()
 }
 
 /// Return true when an attribute list contains the same attribute name twice.
@@ -2913,6 +2925,7 @@ fn validate_rfc8216_playlist_structure(
     let mut saw_media_segment = false;
     let mut saw_discontinuity = false;
     let mut key_format_since_uri: Option<Vec<u8>> = None;
+    let mut active_key_is_encrypted = false;
 
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
@@ -2932,6 +2945,12 @@ fn validate_rfc8216_playlist_structure(
         let attributes = line.get(tag_end + 1..).unwrap_or_default();
 
         if playlist_kind == HlsPlaylistKind::Media && tag == b"#EXT-X-KEY" {
+            // MAP inherits the key that is active at the point where the MAP
+            // tag appears, not the key attached later to its media segment.
+            // Treat malformed/missing METHOD as encrypted and fail closed.
+            active_key_is_encrypted =
+                hls_attribute_value(attributes, b"METHOD") != Some(&b"NONE"[..]);
+
             // Parallel KEY tags with different KEYFORMATs for one segment
             // exceed the single-active-key model; fall back instead of
             // depending on parser last-wins order. Same-format repeats are
@@ -2944,6 +2963,12 @@ fn validate_rfc8216_playlist_structure(
                 }
                 Some(_) => {}
             }
+        }
+        if playlist_kind == HlsPlaylistKind::Media
+            && tag == b"#EXT-X-MAP"
+            && active_key_is_encrypted
+        {
+            return Err(ManifestError::UnsupportedEncryption);
         }
 
         let is_master_tag = tag == b"#EXT-X-MEDIA"
@@ -3532,9 +3557,6 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                 }
             } else {
                 if key.method != KeyMethod::AES128 {
-                    return Err(ManifestError::UnsupportedEncryption);
-                }
-                if segment.map.is_some() && key.iv.is_none() {
                     return Err(ManifestError::UnsupportedEncryption);
                 }
                 if key

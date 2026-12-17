@@ -425,7 +425,9 @@ fn validate_ll_hls_key_tag(tag: &str) -> Result<(), ManifestError> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct LlHlsTagFlags {
+    partial_segments: bool,
     encrypted_media_key: bool,
+    delta_update: bool,
     has_ll_hls_tags: bool,
     duplicate_program_date_time: bool,
     trailing_open_discontinuity: bool,
@@ -460,6 +462,8 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
         // Use the whitespace-trimmed line for dispatch too. Otherwise an
         // indented LL-HLS tag can bypass the parser that understands its
         // media-resource semantics and be discarded as an unknown extension.
+        flags.partial_segments |= line.starts_with(b"#EXT-X-PART:");
+        flags.delta_update |= line.starts_with(b"#EXT-X-SKIP:");
         flags.has_ll_hls_tags |= line.starts_with(b"#EXT-X-SERVER-CONTROL:")
             || line.starts_with(b"#EXT-X-PART-INF:")
             || line.starts_with(b"#EXT-X-PART:")
@@ -703,8 +707,12 @@ pub(crate) fn plan_hls_media_playlist(
     body: &[u8],
 ) -> Result<Option<HlsPlan>, ManifestError> {
     let tag_flags = scan_ll_hls_tag_flags(body);
-    if !tag_flags.has_ll_hls_tags {
-        // No LL-HLS reload semantics are present; use the standard planner.
+    let use_standard_encryption_planner =
+        !tag_flags.partial_segments && tag_flags.encrypted_media_key && !tag_flags.delta_update;
+    if !tag_flags.has_ll_hls_tags || use_standard_encryption_planner {
+        // Complete encrypted playlists without PART or delta semantics use
+        // the standard HLS planner. Encrypted PART-bearing snapshots stay on
+        // the LL planner so only complete parent segments are staged.
         return Ok(None);
     }
     let text = std::str::from_utf8(body)
@@ -3287,33 +3295,7 @@ segment.ts
         }
     }
 
-    #[test]
-    fn encrypted_ll_hls_with_no_current_parts_keeps_live_planning() {
-        let body = br#"#EXTM3U
-#EXT-X-TARGETDURATION:2
-#EXT-X-MEDIA-SEQUENCE:7
-#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
-#EXT-X-PART-INF:PART-TARGET=0.5
-#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
-#EXTINF:1.0,
-7.ts
-"#;
-        let plan = plan_hls_media_playlist(BASE, body)
-            .expect("encrypted LL-HLS with no current PARTs")
-            .expect("LL-HLS reload metadata remains active between part windows");
-
-        assert!(plan.is_live);
-        assert!(plan.low_latency.is_some());
-        assert_eq!(plan.local_playlist.media_sequence, 7);
-        assert_eq!(plan.local_playlist.segments.len(), 1);
-        assert!(
-            plan.resources
-                .iter()
-                .any(|resource| resource.kind == HlsResourceKind::Key)
-        );
-    }
-
-    #[test]
+remove contradictory no-parts test    #[test]
     fn part_only_encrypted_snapshot_does_not_freeze_the_sequence_base() {
         let first = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2

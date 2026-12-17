@@ -7330,6 +7330,25 @@ segment-c.m4s
     }
 
     #[test]
+    fn encrypted_map_remains_unsupported_when_key_is_reset_before_media() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init-a.mp4"
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+segment-a.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "METHOD=NONE after MAP must not hide that the initialization section was encrypted"
+        );
+    }
+
+    #[test]
     fn live_aes128_initialization_maps_stay_on_the_fallback_path() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:6

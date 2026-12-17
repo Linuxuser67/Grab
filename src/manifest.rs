@@ -986,7 +986,7 @@ fn write_live_hls_playlist<W: std::io::Write>(
         }
         output.write_all(line)?;
         if let Some(attributes) = line.strip_prefix(b"#EXT-X-KEY:") {
-            active_key_encrypted = hls_attribute_value(attributes, b"METHOD")
+            active_key_encrypted = hls_attribute_value(attributes.trim_ascii(), b"METHOD")
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
         }
     }

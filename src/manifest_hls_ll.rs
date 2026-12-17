@@ -1848,7 +1848,6 @@ mod tests {
 
     const BASE: &str = "https://cdn.example.test/live/index.m3u8";
 
-
     #[test]
     fn live_part_identity_survives_a_sliding_discontinuity_tag() {
         let initial_body = br#"#EXTM3U

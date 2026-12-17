@@ -6642,7 +6642,10 @@ segment.ts
             .expect("the retained segment must match by discontinuity epoch");
         assert_eq!(update.new_segments.len(), 1);
         assert!(
-            update.resources.iter().any(|resource| resource.url.path().ends_with("/12.ts")),
+            update
+                .resources
+                .iter()
+                .any(|resource| resource.url.path().ends_with("/12.ts")),
             "only the new segment should be scheduled"
         );
     }

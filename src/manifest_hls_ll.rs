@@ -3030,10 +3030,7 @@ segment.ts
                 .expect("LL-HLS reload metadata")
                 .unit_ids
                 .as_ref(),
-            &[
-                HlsLiveUnitId::Segment(7),
-                HlsLiveUnitId::Segment(8),
-            ]
+            &[HlsLiveUnitId::Segment(7), HlsLiveUnitId::Segment(8),]
         );
         assert!(
             plan.local_playlist
@@ -3061,9 +3058,9 @@ segment.ts
             "only complete parent Media Segments are staged"
         );
         assert!(
-            plan.resources.iter().all(|resource| {
-                !resource.url.path().ends_with(".part")
-            }),
+            plan.resources
+                .iter()
+                .all(|resource| { !resource.url.path().ends_with(".part") }),
             "partial-segment resources must never enter the encrypted parent path"
         );
     }

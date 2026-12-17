@@ -4,6 +4,7 @@
 //! body into validated remote resources and a local playlist description.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 use m3u8_rs::{AlternativeMediaType, KeyMethod, MediaPlaylist, MediaPlaylistType, Playlist};
@@ -896,11 +897,10 @@ impl HlsPlan {
     }
 
     pub(crate) fn local_playlist_bytes(&self) -> Result<Vec<u8>, ManifestError> {
-        let mut output = Vec::new();
-        self.local_playlist
-            .write_to(&mut output)
-            .map_err(|_| ManifestError::Serialize)?;
-        Ok(output)
+        let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
+        write_live_hls_playlist(&self.local_playlist, &mut output)
+            .map_err(map_live_playlist_io_error)?;
+        Ok(output.into_inner())
     }
 
     /// Serialize only the committed segment prefix for an incremental local HLS input.
@@ -934,11 +934,9 @@ impl HlsPlan {
             playlist.playlist_type = None;
         }
 
-        let mut output = Vec::new();
-        playlist
-            .write_to(&mut output)
-            .map_err(|_| ManifestError::Serialize)?;
-        Ok(output)
+        let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
+        write_live_hls_playlist(&playlist, &mut output).map_err(map_live_playlist_io_error)?;
+        Ok(output.into_inner())
     }
 }
 
@@ -960,6 +958,41 @@ pub(crate) const MAX_HLS_LOCAL_PLAYLIST_BYTES: usize = 32 * 1024 * 1024;
 /// IV repeats once per clear-key line, so a long sentinel could multiply the body.
 const MAX_HLS_NORMALIZED_PLAYLIST_BYTES: usize = MAX_HLS_LOCAL_PLAYLIST_BYTES * 2;
 pub(crate) const MAX_HLS_LIVE_CAPTURE_BYTES: u64 = crate::manifest_types::MAX_MANIFEST_TOTAL_BYTES;
+
+fn map_live_playlist_io_error(error: std::io::Error) -> ManifestError {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        ManifestError::LiveCaptureLimit
+    } else {
+        ManifestError::Serialize
+    }
+}
+
+/// Serialize a live local playlist with explicit key resets before reused
+/// clear maps. m3u8-rs emits a segment's MAP before its media KEY; without a
+/// reset, the previous segment's AES key would also apply to the next MAP.
+fn write_live_hls_playlist<W: std::io::Write>(
+    playlist: &MediaPlaylist,
+    output: &mut W,
+) -> std::io::Result<()> {
+    let mut serialized = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
+    playlist.write_to(&mut serialized)?;
+    let serialized = serialized.into_inner();
+    let mut active_key_encrypted = false;
+
+    for line in serialized.split_inclusive(|byte| *byte == b'\\n') {
+        if line.starts_with(b"#EXT-X-MAP:") && active_key_encrypted {
+            output.write_all(b"#EXT-X-KEY:METHOD=NONE\\n")?;
+            active_key_encrypted = false;
+        }
+        output.write_all(line)?;
+        if let Some(attributes) = line.strip_prefix(b"#EXT-X-KEY:") {
+            active_key_encrypted = hls_attribute_value(attributes, b"METHOD")
+                .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
+        }
+    }
+
+    Ok(())
+}
 
 struct BoundedPlaylistWriter {
     bytes: Vec<u8>,
@@ -1441,13 +1474,7 @@ impl HlsLiveAccumulator {
 
         // Validate the bounded serialized result before mutating the accumulator.
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        playlist.write_to(&mut output).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidData {
-                ManifestError::LiveCaptureLimit
-            } else {
-                ManifestError::Serialize
-            }
-        })?;
+        write_live_hls_playlist(&playlist, &mut output).map_err(map_live_playlist_io_error)?;
 
         self.target_duration = Some(update.target_duration);
         self.local_playlist = Some(playlist);

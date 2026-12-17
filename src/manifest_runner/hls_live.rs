@@ -1993,8 +1993,7 @@ mod destination_part_tests {
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:4,\n11.ts\n#EXTINF:4,\n12.ts\n",
         )
         .expect("MPEG-TS capture starts after an earlier discontinuity");
-        let ts_track =
-            track_with_destination_part(&ts_plan, TrackFileFormat::Ts, "video-track.ts");
+        let ts_track = track_with_destination_part(&ts_plan, TrackFileFormat::Ts, "video-track.ts");
         assert!(
             live_destination_plan_eligible(&ts_track, &ts_plan),
             "a capture beginning entirely within one epoch may safely append raw TS bytes"

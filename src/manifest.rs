@@ -6372,8 +6372,8 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n#EXTINF:4,\n203.ts\n",
         )
         .expect("renumbered live snapshot");
-        let initial_epochs = hls_discontinuity_epochs(&initial.local_playlist)
-            .expect("initial segment epochs");
+        let initial_epochs =
+            hls_discontinuity_epochs(&initial.local_playlist).expect("initial segment epochs");
         let renumbered_epochs = hls_discontinuity_epochs(&renumbered.local_playlist)
             .expect("renumbered segment epochs");
         assert_eq!(

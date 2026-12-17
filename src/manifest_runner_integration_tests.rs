@@ -703,8 +703,7 @@ async fn hls_separate_inputs_preserve_rendition_timestamp_offsets() {
     .expect("write discontinuous staged HLS playlist");
 
     let discontinuous_output = root.path().join("discontinuous-video.part.mp4");
-    let (_discontinuity_stop_tx, mut discontinuity_abort) =
-        tokio::sync::oneshot::channel();
+    let (_discontinuity_stop_tx, mut discontinuity_abort) = tokio::sync::oneshot::channel();
     assert_eq!(
         run_ffmpeg_with_offsets(
             Path::new("ffmpeg"),

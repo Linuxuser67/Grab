@@ -677,7 +677,6 @@ mod pre_muxed_hls_ts_tests {
         ));
     }
 
-
     #[test]
     fn separate_hls_renditions_require_matching_discontinuity_epoch_paths() {
         let video = crate::manifest::plan_hls_media_playlist(

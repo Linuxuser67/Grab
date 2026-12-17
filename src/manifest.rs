@@ -6604,7 +6604,9 @@ segment.ts
             Some(ManifestError::LiveSequenceGap),
             "a MAP byte-range change under a retained segment must halt"
         );
-    }\n\n    #[test]
+    }
+
+    #[test]
     fn live_accumulator_reconciles_a_discontinuity_tag_sliding_out_of_the_window() {
         let initial = plan_hls_media_playlist(
             BASE_URL,

@@ -7350,10 +7350,10 @@ segment-a.m4s
 
     #[test]
     fn local_live_journal_restore_rejects_map_with_reset_key_state() {
-        let init_url = Url::parse("https://cdn.example.test/init.mp4")
-            .expect("valid init resource URL");
-        let segment_url = Url::parse("https://cdn.example.test/200.m4s")
-            .expect("valid segment resource URL");
+        let init_url =
+            Url::parse("https://cdn.example.test/init.mp4").expect("valid init resource URL");
+        let segment_url =
+            Url::parse("https://cdn.example.test/200.m4s").expect("valid segment resource URL");
         let init_name = resource_filename("init", None, &init_url, None);
         let segment_name = resource_filename("segment", Some(200), &segment_url, None);
         let body = format!(

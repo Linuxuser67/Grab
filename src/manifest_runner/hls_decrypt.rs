@@ -101,6 +101,25 @@ mod tests {
     }
 
     #[test]
+    fn parse_iv_hex_accepts_prefixed_and_bare_hex() {
+        let expected: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01,
+        ];
+        assert_eq!(
+            parse_iv_hex("0x00000000000000000000000000000001").expect("prefixed iv"),
+            expected
+        );
+        assert_eq!(
+            parse_iv_hex("00000000000000000000000000000001").expect("bare iv"),
+            expected
+        );
+        assert!(parse_iv_hex("0xzz").is_err());
+        assert!(parse_iv_hex("0x0011").is_err());
+        assert!(parse_iv_hex("").is_err());
+    }
+
+    #[test]
     fn implicit_iv_is_the_big_endian_media_sequence() {
         assert_eq!(implicit_iv(0), [0; 16]);
         let mut expected = [0u8; 16];

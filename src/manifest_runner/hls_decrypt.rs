@@ -155,7 +155,7 @@ mod tests {
         expected[15] = 0x02;
         assert_eq!(implicit_iv(0x0102), expected);
         let mut expected = [0u8; 16];
-        expected[0..8].copy_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
+        expected[8..].copy_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
         assert_eq!(implicit_iv(0x0102_0304_0506_0708), expected);
     }
 }

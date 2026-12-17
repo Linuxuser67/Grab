@@ -1630,13 +1630,15 @@ impl HlsLiveAccumulator {
         }
 
         let ordered_names = names.iter().map(String::as_str).collect::<HashSet<_>>();
-        if ordered_names.len() != names.len()
-            || ordered_names.len() != self.seen_resources.len()
-            || self
-                .seen_resources
-                .iter()
-                .any(|name| !ordered_names.contains(name.as_str()))
-        {
+        // seen_resources also holds staged key filenames; the segment set
+        // must match exactly once those are excluded.
+        let segment_seen: HashSet<&str> = self
+            .seen_resources
+            .iter()
+            .filter(|name| !self.seen_key_resources.contains(*name))
+            .map(String::as_str)
+            .collect();
+        if ordered_names.len() != names.len() || ordered_names != segment_seen {
             return None;
         }
 
@@ -4599,6 +4601,15 @@ segment-2.m4s
             ),
         ];
         for (label, fixture) in cases {
+            if *label == "sample-aes" || *label == "non-identity keyformat" {
+                // Intake rejects SAMPLE-AES and non-identity keyformats
+                // outright; they never reach a plan.
+                assert!(
+                    plan_hls_media_playlist(BASE_URL, fixture).is_err(),
+                    "sample-aes must be rejected at intake"
+                );
+                continue;
+            }
             let plan = plan_hls_media_playlist(BASE_URL, fixture)
                 .unwrap_or_else(|_| panic!("{label} fixture should plan"));
             assert!(

@@ -7304,9 +7304,10 @@ segment-a.m4s
 segment-b.m4s
 #EXT-X-ENDLIST
 "#;
-        assert!(
-            plan_hls_media_playlist(BASE_URL, map_before_key_rotation).is_ok(),
-            "MAP before KEY preserves the source key active at the initialization section"
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, map_before_key_rotation).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the typed playlist cannot retain the MAP's original key across a later key rotation"
         );
         let repeated_map_after_key_rotation = br#"#EXTM3U
 #EXT-X-VERSION:6
@@ -7345,6 +7346,25 @@ segment-a.m4s
             plan_hls_media_playlist(BASE_URL, body).err(),
             Some(ManifestError::UnsupportedEncryption),
             "METHOD=NONE after MAP must not hide that the initialization section was encrypted"
+        );
+    }
+
+    #[test]
+    fn non_aes_encrypted_map_is_rejected_when_key_is_reset_before_media() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="sample-key.bin"
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+segment.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "METHOD=NONE must not hide an unsupported key method that protected the MAP"
         );
     }
 

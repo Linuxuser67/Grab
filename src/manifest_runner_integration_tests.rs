@@ -3596,6 +3596,10 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
     write_playlist(&staging, &plan)
         .await
         .expect("write localized encrypted fMP4 playlist");
+    // Probe the exact encrypted playlist that the production muxer consumes.
+    // This separates HLS resource decryption/demux from output stream mapping.
+    let localized_playlist = staging.join("local.m3u8");
+    assert_has_audio_and_video(Path::new("ffprobe"), &localized_playlist);
 
     let output = root.path().join("decrypted.mp4");
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();

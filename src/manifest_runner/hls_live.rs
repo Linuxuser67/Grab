@@ -1018,7 +1018,7 @@ fn aes128_segment_transform(
     track: &LiveHlsTrack,
 ) -> Option<crate::manifest_writer::SegmentTransform> {
     let playlist = track.accumulator.local_playlist()?;
-    let base_sequence = u64::from(playlist.media_sequence);
+    let base_sequence = playlist.media_sequence;
     let mut params: std::collections::HashMap<String, (String, [u8; 16])> =
         std::collections::HashMap::new();
     for (index, segment) in playlist.segments.iter().enumerate() {

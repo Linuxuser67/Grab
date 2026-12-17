@@ -246,7 +246,10 @@ fn hls_attribute<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<HlsAt
     None
 }
 
-fn hls_attribute_value<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<&'a [u8]> {
+pub(super) fn hls_attribute_value<'a>(
+    attributes: &'a [u8],
+    expected_name: &[u8],
+) -> Option<&'a [u8]> {
     match hls_attribute(attributes, expected_name) {
         Some(HlsAttribute::Value(value)) => Some(value),
         Some(HlsAttribute::MissingValue) | None => None,
@@ -1135,6 +1138,10 @@ impl LlHlsPlanBuilder {
             &playlist.rendition_reports,
             omitted_report_last_msn,
         )?;
+        let map_encryption_keys = HlsMapEncryptionKeys {
+            keys: Vec::new(),
+            segment_key_indexes: vec![None; local_playlist.segments.len()],
+        };
         Ok(HlsPlan {
             resources: resources.into_boxed_slice(),
             requested_playlist_url: self.base_url.clone(),
@@ -1155,6 +1162,7 @@ impl LlHlsPlanBuilder {
             }),
             inherited_variables: Vec::new().into_boxed_slice(),
             independent_segments: false,
+            map_encryption_keys,
         })
     }
 }

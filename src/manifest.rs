@@ -456,8 +456,7 @@ impl HlsPlan {
         // carrying their discontinuity and PDT (shifted past the gap)
         // onto the next kept segment, mirroring the completed-omit path.
         let mut retained_segments = Vec::with_capacity(local_playlist.segments.len());
-        let mut retained_map_key_indexes =
-            Vec::with_capacity(local_playlist.segments.len());
+        let mut retained_map_key_indexes = Vec::with_capacity(local_playlist.segments.len());
         let mut pending_discontinuity = false;
         let mut pending_pdt: Option<chrono::DateTime<chrono::FixedOffset>> = None;
         for (segment_index, mut segment) in std::mem::take(&mut local_playlist.segments)
@@ -993,11 +992,12 @@ fn serialize_hls_playlist(
         return Err(ManifestError::Serialize);
     }
 
-    let mut serialized = Vec::new();
+    let mut serialized = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
     playlist
         .write_to(&mut serialized)
-        .map_err(|_| ManifestError::Serialize)?;
-    let mut output = Vec::with_capacity(serialized.len().saturating_add(256));
+        .map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
+    let serialized = serialized.into_inner();
+    let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
     let mut segment_index = 0usize;
     let mut active_key_encrypted = false;
     for line in serialized.split_inclusive(|byte| *byte == b'\n') {
@@ -1011,23 +1011,25 @@ fn serialize_hls_playlist(
                 .and_then(Option::as_ref);
             match map_key {
                 Some(key) => {
-                    output.extend_from_slice(b"#EXT-X-KEY:");
+                    std::io::Write::write_all(&mut output, b"#EXT-X-KEY:")
+                        .map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
                     key.write_attributes_to(&mut output)
                         .map_err(|_| ManifestError::Serialize)?;
-                    output.push(b'\n');
+                    std::io::Write::write_all(&mut output, b"\n").map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
                     active_key_encrypted = key.method != KeyMethod::None;
                 }
                 None if active_key_encrypted => {
                     // The writer repeats EXT-X-MAP for each segment. If the
                     // map was clear in the source, the preceding segment's
                     // media key must be reset before that repeated MAP.
-                    output.extend_from_slice(b"#EXT-X-KEY:METHOD=NONE\n");
+                    std::io::Write::write_all(&mut output, b"#EXT-X-KEY:METHOD=NONE\n")
+                        .map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
                     active_key_encrypted = false;
                 }
                 None => {}
             }
         }
-        output.extend_from_slice(line);
+        std::io::Write::write_all(&mut output, line).map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
         if let Some(attributes) = line.strip_prefix(b"#EXT-X-KEY:") {
             active_key_encrypted = hls_ll::hls_attribute_value(attributes.trim_ascii(), b"METHOD")
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
@@ -1041,7 +1043,7 @@ fn serialize_hls_playlist(
     if segment_index != playlist.segments.len() {
         return Err(ManifestError::Serialize);
     }
-    Ok(output)
+    Ok(output.into_inner())
 }
 
 /// Bound ordinary live-HLS media segments retained by one recording.
@@ -3257,11 +3259,11 @@ fn parse_hls_map_encryption_keys(body: &[u8]) -> Result<HlsMapEncryptionKeys, Ma
         .map(|segment| segment.key)
         .collect::<Vec<_>>();
 
-    if map_key_indexes.iter().flatten().any(|index| {
-        parsed_keys
-            .get(*index)
-            .is_none_or(Option::is_none)
-    }) {
+    if map_key_indexes
+        .iter()
+        .flatten()
+        .any(|index| parsed_keys.get(*index).is_none_or(Option::is_none))
+    {
         return Err(ManifestError::UnsupportedEncryption);
     }
 
@@ -3472,12 +3474,16 @@ fn build_hls_plan(
     mut map_encryption_keys: HlsMapEncryptionKeys,
 ) -> Result<HlsPlan, ManifestError> {
     if map_encryption_keys.segment_key_indexes.len() != playlist.segments.len()
-        || map_encryption_keys.segment_key_indexes.iter().flatten().any(|index| {
-            map_encryption_keys
-                .keys
-                .get(*index)
-                .is_none_or(Option::is_none)
-        })
+        || map_encryption_keys
+            .segment_key_indexes
+            .iter()
+            .flatten()
+            .any(|index| {
+                map_encryption_keys
+                    .keys
+                    .get(*index)
+                    .is_none_or(Option::is_none)
+            })
     {
         return Err(ManifestError::UnsupportedPlaylist);
     }

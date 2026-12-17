@@ -100,11 +100,53 @@ fn assert_has_audio_and_video(ffprobe: &Path, output: &Path) {
     );
 }
 
+fn assert_hls_playlist_has_audio_and_video(ffprobe: &Path, playlist: &Path) {
+    let probe = Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,crypto",
+            "-allowed_extensions",
+            "m3u8,bin",
+            "-allowed_segment_extensions",
+            "bin",
+            "-extension_picky",
+            "0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(playlist)
+        .output()
+        .expect("run ffprobe on staged HLS playlist");
+    assert_command_succeeded(&probe, "ffprobe rejected the staged HLS playlist");
+
+    let streams = String::from_utf8_lossy(&probe.stdout);
+    assert!(
+        streams.lines().any(|line| line == "codec_type=video"),
+        "staged HLS playlist has no video stream: {streams}"
+    );
+    assert!(
+        streams.lines().any(|line| line == "codec_type=audio"),
+        "staged HLS playlist has no audio stream: {streams}"
+    );
+}
+
 fn assert_has_audio_packets(ffprobe: &Path, input: &Path) {
     let probe = Command::new(ffprobe)
         .args([
             "-v",
             "error",
+            "-protocol_whitelist",
+            "file,crypto",
+            "-allowed_extensions",
+            "m3u8,bin",
+            "-allowed_segment_extensions",
+            "bin",
+            "-extension_picky",
+            "0",
             "-select_streams",
             "a:0",
             "-show_entries",
@@ -3504,7 +3546,7 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
         &generated,
         "FFmpeg failed to generate plaintext fMP4 HLS fixture",
     );
-    assert_has_audio_and_video(Path::new("ffprobe"), &plaintext_playlist_path);
+    assert_hls_playlist_has_audio_and_video(Path::new("ffprobe"), &plaintext_playlist_path);
     assert_has_audio_packets(Path::new("ffprobe"), &plaintext_playlist_path);
 
     let plaintext_playlist =
@@ -3623,7 +3665,7 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
     // Probe the exact encrypted playlist that the production muxer consumes.
     // This separates HLS resource decryption/demux from output stream mapping.
     let localized_playlist = staging.join("local.m3u8");
-    assert_has_audio_and_video(Path::new("ffprobe"), &localized_playlist);
+    assert_hls_playlist_has_audio_and_video(Path::new("ffprobe"), &localized_playlist);
     assert_has_audio_packets(Path::new("ffprobe"), &localized_playlist);
 
     let output = root.path().join("decrypted.mp4");

@@ -525,7 +525,7 @@ impl HlsPlan {
             || self.low_latency.is_some()
             || self.output_container() != Some(crate::media_types::ManifestContainer::Ts)
             || self.resources.iter().any(|resource| {
-                resource.range.is_some()
+                (resource.kind == HlsResourceKind::Key && resource.range.is_some())
                     || !matches!(
                         resource.kind,
                         HlsResourceKind::Key | HlsResourceKind::Segment
@@ -601,8 +601,9 @@ impl HlsPlan {
     /// Whether a live AES-128 MPEG-TS window may be decrypted segment by
     /// segment and appended to a destination part incrementally.
     ///
-    /// Mirrors the VOD candidate's key/resource rules (identity keyformat,
-    /// staged unfettered key resources, no byte ranges) with live scope:
+    /// Mirrors the VOD candidate's key/resource rules (identity keyformat
+    /// and staged key resources) with live scope. Complete segment byte
+    /// ranges are separate staged resources and can use the same decryptor:
     /// LL-HLS stays out, and discontinuities, discontinuity sequences,
     /// init maps, and gaps are rejected for the initial implementation so
     /// those recordings keep the staged-playlist path. Clear segments
@@ -613,7 +614,7 @@ impl HlsPlan {
             || self.low_latency.is_some()
             || self.resources.is_empty()
             || self.resources.iter().any(|resource| {
-                resource.range.is_some()
+                (resource.kind == HlsResourceKind::Key && resource.range.is_some())
                     || !matches!(
                         resource.kind,
                         HlsResourceKind::Key | HlsResourceKind::Segment

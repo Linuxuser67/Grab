@@ -396,6 +396,9 @@ pub(crate) struct HlsPlan {
     /// Master-level EXT-X-INDEPENDENT-SEGMENTS inherited from the parent
     /// multivariant playlist, when declared there.
     pub(crate) independent_segments: bool,
+    /// Key active when each EXT-X-MAP was declared, separate from the key
+    /// used by that media segment.
+    map_encryption_keys: Box<[Option<m3u8_rs::Key>]>,
     local_playlist: MediaPlaylist,
 }
 
@@ -434,15 +437,22 @@ impl HlsPlan {
         let _validated = HlsLiveAccumulator::from_local_playlist_bytes(body)?;
         let playlist_url = parse_manifest_url(manifest_url)?;
         let mut local_playlist = parse_hls_media_playlist(body)?;
+        let parsed_map_keys = parse_hls_map_encryption_keys(body)?;
+        if parsed_map_keys.len() != local_playlist.segments.len() {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
         // The accumulator journal retains EXT-X-GAP units, but the plan
         // handed to finalization must not point FFmpeg at phantom files:
         // strip gap segments here (the journal itself is untouched),
         // carrying their discontinuity and PDT (shifted past the gap)
         // onto the next kept segment, mirroring the completed-omit path.
         let mut retained_segments = Vec::with_capacity(local_playlist.segments.len());
+        let mut retained_map_keys = Vec::with_capacity(local_playlist.segments.len());
         let mut pending_discontinuity = false;
         let mut pending_pdt: Option<chrono::DateTime<chrono::FixedOffset>> = None;
-        for mut segment in std::mem::take(&mut local_playlist.segments) {
+        for (segment_index, mut segment) in
+            std::mem::take(&mut local_playlist.segments).into_iter().enumerate()
+        {
             if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
                 if segment.discontinuity {
                     pending_discontinuity = true;
@@ -485,6 +495,7 @@ impl HlsPlan {
                 pending_pdt = None;
             }
             retained_segments.push(segment);
+            retained_map_keys.push(parsed_map_keys[segment_index].clone());
         }
         local_playlist.segments = retained_segments;
         if local_playlist.segments.is_empty() {
@@ -504,6 +515,7 @@ impl HlsPlan {
             low_latency: None,
             inherited_variables: Vec::new().into_boxed_slice(),
             independent_segments: false,
+            map_encryption_keys: retained_map_keys.into_boxed_slice(),
             local_playlist,
         })
     }
@@ -896,11 +908,7 @@ impl HlsPlan {
     }
 
     pub(crate) fn local_playlist_bytes(&self) -> Result<Vec<u8>, ManifestError> {
-        let mut output = Vec::new();
-        self.local_playlist
-            .write_to(&mut output)
-            .map_err(|_| ManifestError::Serialize)?;
-        Ok(output)
+        serialize_hls_playlist(&self.local_playlist, &self.map_encryption_keys)
     }
 
     /// Serialize only the committed segment prefix for an incremental local HLS input.
@@ -934,12 +942,59 @@ impl HlsPlan {
             playlist.playlist_type = None;
         }
 
-        let mut output = Vec::new();
-        playlist
-            .write_to(&mut output)
-            .map_err(|_| ManifestError::Serialize)?;
-        Ok(output)
+        serialize_hls_playlist(&playlist, &self.map_encryption_keys[..segment_count])
     }
+}
+
+/// Serialize a local playlist with encrypted-map keys before EXT-X-MAP.
+///
+/// m3u8-rs emits a MediaSegment's MAP before its KEY. The latter applies to
+/// the media segment; an encrypted init section needs its own active key tag
+/// before the MAP declaration.
+fn serialize_hls_playlist(
+    playlist: &MediaPlaylist,
+    map_encryption_keys: &[Option<m3u8_rs::Key>],
+) -> Result<Vec<u8>, ManifestError> {
+    if map_encryption_keys.len() != playlist.segments.len()
+        || playlist
+            .segments
+            .iter()
+            .zip(map_encryption_keys)
+            .any(|(segment, key)| key.is_some() && segment.map.is_none())
+    {
+        return Err(ManifestError::Serialize);
+    }
+
+    let mut serialized = Vec::new();
+    playlist
+        .write_to(&mut serialized)
+        .map_err(|_| ManifestError::Serialize)?;
+    if map_encryption_keys.iter().all(Option::is_none) {
+        return Ok(serialized);
+    }
+
+    let mut output = Vec::with_capacity(serialized.len().saturating_add(256));
+    let mut segment_index = 0usize;
+    for line in serialized.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(b"#EXT-X-MAP:")
+            && let Some(Some(key)) = map_encryption_keys.get(segment_index)
+        {
+            output.extend_from_slice(b"#EXT-X-KEY:");
+            key.write_attributes_to(&mut output)
+                .map_err(|_| ManifestError::Serialize)?;
+            output.push(b'\n');
+        }
+        output.extend_from_slice(line);
+        if line.starts_with(b"#EXTINF:") {
+            segment_index = segment_index
+                .checked_add(1)
+                .ok_or(ManifestError::DurationOverflow)?;
+        }
+    }
+    if segment_index != playlist.segments.len() {
+        return Err(ManifestError::Serialize);
+    }
+    Ok(output)
 }
 
 /// Bound ordinary live-HLS media segments retained by one recording.
@@ -3105,6 +3160,71 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
 /// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
 /// valid no-IV form. Inject a collision-free parser-only IV, then remove it
 /// from the parsed representation before applying Grab's encryption policy.
+fn parse_hls_map_encryption_keys(
+    body: &[u8],
+) -> Result<Vec<Option<m3u8_rs::Key>>, ManifestError> {
+    let mut key_tags = Vec::<Vec<u8>>::new();
+    let mut active_key_index = None;
+    let mut active_map_key_index = None;
+    let mut map_key_indexes = Vec::new();
+
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if line.starts_with(b"#EXT-X-KEY:") {
+            key_tags.push(line.to_vec());
+            active_key_index = Some(key_tags.len() - 1);
+        } else if line.starts_with(b"#EXT-X-MAP:") {
+            active_map_key_index = active_key_index;
+        } else if line.starts_with(b"#EXTINF:") {
+            map_key_indexes.push(active_map_key_index);
+        }
+    }
+
+    if key_tags.is_empty() || !map_key_indexes.iter().any(Option::is_some) {
+        return Ok(vec![None; map_key_indexes.len()]);
+    }
+
+    let mut synthetic = Vec::with_capacity(body.len().saturating_add(key_tags.len().saturating_mul(32)));
+    synthetic.extend_from_slice(b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+    for (index, key_tag) in key_tags.iter().enumerate() {
+        synthetic.extend_from_slice(key_tag);
+        synthetic.extend_from_slice(b"\n#EXTINF:1,\nmap-key-");
+        synthetic.extend_from_slice(index.to_string().as_bytes());
+        synthetic.extend_from_slice(b".m4s\n");
+    }
+    synthetic.extend_from_slice(b"#EXT-X-ENDLIST\n");
+    if synthetic.len() > MAX_HLS_NORMALIZED_PLAYLIST_BYTES {
+        return Err(ManifestError::Parse(
+            "normalized map-key metadata exceeds its supported size limit".to_string(),
+        ));
+    }
+
+    let parsed = parse_hls_media_playlist(&synthetic)?;
+    if parsed.segments.len() != key_tags.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+    let parsed_keys = parsed
+        .segments
+        .into_iter()
+        .map(|segment| segment.key)
+        .collect::<Vec<_>>();
+
+    map_key_indexes
+        .into_iter()
+        .map(|index| {
+            index
+                .map(|index| {
+                    parsed_keys
+                        .get(index)
+                        .cloned()
+                        .flatten()
+                        .ok_or(ManifestError::UnsupportedEncryption)
+                })
+                .transpose()
+        })
+        .collect()
+}
+
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
     // Choose a collision-free sentinel in one pass: one underscore longer than
     // the longest run following any occurrence of the prefix. Rescanning the
@@ -3226,13 +3346,83 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         return Ok(plan);
     }
     let playlist = parse_hls_media_playlist(body)?;
-    let mut plan = build_hls_plan(base_url, playlist)?;
+    let map_encryption_keys = parse_hls_map_encryption_keys(body)?;
+    let mut plan = build_hls_plan(base_url, playlist, map_encryption_keys)?;
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     plan.independent_segments = master_independent_segments;
     Ok(plan)
 }
 
-fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan, ManifestError> {
+fn plan_hls_key(
+    base_url: &Url,
+    key: &mut m3u8_rs::Key,
+    requires_explicit_iv: bool,
+    retained_url_bytes: &mut usize,
+    resources: &mut Vec<HlsResource>,
+    key_filenames: &mut HashMap<String, String>,
+) -> Result<(), ManifestError> {
+    if key.method == KeyMethod::None {
+        if key.uri.is_some()
+            || key.iv.is_some()
+            || key.keyformat.is_some()
+            || key.keyformatversions.is_some()
+        {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
+        return Ok(());
+    }
+    if key.method != KeyMethod::AES128
+        || (requires_explicit_iv && key.iv.is_none())
+        || key
+            .keyformat
+            .as_deref()
+            .is_some_and(|format| format != "identity")
+        || key
+            .keyformatversions
+            .as_deref()
+            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+        || key
+            .iv
+            .as_deref()
+            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
+    {
+        return Err(ManifestError::UnsupportedEncryption);
+    }
+
+    let key_uri = key
+        .uri
+        .as_deref()
+        .filter(|uri| !uri.is_empty() && uri.len() <= MAX_KEY_URI_BYTES)
+        .ok_or(ManifestError::UnsupportedEncryption)?;
+    let key_url = resolve_hls_media_resource_url(base_url, key_uri)?;
+    let key_url_string = key_url.as_str().to_string();
+    let filename = match key_filenames.get(&key_url_string) {
+        Some(existing) => existing.clone(),
+        None => {
+            account_retained_url_bytes(retained_url_bytes, &key_url)?;
+            let filename = resource_filename_exact_url("key", None, &key_url, None);
+            resources.push(HlsResource {
+                url: key_url,
+                range: None,
+                filename: filename.clone(),
+                kind: HlsResourceKind::Key,
+            });
+            key_filenames.insert(key_url_string, filename.clone());
+            filename
+        }
+    };
+    key.uri = Some(filename);
+    Ok(())
+}
+
+fn build_hls_plan(
+    base_url: Url,
+    mut playlist: MediaPlaylist,
+    mut map_encryption_keys: Vec<Option<m3u8_rs::Key>>,
+) -> Result<HlsPlan, ManifestError> {
+    if map_encryption_keys.len() != playlist.segments.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
     if let Some(start) = playlist.start.as_ref() {
         if !start.time_offset.is_finite() {
             return Err(ManifestError::InvalidDuration);
@@ -3524,60 +3714,28 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
             map.byte_range = None;
         }
 
-        if let Some(key) = segment.key.as_mut() {
-            if key.method == KeyMethod::None {
-                if key.uri.is_some()
-                    || key.iv.is_some()
-                    || key.keyformat.is_some()
-                    || key.keyformatversions.is_some()
-                {
-                    return Err(ManifestError::UnsupportedEncryption);
-                }
-            } else {
-                if key.method != KeyMethod::AES128 {
-                    return Err(ManifestError::UnsupportedEncryption);
-                }
-                if segment.map.is_some() && key.iv.is_none() {
-                    return Err(ManifestError::UnsupportedEncryption);
-                }
-                if key
-                    .keyformat
-                    .as_deref()
-                    .is_some_and(|format| format != "identity")
-                    || key
-                        .keyformatversions
-                        .as_deref()
-                        .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
-                    || key
-                        .iv
-                        .as_deref()
-                        .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
-                {
-                    return Err(ManifestError::UnsupportedEncryption);
-                }
-                let key_uri = key
-                    .uri
-                    .as_deref()
-                    .ok_or(ManifestError::UnsupportedEncryption)?;
-                let key_url = resolve_hls_media_resource_url(&base_url, key_uri)?;
-                let key_url_string = key_url.as_str().to_string();
-                let filename = match key_filenames.get(&key_url_string) {
-                    Some(existing) => existing.clone(),
-                    None => {
-                        account_retained_url_bytes(&mut retained_url_bytes, &key_url)?;
-                        let filename = resource_filename_exact_url("key", None, &key_url, None);
-                        resources.push(HlsResource {
-                            url: key_url,
-                            range: None,
-                            filename: filename.clone(),
-                            kind: HlsResourceKind::Key,
-                        });
-                        key_filenames.insert(key_url_string, filename.clone());
-                        filename
-                    }
-                };
-                key.uri = Some(filename);
+        if let Some(map_key) = map_encryption_keys[index].as_mut() {
+            if segment.map.is_none() {
+                return Err(ManifestError::UnsupportedEncryption);
             }
+            plan_hls_key(
+                &base_url,
+                map_key,
+                true,
+                &mut retained_url_bytes,
+                &mut resources,
+                &mut key_filenames,
+            )?;
+        }
+        if let Some(key) = segment.key.as_mut() {
+            plan_hls_key(
+                &base_url,
+                key,
+                false,
+                &mut retained_url_bytes,
+                &mut resources,
+                &mut key_filenames,
+            )?;
         }
 
         let filename = resource_filename("segment", Some(resource_index), &segment_url, range);
@@ -3592,12 +3750,15 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     }
 
     let mut retained_segments = Vec::with_capacity(playlist.segments.len());
+    let mut retained_map_keys = Vec::with_capacity(map_encryption_keys.len());
     for (index, segment) in playlist.segments.into_iter().enumerate() {
         if !gap_removal.segments[index] {
             retained_segments.push(segment);
+            retained_map_keys.push(map_encryption_keys[index].clone());
         }
     }
     playlist.segments = retained_segments;
+    map_encryption_keys = retained_map_keys;
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
@@ -3639,6 +3800,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         low_latency: None,
         inherited_variables: Vec::new().into_boxed_slice(),
         independent_segments: false,
+        map_encryption_keys: map_encryption_keys.into_boxed_slice(),
         local_playlist: playlist,
     })
 }

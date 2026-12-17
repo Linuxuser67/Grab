@@ -2350,6 +2350,10 @@ fn hls_discontinuity_timelines_match(
     let audio_has_discontinuity_history = audio.discontinuity_sequence != 0
         || audio.segments.iter().any(|segment| segment.discontinuity);
 
+    if !video_has_discontinuity_history && !audio_has_discontinuity_history {
+        return true;
+    }
+
     if (video_is_live || audio_is_live)
         && (!video_timeline.uses_absolute_clock || !audio_timeline.uses_absolute_clock)
         && (video_has_discontinuity_history || audio_has_discontinuity_history)

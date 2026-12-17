@@ -754,6 +754,22 @@ mod pre_muxed_hls_ts_tests {
             "matching absolute timestamps and retained DSEQ must allow safe rendition muxing"
         );
 
+        let absolute_static_video = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/video-static.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:00Z\n#EXTINF:1,\nvideo-static-0.ts\n#EXTINF:1,\nvideo-static-1.ts\n#EXT-X-ENDLIST\n",
+        )
+        .expect("static video with an absolute clock but no discontinuities");
+        let relative_static_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/audio-static.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\naudio-static-0.ts\n#EXTINF:1,\naudio-static-1.ts\n#EXT-X-ENDLIST\n",
+        )
+        .expect("static audio without an absolute clock or discontinuities");
+        assert!(
+            tracks(absolute_static_video, Some(relative_static_audio), None)
+                .hls_renditions_have_compatible_discontinuity_epochs(),
+            "renditions without discontinuity history need no common PDT anchor"
+        );
+
         let live_video = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/video-live.m3u8",
             b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:30\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:00Z\n#EXTINF:1,\nvideo-live-0.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:01Z\n#EXTINF:1,\nvideo-live-1.ts\n",

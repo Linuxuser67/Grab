@@ -7357,7 +7357,17 @@ segment-a.m4s
         let init_name = resource_filename("init", None, &init_url, None);
         let segment_name = resource_filename("segment", Some(200), &segment_url, None);
         let body = format!(
-            "#EXTM3U\\n#EXT-X-VERSION:6\\n#EXT-X-PLAYLIST-TYPE:VOD\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:200\\n#EXT-X-MAP:URI=\\\"{init_name}\\\"\\n#EXT-X-KEY:METHOD=NONE\\n#EXTINF:4,\\n{segment_name}\\n#EXT-X-ENDLIST\\n"
+            r#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="{init_name}"
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+{segment_name}
+#EXT-X-ENDLIST
+"#
         );
         assert_eq!(
             HlsLiveAccumulator::from_local_playlist_bytes(body.as_bytes()).err(),

@@ -5978,6 +5978,47 @@ segment.ts
     }
 
     #[test]
+    fn aes128_resource_names_follow_the_retained_encrypted_window() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial encrypted live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial encrypted snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial encrypted snapshot");
+        assert_eq!(
+            accumulator.aes128_mpegts_resource_names(),
+            Some(vec!["200.ts".to_string(), "201.ts".to_string()]),
+            "encrypted window segments in playlist order, key resource excluded"
+        );
+        assert_eq!(
+            accumulator.plain_mpegts_resource_names(),
+            None,
+            "encrypted windows are not plain-appendable"
+        );
+
+        let mut clear = HlsLiveAccumulator::new();
+        let plain = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n",
+        )
+        .expect("clear live snapshot");
+        let update = clear.prepare_update(&plain).expect("prepare clear snapshot");
+        clear.commit_update_with_budget(update, 0, 0)
+            .expect("commit clear snapshot");
+        assert_eq!(
+            clear.aes128_mpegts_resource_names(),
+            None,
+            "all-clear windows stay on the plain path"
+        );
+    }
+
+    #[test]
     fn live_implicit_aes128_iv_does_not_resync_after_media_sequence_renumbering() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

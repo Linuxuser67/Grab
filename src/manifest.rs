@@ -4540,8 +4540,8 @@ shared.ts
 #EXT-X-BYTERANGE:576@576
 shared.ts
 "#;
-        let plan =
-            plan_hls_media_playlist(BASE_URL, live).expect("ranged encrypted live playlist should plan");
+        let plan = plan_hls_media_playlist(BASE_URL, live)
+            .expect("ranged encrypted live playlist should plan");
         assert!(plan.is_live);
 
         let segment_resources = plan
@@ -7179,8 +7179,8 @@ shared.ts
 shared.ts
 #EXT-X-ENDLIST
 "#;
-        let plan =
-            plan_hls_media_playlist(BASE_URL, vod).expect("ranged encrypted VOD playlist should plan");
+        let plan = plan_hls_media_playlist(BASE_URL, vod)
+            .expect("ranged encrypted VOD playlist should plan");
         assert!(!plan.is_live);
         assert!(
             plan.is_incremental_aes128_mpegts_vod_candidate(),

@@ -5,22 +5,49 @@
 //! CBC decryption, and strict PKCS#7 unpadding. Any failure is an error
 //! and callers must not append partial plaintext.
 
-/// Decrypt one complete AES-128-CBC HLS segment (PKCS#7 padded).
+/// Decrypt one complete AES-128-CBC HLS segment (PKCS#7 padded) using
+/// the already-vendored `aws-lc-rs`. Padding is verified by AWS-LC;
+/// any failure returns `Err` and no partial plaintext escapes.
 pub(crate) fn decrypt_aes128_segment(
     key: &[u8],
     iv: &[u8],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let _ = (key, iv, ciphertext);
-    Err("AES-128 segment decryption is not implemented yet".to_string())
+    use aws_lc_rs::cipher::{
+        DecryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey, AES_128,
+    };
+    use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+
+    let iv_array: [u8; 16] = iv
+        .try_into()
+        .map_err(|_| format!("AES-128 IV must be 16 bytes, got {}", iv.len()))?;
+    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
+        return Err(format!(
+            "AES-128 ciphertext must be a non-empty multiple of 16 bytes, got {}",
+            ciphertext.len()
+        ));
+    }
+    let unbound = UnboundCipherKey::new(&AES_128, key)
+        .map_err(|_| format!("AES-128 key must be 16 bytes, got {}", key.len()))?;
+    let decrypting_key = PaddedBlockDecryptingKey::cbc_pkcs7(unbound)
+        .map_err(|_| "could not construct the AES-128-CBC decryptor".to_string())?;
+    let mut buffer = ciphertext.to_vec();
+    let plaintext = decrypting_key
+        .decrypt(
+            &mut buffer,
+            DecryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&iv_array)),
+        )
+        .map_err(|_| "AES-128 decryption or PKCS#7 unpadding failed".to_string())?;
+    Ok(plaintext.to_vec())
 }
 
 /// Derive the implicit IV for a segment without an explicit `IV`
 /// attribute: the segment's media sequence number as a 128-bit
 /// big-endian integer (RFC 8216 \u{00A7}5.2).
 pub(crate) fn implicit_iv(media_sequence: u64) -> [u8; 16] {
-    let _ = media_sequence;
-    [0; 16]
+    let mut iv = [0u8; 16];
+    iv[8..].copy_from_slice(&media_sequence.to_be_bytes());
+    iv
 }
 
 #[cfg(test)]
@@ -44,9 +71,10 @@ mod tests {
         0x2c, 0x2d,
     ];
     const CIPHERTEXT: [u8; 48] = [
-        0xf5, 0xf0, 0x64, 0xab, 0x6d, 0x40, 0xa3, 0x40, 0x5a, 0x9e, 0x92, 0x38, 0x5d, 0xfc, 0x64, 0x0d,
-        0x50, 0x15, 0xb4, 0x0f, 0x31, 0x17, 0x48, 0x2f, 0xe6, 0xaa, 0x57, 0x6a, 0x82, 0x4d, 0x3b, 0x9d,
-        0x8e, 0x02, 0x4a, 0x34, 0x64, 0x39, 0x19, 0xc4, 0x1c, 0xb4, 0x4c, 0x61, 0x84, 0x6b, 0x2a, 0xb2,
+        0xf5, 0xf0, 0x64, 0xab, 0x6d, 0x40, 0xa3, 0x40, 0x5a, 0x9e, 0x92, 0x38, 0x5d, 0xfc, 0x64,
+        0x0d, 0x50, 0x15, 0xb4, 0x0f, 0x31, 0x17, 0x48, 0x2f, 0xe6, 0xaa, 0x57, 0x6a, 0x82, 0x4d,
+        0x3b, 0x9d, 0x8e, 0x02, 0x4a, 0x34, 0x64, 0x39, 0x19, 0xc4, 0x1c, 0xb4, 0x4c, 0x61, 0x84,
+        0x6b, 0x2a, 0xb2,
     ];
 
     #[test]

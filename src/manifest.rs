@@ -605,6 +605,8 @@ impl HlsPlan {
     /// those recordings keep the staged-playlist path. Clear segments
     /// after a rotation to `METHOD=NONE` qualify (pass-through), while
     /// all-clear playlists do not (the plain candidate covers them).
+    // Wired into the live destination writer by the follow-up PR.
+    #[allow(dead_code)]
     pub(crate) fn is_aes128_mpegts_live_candidate(&self) -> bool {
         if !self.is_live
             || self.low_latency.is_some()

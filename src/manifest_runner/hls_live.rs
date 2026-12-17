@@ -3262,7 +3262,9 @@ mod destination_part_tests {
             .await
             .expect("persist implicit-IV local HLS playlist");
 
-        let playlist = accumulator.local_playlist().expect("committed local playlist");
+        let playlist = accumulator
+            .local_playlist()
+            .expect("committed local playlist");
         assert_eq!(playlist.media_sequence, 200);
         assert!(
             playlist.segments.iter().all(|segment| {

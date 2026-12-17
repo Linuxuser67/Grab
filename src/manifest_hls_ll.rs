@@ -427,7 +427,7 @@ fn validate_ll_hls_key_tag(tag: &str) -> Result<(), ManifestError> {
 struct LlHlsTagFlags {
     partial_segments: bool,
     encrypted_media_key: bool,
-    encrypted_init_map: bool,
+    map_key_state_requires_pre_map_tag: bool,
     delta_update: bool,
     has_ll_hls_tags: bool,
     duplicate_program_date_time: bool,
@@ -447,6 +447,7 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
     let mut flags = LlHlsTagFlags::default();
     let mut pending_program_date_time = false;
     let mut active_key_encrypted = false;
+    let mut encrypted_key_seen = false;
 
     for raw_line in body.split(|byte| *byte == LF) {
         let line = raw_line.trim_ascii();
@@ -479,13 +480,14 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             // LL-HLS away from the low-latency planner.
             active_key_encrypted = hls_attribute_value(attributes, b"METHOD")
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
+            encrypted_key_seen |= active_key_encrypted;
             flags.encrypted_media_key |= active_key_encrypted;
         }
-        if line.starts_with(b"#EXT-X-MAP:") && active_key_encrypted {
-            // The LL-HLS accumulator currently persists only media-segment
-            // key state. Never let it stage an initialization map encrypted
-            // under the previous key as if that map were clear.
-            flags.encrypted_init_map = true;
+        if line.starts_with(b"#EXT-X-MAP:") && encrypted_key_seen {
+            // The LL-HLS writer emits each segment's KEY after its MAP. After
+            // AES-128 has appeared, a later MAP needs a separate pre-MAP key
+            // state, including METHOD=NONE resets. Do not mis-serialize it.
+            flags.map_key_state_requires_pre_map_tag = true;
         }
 
         if let Some(attributes) = line.strip_prefix(b"#EXT-X-SERVER-CONTROL:") {
@@ -790,7 +792,7 @@ fn validate_ll_hls_playlist(
     if source_target_duration == 0 || playlist.iframes_only {
         return Err(ManifestError::UnsupportedPlaylist);
     }
-    if tag_flags.encrypted_init_map {
+    if tag_flags.map_key_state_requires_pre_map_tag {
         return Err(ManifestError::UnsupportedEncryption);
     }
 
@@ -3421,7 +3423,7 @@ segment.ts
     }
 
     #[test]
-    fn encrypted_ll_hls_rejects_encrypted_init_maps_without_map_key_state() {
+    fn encrypted_ll_hls_rejects_map_key_state_requires_pre_map_tags_without_map_key_state() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:2

@@ -995,7 +995,7 @@ fn serialize_hls_playlist(
     let mut serialized = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
     playlist
         .write_to(&mut serialized)
-        .map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
+        .map_err(map_hls_playlist_serialization_error)?;
     let serialized = serialized.into_inner();
     let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
     let mut segment_index = 0usize;
@@ -1012,10 +1012,10 @@ fn serialize_hls_playlist(
             match map_key {
                 Some(key) => {
                     std::io::Write::write_all(&mut output, b"#EXT-X-KEY:")
-                        .map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
+                        .map_err(map_hls_playlist_serialization_error)?;
                     key.write_attributes_to(&mut output)
-                        .map_err(|_| ManifestError::Serialize)?;
-                    std::io::Write::write_all(&mut output, b"\n").map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
+                        .map_err(map_hls_playlist_serialization_error)?;
+                    std::io::Write::write_all(&mut output, b"\n").map_err(map_hls_playlist_serialization_error)?;
                     active_key_encrypted = key.method != KeyMethod::None;
                 }
                 None if active_key_encrypted => {
@@ -1023,13 +1023,13 @@ fn serialize_hls_playlist(
                     // map was clear in the source, the preceding segment's
                     // media key must be reset before that repeated MAP.
                     std::io::Write::write_all(&mut output, b"#EXT-X-KEY:METHOD=NONE\n")
-                        .map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
+                        .map_err(map_hls_playlist_serialization_error)?;
                     active_key_encrypted = false;
                 }
                 None => {}
             }
         }
-        std::io::Write::write_all(&mut output, line).map_err(|error| if error.kind() == std::io::ErrorKind::InvalidData { ManifestError::LiveCaptureLimit } else { ManifestError::Serialize })?;
+        std::io::Write::write_all(&mut output, line).map_err(map_hls_playlist_serialization_error)?;
         if let Some(attributes) = line.strip_prefix(b"#EXT-X-KEY:") {
             active_key_encrypted = hls_ll::hls_attribute_value(attributes.trim_ascii(), b"METHOD")
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
@@ -1045,6 +1045,15 @@ fn serialize_hls_playlist(
     }
     Ok(output.into_inner())
 }
+
+fn map_hls_playlist_serialization_error(error: std::io::Error) -> ManifestError {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        ManifestError::LiveCaptureLimit
+    } else {
+        ManifestError::Serialize
+    }
+}
+
 
 /// Bound ordinary live-HLS media segments retained by one recording.
 pub(crate) const MAX_HLS_LIVE_SEGMENTS: usize = crate::manifest_types::MAX_MANIFEST_SEGMENTS;

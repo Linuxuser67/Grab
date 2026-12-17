@@ -2999,6 +2999,101 @@ segment.ts
     }
 
     #[test]
+    fn encrypted_ll_hls_captures_completed_parent_segments_not_parts() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXT-X-PART:DURATION=0.5,URI="7.0.part",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="7.1.part"
+#EXTINF:1.0,
+7.ts
+#EXT-X-PART:DURATION=0.5,URI="8.0.part",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="8.1.part"
+#EXTINF:1.0,
+8.ts
+#EXT-X-PART:DURATION=0.5,URI="9.0.part",INDEPENDENT=YES
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("encrypted LL-HLS with complete parent segments should plan")
+            .expect("LL-HLS planner should retain reload metadata");
+
+        assert!(plan.is_live);
+        assert_eq!(plan.local_playlist.media_sequence, 7);
+        assert_eq!(plan.local_playlist.segments.len(), 2);
+        assert_eq!(
+            plan.low_latency
+                .as_ref()
+                .expect("LL-HLS reload metadata")
+                .unit_ids
+                .as_ref(),
+            &[
+                HlsLiveUnitId::Segment(7),
+                HlsLiveUnitId::Segment(8),
+            ]
+        );
+        assert!(
+            plan.local_playlist
+                .segments
+                .iter()
+                .all(|segment| segment.key.as_ref().is_some_and(|key| {
+                    key.method == m3u8_rs::KeyMethod::AES128 && key.iv.is_none()
+                })),
+            "the complete parent retains its AES-128 key and source MSN-derived IV"
+        );
+        assert_eq!(
+            plan.resources
+                .iter()
+                .filter(|resource| resource.kind == HlsResourceKind::Key)
+                .count(),
+            1,
+            "the shared AES-128 key is staged once"
+        );
+        assert_eq!(
+            plan.resources
+                .iter()
+                .filter(|resource| resource.kind == HlsResourceKind::Segment)
+                .count(),
+            2,
+            "only complete parent Media Segments are staged"
+        );
+        assert!(
+            plan.resources.iter().all(|resource| {
+                !resource.url.path().ends_with(".part")
+            }),
+            "partial-segment resources must never enter the encrypted parent path"
+        );
+    }
+
+    #[test]
+    fn encrypted_ll_hls_with_only_parts_waits_without_staging_ciphertext() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXT-X-PART:DURATION=0.5,URI="7.0.part",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="7.1.part"
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="7.2.part"
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("encrypted LL-HLS PART-only snapshot should remain pollable")
+            .expect("LL-HLS planner should retain reload metadata");
+        let low_latency = plan.low_latency.as_ref().expect("LL-HLS reload metadata");
+
+        assert!(plan.is_live);
+        assert!(plan.local_playlist.segments.is_empty());
+        assert!(low_latency.unit_ids.is_empty());
+        assert!(plan.resources.is_empty());
+        assert_eq!(low_latency.part_target, Some(Duration::from_millis(500)));
+    }
+
+    #[test]
     fn restored_parts_are_not_refetched_when_the_parent_segment_closes() {
         let first_body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2

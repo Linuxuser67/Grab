@@ -246,7 +246,7 @@ fn hls_attribute<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<HlsAt
     None
 }
 
-fn hls_attribute_value<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<&'a [u8]> {
+pub(super) fn hls_attribute_value<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<&'a [u8]> {
     match hls_attribute(attributes, expected_name) {
         Some(HlsAttribute::Value(value)) => Some(value),
         Some(HlsAttribute::MissingValue) | None => None,

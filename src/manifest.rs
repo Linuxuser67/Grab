@@ -1554,6 +1554,89 @@ impl HlsLiveAccumulator {
         Some(names)
     }
 
+    /// Return captured segment names in playlist order when the recording
+    /// is identity AES-128 MPEG-TS (keys excluded; the writer transform
+    /// decrypts each segment by name). Mirrors
+    /// [`Self::plain_mpegts_resource_names`] with encrypted segments
+    /// allowed: keyed segments' URIs must be staged key resources, and
+    /// at least one segment must actually be encrypted.
+    #[must_use]
+    pub(crate) fn aes128_mpegts_resource_names(&self) -> Option<Vec<String>> {
+        let Some(playlist) = self.local_playlist.as_ref() else {
+            return Some(Vec::new());
+        };
+        if playlist.segments.is_empty() {
+            return None;
+        }
+
+        let bytes = self.local_playlist_bytes().ok()?;
+        let serialized = std::str::from_utf8(&bytes).ok()?;
+        if serialized.lines().any(|line| {
+            line.starts_with("#EXT-X-MAP:")
+                || line.starts_with("#EXT-X-BYTERANGE:")
+                || line == "#EXT-X-DISCONTINUITY"
+                || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
+                || line == "#EXT-X-GAP"
+        }) {
+            return None;
+        }
+
+        let mut names = Vec::with_capacity(playlist.segments.len());
+        let mut has_aes128 = false;
+        for segment in &playlist.segments {
+            if segment.map.is_some()
+                || segment.byte_range.is_some()
+                || !is_safe_staged_resource_name(&segment.uri)
+            {
+                return None;
+            }
+            match segment.key.as_ref() {
+                None => {}
+                Some(key) if key.method == KeyMethod::None => {}
+                Some(key) if key.method == KeyMethod::AES128 => {
+                    if key
+                        .keyformat
+                        .as_deref()
+                        .is_some_and(|format| format != "identity")
+                        || key
+                            .keyformatversions
+                            .as_deref()
+                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                        || key
+                            .iv
+                            .as_deref()
+                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
+                    {
+                        return None;
+                    }
+                    let uri = key.uri.as_deref()?;
+                    if !self.seen_key_resources.contains(uri) {
+                        return None;
+                    }
+                    has_aes128 = true;
+                }
+                Some(_) => return None,
+            }
+            names.push(segment.uri.clone());
+        }
+        if !has_aes128 {
+            return None;
+        }
+
+        let ordered_names = names.iter().map(String::as_str).collect::<HashSet<_>>();
+        if ordered_names.len() != names.len()
+            || ordered_names.len() != self.seen_resources.len()
+            || self
+                .seen_resources
+                .iter()
+                .any(|name| !ordered_names.contains(name.as_str()))
+        {
+            return None;
+        }
+
+        Some(names)
+    }
+
     /// Init filename of the first committed segment, when it has a MAP.
     #[must_use]
     pub(crate) fn staged_init_filename(&self) -> Option<&str> {
@@ -6008,8 +6091,11 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n",
         )
         .expect("clear live snapshot");
-        let update = clear.prepare_update(&plain).expect("prepare clear snapshot");
-        clear.commit_update_with_budget(update, 0, 0)
+        let update = clear
+            .prepare_update(&plain)
+            .expect("prepare clear snapshot");
+        clear
+            .commit_update_with_budget(update, 0, 0)
             .expect("commit clear snapshot");
         assert_eq!(
             clear.aes128_mpegts_resource_names(),

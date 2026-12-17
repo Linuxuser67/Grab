@@ -106,7 +106,9 @@ async fn segment_transform_applies_before_checkpoint_and_failure_rolls_back() {
         "a transform failure must refuse the append"
     );
     assert_eq!(
-        tokio::fs::read(&part).await.expect("read part after failure"),
+        tokio::fs::read(&part)
+            .await
+            .expect("read part after failure"),
         b"hello",
         "a failed transform leaves the part byte-identical"
     );

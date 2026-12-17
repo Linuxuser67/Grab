@@ -41,6 +41,34 @@ pub(crate) fn decrypt_aes128_segment(
     Ok(plaintext.to_vec())
 }
 
+/// Parse an explicit `IV` attribute (hex, optional `0x` prefix) into
+/// exactly 16 bytes.
+pub(crate) fn parse_iv_hex(iv: &str) -> Result<[u8; 16], String> {
+    let hex = iv
+        .strip_prefix("0x")
+        .or_else(|| iv.strip_prefix("0X"))
+        .unwrap_or(iv);
+    if hex.len() != 32 {
+        return Err(format!(
+            "AES-128 IV hex must encode 16 bytes, got {} bytes of hex",
+            hex.len()
+        ));
+    }
+    let mut out = [0u8; 16];
+    for (index, pair) in hex.as_bytes().chunks(2).enumerate() {
+        let mut byte = 0u8;
+        for &digit in pair {
+            let value = (digit as char)
+                .to_digit(16)
+                .ok_or_else(|| "AES-128 IV hex contains a non-hex digit".to_string())?
+                as u8;
+            byte = (byte << 4) | value;
+        }
+        out[index] = byte;
+    }
+    Ok(out)
+}
+
 /// Derive the implicit IV for a segment without an explicit `IV`
 /// attribute: the segment's media sequence number as a 128-bit
 /// big-endian integer (RFC 8216 \u{00A7}5.2).

@@ -608,8 +608,6 @@ impl HlsPlan {
     /// those recordings keep the staged-playlist path. Clear segments
     /// after a rotation to `METHOD=NONE` qualify (pass-through), while
     /// all-clear playlists do not (the plain candidate covers them).
-    // Wired into the live destination writer by the follow-up PR.
-    #[allow(dead_code)]
     pub(crate) fn is_aes128_mpegts_live_candidate(&self) -> bool {
         if !self.is_live
             || self.low_latency.is_some()
@@ -1553,6 +1551,100 @@ impl HlsLiveAccumulator {
                 .iter()
                 .any(|name| !ordered_names.contains(name.as_str()))
         {
+            return None;
+        }
+
+        Some(names)
+    }
+
+    /// Retained local playlist (segments in append order, with keys), for
+    /// the live AES-128 transform's per-segment key/IV lookup.
+    pub(crate) fn local_playlist(&self) -> Option<&MediaPlaylist> {
+        self.local_playlist.as_ref()
+    }
+
+    /// Return captured segment names in playlist order when the recording
+    /// is identity AES-128 MPEG-TS (keys excluded; the writer transform
+    /// decrypts each segment by name). Mirrors
+    /// [`Self::plain_mpegts_resource_names`] with encrypted segments
+    /// allowed: keyed segments' URIs must be staged key resources, and
+    /// at least one segment must actually be encrypted.
+    #[must_use]
+    pub(crate) fn aes128_mpegts_resource_names(&self) -> Option<Vec<String>> {
+        let Some(playlist) = self.local_playlist.as_ref() else {
+            return Some(Vec::new());
+        };
+        if playlist.segments.is_empty() {
+            return None;
+        }
+
+        let bytes = self.local_playlist_bytes().ok()?;
+        let serialized = std::str::from_utf8(&bytes).ok()?;
+        if serialized.lines().any(|line| {
+            line.starts_with("#EXT-X-MAP:")
+                || line.starts_with("#EXT-X-BYTERANGE:")
+                || line == "#EXT-X-DISCONTINUITY"
+                || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
+                || line == "#EXT-X-GAP"
+        }) {
+            return None;
+        }
+
+        let mut names = Vec::with_capacity(playlist.segments.len());
+        let mut has_aes128 = false;
+        for segment in &playlist.segments {
+            if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
+                return None;
+            }
+            if segment.map.is_some()
+                || segment.byte_range.is_some()
+                || !is_safe_staged_resource_name(&segment.uri)
+            {
+                return None;
+            }
+            match segment.key.as_ref() {
+                None => {}
+                Some(key) if key.method == KeyMethod::None => {}
+                Some(key) if key.method == KeyMethod::AES128 => {
+                    if key
+                        .keyformat
+                        .as_deref()
+                        .is_some_and(|format| format != "identity")
+                        || key
+                            .keyformatversions
+                            .as_deref()
+                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                        || key
+                            .iv
+                            .as_deref()
+                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
+                    {
+                        return None;
+                    }
+                    let uri = key.uri.as_deref()?;
+                    if !self.seen_key_resources.contains(uri) {
+                        return None;
+                    }
+                    has_aes128 = true;
+                }
+                Some(_) => return None,
+            }
+            names.push(segment.uri.clone());
+        }
+        if !has_aes128 {
+            return None;
+        }
+
+        let ordered_names = names.iter().map(String::as_str).collect::<HashSet<_>>();
+        // seen_resources also holds staged key filenames; the segment set
+        // must match exactly once those are excluded.
+        let segment_seen: HashSet<&str> = self
+            .seen_resources
+            .iter()
+            .filter(|name| !self.seen_key_resources.contains(*name))
+            .map(String::as_str)
+            .collect();
+        if ordered_names.len() != names.len() || ordered_names != segment_seen {
             return None;
         }
 
@@ -5977,6 +6069,60 @@ segment.ts
             update.resources[0].url.path().ends_with("/203.ts"),
             "only the genuinely new segment should be fetched: {:?}",
             update.resources
+        );
+    }
+
+    #[test]
+    fn aes128_resource_names_follow_the_retained_encrypted_window() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial encrypted live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial encrypted snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial encrypted snapshot");
+        let names = accumulator
+            .aes128_mpegts_resource_names()
+            .expect("encrypted window yields staged segment names");
+        assert_eq!(
+            names.len(),
+            2,
+            "both window segments, key resource excluded"
+        );
+        assert!(
+            names
+                .iter()
+                .all(|name| name.starts_with("segment-") && name.ends_with(".bin")),
+            "localized staged names: {names:?}"
+        );
+        assert_ne!(names[0], names[1]);
+        assert_eq!(
+            accumulator.plain_mpegts_resource_names(),
+            None,
+            "encrypted windows are not plain-appendable"
+        );
+
+        let mut clear = HlsLiveAccumulator::new();
+        let plain = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n",
+        )
+        .expect("clear live snapshot");
+        let update = clear
+            .prepare_update(&plain)
+            .expect("prepare clear snapshot");
+        clear
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit clear snapshot");
+        assert_eq!(
+            clear.aes128_mpegts_resource_names(),
+            None,
+            "all-clear windows stay on the plain path"
         );
     }
 

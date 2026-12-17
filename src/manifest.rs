@@ -602,9 +602,10 @@ impl HlsPlan {
     /// segment and appended to a destination part incrementally.
     ///
     /// Mirrors the VOD candidate's key/resource rules (identity keyformat
-    /// and staged key resources) with live scope. Complete segment byte
-    /// ranges are separate staged resources and can use the same decryptor:
-    /// LL-HLS stays out, and discontinuities, discontinuity sequences,
+    /// and staged key resources) with live scope. Complete ordinary Media
+    /// Segment byte ranges are staged separately and use the same decryptor;
+    /// byte-ranged keys and non-TS resources remain excluded. LL-HLS stays out,
+    /// and discontinuities, discontinuity sequences,
     /// init maps, and gaps are rejected for the initial implementation so
     /// those recordings keep the staged-playlist path. Clear segments
     /// after a rotation to `METHOD=NONE` qualify (pass-through), while
@@ -612,6 +613,7 @@ impl HlsPlan {
     pub(crate) fn is_aes128_mpegts_live_candidate(&self) -> bool {
         if !self.is_live
             || self.low_latency.is_some()
+            || self.output_container() != Some(crate::media_types::ManifestContainer::Ts)
             || self.resources.is_empty()
             || self.resources.iter().any(|resource| {
                 (resource.kind == HlsResourceKind::Key && resource.range.is_some())
@@ -4610,17 +4612,6 @@ shared.ts
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin"
 #EXTINF:4,
 200.bin
-"#,
-            ),
-            (
-                "byte range",
-                br#"#EXTM3U
-#EXT-X-TARGETDURATION:4
-#EXT-X-MEDIA-SEQUENCE:200
-#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
-#EXTINF:4,
-#EXT-X-BYTERANGE:100@0
-200.ts
 "#,
             ),
             (

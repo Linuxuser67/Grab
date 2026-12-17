@@ -1992,11 +1992,7 @@ mod destination_part_tests {
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:4,\n11.ts\n#EXTINF:4,\n12.ts\n",
         )
         .expect("sliding playlist after the discontinuity tag was removed");
-        let track = track_with_destination_part(
-            &plan,
-            TrackFileFormat::Ts,
-            "video-track.ts",
-        );
+        let track = track_with_destination_part(&plan, TrackFileFormat::Ts, "video-track.ts");
 
         assert!(
             !live_destination_plan_eligible(&track, &plan),
@@ -2025,11 +2021,8 @@ mod destination_part_tests {
                 has_single_init,
                 "fixture keeps a single init only when it has no discontinuity tag"
             );
-            let track = track_with_destination_part(
-                &plan,
-                TrackFileFormat::Mp4,
-                "video-track.mp4",
-            );
+            let track =
+                track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
             assert!(
                 !live_destination_plan_eligible(&track, &plan),
                 "raw fMP4 appending must stop at an actual or slid-out discontinuity"

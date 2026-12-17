@@ -500,9 +500,9 @@ enum Tracks {
 impl Tracks {
     fn hls_renditions_have_compatible_discontinuity_epochs(&self) -> bool {
         match self {
-            Self::Hls { video, audio, .. } => audio.as_deref().is_none_or(|audio| {
-                video.has_compatible_discontinuity_epochs(audio)
-            }),
+            Self::Hls { video, audio, .. } => audio
+                .as_deref()
+                .is_none_or(|audio| video.has_compatible_discontinuity_epochs(audio)),
             Self::Dash { .. } | Self::DashLiveOffline { .. } => true,
         }
     }

@@ -919,12 +919,7 @@ impl HlsPlan {
 
     /// Apply stricter synchronization rules to a pair restored from a live capture.
     pub(crate) fn has_compatible_live_discontinuity_epochs(&self, other: &Self) -> bool {
-        hls_discontinuity_timelines_match(
-            &self.local_playlist,
-            true,
-            &other.local_playlist,
-            true,
-        )
+        hls_discontinuity_timelines_match(&self.local_playlist, true, &other.local_playlist, true)
     }
 
     /// Whether this local playlist declares or contains a discontinuity.
@@ -1476,11 +1471,7 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::LiveCaptureLimit);
         }
 
-        let new_segment_epochs = snapshot_epochs
-            .iter()
-            .copied()
-            .skip(overlap_len)
-            .collect();
+        let new_segment_epochs = snapshot_epochs.iter().copied().skip(overlap_len).collect();
         let (resources, referenced_resources) = resource_collector.into_parts();
         let new_resource_names = resources
             .iter()
@@ -1584,9 +1575,7 @@ impl HlsLiveAccumulator {
             }
             previous_epoch = Some(*epoch);
         }
-        playlist
-            .segments
-            .extend(new_segments.iter().cloned());
+        playlist.segments.extend(new_segments.iter().cloned());
         // Only the new segments can raise the required version: the
         // existing playlist version already carries the max over every
         // previously committed segment.
@@ -2265,7 +2254,6 @@ impl<'a> LiveHlsResourceCollector<'a> {
     }
 }
 
-
 /// Compute each segment's RFC 8216bis Discontinuity Sequence Number.
 pub(crate) fn hls_discontinuity_epochs(
     playlist: &MediaPlaylist,
@@ -2298,9 +2286,7 @@ struct HlsDiscontinuityTimeline {
 /// Return media-timeline intervals annotated with their discontinuity epochs.
 /// When the first segment has PROGRAM-DATE-TIME, use that absolute clock and
 /// carry it forward through segments without individual date-time tags.
-fn hls_discontinuity_timeline(
-    playlist: &MediaPlaylist,
-) -> Option<HlsDiscontinuityTimeline> {
+fn hls_discontinuity_timeline(playlist: &MediaPlaylist) -> Option<HlsDiscontinuityTimeline> {
     let epochs = hls_discontinuity_epochs(playlist).ok()?;
     let first = playlist.segments.first()?;
     let uses_absolute_clock = first.program_date_time.is_some();
@@ -2361,14 +2347,8 @@ fn hls_discontinuity_timelines_match(
     let Some(audio_timeline) = hls_discontinuity_timeline(audio) else {
         return false;
     };
-    let video_has_transitions = video
-        .segments
-        .iter()
-        .any(|segment| segment.discontinuity);
-    let audio_has_transitions = audio
-        .segments
-        .iter()
-        .any(|segment| segment.discontinuity);
+    let video_has_transitions = video.segments.iter().any(|segment| segment.discontinuity);
+    let audio_has_transitions = audio.segments.iter().any(|segment| segment.discontinuity);
 
     if (video_is_live || audio_is_live)
         && (!video_timeline.uses_absolute_clock || !audio_timeline.uses_absolute_clock)
@@ -6921,7 +6901,10 @@ segment.ts
         let serialized = std::str::from_utf8(&serialized).expect("local playlist is UTF-8");
         assert!(serialized.contains("#EXT-X-DISCONTINUITY-SEQUENCE:4"));
         assert_eq!(
-            serialized.lines().filter(|line| *line == "#EXT-X-DISCONTINUITY").count(),
+            serialized
+                .lines()
+                .filter(|line| *line == "#EXT-X-DISCONTINUITY")
+                .count(),
             1,
             "staged FFmpeg input must preserve the discontinuity boundary"
         );

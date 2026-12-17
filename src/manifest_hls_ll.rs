@@ -1798,12 +1798,8 @@ pub(super) fn prepare_live_update(
     let snapshot_epochs = crate::manifest::hls_discontinuity_epochs(&snapshot.local_playlist)?;
     let resolved_segments =
         resolve_live_update_segments(existing_segments, &snapshot.local_playlist.segments);
-    let classes = classify_live_update_units(
-        ids,
-        &resolved_segments,
-        &snapshot_epochs,
-        existing_index,
-    );
+    let classes =
+        classify_live_update_units(ids, &resolved_segments, &snapshot_epochs, existing_index);
     let first_overlap = classes
         .iter()
         .position(|class| !matches!(class, LiveUnitClass::New));
@@ -2007,7 +2003,10 @@ mod tests {
         let serialized = std::str::from_utf8(&serialized).expect("local playlist is UTF-8");
         assert!(serialized.contains("#EXT-X-DISCONTINUITY-SEQUENCE:4"));
         assert_eq!(
-            serialized.lines().filter(|line| *line == "#EXT-X-DISCONTINUITY").count(),
+            serialized
+                .lines()
+                .filter(|line| *line == "#EXT-X-DISCONTINUITY")
+                .count(),
             1,
             "staged FFmpeg input must preserve the LL-HLS discontinuity boundary"
         );

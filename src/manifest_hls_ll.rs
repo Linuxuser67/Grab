@@ -3488,7 +3488,7 @@ segment.ts
     }
 
     #[test]
-    fn encrypted_ll_hls_rejects_map_key_state_requires_pre_map_tags_without_map_key_state() {
+    fn encrypted_ll_hls_rejects_encrypted_init_maps_without_map_key_state() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:2

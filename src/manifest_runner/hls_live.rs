@@ -1017,7 +1017,7 @@ fn live_hls_track_uses_aes128_mpegts_resource_plan(track: &LiveHlsTrack) -> bool
 fn aes128_segment_transform(
     track: &LiveHlsTrack,
 ) -> Option<crate::manifest_writer::SegmentTransform> {
-    let playlist = track.accumulator.local_playlist.as_ref()?;
+    let playlist = track.accumulator.local_playlist()?;
     let base_sequence = u64::from(playlist.media_sequence);
     let mut params: std::collections::HashMap<String, (String, [u8; 16])> =
         std::collections::HashMap::new();
@@ -1025,7 +1025,7 @@ fn aes128_segment_transform(
         let Some(key) = segment.key.as_ref() else {
             continue;
         };
-        if key.method != crate::manifest::KeyMethod::AES128 {
+        if key.method != m3u8_rs::KeyMethod::AES128 {
             continue;
         }
         let uri = key.uri.as_deref()?;

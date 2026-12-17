@@ -1554,6 +1554,12 @@ impl HlsLiveAccumulator {
         Some(names)
     }
 
+    /// Retained local playlist (segments in append order, with keys), for
+    /// the live AES-128 transform's per-segment key/IV lookup.
+    pub(crate) fn local_playlist(&self) -> Option<&MediaPlaylist> {
+        self.local_playlist.as_ref()
+    }
+
     /// Return captured segment names in playlist order when the recording
     /// is identity AES-128 MPEG-TS (keys excluded; the writer transform
     /// decrypts each segment by name). Mirrors

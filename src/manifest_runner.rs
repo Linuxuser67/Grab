@@ -677,6 +677,36 @@ mod pre_muxed_hls_ts_tests {
         ));
     }
 
+
+    #[test]
+    fn separate_hls_renditions_require_matching_discontinuity_epoch_paths() {
+        let video = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/video.m3u8",
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-DISCONTINUITY-SEQUENCE:4\\n#EXTINF:1,\\nvideo-0.ts\\n#EXT-X-DISCONTINUITY\\n#EXTINF:1,\\nvideo-1.ts\\n#EXT-X-ENDLIST\\n",
+        )
+        .expect("video rendition with a discontinuity");
+        let aligned_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/audio.m3u8",
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-DISCONTINUITY-SEQUENCE:4\\n#EXTINF:1,\\naudio-0.ts\\n#EXT-X-DISCONTINUITY\\n#EXTINF:1,\\naudio-1.ts\\n#EXT-X-ENDLIST\\n",
+        )
+        .expect("audio rendition with a matching discontinuity");
+        let mismatched_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/audio.m3u8",
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-DISCONTINUITY-SEQUENCE:4\\n#EXTINF:1,\\naudio-0.ts\\n#EXTINF:1,\\naudio-1.ts\\n#EXT-X-ENDLIST\\n",
+        )
+        .expect("audio rendition without the matching discontinuity");
+
+        assert!(
+            tracks(video.clone(), Some(aligned_audio), None)
+                .hls_renditions_have_compatible_discontinuity_epochs()
+        );
+        assert!(
+            !tracks(video, Some(mismatched_audio), None)
+                .hls_renditions_have_compatible_discontinuity_epochs(),
+            "renditions from different discontinuity epochs must not be muxed together"
+        );
+    }
+
     #[test]
     fn only_single_rendition_completed_plain_ts_can_be_published_unchanged() {
         let plan = plain_plan();

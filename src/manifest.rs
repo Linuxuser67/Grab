@@ -6606,6 +6606,48 @@ segment.ts
         );
     }
 
+
+    #[test]
+    fn live_accumulator_reconciles_a_discontinuity_tag_sliding_out_of_the_window() {
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-DISCONTINUITY-SEQUENCE:4\\n#EXT-X-MEDIA-SEQUENCE:10\\n#EXTINF:4,\\n10.ts\\n#EXT-X-DISCONTINUITY\\n#EXTINF:4,\\n11.ts\\n",
+        )
+        .expect("initial live snapshot with a discontinuity");
+
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare the initial discontinuous window");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the initial discontinuous window");
+
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize the initial local playlist"),
+        )
+        .expect("restore the discontinuous capture");
+
+        // The origin removes the discontinuity tag when segment 10 leaves
+        // the live window and raises the sequence value. Segment 11 still
+        // belongs to epoch 5 and must match the retained segment 11.
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-DISCONTINUITY-SEQUENCE:5\\n#EXT-X-MEDIA-SEQUENCE:11\\n#EXTINF:4,\\n11.ts\\n#EXTINF:4,\\n12.ts\\n",
+        )
+        .expect("sliding live snapshot after the discontinuity tag was removed");
+        let update = restored
+            .prepare_update(&next)
+            .expect("the retained segment must match by discontinuity epoch");
+        assert_eq!(update.new_segments.len(), 1);
+        assert!(
+            update.resources.iter().any(|resource| resource.url.path().ends_with("/12.ts")),
+            "only the new segment should be scheduled"
+        );
+    }
+
     #[test]
     fn live_accumulator_restores_identity_tracking_before_a_sequence_renumber() {
         let mut accumulator = HlsLiveAccumulator::new();

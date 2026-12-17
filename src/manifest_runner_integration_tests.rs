@@ -3473,7 +3473,10 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
         .arg(&plaintext_playlist_path)
         .output()
         .expect("generate plaintext fMP4 HLS fixture");
-    assert_command_succeeded(&generated, "FFmpeg failed to generate plaintext fMP4 HLS fixture");
+    assert_command_succeeded(
+        &generated,
+        "FFmpeg failed to generate plaintext fMP4 HLS fixture",
+    );
 
     let plaintext_playlist =
         std::fs::read(&plaintext_playlist_path).expect("read generated plaintext fMP4 playlist");

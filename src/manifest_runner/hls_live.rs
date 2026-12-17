@@ -1094,8 +1094,7 @@ async fn append_live_hls_destination_part(
                 .fmp4_destination_resource_names()
                 .ok_or_else(|| {
                     ManifestRunError::Failed(
-                        "The live HLS recording no longer matches its destination part"
-                            .to_string(),
+                        "The live HLS recording no longer matches its destination part".to_string(),
                     )
                 })?,
             false,

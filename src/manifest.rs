@@ -4527,6 +4527,58 @@ segment-2.m4s
     }
 
     #[test]
+    fn aes128_live_candidate_accepts_complete_encrypted_byte_ranges() {
+        let live = br#"#EXTM3U
+#EXT-X-VERSION:4
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+#EXT-X-BYTERANGE:576@0
+shared.ts
+#EXTINF:4,
+#EXT-X-BYTERANGE:576@576
+shared.ts
+"#;
+        let plan =
+            plan_hls_media_playlist(BASE_URL, live).expect("ranged encrypted live playlist should plan");
+        assert!(plan.is_live);
+
+        let segment_resources = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == HlsResourceKind::Segment)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            segment_resources
+                .iter()
+                .map(|resource| resource.range)
+                .collect::<Vec<_>>(),
+            vec![
+                Some(ManifestByteRange {
+                    offset: 0,
+                    length: 576
+                }),
+                Some(ManifestByteRange {
+                    offset: 576,
+                    length: 576
+                })
+            ]
+        );
+        assert!(
+            plan.local_playlist
+                .segments
+                .iter()
+                .all(|segment| segment.byte_range.is_none()),
+            "localized segment files contain exactly the requested source range"
+        );
+        assert!(
+            plan.is_aes128_mpegts_live_candidate(),
+            "complete ordinary AES-128 media-segment ranges are decryptable independently"
+        );
+    }
+
+    #[test]
     fn aes128_live_candidate_rejects_unsupported_shapes() {
         let cases: &[(&str, &[u8])] = &[
             (
@@ -7111,6 +7163,42 @@ two.ts
             m3u8_rs::parse_media_playlist_res(&bytes).expect("serialized playlist should parse");
         assert_eq!(parsed.version, Some(3));
         assert_eq!(parsed.target_duration, 3);
+    }
+
+    #[test]
+    fn incremental_aes128_vod_candidate_accepts_complete_encrypted_byte_ranges() {
+        let vod = br#"#EXTM3U
+#EXT-X-VERSION:4
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+#EXT-X-BYTERANGE:576@0
+shared.ts
+#EXTINF:4,
+#EXT-X-BYTERANGE:576@576
+shared.ts
+#EXT-X-ENDLIST
+"#;
+        let plan =
+            plan_hls_media_playlist(BASE_URL, vod).expect("ranged encrypted VOD playlist should plan");
+        assert!(!plan.is_live);
+        assert!(
+            plan.is_incremental_aes128_mpegts_vod_candidate(),
+            "FFmpeg receives each staged range as one complete encrypted media segment"
+        );
+        assert_eq!(
+            plan.resources
+                .iter()
+                .filter(|resource| resource.kind == HlsResourceKind::Segment)
+                .count(),
+            2
+        );
+        assert!(
+            plan.local_playlist
+                .segments
+                .iter()
+                .all(|segment| segment.byte_range.is_none())
+        );
     }
 
     #[test]

@@ -376,6 +376,15 @@ pub(crate) enum HlsPlaylistFinality {
     Complete,
 }
 
+/// Shared parsed encryption-key states and the state active for each segment's
+/// initialization map. Segment indices avoid cloning a long key URI per media
+/// segment when the same initialization map is reused.
+#[derive(Clone, Debug, Default)]
+struct HlsMapEncryptionKeys {
+    keys: Vec<Option<m3u8_rs::Key>>,
+    segment_key_indexes: Vec<Option<usize>>,
+}
+
 /// Validated HLS media playlist, ordered resources, and local FFmpeg input.
 #[derive(Clone, Debug)]
 pub(crate) struct HlsPlan {
@@ -398,7 +407,7 @@ pub(crate) struct HlsPlan {
     pub(crate) independent_segments: bool,
     /// Key active when each EXT-X-MAP was declared, separate from the key
     /// used by that media segment.
-    pub(crate) map_encryption_keys: Box<[Option<m3u8_rs::Key>]>,
+    map_encryption_keys: HlsMapEncryptionKeys,
     local_playlist: MediaPlaylist,
 }
 
@@ -438,7 +447,7 @@ impl HlsPlan {
         let playlist_url = parse_manifest_url(manifest_url)?;
         let mut local_playlist = parse_hls_media_playlist(body)?;
         let parsed_map_keys = parse_hls_map_encryption_keys(body)?;
-        if parsed_map_keys.len() != local_playlist.segments.len() {
+        if parsed_map_keys.segment_key_indexes.len() != local_playlist.segments.len() {
             return Err(ManifestError::UnsupportedPlaylist);
         }
         // The accumulator journal retains EXT-X-GAP units, but the plan
@@ -447,7 +456,8 @@ impl HlsPlan {
         // carrying their discontinuity and PDT (shifted past the gap)
         // onto the next kept segment, mirroring the completed-omit path.
         let mut retained_segments = Vec::with_capacity(local_playlist.segments.len());
-        let mut retained_map_keys = Vec::with_capacity(local_playlist.segments.len());
+        let mut retained_map_key_indexes =
+            Vec::with_capacity(local_playlist.segments.len());
         let mut pending_discontinuity = false;
         let mut pending_pdt: Option<chrono::DateTime<chrono::FixedOffset>> = None;
         for (segment_index, mut segment) in std::mem::take(&mut local_playlist.segments)
@@ -496,7 +506,7 @@ impl HlsPlan {
                 pending_pdt = None;
             }
             retained_segments.push(segment);
-            retained_map_keys.push(parsed_map_keys[segment_index].clone());
+            retained_map_key_indexes.push(parsed_map_keys.segment_key_indexes[segment_index]);
         }
         local_playlist.segments = retained_segments;
         if local_playlist.segments.is_empty() {
@@ -516,7 +526,10 @@ impl HlsPlan {
             low_latency: None,
             inherited_variables: Vec::new().into_boxed_slice(),
             independent_segments: false,
-            map_encryption_keys: retained_map_keys.into_boxed_slice(),
+            map_encryption_keys: HlsMapEncryptionKeys {
+                keys: parsed_map_keys.keys,
+                segment_key_indexes: retained_map_key_indexes,
+            },
             local_playlist,
         })
     }
@@ -909,7 +922,11 @@ impl HlsPlan {
     }
 
     pub(crate) fn local_playlist_bytes(&self) -> Result<Vec<u8>, ManifestError> {
-        serialize_hls_playlist(&self.local_playlist, &self.map_encryption_keys)
+        serialize_hls_playlist(
+            &self.local_playlist,
+            &self.map_encryption_keys,
+            self.local_playlist.segments.len(),
+        )
     }
 
     /// Serialize only the committed segment prefix for an incremental local HLS input.
@@ -943,7 +960,7 @@ impl HlsPlan {
             playlist.playlist_type = None;
         }
 
-        serialize_hls_playlist(&playlist, &self.map_encryption_keys[..segment_count])
+        serialize_hls_playlist(&playlist, &self.map_encryption_keys, segment_count)
     }
 }
 
@@ -954,14 +971,24 @@ impl HlsPlan {
 /// before the MAP declaration.
 fn serialize_hls_playlist(
     playlist: &MediaPlaylist,
-    map_encryption_keys: &[Option<m3u8_rs::Key>],
+    map_encryption_keys: &HlsMapEncryptionKeys,
+    segment_count: usize,
 ) -> Result<Vec<u8>, ManifestError> {
-    if map_encryption_keys.len() != playlist.segments.len()
+    if segment_count != playlist.segments.len()
+        || map_encryption_keys.segment_key_indexes.len() < segment_count
         || playlist
             .segments
             .iter()
-            .zip(map_encryption_keys)
-            .any(|(segment, key)| key.is_some() && segment.map.is_none())
+            .zip(&map_encryption_keys.segment_key_indexes[..segment_count])
+            .any(|(segment, key_index)| {
+                key_index.is_some() && segment.map.is_none()
+                    || key_index.is_some_and(|index| {
+                        map_encryption_keys
+                            .keys
+                            .get(index)
+                            .is_none_or(Option::is_none)
+                    })
+            })
     {
         return Err(ManifestError::Serialize);
     }
@@ -975,10 +1002,14 @@ fn serialize_hls_playlist(
     let mut active_key_encrypted = false;
     for line in serialized.split_inclusive(|byte| *byte == b'\n') {
         if line.starts_with(b"#EXT-X-MAP:") {
-            match map_encryption_keys
+            let map_key = map_encryption_keys
+                .segment_key_indexes
                 .get(segment_index)
-                .and_then(Option::as_ref)
-            {
+                .copied()
+                .flatten()
+                .and_then(|index| map_encryption_keys.keys.get(index))
+                .and_then(Option::as_ref);
+            match map_key {
                 Some(key) => {
                     output.extend_from_slice(b"#EXT-X-KEY:");
                     key.write_attributes_to(&mut output)
@@ -3172,11 +3203,10 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
     Ok(())
 }
 
-/// Work around m3u8-rs 6.0.1's inverted METHOD=NONE IV validation.
 /// Recover the key state active when each initialization map was declared.
 /// The media-playlist parser otherwise retains only the key active for the
 /// media segment, which may be different from the map's key.
-fn parse_hls_map_encryption_keys(body: &[u8]) -> Result<Vec<Option<m3u8_rs::Key>>, ManifestError> {
+fn parse_hls_map_encryption_keys(body: &[u8]) -> Result<HlsMapEncryptionKeys, ManifestError> {
     let mut key_tags = Vec::<Vec<u8>>::new();
     let mut active_key_index = None;
     let mut active_map_key_index = None;
@@ -3195,7 +3225,10 @@ fn parse_hls_map_encryption_keys(body: &[u8]) -> Result<Vec<Option<m3u8_rs::Key>
     }
 
     if key_tags.is_empty() || !map_key_indexes.iter().any(Option::is_some) {
-        return Ok(vec![None; map_key_indexes.len()]);
+        return Ok(HlsMapEncryptionKeys {
+            keys: Vec::new(),
+            segment_key_indexes: map_key_indexes,
+        });
     }
 
     let mut synthetic =
@@ -3224,22 +3257,22 @@ fn parse_hls_map_encryption_keys(body: &[u8]) -> Result<Vec<Option<m3u8_rs::Key>
         .map(|segment| segment.key)
         .collect::<Vec<_>>();
 
-    map_key_indexes
-        .into_iter()
-        .map(|index| {
-            index
-                .map(|index| {
-                    parsed_keys
-                        .get(index)
-                        .cloned()
-                        .flatten()
-                        .ok_or(ManifestError::UnsupportedEncryption)
-                })
-                .transpose()
-        })
-        .collect()
+    if map_key_indexes.iter().flatten().any(|index| {
+        parsed_keys
+            .get(*index)
+            .is_none_or(Option::is_none)
+    }) {
+        return Err(ManifestError::UnsupportedEncryption);
+    }
+
+    Ok(HlsMapEncryptionKeys {
+        keys: parsed_keys,
+        segment_key_indexes: map_key_indexes,
+    })
 }
 
+/// Work around m3u8-rs 6.0.1's inverted METHOD=NONE IV validation.
+///
 /// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
 /// valid no-IV form. Inject a collision-free parser-only IV, then remove it
 /// from the parsed representation before applying Grab's encryption policy.

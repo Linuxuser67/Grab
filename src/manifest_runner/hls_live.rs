@@ -821,9 +821,13 @@ async fn apply_live_hls_snapshot_step(
         }
         Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
     }
-    write_live_playlist(&track.directory, &track.accumulator)
-        .await
-        .map_err(ManifestRunError::Failed)?;
+    // A PART-only encrypted snapshot has reload state but no complete media.
+    // Do not publish an invalid empty VOD playlist; wait for a parent segment.
+    if track.accumulator.segment_count() > 0 {
+        write_live_playlist(&track.directory, &track.accumulator)
+            .await
+            .map_err(ManifestRunError::Failed)?;
+    }
     // Delta-skip eligibility and the reload-stall grace are based on durable
     // local state, not on an HTTP response that may not have been committed.
     track.last_successful_playlist_at = plan.playlist_received_at.unwrap_or_else(Instant::now);

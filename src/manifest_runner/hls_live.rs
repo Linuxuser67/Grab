@@ -3179,6 +3179,140 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn encrypted_live_destination_part_uses_media_sequence_implicit_ivs() {
+        const KEY: [u8; 16] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
+        ];
+        // RFC 8216bis derives an implicit AES-128 IV by placing the Media
+        // Sequence Number in the low 64 bits of a 128-bit, big-endian IV.
+        // Keep the expected vectors literal so this test does not call the
+        // production IV helper it is intended to verify.
+        const IV_200: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0xc8,
+        ];
+        const IV_201: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0xc9,
+        ];
+
+        let body = b"#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:200\\n#EXT-X-KEY:METHOD=AES-128,URI=\\\"key.bin\\\"\\n#EXTINF:4,\\n200.ts\\n#EXTINF:4,\\n201.ts\\n";
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+            .expect("plan encrypted live playlist with implicit IVs");
+        assert!(plan.is_aes128_mpegts_live_candidate());
+
+        let staging = tempfile::tempdir().expect("create live HLS staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir)
+            .await
+            .expect("create live HLS video directory");
+        let destination_dir = tempfile::tempdir().expect("create live HLS destination");
+        let destination = destination_dir.path().join("recording.ts");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 92, false, false)
+            .expect("persist live HLS destination plan");
+
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&plan)
+            .expect("prepare implicit-IV live window");
+        let mut plaintexts = Vec::new();
+        let mut staged_bytes = 0_u64;
+        let mut segment_index = 0_usize;
+        for resource in &update.resources {
+            let bytes = match resource.kind {
+                crate::manifest::HlsResourceKind::Key => KEY.to_vec(),
+                crate::manifest::HlsResourceKind::Segment => {
+                    let (seed, iv) = match segment_index {
+                        0 => (31, &IV_200),
+                        1 => (32, &IV_201),
+                        index => panic!("unexpected implicit-IV segment index: {index}"),
+                    };
+                    let plaintext = transport_stream(seed);
+                    let ciphertext = encrypt_segment_for_test(&KEY, iv, &plaintext);
+                    plaintexts.push(plaintext);
+                    segment_index += 1;
+                    ciphertext
+                }
+                crate::manifest::HlsResourceKind::InitMap => {
+                    panic!("ordinary encrypted TS fixture must not contain an init map")
+                }
+            };
+            staged_bytes = staged_bytes
+                .checked_add(u64::try_from(bytes.len()).expect("staged resource length fits u64"))
+                .expect("test fixture byte count stays in range");
+            tokio::fs::write(video_dir.join(&resource.filename), &bytes)
+                .await
+                .expect("stage implicit-IV encrypted HLS resource");
+        }
+        assert_eq!(segment_index, 2, "fixture stages both encrypted segments");
+        accumulator
+            .commit_update_with_budget(update, staged_bytes, 0)
+            .expect("commit implicit-IV live window");
+        write_live_playlist(&video_dir, &accumulator)
+            .await
+            .expect("persist implicit-IV local HLS playlist");
+
+        let playlist = accumulator.local_playlist().expect("committed local playlist");
+        assert_eq!(playlist.media_sequence, 200);
+        assert!(
+            playlist.segments.iter().all(|segment| {
+                segment
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| key.method == m3u8_rs::KeyMethod::AES128 && key.iv.is_none())
+            }),
+            "the localized playlist must preserve implicit-IV signaling"
+        );
+
+        let destination_state = LiveHlsDestination {
+            staging: staging.path().to_path_buf(),
+            destination: destination.clone(),
+            item_id: 92,
+            track: TrackKind::Video,
+            format: TrackFileFormat::Ts,
+            filename: "video-track.ts",
+        };
+        let mut track = LiveHlsTrack {
+            playlist_url: plan.playlist_url.clone(),
+            inherited_variables: plan.inherited_variables.clone(),
+            independent_segments: plan.independent_segments,
+            directory: video_dir,
+            accumulator,
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: plan.source_target_duration,
+            low_latency: plan.low_latency.clone(),
+            destination_part: Some(destination_state),
+        };
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        assert_eq!(
+            append_live_hls_destination_part(&mut track, &mut abort)
+                .await
+                .expect("append implicit-IV encrypted live segments"),
+            None
+        );
+
+        let part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            92,
+            TrackKind::Video,
+        )
+        .expect("resolve visible HLS destination part");
+        assert_eq!(
+            tokio::fs::read(part)
+                .await
+                .expect("read decrypted implicit-IV destination part"),
+            plaintexts.concat(),
+            "each segment must decrypt with its own sequence-derived IV in playlist order"
+        );
+    }
+
+    #[tokio::test]
     async fn encrypted_live_destination_part_grows_decrypted_and_retires_on_bad_segment() {
         const KEY: [u8; 16] = [
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,

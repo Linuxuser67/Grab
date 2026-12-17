@@ -14,7 +14,7 @@ pub(crate) fn decrypt_aes128_segment(
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, String> {
     use aws_lc_rs::cipher::{
-        DecryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey, AES_128,
+        AES_128, DecryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey,
     };
     use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
 

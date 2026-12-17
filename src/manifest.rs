@@ -398,7 +398,7 @@ pub(crate) struct HlsPlan {
     pub(crate) independent_segments: bool,
     /// Key active when each EXT-X-MAP was declared, separate from the key
     /// used by that media segment.
-    map_encryption_keys: Box<[Option<m3u8_rs::Key>]>,
+    pub(crate) map_encryption_keys: Box<[Option<m3u8_rs::Key>]>,
     local_playlist: MediaPlaylist,
 }
 

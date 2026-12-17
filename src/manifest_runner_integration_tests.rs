@@ -100,19 +100,26 @@ fn assert_has_audio_and_video(ffprobe: &Path, output: &Path) {
     );
 }
 
-fn assert_hls_playlist_has_audio_and_video(ffprobe: &Path, playlist: &Path) {
-    let probe = Command::new(ffprobe)
+fn staged_hls_ffprobe(ffprobe: &Path) -> Command {
+    let mut command = Command::new(ffprobe);
+    command.args([
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file,crypto",
+        "-allowed_extensions",
+        "m3u8,bin",
+        "-allowed_segment_extensions",
+        "bin",
+        "-extension_picky",
+        "0",
+    ]);
+    command
+}
+
+fn assert_staged_hls_playlist_has_audio_and_video(ffprobe: &Path, playlist: &Path) {
+    let probe = staged_hls_ffprobe(ffprobe)
         .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file,crypto",
-            "-allowed_extensions",
-            "m3u8,bin",
-            "-allowed_segment_extensions",
-            "bin",
-            "-extension_picky",
-            "0",
             "-show_entries",
             "stream=codec_type",
             "-of",
@@ -134,19 +141,35 @@ fn assert_hls_playlist_has_audio_and_video(ffprobe: &Path, playlist: &Path) {
     );
 }
 
+fn assert_staged_hls_playlist_has_audio_packets(ffprobe: &Path, playlist: &Path) {
+    let probe = staged_hls_ffprobe(ffprobe)
+        .args([
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "packet=size",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(playlist)
+        .output()
+        .expect("probe audio packets in staged HLS playlist");
+    assert_command_succeeded(
+        &probe,
+        "ffprobe could not inspect staged HLS audio packets",
+    );
+    assert!(
+        probe.stdout.iter().any(|byte| !byte.is_ascii_whitespace()),
+        "staged HLS playlist has an audio stream declaration but no readable audio packets: {}",
+        playlist.display()
+    );
+}
+
 fn assert_has_audio_packets(ffprobe: &Path, input: &Path) {
     let probe = Command::new(ffprobe)
         .args([
             "-v",
             "error",
-            "-protocol_whitelist",
-            "file,crypto",
-            "-allowed_extensions",
-            "m3u8,bin",
-            "-allowed_segment_extensions",
-            "bin",
-            "-extension_picky",
-            "0",
             "-select_streams",
             "a:0",
             "-show_entries",
@@ -3546,7 +3569,7 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
         &generated,
         "FFmpeg failed to generate plaintext fMP4 HLS fixture",
     );
-    assert_hls_playlist_has_audio_and_video(Path::new("ffprobe"), &plaintext_playlist_path);
+    assert_has_audio_and_video(Path::new("ffprobe"), &plaintext_playlist_path);
     assert_has_audio_packets(Path::new("ffprobe"), &plaintext_playlist_path);
 
     let plaintext_playlist =
@@ -3665,8 +3688,8 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
     // Probe the exact encrypted playlist that the production muxer consumes.
     // This separates HLS resource decryption/demux from output stream mapping.
     let localized_playlist = staging.join("local.m3u8");
-    assert_hls_playlist_has_audio_and_video(Path::new("ffprobe"), &localized_playlist);
-    assert_has_audio_packets(Path::new("ffprobe"), &localized_playlist);
+    assert_staged_hls_playlist_has_audio_and_video(Path::new("ffprobe"), &localized_playlist);
+    assert_staged_hls_playlist_has_audio_packets(Path::new("ffprobe"), &localized_playlist);
 
     let output = root.path().join("decrypted.mp4");
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();

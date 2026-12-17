@@ -3387,6 +3387,13 @@ segment.ts
         let plan = plan_hls_media_playlist(BASE, body)
             .expect("clear-map encrypted LL-HLS playlist should be planned")
             .expect("LL-HLS planner remains active");
+        let first_segment_uri = plan
+            .local_playlist
+            .segments
+            .first()
+            .expect("first complete parent is staged")
+            .uri
+            .clone();
         let mut accumulator = HlsLiveAccumulator::new();
         let update = accumulator
             .prepare_update(&plan)
@@ -3403,7 +3410,9 @@ segment.ts
         let first_key = playlist
             .find("#EXT-X-KEY:METHOD=AES-128")
             .expect("first media key");
-        let first_segment = playlist.find("7.m4s").expect("first segment");
+        let first_segment = playlist
+            .find(&first_segment_uri)
+            .expect("first localized segment");
         let reset = playlist
             .find("#EXT-X-KEY:METHOD=NONE")
             .expect("clear map must reset the preceding media key");

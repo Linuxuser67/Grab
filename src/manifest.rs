@@ -975,7 +975,10 @@ fn serialize_hls_playlist(
     let mut active_key_encrypted = false;
     for line in serialized.split_inclusive(|byte| *byte == b'\n') {
         if line.starts_with(b"#EXT-X-MAP:") {
-            match map_encryption_keys.get(segment_index).and_then(Option::as_ref) {
+            match map_encryption_keys
+                .get(segment_index)
+                .and_then(Option::as_ref)
+            {
                 Some(key) => {
                     output.extend_from_slice(b"#EXT-X-KEY:");
                     key.write_attributes_to(&mut output)
@@ -7401,9 +7404,12 @@ segment-1.m4s
         let playlist = String::from_utf8(bytes).expect("playlist is UTF-8");
 
         let first_map = playlist.find("#EXT-X-MAP:").expect("first map");
-        let first_key = playlist.find("#EXT-X-KEY:METHOD=AES-128").expect("first media key");
+        let first_key = playlist
+            .find("#EXT-X-KEY:METHOD=AES-128")
+            .expect("first media key");
         let first_segment = playlist.find("segment-0.m4s").expect("first segment");
-        let reset = playlist.find("#EXT-X-KEY:METHOD=NONE")
+        let reset = playlist
+            .find("#EXT-X-KEY:METHOD=NONE")
             .expect("clear map must reset the preceding media key");
         let second_map = playlist[first_map + 1..]
             .find("#EXT-X-MAP:")

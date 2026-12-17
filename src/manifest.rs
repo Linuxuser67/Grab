@@ -4305,6 +4305,136 @@ segment-2.m4s
     }
 
     #[test]
+    fn aes128_live_candidate_accepts_identity_encrypted_ts_window() {
+        let live = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+200.ts
+#EXTINF:4,
+201.ts
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, live)
+            .expect("encrypted live playlist should plan");
+        assert!(plan.is_live);
+        assert!(plan.is_aes128_mpegts_live_candidate());
+        // Neither existing incremental path may claim it: byte assembly
+        // cannot append ciphertext, and the FFmpeg VOD path excludes live.
+        assert!(!plan.is_destination_assemblable_candidate());
+        assert!(!plan.is_incremental_aes128_mpegts_vod_candidate());
+
+        // Implicit IVs (no IV attribute) and a later rotation to a clear
+        // segment stay candidates: decryption derives the IV from the
+        // media sequence and passes clear segments through.
+        let rotating = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+200.ts
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+201.ts
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, rotating)
+            .expect("mixed live playlist should plan");
+        assert!(plan.is_aes128_mpegts_live_candidate());
+    }
+
+    #[test]
+    fn aes128_live_candidate_rejects_unsupported_shapes() {
+        let cases: &[(&str, &[u8])] = &[
+            (
+                "sample-aes",
+                br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin"
+#EXTINF:4,
+200.ts
+"#,
+            ),
+            (
+                "non-identity keyformat",
+                br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",KEYFORMAT="example"
+#EXTINF:4,
+200.ts
+"#,
+            ),
+            (
+                "byte range",
+                br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+#EXT-X-BYTERANGE:100@0
+200.ts
+"#,
+            ),
+            (
+                "init map",
+                br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+200.m4s
+"#,
+            ),
+            (
+                "gap",
+                br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXT-X-GAP
+#EXTINF:4,
+201.ts
+"#,
+            ),
+            (
+                "discontinuity",
+                br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+200.ts
+#EXT-X-DISCONTINUITY
+#EXTINF:4,
+201.ts
+"#,
+            ),
+            (
+                "all clear",
+                br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXTINF:4,
+200.ts
+"#,
+            ),
+        ];
+        for (label, fixture) in cases {
+            let plan = plan_hls_media_playlist(BASE_URL, fixture)
+                .unwrap_or_else(|_| panic!("{label} fixture should plan"));
+            assert!(
+                !plan.is_aes128_mpegts_live_candidate(),
+                "{label} must not be a live AES-128 candidate"
+            );
+        }
+    }
+
+    #[test]
     fn incremental_clear_vod_candidate_accepts_discontinuities_and_changing_init_maps() {
         let discontinuous = br#"#EXTM3U
 #EXT-X-VERSION:6

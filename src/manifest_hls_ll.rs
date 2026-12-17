@@ -1116,7 +1116,7 @@ impl LlHlsPlanBuilder {
                     plan_key(
                         &self.base_url,
                         key,
-                        map.is_some(),
+                        false,
                         &mut self.plan.resources,
                         &mut self.plan.retained_url_bytes,
                         &mut self.key_filenames,
@@ -1806,7 +1806,7 @@ fn plan_map(
 fn plan_key(
     base_url: &Url,
     key: &mut LocalKey,
-    has_map: bool,
+    requires_explicit_iv: bool,
     resources: &mut Vec<HlsResource>,
     retained_url_bytes: &mut usize,
     filenames: &mut HashMap<String, String>,
@@ -1823,7 +1823,7 @@ fn plan_key(
     }
 
     if key.method != m3u8_rs::KeyMethod::AES128
-        || (has_map && key.iv.is_none())
+        || (requires_explicit_iv && key.iv.is_none())
         || key
             .keyformat
             .as_deref()

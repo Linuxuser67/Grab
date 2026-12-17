@@ -7369,6 +7369,46 @@ shared.ts
     }
 
     #[test]
+    fn clear_init_map_is_reset_before_reuse_after_encrypted_media() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:1.0,
+segment-0.m4s
+#EXTINF:1.0,
+segment-1.m4s
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("clear-map AES-128 playlist should be planned");
+        let bytes = plan
+            .local_playlist_bytes()
+            .expect("clear-map playlist should serialize");
+        let playlist = String::from_utf8(bytes).expect("playlist is UTF-8");
+
+        let first_map = playlist.find("#EXT-X-MAP:").expect("first map");
+        let first_key = playlist.find("#EXT-X-KEY:METHOD=AES-128").expect("first media key");
+        let first_segment = playlist.find("segment-0.m4s").expect("first segment");
+        let reset = playlist.find("#EXT-X-KEY:METHOD=NONE")
+            .expect("clear map must reset the preceding media key");
+        let second_map = playlist[first_map + 1..]
+            .find("#EXT-X-MAP:")
+            .map(|offset| first_map + 1 + offset)
+            .expect("second map");
+        let second_key = playlist[second_map..]
+            .find("#EXT-X-KEY:METHOD=AES-128")
+            .map(|offset| second_map + offset)
+            .expect("second media key");
+        assert!(first_map < first_key);
+        assert!(first_key < first_segment);
+        assert!(first_segment < reset);
+        assert!(reset < second_map);
+        assert!(second_map < second_key);
+    }
+
+    #[test]
     fn encrypted_fmp4_map_keeps_its_key_before_the_map_tag() {
         let map_iv = "0x00000000000000000000000000000001";
         let segment_iv = "0x00000000000000000000000000000002";

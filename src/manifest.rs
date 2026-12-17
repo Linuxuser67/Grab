@@ -7573,6 +7573,115 @@ segment-1.m4s
     }
 
     #[test]
+    fn live_encrypted_initialization_map_is_rejected_before_capture() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+200.m4s
+"#;
+
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "live capture cannot preserve the encrypted MAP key scope in its local journal"
+        );
+    }
+
+    #[test]
+    fn live_clear_initialization_map_with_implicit_media_iv_remains_supported() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+200.m4s
+"#;
+
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("a clear MAP before an encrypted media key needs no explicit IV");
+        assert!(plan.is_live);
+        assert_eq!(
+            plan.local_playlist.segments[0]
+                .key
+                .as_ref()
+                .and_then(|key| key.iv.as_deref()),
+            None
+        );
+        assert!(
+            HlsLiveAccumulator::new()
+                .prepare_update(&plan)
+                .is_ok(),
+            "clear initialization sections remain valid for staged live capture"
+        );
+    }
+
+    #[test]
+    fn local_live_journal_restore_rejects_map_with_encrypted_key_state() {
+        let init_url =
+            Url::parse("https://cdn.example.test/init.mp4").expect("valid init resource URL");
+        let key_url =
+            Url::parse("https://cdn.example.test/key.bin").expect("valid key resource URL");
+        let segment_url =
+            Url::parse("https://cdn.example.test/200.m4s").expect("valid segment resource URL");
+        let init_name = resource_filename("init", None, &init_url, None);
+        let key_name = resource_filename_exact_url("key", None, &key_url, None);
+        let segment_name = resource_filename("segment", Some(200), &segment_url, None);
+        let body = format!(
+            r#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="{init_name}"
+#EXT-X-KEY:METHOD=AES-128,URI="{key_name}",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+{segment_name}
+#EXT-X-ENDLIST
+"#
+        );
+
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(body.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+    }
+
+    #[test]
+    fn local_live_journal_restore_rejects_map_with_reset_key_state() {
+        let init_url =
+            Url::parse("https://cdn.example.test/init.mp4").expect("valid init resource URL");
+        let segment_url =
+            Url::parse("https://cdn.example.test/200.m4s").expect("valid segment resource URL");
+        let init_name = resource_filename("init", None, &init_url, None);
+        let segment_name = resource_filename("segment", Some(200), &segment_url, None);
+        let body = format!(
+            r#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="{init_name}"
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+{segment_name}
+#EXT-X-ENDLIST
+"#
+        );
+
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(body.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "METHOD=NONE does not prove that the MAP was originally clear"
+        );
+    }
+
+    #[test]
     fn aes_128_key_url_is_absolutized_for_ffmpeg() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

@@ -3366,6 +3366,37 @@ segment.ts
     }
 
     #[test]
+    fn encrypted_ll_hls_allows_implicit_media_iv_after_a_clear_init_map() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:1.0,
+7.m4s
+#EXT-X-PART:DURATION=0.5,URI="8.0.part",INDEPENDENT=YES
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("a clear map followed by encrypted media should be supported")
+            .expect("the LL-HLS planner should retain reload metadata");
+        let segment = plan
+            .local_playlist
+            .segments
+            .first()
+            .expect("the complete parent is staged");
+        assert!(
+            segment
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == m3u8_rs::KeyMethod::AES128 && key.iv.is_none()),
+            "the media segment keeps implicit IV derivation when the init map was clear"
+        );
+    }
+
+    #[test]
     fn encrypted_ll_hls_rejects_encrypted_init_maps_without_map_key_state() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:7

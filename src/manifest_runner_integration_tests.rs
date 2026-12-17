@@ -3446,6 +3446,10 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
             "lavfi",
             "-i",
             "sine=frequency=880:sample_rate=48000",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
             "-t",
             "3",
             "-shortest",
@@ -3477,6 +3481,7 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
         &generated,
         "FFmpeg failed to generate plaintext fMP4 HLS fixture",
     );
+    assert_has_audio_and_video(Path::new("ffprobe"), &plaintext_playlist_path);
 
     let plaintext_playlist =
         std::fs::read(&plaintext_playlist_path).expect("read generated plaintext fMP4 playlist");

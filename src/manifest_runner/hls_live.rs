@@ -3178,6 +3178,265 @@ mod destination_part_tests {
         }
     }
 
+    #[tokio::test]
+    async fn encrypted_live_destination_part_grows_decrypted_and_retires_on_bad_segment() {
+        const KEY: [u8; 16] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
+        ];
+        const IV: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01,
+        ];
+        let staging = tempfile::tempdir().expect("create live HLS staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir)
+            .await
+            .expect("create live HLS video directory");
+        let destination_dir = tempfile::tempdir().expect("create live HLS destination");
+        let destination = destination_dir.path().join("recording.mp4");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 89, false, false)
+            .expect("persist live HLS destination plan");
+
+        let window = |sequence: u64, segments: &[&str]| {
+            let mut body = format!(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:{sequence}\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n"
+            );
+            for segment in segments {
+                body.push_str(&format!("#EXTINF:4,\n{segment}\n"));
+            }
+            body.into_bytes()
+        };
+        let first_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            &window(200, &["200.ts", "201.ts"]),
+        )
+        .expect("plan initial encrypted live window");
+        assert!(first_plan.is_aes128_mpegts_live_candidate());
+        let mut accumulator = HlsLiveAccumulator::new();
+        let first_update = accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare first encrypted window");
+        let (first_plain, first_bytes) = stage_encrypted_resources(
+            &first_update.resources,
+            &video_dir,
+            &KEY,
+            &IV,
+            1,
+            None,
+        )
+        .await;
+        accumulator
+            .commit_update_with_budget(first_update, first_bytes, 0)
+            .expect("commit first encrypted window");
+        write_live_playlist(&video_dir, &accumulator)
+            .await
+            .expect("persist first local HLS playlist");
+
+        let destination_state = LiveHlsDestination {
+            staging: staging.path().to_path_buf(),
+            destination: destination.clone(),
+            item_id: 89,
+            track: TrackKind::Video,
+            format: TrackFileFormat::Ts,
+            filename: "video-track.ts",
+        };
+        let mut track = LiveHlsTrack {
+            playlist_url: first_plan.playlist_url.clone(),
+            inherited_variables: first_plan.inherited_variables.clone(),
+            independent_segments: first_plan.independent_segments,
+            directory: video_dir.clone(),
+            accumulator,
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: first_plan.source_target_duration,
+            low_latency: first_plan.low_latency.clone(),
+            destination_part: Some(destination_state.clone()),
+        };
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        assert_eq!(
+            append_live_hls_destination_part(&mut track, &mut abort)
+                .await
+                .expect("append initial encrypted window"),
+            None
+        );
+        let part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            89,
+            TrackKind::Video,
+        )
+        .expect("resolve visible HLS destination part");
+        let mut expected = first_plain.concat();
+        assert_eq!(
+            tokio::fs::read(&part).await.expect("read initial HLS part"),
+            expected,
+            "the part holds decrypted plaintext, not ciphertext"
+        );
+        assert!(
+            track.destination_part.is_some(),
+            "destination part stays armed after a clean append"
+        );
+
+        // Next window slides forward by one segment; the part grows by
+        // exactly the new segment's plaintext.
+        let next_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            &window(201, &["201.ts", "202.ts"]),
+        )
+        .expect("plan overlapping encrypted live window");
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("prepare next encrypted window");
+        let (next_plain, next_bytes) = stage_encrypted_resources(
+            &next_update.resources,
+            &video_dir,
+            &KEY,
+            &IV,
+            20,
+            None,
+        )
+        .await;
+        track
+            .accumulator
+            .commit_update_with_budget(next_update, next_bytes, 0)
+            .expect("commit next encrypted window");
+        write_live_playlist(&video_dir, &track.accumulator)
+            .await
+            .expect("persist extended local HLS playlist");
+        assert_eq!(
+            append_live_hls_destination_part(&mut track, &mut abort)
+                .await
+                .expect("append next encrypted window"),
+            None
+        );
+        expected.extend_from_slice(&next_plain.concat());
+        assert_eq!(
+            tokio::fs::read(&part)
+                .await
+                .expect("read extended HLS part"),
+            expected,
+            "the part grows by the new segment's plaintext only"
+        );
+
+        // A corrupted segment must retire the destination part (staged
+        // recording continues) and leave staged ciphertext untouched.
+        let bad_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            &window(202, &["202.ts", "203.ts"]),
+        )
+        .expect("plan corrupt encrypted live window");
+        let bad_update = track
+            .accumulator
+            .prepare_update(&bad_plan)
+            .expect("prepare corrupt encrypted window");
+        let (_bad_plain, bad_bytes) = stage_encrypted_resources(
+            &bad_update.resources,
+            &video_dir,
+            &KEY,
+            &IV,
+            40,
+            Some("203.ts"),
+        )
+        .await;
+        track
+            .accumulator
+            .commit_update_with_budget(bad_update, bad_bytes, 0)
+            .expect("commit corrupt encrypted window");
+        write_live_playlist(&video_dir, &track.accumulator)
+            .await
+            .expect("persist corrupt local HLS playlist");
+        let staged_203 = track
+            .accumulator
+            .aes128_mpegts_resource_names()
+            .expect("encrypted names before corrupt append")
+            .into_iter()
+            .last()
+            .expect("a staged segment name for 203.ts");
+        let ciphertext_before = tokio::fs::read(video_dir.join(&staged_203))
+            .await
+            .expect("read staged corrupt ciphertext");
+        assert_eq!(
+            append_live_hls_destination_part(&mut track, &mut abort)
+                .await
+                .expect("corrupt segment retires instead of failing"),
+            None
+        );
+        assert!(
+            track.destination_part.is_none(),
+            "decrypt failure retires the destination part to staged recording"
+        );
+        assert!(
+            tokio::fs::symlink_metadata(&part).await.is_err(),
+            "the retired part file is cleaned up"
+        );
+        assert_eq!(
+            tokio::fs::read(video_dir.join(&staged_203))
+                .await
+                .expect("read staged corrupt ciphertext after retire"),
+            ciphertext_before,
+            "staged ciphertext is retained byte-identical for recovery"
+        );
+    }
+
+    fn encrypt_segment_for_test(key: &[u8; 16], iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
+        use aws_lc_rs::cipher::{
+            EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey, AES_128,
+        };
+        use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+        let unbound = UnboundCipherKey::new(&AES_128, key).expect("test key");
+        let encrypting =
+            PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("test encryptor");
+        let mut buffer = plaintext.to_vec();
+        encrypting
+            .less_safe_encrypt(
+                &mut buffer,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(iv)),
+            )
+            .expect("encrypt test segment");
+        buffer
+    }
+
+    /// Stage resources the way a live fetch would: the key file verbatim,
+    /// segments encrypted. Returns segment plaintexts in resource order
+    /// plus total staged bytes. `corrupt_suffix` flips the last byte of
+    /// the matching segment's ciphertext.
+    async fn stage_encrypted_resources(
+        resources: &[HlsResource],
+        directory: &Path,
+        key: &[u8; 16],
+        iv: &[u8; 16],
+        first_seed: u8,
+        corrupt_suffix: Option<&str>,
+    ) -> (Vec<Vec<u8>>, u64) {
+        let mut plaintexts = Vec::new();
+        let mut bytes = 0_u64;
+        for (index, resource) in resources.iter().enumerate() {
+            let body = if resource.kind == HlsResourceKind::Key {
+                key.to_vec()
+            } else {
+                let plaintext = transport_stream(first_seed.saturating_add(index as u8));
+                let mut ciphertext = encrypt_segment_for_test(key, iv, &plaintext);
+                if corrupt_suffix.is_some_and(|suffix| resource.url.path().ends_with(suffix)) {
+                    *ciphertext.last_mut().expect("ciphertext non-empty") ^= 0xff;
+                }
+                plaintexts.push(plaintext);
+                ciphertext
+            };
+            tokio::fs::write(directory.join(&resource.filename), &body)
+                .await
+                .expect("stage encrypted live resource");
+            bytes = bytes
+                .checked_add(body.len() as u64)
+                .expect("test fixture byte count stays in range");
+        }
+        (plaintexts, bytes)
+    }
+
     async fn stage_unstaged_resources(
         resources: &[HlsResource],
         directory: &Path,

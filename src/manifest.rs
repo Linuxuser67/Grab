@@ -7221,6 +7221,7 @@ one.ts
     #[test]
     fn clear_map_before_implicit_iv_aes_key_is_preserved_across_segments() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
 #EXT-X-MAP:URI="init.mp4"
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin"

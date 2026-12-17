@@ -1075,6 +1075,41 @@ pub(crate) const MAX_HLS_LOCAL_PLAYLIST_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HLS_NORMALIZED_PLAYLIST_BYTES: usize = MAX_HLS_LOCAL_PLAYLIST_BYTES * 2;
 pub(crate) const MAX_HLS_LIVE_CAPTURE_BYTES: u64 = crate::manifest_types::MAX_MANIFEST_TOTAL_BYTES;
 
+fn map_live_playlist_io_error(error: std::io::Error) -> ManifestError {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        ManifestError::LiveCaptureLimit
+    } else {
+        ManifestError::Serialize
+    }
+}
+
+/// Serialize a live local playlist with explicit key resets before reused
+/// clear maps. m3u8-rs emits a segment's MAP before its media KEY; without a
+/// reset, the previous segment's AES key would also apply to the next MAP.
+fn write_live_hls_playlist<W: std::io::Write>(
+    playlist: &MediaPlaylist,
+    output: &mut W,
+) -> std::io::Result<()> {
+    let mut serialized = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
+    playlist.write_to(&mut serialized)?;
+    let serialized = serialized.into_inner();
+    let mut active_key_encrypted = false;
+
+    for line in serialized.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(b"#EXT-X-MAP:") && active_key_encrypted {
+            output.write_all(b"#EXT-X-KEY:METHOD=NONE\n")?;
+            active_key_encrypted = false;
+        }
+        output.write_all(line)?;
+        if let Some(attributes) = line.strip_prefix(b"#EXT-X-KEY:") {
+            active_key_encrypted = hls_ll::hls_attribute_value(attributes.trim_ascii(), b"METHOD")
+                .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
+        }
+    }
+
+    Ok(())
+}
+
 struct BoundedPlaylistWriter {
     bytes: Vec<u8>,
     limit: usize,
@@ -1496,6 +1531,18 @@ impl HlsLiveAccumulator {
         added_resource_bytes: u64,
         other_rendition_bytes: u64,
     ) -> Result<(), ManifestError> {
+        // Encrypted LL-HLS can expose PARTs before the first complete parent
+        // segment. Keep polling without persisting an empty VOD playlist or
+        // freezing its media-sequence base; the first committed parent will
+        // initialize the accumulator.
+        if self.local_playlist.is_none()
+            && update.new_segments.is_empty()
+            && update.resources.is_empty()
+            && update.referenced_resources.is_empty()
+        {
+            return Ok(());
+        }
+
         let next_resource_bytes = self
             .total_resource_bytes
             .checked_add(added_resource_bytes)
@@ -1543,13 +1590,7 @@ impl HlsLiveAccumulator {
 
         // Validate the bounded serialized result before mutating the accumulator.
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        playlist.write_to(&mut output).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidData {
-                ManifestError::LiveCaptureLimit
-            } else {
-                ManifestError::Serialize
-            }
-        })?;
+        write_live_hls_playlist(&playlist, &mut output).map_err(map_live_playlist_io_error)?;
 
         self.target_duration = Some(update.target_duration);
         self.local_playlist = Some(playlist);
@@ -1852,13 +1893,7 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::EmptyPlaylist);
         }
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        playlist.write_to(&mut output).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidData {
-                ManifestError::LiveCaptureLimit
-            } else {
-                ManifestError::Serialize
-            }
-        })?;
+        write_live_hls_playlist(playlist, &mut output).map_err(map_live_playlist_io_error)?;
         Ok(output.into_inner())
     }
 

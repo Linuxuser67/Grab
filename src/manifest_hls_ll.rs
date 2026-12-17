@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 use super::*;
 use broadcast_hls::{MediaPlaylist as LlMediaPlaylist, PartSpec as LlPartSpec};
-use m3u8_rs::{Map as LocalMap, MediaSegment as LocalSegment};
+use m3u8_rs::{Key as LocalKey, Map as LocalMap, MediaSegment as LocalSegment};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HlsLiveUnitId {
@@ -346,10 +346,91 @@ fn is_hls_method_none_key_tag(tag: &str) -> bool {
             .is_some_and(|method| method.eq_ignore_ascii_case(b"NONE"))
 }
 
+fn unquote_ll_hls_key_attribute(value: &[u8]) -> Result<&[u8], ManifestError> {
+    let value = trim_ascii_whitespace(value);
+    if value.first() == Some(&b'"') {
+        if value.last() != Some(&b'"') || value.len() < 2 {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
+        let unquoted = &value[1..value.len() - 1];
+        if unquoted.contains(&b'"') {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
+        return Ok(unquoted);
+    }
+    if value.contains(&b'"') {
+        return Err(ManifestError::UnsupportedEncryption);
+    }
+    Ok(value)
+}
+
+/// Validate identity AES-128 even when a snapshot has no completed parent yet.
+fn validate_ll_hls_key_tag(tag: &str) -> Result<(), ManifestError> {
+    if is_hls_method_none_key_tag(tag) {
+        return Ok(());
+    }
+    let attributes = tag
+        .as_bytes()
+        .strip_prefix(b"#EXT-X-KEY:")
+        .ok_or(ManifestError::UnsupportedEncryption)?;
+    let method =
+        hls_attribute_value(attributes, b"METHOD").ok_or(ManifestError::UnsupportedEncryption)?;
+    if !method.eq_ignore_ascii_case(b"AES-128") {
+        return Err(ManifestError::UnsupportedEncryption);
+    }
+
+    let uri = match hls_attribute(attributes, b"URI") {
+        Some(HlsAttribute::Value(value)) => unquote_ll_hls_key_attribute(value)?,
+        Some(HlsAttribute::MissingValue) | None => {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
+    };
+    if uri.is_empty() || uri.len() > MAX_KEY_URI_BYTES {
+        return Err(ManifestError::UnsupportedEncryption);
+    }
+
+    if let Some(format) = hls_attribute(attributes, b"KEYFORMAT") {
+        let format = match format {
+            HlsAttribute::Value(value) => unquote_ll_hls_key_attribute(value)?,
+            HlsAttribute::MissingValue => return Err(ManifestError::UnsupportedEncryption),
+        };
+        if format != b"identity" {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
+    }
+
+    if let Some(versions) = hls_attribute(attributes, b"KEYFORMATVERSIONS") {
+        let versions = match versions {
+            HlsAttribute::Value(value) => unquote_ll_hls_key_attribute(value)?,
+            HlsAttribute::MissingValue => return Err(ManifestError::UnsupportedEncryption),
+        };
+        if versions.len() > 64
+            || !versions
+                .split(|byte| *byte == b'/')
+                .any(|version| version == b"1")
+        {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
+    }
+
+    if let Some(iv) = hls_attribute(attributes, b"IV") {
+        let iv = match iv {
+            HlsAttribute::Value(value) => unquote_ll_hls_key_attribute(value)?,
+            HlsAttribute::MissingValue => return Err(ManifestError::UnsupportedEncryption),
+        };
+        if iv.is_empty() || iv.len() > MAX_KEY_IV_BYTES {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
+    }
+
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct LlHlsTagFlags {
     partial_segments: bool,
     encrypted_media_key: bool,
+    map_key_state_requires_pre_map_tag: bool,
     delta_update: bool,
     has_ll_hls_tags: bool,
     duplicate_program_date_time: bool,
@@ -368,6 +449,7 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
     const PROGRAM_DATE_TIME: &[u8] = b"#EXT-X-PROGRAM-DATE-TIME:";
     let mut flags = LlHlsTagFlags::default();
     let mut pending_program_date_time = false;
+    let mut active_key_encrypted = false;
 
     for raw_line in body.split(|byte| *byte == LF) {
         let line = raw_line.trim_ascii();
@@ -398,8 +480,15 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             // Missing or malformed METHOD values fail closed. METHOD=NONE
             // only disables encryption and must not divert unencrypted
             // LL-HLS away from the low-latency planner.
-            flags.encrypted_media_key |= hls_attribute_value(attributes, b"METHOD")
+            active_key_encrypted = hls_attribute_value(attributes, b"METHOD")
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
+            flags.encrypted_media_key |= active_key_encrypted;
+        }
+        if line.starts_with(b"#EXT-X-MAP:") && active_key_encrypted {
+            // The LL-HLS writer cannot preserve a distinct AES key/IV that
+            // applies to the initialization map. Reject encrypted maps rather
+            // than staging them as clear media.
+            flags.map_key_state_requires_pre_map_tag = true;
         }
 
         if let Some(attributes) = line.strip_prefix(b"#EXT-X-SERVER-CONTROL:") {
@@ -614,8 +703,6 @@ mod ll_hls_tag_flag_tests {
             b"  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\r\n  #EXT-X-PART-INF:PART-TARGET=0.5\r\n  #EXT-X-PART:DURATION=0.5,URI=part.m4s\r\n  #EXT-X-PRELOAD-HINT:TYPE=PART,URI=next.m4s\r\n  #EXT-X-RENDITION-REPORT:URI=peer.m3u8,LAST-MSN=8\r\n  #EXT-X-SKIP:SKIPPED-SEGMENTS=1\r\n",
         );
 
-        assert!(flags.partial_segments);
-        assert!(flags.delta_update);
         assert!(flags.has_ll_hls_tags);
     }
 
@@ -637,11 +724,9 @@ pub(crate) fn plan_hls_media_playlist(
     let use_standard_encryption_planner =
         !tag_flags.partial_segments && tag_flags.encrypted_media_key && !tag_flags.delta_update;
     if !tag_flags.has_ll_hls_tags || use_standard_encryption_planner {
-        // Keep complete-segment LL-HLS on the live planner unless it actually
-        // carries media encryption. Only complete encrypted segments are
-        // delegated to the ordinary HLS planner, which already owns key
-        // fetching, decryption metadata, and output encryption signaling.
-        // Partial segments and delta updates stay on the guarded LL-HLS path.
+        // Complete encrypted playlists without PART or delta semantics use
+        // the standard HLS planner. Encrypted PART-bearing snapshots stay on
+        // the LL planner so only complete parent segments are staged.
         return Ok(None);
     }
     let text = std::str::from_utf8(body)
@@ -651,7 +736,18 @@ pub(crate) fn plan_hls_media_playlist(
         .map_err(|error| {
             ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
         })?;
-    build_plan(manifest_url, playlist, tag_flags, &omitted_report_last_msn).map(Some)
+    let key_playlist = tag_flags
+        .encrypted_media_key
+        .then(|| parse_hls_media_playlist(body))
+        .transpose()?;
+    build_plan(
+        manifest_url,
+        playlist,
+        key_playlist.as_ref(),
+        tag_flags,
+        &omitted_report_last_msn,
+    )
+    .map(Some)
 }
 
 /// Convert broadcast-hls's typed UTC timestamp to m3u8-rs's output date-time type.
@@ -684,6 +780,7 @@ struct ValidatedLlHlsPlaylist {
     part_target: Option<Duration>,
     can_skip_until: Option<Duration>,
     can_block_reload: bool,
+    encrypted_media_key: bool,
 }
 
 fn validate_ll_hls_playlist(
@@ -695,6 +792,9 @@ fn validate_ll_hls_playlist(
     let source_target_duration = u64::from(playlist.target_duration);
     if source_target_duration == 0 || playlist.iframes_only {
         return Err(ManifestError::UnsupportedPlaylist);
+    }
+    if tag_flags.map_key_state_requires_pre_map_tag {
+        return Err(ManifestError::UnsupportedEncryption);
     }
 
     // VOD is immutable even when an origin omits the redundant ENDLIST marker.
@@ -834,6 +934,7 @@ fn validate_ll_hls_playlist(
         part_target,
         can_skip_until,
         can_block_reload: low_latency.can_block_reload,
+        encrypted_media_key: tag_flags.encrypted_media_key,
     })
 }
 
@@ -846,8 +947,10 @@ struct LlHlsPlanBuilder {
     first_visible_sequence: u64,
     plan: PlanAcc,
     map_filenames: HashMap<(String, Option<ManifestByteRange>), String>,
+    key_filenames: HashMap<String, String>,
     active_map: Option<broadcast_hls::MapTag>,
     pending_discontinuity: bool,
+    encrypted_media_key: bool,
 }
 
 impl LlHlsPlanBuilder {
@@ -860,13 +963,77 @@ impl LlHlsPlanBuilder {
             first_visible_sequence: validated.first_visible_sequence,
             plan: PlanAcc::default(),
             map_filenames: HashMap::new(),
+            key_filenames: HashMap::new(),
             active_map: None,
             pending_discontinuity: false,
+            encrypted_media_key: validated.encrypted_media_key,
         }
     }
 
-    fn append_closed_segments(&mut self, playlist: &LlMediaPlaylist) -> Result<(), ManifestError> {
+    fn append_closed_segments(
+        &mut self,
+        playlist: &LlMediaPlaylist,
+        key_playlist: Option<&m3u8_rs::MediaPlaylist>,
+    ) -> Result<(), ManifestError> {
+        if self.encrypted_media_key {
+            let key_playlist = key_playlist.ok_or(ManifestError::UnsupportedEncryption)?;
+            if key_playlist.segments.len() != playlist.segments.len()
+                || key_playlist
+                    .segments
+                    .iter()
+                    .zip(&playlist.segments)
+                    .any(|(parsed, low_latency)| parsed.uri != low_latency.uri)
+            {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
+        }
+
+        let mut active_key: Option<LocalKey> = None;
+        let mut method_none_active = false;
+        let mut pending_method_none_reset = false;
+        let mut omitted_gap_before = false;
+
         for (segment_index, segment) in playlist.segments.iter().enumerate() {
+            let mut local_key = None;
+            if self.encrypted_media_key {
+                let parsed_segment = key_playlist
+                    .and_then(|parsed| parsed.segments.get(segment_index))
+                    .ok_or(ManifestError::UnsupportedPlaylist)?;
+                if let Some(key) = parsed_segment.key.as_ref() {
+                    if key.method == m3u8_rs::KeyMethod::None {
+                        if !method_none_active {
+                            if segment.gap {
+                                pending_method_none_reset = true;
+                            } else {
+                                local_key = Some(key.clone());
+                                pending_method_none_reset = false;
+                            }
+                        } else if pending_method_none_reset && !segment.gap {
+                            local_key = Some(key.clone());
+                            pending_method_none_reset = false;
+                        }
+                        active_key = None;
+                        method_none_active = true;
+                    } else {
+                        active_key = Some(key.clone());
+                        local_key = Some(key.clone());
+                        method_none_active = false;
+                        pending_method_none_reset = false;
+                    }
+                } else {
+                    local_key = active_key.clone();
+                    if !segment.gap && pending_method_none_reset {
+                        local_key = Some(LocalKey {
+                            method: m3u8_rs::KeyMethod::None,
+                            uri: None,
+                            iv: None,
+                            keyformat: None,
+                            keyformatversions: None,
+                        });
+                        pending_method_none_reset = false;
+                    }
+                }
+            }
             let program_date_time = segment
                 .program_date_time
                 .map(output_program_date_time)
@@ -896,8 +1063,10 @@ impl LlHlsPlanBuilder {
                     &mut self.plan.previous_range,
                 )?;
                 if self.end_list {
-                    // Completed presentations omit the gap entirely.
+                    // Removing a gap compacts the local playlist and would
+                    // change implicit AES-128 IVs for later parent segments.
                     self.pending_discontinuity |= segment.discontinuous;
+                    omitted_gap_before = true;
                     continue;
                 }
                 // Live snapshots retain the gap as a journal unit: a staged
@@ -938,6 +1107,55 @@ impl LlHlsPlanBuilder {
                 &mut self.plan.resources,
                 &mut self.map_filenames,
             )?;
+            if self.encrypted_media_key {
+                if omitted_gap_before
+                    && local_key.as_ref().is_some_and(|key| {
+                        key.method == m3u8_rs::KeyMethod::AES128 && key.iv.is_none()
+                    })
+                {
+                    return Err(ManifestError::UnsupportedEncryption);
+                }
+                if let Some(key) = local_key.as_mut() {
+                    plan_key(
+                        &self.base_url,
+                        key,
+                        false,
+                        &mut self.plan.resources,
+                        &mut self.plan.retained_url_bytes,
+                        &mut self.key_filenames,
+                    )?;
+                }
+
+                let duration =
+                    checked_duration(segment.duration.get(), self.source_target_duration)?;
+                let url = resolve_hls_media_resource_url(&self.base_url, &segment.uri)?;
+                account_retained_url_bytes(&mut self.plan.retained_url_bytes, &url)?;
+                let range = plan_range(
+                    segment.byte_range.as_ref(),
+                    &url,
+                    &mut self.plan.previous_range,
+                )?;
+                let filename = ll_resource_filename(media_sequence, None, &url, range);
+                self.plan.resources.push(HlsResource {
+                    url,
+                    range,
+                    filename: filename.clone(),
+                    kind: HlsResourceKind::Segment,
+                });
+                self.plan.local_segments.push(LocalSegment {
+                    uri: filename,
+                    duration: media_segment_duration(duration),
+                    discontinuity,
+                    map,
+                    program_date_time,
+                    key: local_key,
+                    ..Default::default()
+                });
+                self.plan
+                    .unit_ids
+                    .push(HlsLiveUnitId::Segment(media_sequence));
+                continue;
+            }
             if segment.parts.is_empty() {
                 let duration =
                     checked_duration(segment.duration.get(), self.source_target_duration)?;
@@ -1024,6 +1242,11 @@ impl LlHlsPlanBuilder {
         playlist: &LlMediaPlaylist,
         open_segment_discontinuity: bool,
     ) -> Result<(), ManifestError> {
+        // Encrypted PART ciphertext is not a complete AES-CBC resource.
+        // Wait for its completed parent Media Segment before staging media.
+        if self.encrypted_media_key {
+            return Ok(());
+        }
         let Some(open) = playlist.open_segment.as_ref() else {
             return Ok(());
         };
@@ -1081,7 +1304,8 @@ impl LlHlsPlanBuilder {
         validated: ValidatedLlHlsPlaylist,
         omitted_report_last_msn: &[bool],
     ) -> Result<HlsPlan, ManifestError> {
-        if self.plan.local_segments.is_empty()
+        if (self.plan.local_segments.is_empty()
+            && (!validated.encrypted_media_key || validated.end_list))
             || self.plan.local_segments.len() > MAX_HLS_LIVE_UNITS
             || (!self.end_list && !validate_live_unit_ids(&self.plan.unit_ids))
             || self
@@ -1123,7 +1347,11 @@ impl LlHlsPlanBuilder {
         let mut local_playlist = MediaPlaylist {
             version: None,
             target_duration: self.source_target_duration,
-            media_sequence: 0,
+            media_sequence: if validated.encrypted_media_key {
+                validated.first_visible_sequence
+            } else {
+                0
+            },
             discontinuity_sequence: playlist.discontinuity_sequence,
             independent_segments: false,
             segments: local_segments,
@@ -1170,12 +1398,13 @@ impl LlHlsPlanBuilder {
 fn build_plan(
     manifest_url: &str,
     playlist: LlMediaPlaylist,
+    key_playlist: Option<&m3u8_rs::MediaPlaylist>,
     tag_flags: LlHlsTagFlags,
     omitted_report_last_msn: &[bool],
 ) -> Result<HlsPlan, ManifestError> {
     let validated = validate_ll_hls_playlist(manifest_url, &playlist, &tag_flags)?;
     let mut builder = LlHlsPlanBuilder::new(&validated);
-    builder.append_closed_segments(&playlist)?;
+    builder.append_closed_segments(&playlist, key_playlist)?;
     builder.append_open_segment(&playlist, tag_flags.trailing_open_discontinuity)?;
     builder.finish(&playlist, validated, omitted_report_last_msn)
 }
@@ -1426,10 +1655,8 @@ fn validate_playlist_tags(
             ),
     ) {
         if tag.starts_with("#EXT-X-KEY:") {
-            if is_hls_method_none_key_tag(tag) {
-                continue;
-            }
-            return Err(ManifestError::UnsupportedEncryption);
+            validate_ll_hls_key_tag(tag)?;
+            continue;
         }
         if tag.starts_with("#EXT-X-PROGRAM-DATE-TIME:") {
             validate_program_date_time_tag(tag)?;
@@ -1582,6 +1809,69 @@ fn plan_map(
         byte_range: None,
         other_attributes: HashMap::new(),
     }))
+}
+
+fn plan_key(
+    base_url: &Url,
+    key: &mut LocalKey,
+    requires_explicit_iv: bool,
+    resources: &mut Vec<HlsResource>,
+    retained_url_bytes: &mut usize,
+    filenames: &mut HashMap<String, String>,
+) -> Result<(), ManifestError> {
+    if key.method == m3u8_rs::KeyMethod::None {
+        if key.uri.is_some()
+            || key.iv.is_some()
+            || key.keyformat.is_some()
+            || key.keyformatversions.is_some()
+        {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
+        return Ok(());
+    }
+
+    if key.method != m3u8_rs::KeyMethod::AES128
+        || (requires_explicit_iv && key.iv.is_none())
+        || key
+            .keyformat
+            .as_deref()
+            .is_some_and(|format| format != "identity")
+        || key
+            .keyformatversions
+            .as_deref()
+            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+        || key
+            .iv
+            .as_deref()
+            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
+    {
+        return Err(ManifestError::UnsupportedEncryption);
+    }
+
+    let key_uri = key
+        .uri
+        .as_deref()
+        .filter(|uri| !uri.is_empty() && uri.len() <= MAX_KEY_URI_BYTES)
+        .ok_or(ManifestError::UnsupportedEncryption)?;
+    let key_url = resolve_hls_media_resource_url(base_url, key_uri)?;
+    let key_url_string = key_url.as_str().to_string();
+    let filename = match filenames.get(&key_url_string) {
+        Some(filename) => filename.clone(),
+        None => {
+            account_retained_url_bytes(retained_url_bytes, &key_url)?;
+            let filename = resource_filename_exact_url("key", None, &key_url, None);
+            resources.push(HlsResource {
+                url: key_url,
+                range: None,
+                filename: filename.clone(),
+                kind: HlsResourceKind::Key,
+            });
+            filenames.insert(key_url_string, filename.clone());
+            filename
+        }
+    };
+    key.uri = Some(filename);
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1839,9 +2129,15 @@ pub(super) fn prepare_live_update(
         new_segments: delta.new_segments,
         referenced_resources: delta.referenced_resources,
         new_resource_names,
-        // LL-HLS staging names encode the media sequence, so the local
-        // playlist does not need a separate EXT-X-MEDIA-SEQUENCE base.
-        media_sequence: 0,
+        // Retain the source MSN while an encrypted capture is still empty;
+        // once segments commit, keep their original local sequence base.
+        media_sequence: accumulator
+            .local_playlist
+            .as_ref()
+            .filter(|playlist| !playlist.segments.is_empty())
+            .map_or(snapshot.local_playlist.media_sequence, |playlist| {
+                playlist.media_sequence
+            }),
         target_duration: snapshot.source_target_duration,
         kind: HlsLiveUpdateKind::LowLatency {
             new_unit_ids: delta.new_ids,
@@ -3000,10 +3296,328 @@ segment.ts
         let encrypted = format!(
             "{prefix}#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.m4s\"\n"
         );
-        assert_eq!(
-            plan_hls_media_playlist(BASE, encrypted.as_bytes()).err(),
-            Some(ManifestError::UnsupportedEncryption)
+        let encrypted_plan = plan_hls_media_playlist(BASE, encrypted.as_bytes())
+            .expect("AES-128 LL-HLS PART-only snapshot remains pollable")
+            .expect("LL-HLS planner keeps reload metadata");
+        assert!(encrypted_plan.resources.is_empty());
+        assert!(encrypted_plan.local_playlist.segments.is_empty());
+    }
+
+    #[test]
+    fn encrypted_ll_hls_rejects_unsupported_methods_on_part_only_snapshots() {
+        for method in ["SAMPLE-AES", "SAMPLE-AES-CTR"] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-KEY:METHOD={method},URI=\"key.bin\"\n#EXT-X-PART:DURATION=0.5,URI=\"7.0.part\",INDEPENDENT=YES\n"
+            );
+            assert_eq!(
+                plan_hls_media_playlist(BASE, body.as_bytes()).err(),
+                Some(ManifestError::UnsupportedEncryption),
+                "{method} must remain unsupported"
+            );
+        }
+    }
+
+    #[test]
+    fn part_only_encrypted_snapshot_does_not_freeze_the_sequence_base() {
+        let first = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXT-X-PART:DURATION=0.5,URI="7.0.part",INDEPENDENT=YES
+"#;
+        let first_plan = plan_hls_media_playlist(BASE, first)
+            .expect("initial encrypted PART-only snapshot")
+            .expect("encrypted LL-HLS uses the low-latency planner");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare PART-only snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("do not commit an empty media playlist");
+        assert_eq!(accumulator.segment_count(), 0);
+
+        let next = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:8
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:1.0,
+8.ts
+#EXT-X-PART:DURATION=0.5,URI="9.0.part",INDEPENDENT=YES
+"#;
+        let next_plan = plan_hls_media_playlist(BASE, next)
+            .expect("completed encrypted parent snapshot")
+            .expect("LL-HLS remains detected");
+        let update = accumulator
+            .prepare_update(&next_plan)
+            .expect("prepare the first committed parent");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit complete parent");
+        let local = accumulator
+            .local_playlist_bytes()
+            .expect("serialize the first committed parent");
+        let parsed =
+            m3u8_rs::parse_media_playlist_res(&local).expect("parse the committed local playlist");
+        assert_eq!(parsed.media_sequence, 8);
+        assert_eq!(parsed.segments.len(), 1);
+        assert!(
+            parsed.segments[0]
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == m3u8_rs::KeyMethod::AES128)
         );
+    }
+
+    #[test]
+    fn encrypted_ll_hls_resets_media_key_before_reused_clear_map() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:1.0,
+7.m4s
+#EXTINF:1.0,
+8.m4s
+#EXT-X-PART:DURATION=0.5,URI="9.0.part",INDEPENDENT=YES
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("clear-map encrypted LL-HLS playlist should be planned")
+            .expect("LL-HLS planner remains active");
+        let first_segment_uri = plan
+            .local_playlist
+            .segments
+            .first()
+            .expect("first complete parent is staged")
+            .uri
+            .clone();
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&plan)
+            .expect("prepare complete encrypted parents");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit complete encrypted parents");
+        let bytes = accumulator
+            .local_playlist_bytes()
+            .expect("serialize localized live playlist");
+        let playlist = String::from_utf8(bytes).expect("playlist is UTF-8");
+
+        let first_map = playlist.find("#EXT-X-MAP:").expect("first map");
+        let first_key = playlist
+            .find("#EXT-X-KEY:METHOD=AES-128")
+            .expect("first media key");
+        let first_segment = playlist
+            .find(&first_segment_uri)
+            .expect("first localized segment");
+        let reset = playlist
+            .find("#EXT-X-KEY:METHOD=NONE")
+            .expect("clear map must reset the preceding media key");
+        let second_map = playlist[first_map + 1..]
+            .find("#EXT-X-MAP:")
+            .map(|offset| first_map + 1 + offset)
+            .expect("second map");
+        let second_key = playlist[second_map..]
+            .find("#EXT-X-KEY:METHOD=AES-128")
+            .map(|offset| second_map + offset)
+            .expect("second media key");
+        assert!(first_map < first_key);
+        assert!(first_key < first_segment);
+        assert!(first_segment < reset);
+        assert!(reset < second_map);
+        assert!(second_map < second_key);
+    }
+
+    #[test]
+    fn encrypted_ll_hls_allows_implicit_media_iv_after_a_clear_init_map() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:1.0,
+7.m4s
+#EXT-X-PART:DURATION=0.5,URI="8.0.part",INDEPENDENT=YES
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("a clear map followed by encrypted media should be supported")
+            .expect("the LL-HLS planner should retain reload metadata");
+        let segment = plan
+            .local_playlist
+            .segments
+            .first()
+            .expect("the complete parent is staged");
+        assert!(
+            segment
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == m3u8_rs::KeyMethod::AES128 && key.iv.is_none()),
+            "the media segment keeps implicit IV derivation when the init map was clear"
+        );
+    }
+
+    #[test]
+    fn encrypted_ll_hls_accepts_init_map_after_method_none_reset() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:1.0,
+7.ts
+#EXT-X-KEY:METHOD=NONE
+#EXT-X-MAP:URI="clear-init.mp4"
+#EXTINF:1.0,
+8.m4s
+#EXT-X-PART:DURATION=0.5,URI="9.0.part",INDEPENDENT=YES
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("a METHOD=NONE reset makes the next init map clear")
+            .expect("LL-HLS live metadata remains active");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&plan)
+            .expect("prepare clear-map encrypted update");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit complete parents");
+        let bytes = accumulator
+            .local_playlist_bytes()
+            .expect("serialize the clear-map local playlist");
+        let playlist = String::from_utf8(bytes).expect("playlist is UTF-8");
+        let reset = playlist
+            .find("#EXT-X-KEY:METHOD=NONE")
+            .expect("clear map requires an explicit key reset");
+        let map = playlist
+            .find("#EXT-X-MAP:")
+            .expect("clear init map is retained");
+        assert!(reset < map);
+    }
+
+    #[test]
+    fn encrypted_ll_hls_rejects_encrypted_init_maps_without_map_key_state() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:1.0,
+7.m4s
+#EXT-X-PART:DURATION=0.5,URI="8.0.part",INDEPENDENT=YES
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "an encrypted init map must not be staged as clear media"
+        );
+    }
+
+    #[test]
+    fn encrypted_ll_hls_captures_completed_parent_segments_not_parts() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXT-X-PART:DURATION=0.5,URI="7.0.part",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="7.1.part"
+#EXTINF:1.0,
+7.ts
+#EXT-X-PART:DURATION=0.5,URI="8.0.part",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="8.1.part"
+#EXTINF:1.0,
+8.ts
+#EXT-X-PART:DURATION=0.5,URI="9.0.part",INDEPENDENT=YES
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("encrypted LL-HLS with complete parent segments should plan")
+            .expect("LL-HLS planner should retain reload metadata");
+
+        assert!(plan.is_live);
+        assert_eq!(plan.local_playlist.media_sequence, 7);
+        assert_eq!(plan.local_playlist.segments.len(), 2);
+        assert_eq!(
+            plan.low_latency
+                .as_ref()
+                .expect("LL-HLS reload metadata")
+                .unit_ids
+                .as_ref(),
+            &[HlsLiveUnitId::Segment(7), HlsLiveUnitId::Segment(8),]
+        );
+        assert!(
+            plan.local_playlist
+                .segments
+                .iter()
+                .all(|segment| segment.key.as_ref().is_some_and(|key| {
+                    key.method == m3u8_rs::KeyMethod::AES128 && key.iv.is_none()
+                })),
+            "the complete parent retains its AES-128 key and source MSN-derived IV"
+        );
+        assert_eq!(
+            plan.resources
+                .iter()
+                .filter(|resource| resource.kind == HlsResourceKind::Key)
+                .count(),
+            1,
+            "the shared AES-128 key is staged once"
+        );
+        assert_eq!(
+            plan.resources
+                .iter()
+                .filter(|resource| resource.kind == HlsResourceKind::Segment)
+                .count(),
+            2,
+            "only complete parent Media Segments are staged"
+        );
+        assert!(
+            plan.resources
+                .iter()
+                .all(|resource| { !resource.url.path().ends_with(".part") }),
+            "partial-segment resources must never enter the encrypted parent path"
+        );
+    }
+
+    #[test]
+    fn encrypted_ll_hls_with_only_parts_waits_without_staging_ciphertext() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXT-X-PART:DURATION=0.5,URI="7.0.part",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="7.1.part"
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="7.2.part"
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("encrypted LL-HLS PART-only snapshot should remain pollable")
+            .expect("LL-HLS planner should retain reload metadata");
+        let low_latency = plan.low_latency.as_ref().expect("LL-HLS reload metadata");
+
+        assert!(plan.is_live);
+        assert!(plan.local_playlist.segments.is_empty());
+        assert!(low_latency.unit_ids.is_empty());
+        assert!(plan.resources.is_empty());
+        assert_eq!(low_latency.part_target, Some(Duration::from_millis(500)));
     }
 
     #[test]

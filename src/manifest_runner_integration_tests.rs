@@ -677,6 +677,84 @@ async fn hls_separate_inputs_preserve_rendition_timestamp_offsets() {
     // Without -copyts FFmpeg rebases each HLS input independently.
     let video_playlist = video_dir.join("local.m3u8");
     let audio_playlist = audio_dir.join("local.m3u8");
+
+    // The production finalizer consumes staged HLS playlists after a
+    // discontinuity tag has been retained or materialized by the accumulator.
+    // Verify FFmpeg processes both sides of that boundary instead of silently
+    // truncating or dropping the later segment.
+    let discontinuous_playlist = video_dir.join("discontinuous.m3u8");
+    let mut discontinuous_lines = std::fs::read_to_string(&video_playlist)
+        .expect("read generated video rendition playlist")
+        .lines()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let second_segment_extinf = discontinuous_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("#EXTINF:"))
+        .nth(1)
+        .map(|(index, _)| index)
+        .expect("video fixture contains at least two segments");
+    discontinuous_lines.insert(second_segment_extinf, "#EXT-X-DISCONTINUITY".to_string());
+    std::fs::write(
+        &discontinuous_playlist,
+        format!("{}\n", discontinuous_lines.join("\n")),
+    )
+    .expect("write discontinuous staged HLS playlist");
+
+    let discontinuous_output = root.path().join("discontinuous-video.part.mp4");
+    let (_discontinuity_stop_tx, mut discontinuity_abort) =
+        tokio::sync::oneshot::channel();
+    assert_eq!(
+        run_ffmpeg_with_offsets(
+            Path::new("ffmpeg"),
+            FfmpegInput {
+                path: &discontinuous_playlist,
+                timestamp_offset: None,
+                demuxer: None,
+            },
+            None,
+            InputTimestampPolicy::Preserve,
+            SubtitleOutput::default(),
+            &discontinuous_output,
+            &mut discontinuity_abort,
+        )
+        .await
+        .expect("finalize a staged HLS playlist containing a discontinuity"),
+        ManifestMuxOutcome::Finished,
+        "FFmpeg unexpectedly stopped at a staged HLS discontinuity"
+    );
+    let discontinuous_starts =
+        ffprobe_stream_start_times(Path::new("ffprobe"), &discontinuous_output);
+    assert!(
+        discontinuous_starts.contains_key("video"),
+        "FFmpeg output lost the video stream across the discontinuity"
+    );
+    let discontinuous_duration = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(&discontinuous_output)
+        .output()
+        .expect("probe the discontinuous HLS finalization output");
+    assert_command_succeeded(
+        &discontinuous_duration,
+        "ffprobe rejected the discontinuous HLS finalization output",
+    );
+    let discontinuous_duration = String::from_utf8_lossy(&discontinuous_duration.stdout)
+        .trim()
+        .parse::<f64>()
+        .expect("FFmpeg output has a numeric duration");
+    assert!(
+        discontinuous_duration > 3.5,
+        "FFmpeg did not retain media after the discontinuity: duration={discontinuous_duration}"
+    );
+
     let output = root.path().join("rendition-sync.part.mp4");
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
     assert_eq!(

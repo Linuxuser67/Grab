@@ -3922,6 +3922,14 @@ mod destination_part_tests {
             "a discontinuity loses single-stream destination eligibility"
         );
 
+        let slid_past_boundary = plan_with(
+            b"#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:1\n#EXT-X-MEDIA-SEQUENCE:101\n#EXT-X-MAP:URI=\\"init-a.mp4\\"\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0\n#EXT-X-PART-INF:PART-TARGET=1.0\n#EXT-X-PART:DURATION=1.0,URI=\\"101.0.m4s\\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=1.0,URI=\\"101.1.m4s\\"\n#EXTINF:2.0,\n101.m4s\n",
+        );
+        assert!(
+            !live_destination_plan_eligible(&track, &slid_past_boundary),
+            "a nonzero discontinuity sequence must retire raw fMP4 destination appending even after the tag slides out"
+        );
+
         let no_destination = LiveHlsTrack {
             destination_part: None,
             ..track

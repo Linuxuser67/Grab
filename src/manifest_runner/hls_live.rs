@@ -2021,8 +2021,7 @@ mod destination_part_tests {
                 has_single_init,
                 "fixture keeps a single init only when it has no discontinuity tag"
             );
-            let track =
-                track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
+            let track = track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
             assert!(
                 !live_destination_plan_eligible(&track, &plan),
                 "raw fMP4 appending must stop at an actual or slid-out discontinuity"

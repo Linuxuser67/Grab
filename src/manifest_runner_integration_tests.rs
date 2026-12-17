@@ -3213,6 +3213,188 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
 }
 
 #[tokio::test]
+async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
+    if !tools_available() {
+        return;
+    }
+
+    fn encrypt_segment(key: &[u8; 16], iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
+        use aws_lc_rs::cipher::{
+            AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
+        };
+        use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+
+        let unbound = UnboundCipherKey::new(&AES_128, key).expect("test AES-128 key");
+        let encrypting =
+            PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("test AES-128 encryptor");
+        let mut buffer = plaintext.to_vec();
+        encrypting
+            .less_safe_encrypt(
+                &mut buffer,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(iv)),
+            )
+            .expect("encrypt complete HLS media segment");
+        buffer
+    }
+
+    const KEY: [u8; 16] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+        0x0f,
+    ];
+    const IV: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+    let root = TempRoot::new("encrypted-hls-byte-ranges");
+    let plaintext_playlist_path = root.path().join("plaintext.m3u8");
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=12",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:sample_rate=48000",
+            "-t",
+            "3",
+            "-shortest",
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "5",
+            "-g",
+            "12",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-f",
+            "hls",
+            "-hls_time",
+            "1",
+            "-hls_playlist_type",
+            "vod",
+            "-hls_segment_type",
+            "mpegts",
+            "-hls_segment_filename",
+        ])
+        .arg(root.path().join("plain-%03d.ts"))
+        .arg(&plaintext_playlist_path)
+        .output()
+        .expect("generate plaintext MPEG-TS HLS fixture");
+    assert_command_succeeded(
+        &generated,
+        "FFmpeg failed to generate plaintext HLS fixture",
+    );
+
+    let plaintext_playlist =
+        std::fs::read(&plaintext_playlist_path).expect("read generated plaintext HLS playlist");
+    let source = m3u8_rs::parse_media_playlist_res(&plaintext_playlist)
+        .expect("parse generated plaintext HLS playlist");
+    assert!(
+        source.segments.len() >= 2,
+        "fixture must contain multiple complete media segments"
+    );
+
+    let mut ciphertext_resource = Vec::new();
+    let mut ranged_playlist = format!(
+        "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:{}\n#EXT-X-MEDIA-SEQUENCE:50\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n",
+        source.target_duration
+    );
+    for segment in &source.segments {
+        let plaintext = tokio::fs::read(root.path().join(&segment.uri))
+            .await
+            .expect("read generated plaintext HLS segment");
+        let ciphertext = encrypt_segment(&KEY, &IV, &plaintext);
+        let offset =
+            u64::try_from(ciphertext_resource.len()).expect("ciphertext fixture offset fits u64");
+        let length = u64::try_from(ciphertext.len()).expect("ciphertext segment length fits u64");
+        ciphertext_resource.extend_from_slice(&ciphertext);
+        ranged_playlist.push_str(&format!(
+            "#EXTINF:{},\n#EXT-X-BYTERANGE:{length}@{offset}\nshared.ts\n",
+            segment.duration
+        ));
+    }
+    ranged_playlist.push_str("#EXT-X-ENDLIST\n");
+
+    let plan = crate::manifest::plan_hls_media_playlist(
+        "https://fixture.example.test/ranged.m3u8",
+        ranged_playlist.as_bytes(),
+    )
+    .expect("plan encrypted byte-ranged HLS playlist");
+    assert!(
+        plan.is_incremental_aes128_mpegts_vod_candidate(),
+        "ordinary AES-128 ranged TS segments are eligible for the FFmpeg incremental path"
+    );
+    assert_eq!(
+        plan.resources
+            .iter()
+            .filter(|resource| resource.kind == HlsResourceKind::Segment)
+            .count(),
+        source.segments.len()
+    );
+
+    let staging = root.path().join("video");
+    tokio::fs::create_dir_all(&staging)
+        .await
+        .expect("create encrypted HLS staging directory");
+    for resource in &plan.resources {
+        let bytes = if resource.kind == HlsResourceKind::Key {
+            KEY.to_vec()
+        } else {
+            let range = resource
+                .range
+                .expect("each media resource retains its source range");
+            let start = usize::try_from(range.offset).expect("range offset fits usize");
+            let length = usize::try_from(range.length).expect("range length fits usize");
+            let end = start.checked_add(length).expect("range end fits usize");
+            ciphertext_resource
+                .get(start..end)
+                .expect("source ciphertext contains the requested range")
+                .to_vec()
+        };
+        tokio::fs::write(staging.join(&resource.filename), bytes)
+            .await
+            .expect("stage localized encrypted HLS resource");
+    }
+    write_playlist(&staging, &plan)
+        .await
+        .expect("write localized encrypted HLS playlist");
+
+    let output = root.path().join("decrypted.ts");
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    assert!(
+        run_ffmpeg(
+            Path::new("ffmpeg"),
+            &staging.join("local.m3u8"),
+            None,
+            SubtitleOutput::default(),
+            &output,
+            &mut abort,
+        )
+        .await
+        .expect("FFmpeg should decrypt and mux localized byte-range segments"),
+        "FFmpeg encrypted HLS remux unexpectedly aborted"
+    );
+    assert_has_audio_and_video(Path::new("ffprobe"), &output);
+
+    let decoded = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-xerror", "-i"])
+        .arg(&output)
+        .args(["-f", "null", "-"])
+        .output()
+        .expect("decode FFmpeg-remuxed encrypted HLS output");
+    assert_command_succeeded(
+        &decoded,
+        "FFmpeg could not decode decrypted ranged HLS output",
+    );
+}
+
+#[tokio::test]
 async fn hls_fmp4_fixture_downloads_and_finalizes_with_audio_and_video() {
     if !tools_available() {
         return;

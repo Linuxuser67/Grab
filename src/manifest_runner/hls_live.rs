@@ -3179,6 +3179,110 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn encrypted_ranged_live_segments_append_decrypted_plaintext() {
+        const KEY: [u8; 16] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
+        ];
+        const IV: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01,
+        ];
+        let ciphertext_length = encrypt_segment_for_test(&KEY, &IV, &transport_stream(1)).len();
+        let range_length =
+            u64::try_from(ciphertext_length).expect("test ciphertext length fits in u64");
+        let mut body = "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n".to_string();
+        for offset in [0, range_length] {
+            body.push_str(&format!(
+                "#EXTINF:4,\n#EXT-X-BYTERANGE:{range_length}@{offset}\nmedia.ts\n"
+            ));
+        }
+
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body.as_bytes())
+            .expect("ranged encrypted live playlist should plan");
+        assert!(
+            plan.is_aes128_mpegts_live_candidate(),
+            "ordinary AES-128 Media Segment ranges should be independently decryptable"
+        );
+
+        let staging = tempfile::tempdir().expect("create live HLS staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir)
+            .await
+            .expect("create live HLS video directory");
+        let destination_dir = tempfile::tempdir().expect("create live HLS destination");
+        let destination = destination_dir.path().join("recording.mp4");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 90, false, false)
+            .expect("persist live HLS destination plan");
+
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&plan)
+            .expect("prepare ranged encrypted live window");
+        let (plaintexts, staged_bytes) =
+            stage_encrypted_resources(&update.resources, &video_dir, &KEY, &IV, 1, None).await;
+        accumulator
+            .commit_update_with_budget(update, staged_bytes, 0)
+            .expect("commit ranged encrypted live window");
+        write_live_playlist(&video_dir, &accumulator)
+            .await
+            .expect("persist ranged encrypted local playlist");
+        assert_eq!(
+            accumulator
+                .aes128_mpegts_resource_names()
+                .expect("ranged segment names remain appendable")
+                .len(),
+            2
+        );
+
+        let destination_state = LiveHlsDestination {
+            staging: staging.path().to_path_buf(),
+            destination: destination.clone(),
+            item_id: 90,
+            track: TrackKind::Video,
+            format: TrackFileFormat::Ts,
+            filename: "video-track.ts",
+        };
+        let mut track = LiveHlsTrack {
+            playlist_url: plan.playlist_url.clone(),
+            inherited_variables: plan.inherited_variables.clone(),
+            independent_segments: plan.independent_segments,
+            directory: video_dir,
+            accumulator,
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: plan.source_target_duration,
+            low_latency: plan.low_latency.clone(),
+            destination_part: Some(destination_state),
+        };
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        assert_eq!(
+            append_live_hls_destination_part(&mut track, &mut abort)
+                .await
+                .expect("append ranged encrypted live segments"),
+            None
+        );
+
+        let part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            90,
+            TrackKind::Video,
+        )
+        .expect("resolve visible HLS destination part");
+        assert_eq!(
+            tokio::fs::read(part)
+                .await
+                .expect("read decrypted destination part"),
+            plaintexts.concat(),
+            "the destination part contains each decrypted range in playlist order"
+        );
+    }
+
+    #[tokio::test]
     async fn encrypted_live_destination_part_grows_decrypted_and_retires_on_bad_segment() {
         const KEY: [u8; 16] = [
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,

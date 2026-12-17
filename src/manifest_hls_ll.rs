@@ -3354,6 +3354,27 @@ segment.ts
     }
 
     #[test]
+    fn encrypted_ll_hls_rejects_encrypted_init_maps_without_map_key_state() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:1.0,
+7.m4s
+#EXT-X-PART:DURATION=0.5,URI="8.0.part",INDEPENDENT=YES
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "an encrypted init map must not be staged as clear media"
+        );
+    }
+
+    #[test]
     fn encrypted_ll_hls_captures_completed_parent_segments_not_parts() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:7

@@ -7592,17 +7592,17 @@ segment-1.m4s
             .first()
             .expect("restored media segment");
         assert!(
-            restored_segment.key.as_ref().is_some_and(|key| {
-                key.method == KeyMethod::AES128 && key.iv.is_none()
-            }),
+            restored_segment
+                .key
+                .as_ref()
+                .is_some_and(|key| { key.method == KeyMethod::AES128 && key.iv.is_none() }),
             "the media key keeps implicit IV derivation from its media sequence"
         );
 
         let restored_bytes = restored
             .local_playlist_bytes()
             .expect("serialize restored encrypted fMP4 playlist");
-        let restored_text =
-            String::from_utf8(restored_bytes).expect("restored playlist is UTF-8");
+        let restored_text = String::from_utf8(restored_bytes).expect("restored playlist is UTF-8");
         let map_key = restored_text
             .find(map_iv)
             .expect("restored MAP key keeps its explicit IV");

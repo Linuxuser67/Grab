@@ -7573,6 +7573,46 @@ segment-1.m4s
     }
 
     #[test]
+    fn encrypted_fmp4_map_with_implicit_media_iv_restores_map_key_scope() {
+        let map_iv = "0x00000000000000000000000000000001";
+        let body = format!(
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:17\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV={map_iv}\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:1.0,\nsegment.m4s\n#EXT-X-ENDLIST\n"
+        );
+        let plan = plan_hls_media_playlist(BASE_URL, body.as_bytes())
+            .expect("encrypted initialization section and implicit-IV media should plan");
+        let local = plan
+            .local_playlist_bytes()
+            .expect("serialize encrypted fMP4 local playlist");
+
+        let restored = HlsPlan::from_local_capture(BASE_URL, &local)
+            .expect("static fMP4 restoration must retain the map's separate key scope");
+        let restored_segment = restored
+            .local_playlist
+            .segments
+            .first()
+            .expect("restored media segment");
+        assert!(
+            restored_segment.key.as_ref().is_some_and(|key| {
+                key.method == KeyMethod::AES128 && key.iv.is_none()
+            }),
+            "the media key keeps implicit IV derivation from its media sequence"
+        );
+
+        let restored_bytes = restored
+            .local_playlist_bytes()
+            .expect("serialize restored encrypted fMP4 playlist");
+        let restored_text =
+            String::from_utf8(restored_bytes).expect("restored playlist is UTF-8");
+        let map_key = restored_text
+            .find(map_iv)
+            .expect("restored MAP key keeps its explicit IV");
+        let map = restored_text
+            .find("#EXT-X-MAP:")
+            .expect("restored initialization map");
+        assert!(map_key < map, "the MAP's key must precede the MAP tag");
+    }
+
+    #[test]
     fn live_encrypted_initialization_map_is_rejected_before_capture() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:7

@@ -154,10 +154,7 @@ fn assert_staged_hls_playlist_has_audio_packets(ffprobe: &Path, playlist: &Path)
         .arg(playlist)
         .output()
         .expect("probe audio packets in staged HLS playlist");
-    assert_command_succeeded(
-        &probe,
-        "ffprobe could not inspect staged HLS audio packets",
-    );
+    assert_command_succeeded(&probe, "ffprobe could not inspect staged HLS audio packets");
     assert!(
         probe.stdout.iter().any(|byte| !byte.is_ascii_whitespace()),
         "staged HLS playlist has an audio stream declaration but no readable audio packets: {}",

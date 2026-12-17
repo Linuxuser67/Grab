@@ -7996,11 +7996,13 @@ one.ts
             );
             let parsed = parse_hls_media_playlist(body.as_bytes())
                 .expect("the standard parser should retain an unhandled extension tag");
+            let map_encryption_keys = vec![None; parsed.segments.len()];
             assert!(
                 matches!(
                     build_hls_plan(
                         parse_manifest_url(BASE_URL).expect("base URL parses"),
-                        parsed
+                        parsed,
+                        map_encryption_keys
                     ),
                     Err(ManifestError::UnsupportedPlaylistFeature(_))
                 ),

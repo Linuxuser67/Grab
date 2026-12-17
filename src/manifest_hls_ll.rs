@@ -1135,8 +1135,7 @@ impl LlHlsPlanBuilder {
             &playlist.rendition_reports,
             omitted_report_last_msn,
         )?;
-        let map_encryption_keys =
-            vec![None; local_playlist.segments.len()].into_boxed_slice();
+        let map_encryption_keys = vec![None; local_playlist.segments.len()].into_boxed_slice();
         Ok(HlsPlan {
             resources: resources.into_boxed_slice(),
             requested_playlist_url: self.base_url.clone(),

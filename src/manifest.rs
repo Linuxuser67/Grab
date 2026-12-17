@@ -3469,9 +3469,16 @@ fn plan_hls_key(
 fn build_hls_plan(
     base_url: Url,
     mut playlist: MediaPlaylist,
-    mut map_encryption_keys: Vec<Option<m3u8_rs::Key>>,
+    mut map_encryption_keys: HlsMapEncryptionKeys,
 ) -> Result<HlsPlan, ManifestError> {
-    if map_encryption_keys.len() != playlist.segments.len() {
+    if map_encryption_keys.segment_key_indexes.len() != playlist.segments.len()
+        || map_encryption_keys.segment_key_indexes.iter().flatten().any(|index| {
+            map_encryption_keys
+                .keys
+                .get(*index)
+                .is_none_or(Option::is_none)
+        })
+    {
         return Err(ManifestError::UnsupportedPlaylist);
     }
     if let Some(start) = playlist.start.as_ref() {
@@ -3556,6 +3563,7 @@ fn build_hls_plan(
     let mut pending_method_none_reset = false;
     let mut pending_discontinuity = false;
     let mut omitted_gap_before = false;
+    let mut planned_map_key_indexes = HashSet::new();
 
     let gap_removal = hls_gaps::plan_gap_removal(&playlist)?;
 
@@ -3765,10 +3773,17 @@ fn build_hls_plan(
             map.byte_range = None;
         }
 
-        if let Some(map_key) = map_encryption_keys[index].as_mut() {
+        if let Some(map_key_index) = map_encryption_keys.segment_key_indexes[index]
+            && planned_map_key_indexes.insert(map_key_index)
+        {
             if segment.map.is_none() {
                 return Err(ManifestError::UnsupportedEncryption);
             }
+            let map_key = map_encryption_keys
+                .keys
+                .get_mut(map_key_index)
+                .and_then(Option::as_mut)
+                .ok_or(ManifestError::UnsupportedEncryption)?;
             plan_hls_key(
                 &base_url,
                 map_key,
@@ -3801,15 +3816,16 @@ fn build_hls_plan(
     }
 
     let mut retained_segments = Vec::with_capacity(playlist.segments.len());
-    let mut retained_map_keys = Vec::with_capacity(map_encryption_keys.len());
+    let mut retained_map_key_indexes =
+        Vec::with_capacity(map_encryption_keys.segment_key_indexes.len());
     for (index, segment) in playlist.segments.into_iter().enumerate() {
         if !gap_removal.segments[index] {
             retained_segments.push(segment);
-            retained_map_keys.push(map_encryption_keys[index].clone());
+            retained_map_key_indexes.push(map_encryption_keys.segment_key_indexes[index]);
         }
     }
     playlist.segments = retained_segments;
-    map_encryption_keys = retained_map_keys;
+    map_encryption_keys.segment_key_indexes = retained_map_key_indexes;
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
@@ -3851,7 +3867,7 @@ fn build_hls_plan(
         low_latency: None,
         inherited_variables: Vec::new().into_boxed_slice(),
         independent_segments: false,
-        map_encryption_keys: map_encryption_keys.into_boxed_slice(),
+        map_encryption_keys,
         local_playlist: playlist,
     })
 }
@@ -8087,7 +8103,10 @@ one.ts
             );
             let parsed = parse_hls_media_playlist(body.as_bytes())
                 .expect("the standard parser should retain an unhandled extension tag");
-            let map_encryption_keys = vec![None; parsed.segments.len()];
+            let map_encryption_keys = HlsMapEncryptionKeys {
+                keys: Vec::new(),
+                segment_key_indexes: vec![None; parsed.segments.len()],
+            };
             assert!(
                 matches!(
                     build_hls_plan(

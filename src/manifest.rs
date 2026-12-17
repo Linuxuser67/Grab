@@ -1595,6 +1595,9 @@ impl HlsLiveAccumulator {
         let mut names = Vec::with_capacity(playlist.segments.len());
         let mut has_aes128 = false;
         for segment in &playlist.segments {
+            if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
+                return None;
+            }
             if segment.map.is_some()
                 || segment.byte_range.is_some()
                 || !is_safe_staged_resource_name(&segment.uri)

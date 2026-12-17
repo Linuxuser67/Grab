@@ -4603,6 +4603,16 @@ shared.ts
 "#,
             ),
             (
+                "opaque non-TS segment URI",
+                br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+200.bin
+"#,
+            ),
+            (
                 "byte range",
                 br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

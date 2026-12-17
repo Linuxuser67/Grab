@@ -427,6 +427,7 @@ fn validate_ll_hls_key_tag(tag: &str) -> Result<(), ManifestError> {
 struct LlHlsTagFlags {
     partial_segments: bool,
     encrypted_media_key: bool,
+    encrypted_init_map: bool,
     delta_update: bool,
     has_ll_hls_tags: bool,
     duplicate_program_date_time: bool,
@@ -445,6 +446,7 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
     const PROGRAM_DATE_TIME: &[u8] = b"#EXT-X-PROGRAM-DATE-TIME:";
     let mut flags = LlHlsTagFlags::default();
     let mut pending_program_date_time = false;
+    let mut active_key_encrypted = false;
 
     for raw_line in body.split(|byte| *byte == LF) {
         let line = raw_line.trim_ascii();
@@ -475,8 +477,15 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             // Missing or malformed METHOD values fail closed. METHOD=NONE
             // only disables encryption and must not divert unencrypted
             // LL-HLS away from the low-latency planner.
-            flags.encrypted_media_key |= hls_attribute_value(attributes, b"METHOD")
+            active_key_encrypted = hls_attribute_value(attributes, b"METHOD")
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
+            flags.encrypted_media_key |= active_key_encrypted;
+        }
+        if line.starts_with(b"#EXT-X-MAP:") && active_key_encrypted {
+            // The LL-HLS accumulator currently persists only media-segment
+            // key state. Never let it stage an initialization map encrypted
+            // under the previous key as if that map were clear.
+            flags.encrypted_init_map = true;
         }
 
         if let Some(attributes) = line.strip_prefix(b"#EXT-X-SERVER-CONTROL:") {
@@ -780,6 +789,9 @@ fn validate_ll_hls_playlist(
     let source_target_duration = u64::from(playlist.target_duration);
     if source_target_duration == 0 || playlist.iframes_only {
         return Err(ManifestError::UnsupportedPlaylist);
+    }
+    if tag_flags.encrypted_init_map {
+        return Err(ManifestError::UnsupportedEncryption);
     }
 
     // VOD is immutable even when an origin omits the redundant ENDLIST marker.

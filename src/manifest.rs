@@ -1230,6 +1230,14 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::UnsupportedPlaylist);
         }
 
+        let map_encryption_keys = parse_hls_map_encryption_keys(body)?;
+        if map_encryption_keys.segment_key_indexes.len() != playlist.segments.len() {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+        if has_encrypted_hls_map_key(&map_encryption_keys) {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
+
         let contains_ll_units = playlist
             .segments
             .iter()
@@ -1279,7 +1287,6 @@ impl HlsLiveAccumulator {
                     }
                 } else {
                     if key.method != KeyMethod::AES128
-                        || (segment.map.is_some() && key.iv.is_none())
                         || key
                             .keyformat
                             .as_deref()
@@ -3318,6 +3325,22 @@ fn parse_hls_map_encryption_keys(body: &[u8]) -> Result<HlsMapEncryptionKeys, Ma
     })
 }
 
+/// Return whether any initialization map was declared while an encryption
+/// method other than METHOD=NONE was active.
+fn has_encrypted_hls_map_key(map_encryption_keys: &HlsMapEncryptionKeys) -> bool {
+    map_encryption_keys
+        .segment_key_indexes
+        .iter()
+        .flatten()
+        .any(|index| {
+            map_encryption_keys
+                .keys
+                .get(*index)
+                .and_then(Option::as_ref)
+                .is_some_and(|key| key.method != KeyMethod::None)
+        })
+}
+
 /// Work around m3u8-rs 6.0.1's inverted METHOD=NONE IV validation.
 ///
 /// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
@@ -3550,6 +3573,11 @@ fn build_hls_plan(
     let declared_vod = playlist.playlist_type == Some(MediaPlaylistType::Vod);
     let end_list = playlist.end_list || declared_vod;
     let is_live = !end_list;
+    if is_live && has_encrypted_hls_map_key(&map_encryption_keys) {
+        // The live journal stores the media key per segment but not the
+        // independent key active when EXT-X-MAP was declared.
+        return Err(ManifestError::UnsupportedEncryption);
+    }
     let source_target_duration = playlist.target_duration;
     if playlist.i_frames_only || source_target_duration == 0 {
         return Err(ManifestError::UnsupportedPlaylist);

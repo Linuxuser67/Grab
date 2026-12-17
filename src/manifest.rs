@@ -7663,9 +7663,12 @@ segment-1.m4s
     fn local_live_journal_restore_rejects_map_with_reset_key_state() {
         let init_url =
             Url::parse("https://cdn.example.test/init.mp4").expect("valid init resource URL");
+        let key_url =
+            Url::parse("https://cdn.example.test/key.bin").expect("valid key resource URL");
         let segment_url =
             Url::parse("https://cdn.example.test/200.m4s").expect("valid segment resource URL");
         let init_name = resource_filename("init", None, &init_url, None);
+        let key_name = resource_filename_exact_url("key", None, &key_url, None);
         let segment_name = resource_filename("segment", Some(200), &segment_url, None);
         let body = format!(
             r#"#EXTM3U
@@ -7673,7 +7676,7 @@ segment-1.m4s
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-TARGETDURATION:4
 #EXT-X-MEDIA-SEQUENCE:200
-#EXT-X-KEY:METHOD=AES-128,URI="key-{init_name}",IV=0x00000000000000000000000000000001
+#EXT-X-KEY:METHOD=AES-128,URI="{key_name}",IV=0x00000000000000000000000000000001
 #EXT-X-MAP:URI="{init_name}"
 #EXT-X-KEY:METHOD=NONE
 #EXTINF:4,

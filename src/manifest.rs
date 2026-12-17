@@ -3158,9 +3158,9 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
 }
 
 /// Work around m3u8-rs 6.0.1's inverted METHOD=NONE IV validation.
-/// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
-/// valid no-IV form. Inject a collision-free parser-only IV, then remove it
-/// from the parsed representation before applying Grab's encryption policy.
+/// Recover the key state active when each initialization map was declared.
+/// The media-playlist parser otherwise retains only the key active for the
+/// media segment, which may be different from the map's key.
 fn parse_hls_map_encryption_keys(body: &[u8]) -> Result<Vec<Option<m3u8_rs::Key>>, ManifestError> {
     let mut key_tags = Vec::<Vec<u8>>::new();
     let mut active_key_index = None;
@@ -3225,6 +3225,9 @@ fn parse_hls_map_encryption_keys(body: &[u8]) -> Result<Vec<Option<m3u8_rs::Key>
         .collect()
 }
 
+/// RFC 8216 forbids IV on METHOD=NONE, but this parser version rejects the
+/// valid no-IV form. Inject a collision-free parser-only IV, then remove it
+/// from the parsed representation before applying Grab's encryption policy.
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
     // Choose a collision-free sentinel in one pass: one underscore longer than
     // the longest run following any occurrence of the prefix. Rescanning the

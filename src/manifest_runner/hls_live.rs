@@ -3191,9 +3191,7 @@ mod destination_part_tests {
         let ciphertext_length = encrypt_segment_for_test(&KEY, &IV, &transport_stream(1)).len();
         let range_length =
             u64::try_from(ciphertext_length).expect("test ciphertext length fits in u64");
-        let mut body = format!(
-            "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n"
-        );
+        let mut body = "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n".to_string();
         for offset in [0, range_length] {
             body.push_str(&format!(
                 "#EXTINF:4,\n#EXT-X-BYTERANGE:{range_length}@{offset}\nmedia.ts\n"

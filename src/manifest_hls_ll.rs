@@ -594,7 +594,9 @@ mod ll_hls_tag_flag_tests {
             b"#EXTM3U\r\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\r\n#EXT-X-PART:URI=part.m4s,DURATION=0.2\r\n#EXT-X-SKIP:SKIPPED-SEGMENTS=1\r\n#EXT-X-KEY:METHOD=AES-128,URI=key.bin\r\n#EXTINF:1,\r\n#EXT-X-DISCONTINUITY\r\n",
         );
 
+        assert!(flags.partial_segments);
         assert!(flags.encrypted_media_key);
+        assert!(flags.delta_update);
         assert!(flags.has_ll_hls_tags);
         assert!(flags.trailing_open_discontinuity);
     }

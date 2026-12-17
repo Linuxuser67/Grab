@@ -979,9 +979,9 @@ fn write_live_hls_playlist<W: std::io::Write>(
     let serialized = serialized.into_inner();
     let mut active_key_encrypted = false;
 
-    for line in serialized.split_inclusive(|byte| *byte == b'\\n') {
+    for line in serialized.split_inclusive(|byte| *byte == b'\n') {
         if line.starts_with(b"#EXT-X-MAP:") && active_key_encrypted {
-            output.write_all(b"#EXT-X-KEY:METHOD=NONE\\n")?;
+            output.write_all(b"#EXT-X-KEY:METHOD=NONE\n")?;
             active_key_encrypted = false;
         }
         output.write_all(line)?;

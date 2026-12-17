@@ -595,6 +595,91 @@ impl HlsPlan {
         has_aes128
     }
 
+    /// Whether a live AES-128 MPEG-TS window may be decrypted segment by
+    /// segment and appended to a destination part incrementally.
+    ///
+    /// Mirrors the VOD candidate's key/resource rules (identity keyformat,
+    /// staged unfettered key resources, no byte ranges) with live scope:
+    /// LL-HLS stays out, and discontinuities, discontinuity sequences,
+    /// init maps, and gaps are rejected for the initial implementation so
+    /// those recordings keep the staged-playlist path. Clear segments
+    /// after a rotation to `METHOD=NONE` qualify (pass-through), while
+    /// all-clear playlists do not (the plain candidate covers them).
+    pub(crate) fn is_aes128_mpegts_live_candidate(&self) -> bool {
+        if !self.is_live
+            || self.low_latency.is_some()
+            || self.resources.is_empty()
+            || self.resources.iter().any(|resource| {
+                resource.range.is_some()
+                    || !matches!(
+                        resource.kind,
+                        HlsResourceKind::Key | HlsResourceKind::Segment
+                    )
+            })
+        {
+            return false;
+        }
+
+        let Ok(bytes) = self.local_playlist_bytes() else {
+            return false;
+        };
+        let Ok(playlist) = std::str::from_utf8(&bytes) else {
+            return false;
+        };
+        if playlist.lines().any(|line| {
+            line == "#EXT-X-DISCONTINUITY"
+                || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
+                || line.starts_with("#EXT-X-BYTERANGE:")
+                || line.starts_with("#EXT-X-MAP:")
+                || line == "#EXT-X-GAP"
+        }) {
+            return false;
+        }
+
+        let mut has_aes128 = false;
+        for segment in &self.local_playlist.segments {
+            match segment.key.as_ref() {
+                Some(key) if key.method == KeyMethod::None => {}
+                Some(key) if key.method == KeyMethod::AES128 => {
+                    if key
+                        .keyformat
+                        .as_deref()
+                        .is_some_and(|format| format != "identity")
+                        || key
+                            .keyformatversions
+                            .as_deref()
+                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                        || key
+                            .iv
+                            .as_deref()
+                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
+                        || key
+                            .uri
+                            .as_deref()
+                            .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
+                    {
+                        return false;
+                    }
+                    let Some(filename) = key.uri.as_deref() else {
+                        return false;
+                    };
+                    if !self.resources.iter().any(|resource| {
+                        resource.kind == HlsResourceKind::Key
+                            && resource.filename == filename
+                            && resource.range.is_none()
+                    }) {
+                        return false;
+                    }
+                    has_aes128 = true;
+                }
+                Some(_) => return false,
+                None => {}
+            }
+        }
+
+        has_aes128
+    }
+
     /// Whether a complex, clear-content VOD can be consumed from a growing local
     /// playlist while FFmpeg writes the user's destination-side partial file.
     ///
@@ -4316,8 +4401,8 @@ segment-2.m4s
 #EXTINF:4,
 201.ts
 "#;
-        let plan = plan_hls_media_playlist(BASE_URL, live)
-            .expect("encrypted live playlist should plan");
+        let plan =
+            plan_hls_media_playlist(BASE_URL, live).expect("encrypted live playlist should plan");
         assert!(plan.is_live);
         assert!(plan.is_aes128_mpegts_live_candidate());
         // Neither existing incremental path may claim it: byte assembly
@@ -4339,8 +4424,8 @@ segment-2.m4s
 #EXTINF:4,
 201.ts
 "#;
-        let plan = plan_hls_media_playlist(BASE_URL, rotating)
-            .expect("mixed live playlist should plan");
+        let plan =
+            plan_hls_media_playlist(BASE_URL, rotating).expect("mixed live playlist should plan");
         assert!(plan.is_aes128_mpegts_live_candidate());
     }
 

@@ -4512,6 +4512,14 @@ segment-2.m4s
             ),
         ];
         for (label, fixture) in cases {
+            if *label == "sample-aes" {
+                // Intake rejects SAMPLE-AES outright; it never reaches a plan.
+                assert!(
+                    plan_hls_media_playlist(BASE_URL, fixture).is_err(),
+                    "sample-aes must be rejected at intake"
+                );
+                continue;
+            }
             let plan = plan_hls_media_playlist(BASE_URL, fixture)
                 .unwrap_or_else(|_| panic!("{label} fixture should plan"));
             assert!(

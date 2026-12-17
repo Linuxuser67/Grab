@@ -7219,13 +7219,13 @@ one.ts
     }
 
     #[test]
-    fn carries_active_key_and_map_to_following_segments() {
+    fn clear_map_before_implicit_iv_aes_key_is_preserved_across_segments() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4
-#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
-#EXTINF:2,
-first.ts
 #EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:2,
+first.m4s
 #EXTINF:2,
 second.m4s
 #EXTINF:2,
@@ -7233,7 +7233,7 @@ third.m4s
 #EXT-X-ENDLIST
 "#;
         let plan = plan_hls_media_playlist(BASE_URL, body)
-            .expect("key and map scope should persist after their tags");
+            .expect("a clear MAP declared before the AES key needs no explicit IV");
 
         let bytes = plan
             .local_playlist_bytes()
@@ -7241,19 +7241,17 @@ third.m4s
         let parsed =
             m3u8_rs::parse_media_playlist_res(&bytes).expect("serialized playlist should parse");
         assert_eq!(parsed.segments.len(), 3);
-        assert!(
-            parsed
-                .segments
-                .iter()
-                .all(|segment| segment.key.as_ref().is_some_and(|key| key
-                    .uri
-                    .as_deref()
-                    .is_some_and(|uri| uri.starts_with("key-"))))
-        );
-        assert!(parsed.segments[0].map.is_none());
-        let first_map = parsed.segments[1].map.as_ref().map(|map| map.uri.as_str());
-        let second_map = parsed.segments[2].map.as_ref().map(|map| map.uri.as_str());
+        assert!(parsed.segments.iter().all(|segment| {
+            segment
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+        }));
+        let first_map = parsed.segments[0].map.as_ref().map(|map| map.uri.as_str());
+        let second_map = parsed.segments[1].map.as_ref().map(|map| map.uri.as_str());
+        let third_map = parsed.segments[2].map.as_ref().map(|map| map.uri.as_str());
         assert_eq!(first_map, second_map);
+        assert_eq!(second_map, third_map);
         assert!(first_map.is_some_and(|uri| uri.starts_with("init-")));
     }
 
@@ -7427,23 +7425,44 @@ segment.m4s
     }
 
     #[test]
-    fn live_aes128_initialization_maps_stay_on_the_fallback_path() {
+    fn live_clear_map_with_aes_segments_stays_on_the_staged_path() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
 #EXT-X-MEDIA-SEQUENCE:200
 #EXT-X-MAP:URI="init.mp4"
-#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
 #EXTINF:4,
 200.m4s
 "#;
         let plan = plan_hls_media_playlist(BASE_URL, body)
-            .expect("an explicitly encrypted live fMP4 map should parse");
+            .expect("a clear live MAP before the key should remain supported");
         assert!(plan.is_live);
+        assert!(
+            !plan.is_aes128_mpegts_live_candidate(),
+            "fMP4 maps must not use the destination-part MPEG-TS append path"
+        );
+        let update = HlsLiveAccumulator::new()
+            .prepare_update(&plan)
+            .expect("the staged live-playlist fallback should retain a clear MAP");
+        assert!(update.initial_playlist.is_some());
+    }
+
+    #[test]
+    fn live_encrypted_initialization_map_is_rejected_before_capture() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+200.m4s
+"#;
         assert_eq!(
-            HlsLiveAccumulator::new().prepare_update(&plan).err(),
+            plan_hls_media_playlist(BASE_URL, body).err(),
             Some(ManifestError::UnsupportedEncryption),
-            "a live sliding window can omit MAP on subsequent updates while the serializer still repeats it for each segment"
+            "the MAP is declared while AES-128 is active"
         );
     }
 

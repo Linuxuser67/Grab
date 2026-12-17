@@ -906,6 +906,40 @@ impl HlsPlan {
         })
     }
 
+    /// Whether two HLS renditions have matching discontinuity epochs over their
+    /// overlapping presentation timelines.
+    pub(crate) fn has_compatible_discontinuity_epochs(&self, other: &Self) -> bool {
+        hls_discontinuity_timelines_match(
+            &self.local_playlist,
+            self.is_live,
+            &other.local_playlist,
+            other.is_live,
+        )
+    }
+
+    /// Apply stricter synchronization rules to a pair restored from a live capture.
+    pub(crate) fn has_compatible_live_discontinuity_epochs(&self, other: &Self) -> bool {
+        hls_discontinuity_timelines_match(
+            &self.local_playlist,
+            true,
+            &other.local_playlist,
+            true,
+        )
+    }
+
+    /// Whether this local playlist declares or contains a discontinuity.
+    ///
+    /// A non-zero DSEQ may represent a tag that has already slid out of a live
+    /// window, so destination byte-appending must treat it as discontinuous too.
+    pub(crate) fn has_discontinuity_history(&self) -> bool {
+        self.local_playlist.discontinuity_sequence != 0
+            || self
+                .local_playlist
+                .segments
+                .iter()
+                .any(|segment| segment.discontinuity)
+    }
+
     pub(crate) fn segment_count(&self) -> usize {
         self.local_playlist.segments.len()
     }
@@ -1085,6 +1119,7 @@ pub(crate) struct HlsLiveUpdate {
     pub(crate) end_list: bool,
     initial_playlist: Option<MediaPlaylist>,
     new_segments: Vec<m3u8_rs::MediaSegment>,
+    new_segment_epochs: Vec<u64>,
     referenced_resources: Vec<String>,
     new_resource_names: Vec<String>,
     media_sequence: u64,
@@ -1179,8 +1214,9 @@ impl HlsLiveAccumulator {
         }
         let mut seen_resources = HashSet::new();
         let mut seen_key_resources = HashSet::new();
+        let segment_epochs = hls_discontinuity_epochs(&playlist)?;
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
-        for segment in &playlist.segments {
+        for (segment, epoch) in playlist.segments.iter().zip(&segment_epochs) {
             // Gap journal units are inert markers only: a KEY or attributed
             // EXT-X-GAP on a retained gap segment is malformed journal data.
             let is_gap_segment = segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP");
@@ -1255,9 +1291,9 @@ impl HlsLiveAccumulator {
                 seen_resources.insert(filename.to_string());
             }
             segment_identities.push(if contains_ll_units {
-                hls_segment_identity(segment)
+                hls_segment_identity(segment, *epoch)
             } else {
-                hls_standard_live_segment_identity(segment)
+                hls_standard_live_segment_identity(segment, *epoch)
             });
         }
 
@@ -1278,7 +1314,11 @@ impl HlsLiveAccumulator {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
             Some(HlsLiveAccumulatorLowLatency {
-                index: hls_ll::HlsLiveIndex::from_units(&unit_ids, &playlist.segments),
+                index: hls_ll::HlsLiveIndex::from_units(
+                    &unit_ids,
+                    &playlist.segments,
+                    &segment_epochs,
+                ),
                 unit_ids,
             })
         } else {
@@ -1341,6 +1381,7 @@ impl HlsLiveAccumulator {
         if snapshot.local_playlist.segments.len() > MAX_HLS_LIVE_SEGMENTS {
             return Err(ManifestError::LiveCaptureLimit);
         }
+        let snapshot_epochs = hls_discontinuity_epochs(&snapshot.local_playlist)?;
         let target_duration = snapshot.source_target_duration;
         if target_duration == 0
             || self
@@ -1371,6 +1412,7 @@ impl HlsLiveAccumulator {
             retained_segments,
             snapshot.local_playlist.media_sequence,
             &snapshot.local_playlist.segments,
+            &snapshot_epochs,
         ) {
             Ok(overlap) => overlap,
             Err(ManifestError::LiveSequenceGap)
@@ -1434,6 +1476,11 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::LiveCaptureLimit);
         }
 
+        let new_segment_epochs = snapshot_epochs
+            .iter()
+            .copied()
+            .skip(overlap_len)
+            .collect();
         let (resources, referenced_resources) = resource_collector.into_parts();
         let new_resource_names = resources
             .iter()
@@ -1457,6 +1504,7 @@ impl HlsLiveAccumulator {
                 .is_none()
                 .then(|| snapshot.local_playlist.clone()),
             new_segments,
+            new_segment_epochs,
             referenced_resources,
             new_resource_names,
             media_sequence: snapshot.local_playlist.media_sequence,
@@ -1517,14 +1565,32 @@ impl HlsLiveAccumulator {
         {
             return Err(ManifestError::LiveCaptureLimit);
         }
+        if update.new_segments.len() != update.new_segment_epochs.len() {
+            return Err(ManifestError::LiveUnitIdentityInvalid);
+        }
         let low_latency_update = matches!(&update.kind, HlsLiveUpdateKind::LowLatency { .. });
+        let mut new_segments = update.new_segments;
+        let mut previous_epoch = hls_discontinuity_epochs(&playlist)?.last().copied();
+        for (segment, epoch) in new_segments.iter_mut().zip(&update.new_segment_epochs) {
+            if let Some(previous) = previous_epoch {
+                if *epoch < previous
+                    || (*epoch > previous && previous.checked_add(1) != Some(*epoch))
+                {
+                    return Err(ManifestError::LiveUnitIdentityChanged);
+                }
+                if *epoch > previous {
+                    segment.discontinuity = true;
+                }
+            }
+            previous_epoch = Some(*epoch);
+        }
         playlist
             .segments
-            .extend(update.new_segments.iter().cloned());
+            .extend(new_segments.iter().cloned());
         // Only the new segments can raise the required version: the
         // existing playlist version already carries the max over every
         // previously committed segment.
-        let required_version = minimum_version_for_segments(&update.new_segments);
+        let required_version = minimum_version_for_segments(&new_segments);
         playlist.version = Some(playlist.version.unwrap_or_default().max(required_version));
 
         // Validate the bounded serialized result before mutating the accumulator.
@@ -1540,20 +1606,23 @@ impl HlsLiveAccumulator {
         self.target_duration = Some(update.target_duration);
         self.local_playlist = Some(playlist);
         if low_latency_update {
-            self.segment_identities
-                .extend(update.new_segments.iter().map(hls_segment_identity));
+            self.segment_identities.extend(
+                new_segments
+                    .iter()
+                    .zip(&update.new_segment_epochs)
+                    .map(|(segment, epoch)| hls_segment_identity(segment, *epoch)),
+            );
         } else {
             self.segment_identities.extend(
-                update
-                    .new_segments
+                new_segments
                     .iter()
-                    .map(hls_standard_live_segment_identity),
+                    .zip(&update.new_segment_epochs)
+                    .map(|(segment, epoch)| hls_standard_live_segment_identity(segment, *epoch)),
             );
         }
         self.init_map_encrypted |= update.init_map_encrypted;
         if !self.has_retained_gap {
-            self.has_retained_gap = update
-                .new_segments
+            self.has_retained_gap = new_segments
                 .iter()
                 .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
                 || update.initial_playlist.as_ref().is_some_and(|playlist| {
@@ -1568,9 +1637,12 @@ impl HlsLiveAccumulator {
                 .low_latency
                 .get_or_insert_with(HlsLiveAccumulatorLowLatency::default);
             let first_new_index = state.unit_ids.len();
-            state
-                .index
-                .extend(&new_unit_ids, &update.new_segments, first_new_index);
+            state.index.extend(
+                &new_unit_ids,
+                &new_segments,
+                &update.new_segment_epochs,
+                first_new_index,
+            );
             state.unit_ids.extend(new_unit_ids);
         }
         self.seen_resources.extend(update.referenced_resources);
@@ -1578,8 +1650,7 @@ impl HlsLiveAccumulator {
         // instead of rebuilding it over the whole playlist per commit.
         let mut key_resources = std::mem::take(&mut self.seen_key_resources);
         key_resources.extend(
-            update
-                .new_segments
+            new_segments
                 .iter()
                 .filter_map(|segment| segment.key.as_ref()?.uri.as_deref())
                 .map(str::to_string),
@@ -1964,7 +2035,10 @@ fn standard_live_resource_sequence(filename: &str) -> Option<u64> {
 /// The staged MAP filename hashes the stable URL identity plus the byte
 /// range (see `resource_filename`), so comparing MAP filenames compares
 /// both; the range never survives into the local playlist as a field.
-fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
+fn hls_standard_live_segment_identity(
+    segment: &m3u8_rs::MediaSegment,
+    discontinuity_epoch: u64,
+) -> String {
     let media_identity = standard_live_resource_identity(&segment.uri).unwrap_or(&segment.uri);
     let key_identity = segment
         .key
@@ -1985,7 +2059,7 @@ fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String
         media_identity,
         segment.duration.to_bits(),
         segment.title.as_deref().unwrap_or_default(),
-        segment.discontinuity,
+        discontinuity_epoch,
         segment.map.as_ref().map_or("", |map| map.uri.as_str()),
         key_identity
     )
@@ -2005,6 +2079,7 @@ fn standard_live_overlap(
     retained_segments: &[m3u8_rs::MediaSegment],
     snapshot_media_sequence: u64,
     snapshot: &[m3u8_rs::MediaSegment],
+    snapshot_epochs: &[u64],
 ) -> Result<(usize, usize), ManifestError> {
     if snapshot.is_empty() {
         return Ok((retained.len(), 0));
@@ -2013,9 +2088,13 @@ fn standard_live_overlap(
         return Ok((0, 0));
     }
 
+    if snapshot.len() != snapshot_epochs.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
     let identities = snapshot
         .iter()
-        .map(hls_standard_live_segment_identity)
+        .zip(snapshot_epochs)
+        .map(|(segment, epoch)| hls_standard_live_segment_identity(segment, *epoch))
         .collect::<Vec<_>>();
 
     // Segment identities can repeat (looping/slate content). While the
@@ -2186,7 +2265,151 @@ impl<'a> LiveHlsResourceCollector<'a> {
     }
 }
 
-fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
+
+/// Compute each segment's RFC 8216bis Discontinuity Sequence Number.
+pub(crate) fn hls_discontinuity_epochs(
+    playlist: &MediaPlaylist,
+) -> Result<Vec<u64>, ManifestError> {
+    let mut epoch = playlist.discontinuity_sequence;
+    let mut epochs = Vec::with_capacity(playlist.segments.len());
+    for segment in &playlist.segments {
+        if segment.discontinuity {
+            epoch = epoch
+                .checked_add(1)
+                .ok_or(ManifestError::DurationOverflow)?;
+        }
+        epochs.push(epoch);
+    }
+    Ok(epochs)
+}
+
+#[derive(Clone, Copy)]
+struct HlsDiscontinuityInterval {
+    start_micros: i64,
+    end_micros: i64,
+    epoch: u64,
+}
+
+struct HlsDiscontinuityTimeline {
+    uses_absolute_clock: bool,
+    intervals: Vec<HlsDiscontinuityInterval>,
+}
+
+/// Return media-timeline intervals annotated with their discontinuity epochs.
+/// When the first segment has PROGRAM-DATE-TIME, use that absolute clock and
+/// carry it forward through segments without individual date-time tags.
+fn hls_discontinuity_timeline(
+    playlist: &MediaPlaylist,
+) -> Option<HlsDiscontinuityTimeline> {
+    let epochs = hls_discontinuity_epochs(playlist).ok()?;
+    let first = playlist.segments.first()?;
+    let uses_absolute_clock = first.program_date_time.is_some();
+    let mut elapsed_micros = 0_i64;
+    let mut expected_program_micros = first
+        .program_date_time
+        .as_ref()
+        .map(|program_date_time| program_date_time.timestamp_micros());
+    let mut intervals = Vec::with_capacity(playlist.segments.len());
+
+    for (segment, epoch) in playlist.segments.iter().zip(epochs) {
+        let start_micros = if uses_absolute_clock {
+            if let Some(program_date_time) = segment.program_date_time.as_ref() {
+                let timestamp = program_date_time.timestamp_micros();
+                expected_program_micros = Some(timestamp);
+                timestamp
+            } else {
+                expected_program_micros?
+            }
+        } else {
+            elapsed_micros
+        };
+
+        let duration = std::time::Duration::try_from_secs_f64(f64::from(segment.duration)).ok()?;
+        let duration_micros = i64::try_from(duration.as_micros()).ok()?;
+        let end_micros = start_micros.checked_add(duration_micros)?;
+        intervals.push(HlsDiscontinuityInterval {
+            start_micros,
+            end_micros,
+            epoch,
+        });
+        elapsed_micros = elapsed_micros.checked_add(duration_micros)?;
+        expected_program_micros = Some(end_micros);
+    }
+
+    Some(HlsDiscontinuityTimeline {
+        uses_absolute_clock,
+        intervals,
+    })
+}
+
+/// Ensure selected audio/video renditions carry matching epochs wherever
+/// their relative playlist timelines overlap. Live transitions without a
+/// common absolute clock cannot be aligned safely and are rejected.
+fn hls_discontinuity_timelines_match(
+    video: &MediaPlaylist,
+    video_is_live: bool,
+    audio: &MediaPlaylist,
+    audio_is_live: bool,
+) -> bool {
+    if video.segments.is_empty() || audio.segments.is_empty() {
+        return false;
+    }
+
+    let Some(video_timeline) = hls_discontinuity_timeline(video) else {
+        return false;
+    };
+    let Some(audio_timeline) = hls_discontinuity_timeline(audio) else {
+        return false;
+    };
+    let video_has_transitions = video
+        .segments
+        .iter()
+        .any(|segment| segment.discontinuity);
+    let audio_has_transitions = audio
+        .segments
+        .iter()
+        .any(|segment| segment.discontinuity);
+
+    if (video_is_live || audio_is_live)
+        && (!video_timeline.uses_absolute_clock || !audio_timeline.uses_absolute_clock)
+        && (video_has_transitions || audio_has_transitions)
+    {
+        return false;
+    }
+    if video_timeline.uses_absolute_clock != audio_timeline.uses_absolute_clock
+        && (video_has_transitions || audio_has_transitions)
+    {
+        return false;
+    }
+
+    let mut video_index = 0;
+    let mut audio_index = 0;
+    let mut found_overlap = false;
+    while let (Some(video_interval), Some(audio_interval)) = (
+        video_timeline.intervals.get(video_index),
+        audio_timeline.intervals.get(audio_index),
+    ) {
+        let overlap_start = video_interval.start_micros.max(audio_interval.start_micros);
+        let overlap_end = video_interval.end_micros.min(audio_interval.end_micros);
+        if overlap_start < overlap_end {
+            found_overlap = true;
+            if video_interval.epoch != audio_interval.epoch {
+                return false;
+            }
+        }
+
+        if video_interval.end_micros <= audio_interval.end_micros {
+            video_index += 1;
+        }
+        if audio_interval.end_micros <= video_interval.end_micros {
+            audio_index += 1;
+        }
+    }
+
+    found_overlap
+}
+
+fn hls_segment_identity(segment: &m3u8_rs::MediaSegment, discontinuity_epoch: u64) -> String {
     let map_uri = segment
         .map
         .as_ref()
@@ -2212,7 +2435,7 @@ fn hls_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
         segment.uri,
         segment.duration.to_bits(),
         segment.title.as_deref().unwrap_or_default(),
-        segment.discontinuity,
+        discontinuity_epoch,
         map_uri,
         key_identity,
         is_gap
@@ -6692,6 +6915,16 @@ segment.ts
             hls_discontinuity_epochs(captured).expect("captured segment epochs"),
             [4, 4, 5]
         );
+        let serialized = accumulator
+            .local_playlist_bytes()
+            .expect("serialize captured discontinuity timeline");
+        let serialized = std::str::from_utf8(&serialized).expect("local playlist is UTF-8");
+        assert!(serialized.contains("#EXT-X-DISCONTINUITY-SEQUENCE:4"));
+        assert_eq!(
+            serialized.lines().filter(|line| *line == "#EXT-X-DISCONTINUITY").count(),
+            1,
+            "staged FFmpeg input must preserve the discontinuity boundary"
+        );
     }
 
     #[test]
@@ -7180,8 +7413,8 @@ segment.ts
         )
         .expect("same resource URL with distinct byte ranges");
         assert_ne!(
-            hls_standard_live_segment_identity(&plan.local_playlist.segments[0]),
-            hls_standard_live_segment_identity(&plan.local_playlist.segments[1]),
+            hls_standard_live_segment_identity(&plan.local_playlist.segments[0], 0),
+            hls_standard_live_segment_identity(&plan.local_playlist.segments[1], 0),
             "range offset and length remain part of the resource digest"
         );
     }

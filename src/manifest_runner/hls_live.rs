@@ -1001,6 +1001,12 @@ fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool 
     let Some(destination) = track.destination_part.as_ref() else {
         return true;
     };
+    // Both MPEG-TS and fMP4 destination appending are raw byte assembly. A
+    // non-zero DSEQ is retained evidence of a boundary even after the source
+    // EXT-X-DISCONTINUITY tag has slid out of the current live window.
+    if plan.has_discontinuity_history() {
+        return false;
+    }
     match destination.format {
         TrackFileFormat::Ts => {
             plan.is_plain_mpegts_presentation() || plan.is_aes128_mpegts_live_candidate()
@@ -1949,6 +1955,87 @@ mod destination_part_tests {
     use super::*;
 
     const BASE_URL: &str = "https://cdn.example.test/live.m3u8";
+
+    fn track_with_destination_part(
+        plan: &HlsPlan,
+        format: TrackFileFormat,
+        filename: &'static str,
+    ) -> LiveHlsTrack {
+        LiveHlsTrack {
+            playlist_url: plan.playlist_url.clone(),
+            inherited_variables: plan.inherited_variables.clone(),
+            independent_segments: plan.independent_segments,
+            directory: PathBuf::new(),
+            accumulator: HlsLiveAccumulator::new(),
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: plan.source_target_duration,
+            low_latency: plan.low_latency.clone(),
+            destination_part: Some(LiveHlsDestination {
+                staging: PathBuf::new(),
+                destination: PathBuf::new(),
+                item_id: 41,
+                track: TrackKind::Video,
+                format,
+                filename,
+            }),
+        }
+    }
+
+    #[test]
+    fn sliding_discontinuity_sequence_disables_live_mpegts_destination_append() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:4,\n11.ts\n#EXTINF:4,\n12.ts\n",
+        )
+        .expect("sliding playlist after the discontinuity tag was removed");
+        let track = track_with_destination_part(
+            &plan,
+            TrackFileFormat::Ts,
+            "video-track.ts",
+        );
+
+        assert!(
+            !live_destination_plan_eligible(&track, &plan),
+            "a non-zero DSEQ must retire raw TS destination appending after the source tag slides out"
+        );
+    }
+
+    #[test]
+    fn fmp4_destination_append_rejects_discontinuity_tags_and_slid_sequences() {
+        let cases: [(&[u8], bool); 2] = [
+            (
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4,\n11.m4s\n",
+                true,
+            ),
+            (
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n11.m4s\n",
+                false,
+            ),
+        ];
+
+        for (body, has_single_init) in cases {
+            let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+                .expect("valid fMP4 playlist with discontinuity metadata");
+            assert_eq!(
+                plan.single_staged_init_filename().is_some(),
+                has_single_init,
+                "fixture keeps a single init only when it has no discontinuity tag"
+            );
+            let track = track_with_destination_part(
+                &plan,
+                TrackFileFormat::Mp4,
+                "video-track.mp4",
+            );
+            assert!(
+                !live_destination_plan_eligible(&track, &plan),
+                "raw fMP4 appending must stop at an actual or slid-out discontinuity"
+            );
+        }
+    }
 
     #[test]
     fn text_error_prefix_detection_is_conservative() {

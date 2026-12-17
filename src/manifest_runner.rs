@@ -498,6 +498,15 @@ enum Tracks {
 }
 
 impl Tracks {
+    fn hls_renditions_have_compatible_discontinuity_epochs(&self) -> bool {
+        match self {
+            Self::Hls { video, audio, .. } => audio.as_deref().is_none_or(|audio| {
+                video.has_compatible_discontinuity_epochs(audio)
+            }),
+            Self::Dash { .. } | Self::DashLiveOffline { .. } => true,
+        }
+    }
+
     fn supports_incremental_hls_vod_track(plan: &HlsPlan) -> bool {
         !plan.is_live
             && plan.end_list
@@ -686,7 +695,7 @@ mod pre_muxed_hls_ts_tests {
         .expect("video rendition with a discontinuity");
         let aligned_audio = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/audio.m3u8",
-            b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MAP:URI=\"audio-init.mp4\"\n#EXTINF:1,\naudio-0.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\naudio-1.m4s\n#EXT-X-ENDLIST\n",
+            b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MAP:URI=\"audio-init.mp4\"\n#EXTINF:0.5,\naudio-0.m4s\n#EXTINF:0.5,\naudio-1.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\naudio-2.m4s\n#EXT-X-ENDLIST\n",
         )
         .expect("audio rendition with a matching discontinuity");
         let mismatched_audio = crate::manifest::plan_hls_media_playlist(
@@ -696,12 +705,78 @@ mod pre_muxed_hls_ts_tests {
         .expect("audio rendition without the matching discontinuity");
 
         assert!(
-            tracks(video.clone(), Some(aligned_audio), None).uses_incremental_hls_vod(),
+            tracks(video.clone(), Some(aligned_audio.clone()), None)
+                .hls_renditions_have_compatible_discontinuity_epochs(),
             "renditions with matching epoch paths remain eligible for FFmpeg playlist muxing"
         );
         assert!(
-            !tracks(video, Some(mismatched_audio), None).uses_incremental_hls_vod(),
+            !tracks(video.clone(), Some(mismatched_audio), None)
+                .hls_renditions_have_compatible_discontinuity_epochs(),
             "renditions from different discontinuity epochs must not be muxed together"
+        );
+
+        let mut live_video = video.clone();
+        let mut live_audio = aligned_audio;
+        live_video.is_live = true;
+        live_audio.is_live = true;
+        assert!(
+            !live_video.has_compatible_live_discontinuity_epochs(&live_audio),
+            "live rendition transitions without a shared absolute clock must fail closed"
+        );
+
+        let slid_live_video = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/video-slid.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:40\n#EXTINF:1,\nvideo-slid-0.ts\n#EXTINF:1,\nvideo-slid-1.ts\n",
+        )
+        .expect("live video window after a discontinuity tag slid out");
+        let slid_live_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/audio-slid.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:90\n#EXTINF:1,\naudio-slid-0.ts\n#EXTINF:1,\naudio-slid-1.ts\n",
+        )
+        .expect("live audio window after a discontinuity tag slid out");
+        assert!(
+            !slid_live_video.has_compatible_live_discontinuity_epochs(&slid_live_audio),
+            "DSEQ-only live history without PDT cannot prove rendition alignment"
+        );
+
+        let slid_live_video = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/video-slid.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:40\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:02Z\n#EXTINF:1,\nvideo-slid-0.ts\n#EXTINF:1,\nvideo-slid-1.ts\n",
+        )
+        .expect("live video window with an absolute post-transition time");
+        let slid_live_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/audio-slid.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:90\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:02Z\n#EXTINF:0.5,\naudio-slid-0.ts\n#EXTINF:0.5,\naudio-slid-1.ts\n#EXTINF:1,\naudio-slid-2.ts\n",
+        )
+        .expect("live audio window with matching absolute post-transition time");
+        assert!(
+            slid_live_video.has_compatible_live_discontinuity_epochs(&slid_live_audio),
+            "matching absolute timestamps and retained DSEQ must allow safe rendition muxing"
+        );
+
+        let live_video = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/video-live.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:30\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:00Z\n#EXTINF:1,\nvideo-live-0.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:01Z\n#EXTINF:1,\nvideo-live-1.ts\n",
+        )
+        .expect("live video rendition with an absolute timeline");
+        let live_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/audio-live.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:80\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:00Z\n#EXTINF:0.5,\naudio-live-0.ts\n#EXTINF:0.5,\naudio-live-1.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:01Z\n#EXTINF:1,\naudio-live-2.ts\n",
+        )
+        .expect("live audio rendition with different segment boundaries");
+        assert!(
+            live_video.has_compatible_live_discontinuity_epochs(&live_audio),
+            "matching absolute discontinuity timelines must permit safe rendition muxing"
+        );
+
+        let mismatched_live_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/audio-live.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:80\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T12:00:00Z\n#EXTINF:1,\naudio-live-0.ts\n#EXTINF:1,\naudio-live-1.ts\n",
+        )
+        .expect("live audio rendition without the matching transition");
+        assert!(
+            !live_video.has_compatible_live_discontinuity_epochs(&mismatched_live_audio),
+            "matching wall-clock time with a mismatched epoch must be rejected"
         );
     }
 
@@ -1449,6 +1524,12 @@ async fn resolve_manifest_tracks(
             Err(error) => return Err(error.into()),
         }
     };
+    if !tracks.hls_renditions_have_compatible_discontinuity_epochs() {
+        return Err(ManifestRunError::Unsupported(
+            "The selected HLS audio and video renditions have incompatible discontinuity timelines"
+                .to_string(),
+        ));
+    }
     let has_audio = match &tracks {
         Tracks::Hls { audio, .. } => audio.is_some(),
         Tracks::Dash { audio, .. } => audio.is_some(),
@@ -2572,6 +2653,19 @@ async fn prepare_live_hls_finalization(
 
     if !staged_regular_file_exists(&video_dir.join("local.m3u8")).await {
         return Ok(LiveCapturePreparation::Stopped(ManifestOutcome::Aborted));
+    }
+    if has_audio {
+        let video_capture = hls_live::read_local_live_hls_plan(source_url, video_dir).await?;
+        let audio_capture = hls_live::read_local_live_hls_plan(source_url, audio_dir).await?;
+        if let (Some(video_capture), Some(audio_capture)) =
+            (video_capture.as_ref(), audio_capture.as_ref())
+            && !video_capture.has_compatible_live_discontinuity_epochs(audio_capture)
+        {
+            return Err(ManifestRunError::Unsupported(
+                "The live HLS audio and video discontinuity timelines cannot be safely combined"
+                    .to_string(),
+            ));
+        }
     }
     if has_audio && !staged_regular_file_exists(&audio_dir.join("local.m3u8")).await {
         has_audio = false;

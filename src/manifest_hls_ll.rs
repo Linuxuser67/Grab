@@ -447,7 +447,6 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
     let mut flags = LlHlsTagFlags::default();
     let mut pending_program_date_time = false;
     let mut active_key_encrypted = false;
-    let mut encrypted_key_seen = false;
 
     for raw_line in body.split(|byte| *byte == LF) {
         let line = raw_line.trim_ascii();
@@ -480,13 +479,12 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             // LL-HLS away from the low-latency planner.
             active_key_encrypted = hls_attribute_value(attributes, b"METHOD")
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
-            encrypted_key_seen |= active_key_encrypted;
             flags.encrypted_media_key |= active_key_encrypted;
         }
-        if line.starts_with(b"#EXT-X-MAP:") && encrypted_key_seen {
-            // The LL-HLS writer emits each segment's KEY after its MAP. After
-            // AES-128 has appeared, a later MAP needs a separate pre-MAP key
-            // state, including METHOD=NONE resets. Do not mis-serialize it.
+        if line.starts_with(b"#EXT-X-MAP:") && active_key_encrypted {
+            // The LL-HLS writer cannot preserve a distinct AES key/IV that
+            // applies to the initialization map. Reject encrypted maps rather
+            // than staging them as clear media.
             flags.map_key_state_requires_pre_map_tag = true;
         }
 
@@ -3450,7 +3448,7 @@ segment.ts
     }
 
     #[test]
-    fn encrypted_ll_hls_rejects_init_map_after_method_none_reset() {
+    fn encrypted_ll_hls_accepts_init_map_after_method_none_reset() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:2
@@ -3466,11 +3464,27 @@ segment.ts
 8.m4s
 #EXT-X-PART:DURATION=0.5,URI="9.0.part",INDEPENDENT=YES
 "#;
-        assert_eq!(
-            plan_hls_media_playlist(BASE, body).err(),
-            Some(ManifestError::UnsupportedEncryption),
-            "the METHOD=NONE reset must precede a clear init map"
-        );
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("a METHOD=NONE reset makes the next init map clear")
+            .expect("LL-HLS live metadata remains active");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&plan)
+            .expect("prepare clear-map encrypted update");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit complete parents");
+        let bytes = accumulator
+            .local_playlist_bytes()
+            .expect("serialize the clear-map local playlist");
+        let playlist = String::from_utf8(bytes).expect("playlist is UTF-8");
+        let reset = playlist
+            .find("#EXT-X-KEY:METHOD=NONE")
+            .expect("clear map requires an explicit key reset");
+        let map = playlist
+            .find("#EXT-X-MAP:")
+            .expect("clear init map is retained");
+        assert!(reset < map);
     }
 
     #[test]

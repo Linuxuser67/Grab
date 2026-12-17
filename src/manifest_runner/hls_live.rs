@@ -2008,11 +2008,11 @@ mod destination_part_tests {
     fn fmp4_destination_append_rejects_discontinuity_tags_and_slid_sequences() {
         let cases: [(&[u8], bool); 2] = [
             (
-                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4,\n11.m4s\n",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n11.m4s\n",
                 true,
             ),
             (
-                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n11.m4s\n",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n11.m4s\n",
                 false,
             ),
         ];

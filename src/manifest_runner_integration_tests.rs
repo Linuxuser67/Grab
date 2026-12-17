@@ -3395,6 +3395,230 @@ async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
 }
 
 #[tokio::test]
+async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
+    if !tools_available() {
+        return;
+    }
+
+    fn encrypt_segment(key: &[u8; 16], iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
+        use aws_lc_rs::cipher::{
+            AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
+        };
+        use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+
+        let unbound = UnboundCipherKey::new(&AES_128, key).expect("test AES-128 key");
+        let encrypting =
+            PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("test AES-128 encryptor");
+        let mut ciphertext = plaintext.to_vec();
+        encrypting
+            .less_safe_encrypt(
+                &mut ciphertext,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(iv)),
+            )
+            .expect("encrypt complete HLS resource");
+        ciphertext
+    }
+
+    const KEY: [u8; 16] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+        0x0f,
+    ];
+    const MAP_IV: [u8; 16] = [
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
+        0x1f,
+    ];
+
+    let root = TempRoot::new("encrypted-hls-fmp4");
+    let fixture_dir = root.path().join("fixture");
+    std::fs::create_dir_all(&fixture_dir).expect("create encrypted fMP4 fixture directory");
+    let plaintext_playlist_path = fixture_dir.join("plaintext.m3u8");
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=12",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:sample_rate=48000",
+            "-t",
+            "3",
+            "-shortest",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "5",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-f",
+            "hls",
+            "-hls_time",
+            "1",
+            "-hls_playlist_type",
+            "vod",
+            "-hls_segment_type",
+            "fmp4",
+            "-hls_fmp4_init_filename",
+            "plaintext-init.mp4",
+            "-hls_segment_filename",
+        ])
+        .arg(fixture_dir.join("plaintext-%03d.m4s"))
+        .arg(&plaintext_playlist_path)
+        .output()
+        .expect("generate plaintext fMP4 HLS fixture");
+    assert_command_succeeded(&generated, "FFmpeg failed to generate plaintext fMP4 HLS fixture");
+
+    let plaintext_playlist =
+        std::fs::read(&plaintext_playlist_path).expect("read generated plaintext fMP4 playlist");
+    let source = m3u8_rs::parse_media_playlist_res(&plaintext_playlist)
+        .expect("parse generated plaintext fMP4 playlist");
+    assert!(
+        source.segments.len() >= 2,
+        "fixture must contain multiple complete fMP4 media segments"
+    );
+    let source_map = source.segments[0]
+        .map
+        .as_ref()
+        .expect("generated fMP4 playlist contains an initialization map");
+    let plaintext_init = tokio::fs::read(fixture_dir.join(&source_map.uri))
+        .await
+        .expect("read generated plaintext initialization section");
+
+    let mut encrypted_resources = HashMap::new();
+    encrypted_resources.insert(
+        "encrypted-init.mp4".to_string(),
+        encrypt_segment(&KEY, &MAP_IV, &plaintext_init),
+    );
+    let mut encrypted_playlist = format!(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{}\n#EXT-X-MEDIA-SEQUENCE:{}\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x{}\n#EXT-X-MAP:URI=\"encrypted-init.mp4\"\n",
+        source.target_duration,
+        source.media_sequence,
+        MAP_IV
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    for (index, segment) in source.segments.iter().enumerate() {
+        let index_byte = u8::try_from(index).expect("fixture segment index fits in one byte");
+        let mut iv = MAP_IV;
+        iv[15] = iv[15]
+            .checked_add(index_byte)
+            .expect("fixture segment IV remains in range");
+        let iv_hex = iv
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        encrypted_playlist.push_str(&format!(
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x{iv_hex}\n#EXTINF:{:.6},\n",
+            segment.duration
+        ));
+
+        let plaintext = tokio::fs::read(fixture_dir.join(&segment.uri))
+            .await
+            .expect("read generated plaintext fMP4 segment");
+        let encrypted_filename = format!("encrypted-{index:03}.m4s");
+        encrypted_resources.insert(
+            encrypted_filename.clone(),
+            encrypt_segment(&KEY, &iv, &plaintext),
+        );
+        encrypted_playlist.push_str(&encrypted_filename);
+        encrypted_playlist.push('\n');
+    }
+    encrypted_playlist.push_str("#EXT-X-ENDLIST\n");
+
+    let plan = crate::manifest::plan_hls_media_playlist(
+        "https://cdn.fixture.invalid/encrypted.m3u8",
+        encrypted_playlist.as_bytes(),
+    )
+    .expect("plan encrypted fMP4 HLS playlist");
+    assert_eq!(
+        plan.output_container(),
+        Some(ManifestContainer::Mp4),
+        "encrypted fMP4 stays on the staged FFmpeg container path"
+    );
+    assert!(
+        !plan.is_incremental_aes128_mpegts_vod_candidate(),
+        "encrypted fMP4 must not enter the MPEG-TS byte-append path"
+    );
+    assert_eq!(
+        plan.resources
+            .iter()
+            .filter(|resource| resource.kind == HlsResourceKind::InitMap)
+            .count(),
+        1,
+        "the encrypted initialization section is staged once"
+    );
+
+    let staging = root.path().join("video");
+    tokio::fs::create_dir_all(&staging)
+        .await
+        .expect("create encrypted fMP4 staging directory");
+    for resource in &plan.resources {
+        let bytes = match resource.kind {
+            HlsResourceKind::Key => KEY.to_vec(),
+            HlsResourceKind::InitMap | HlsResourceKind::Segment => {
+                let filename = resource
+                    .url
+                    .path()
+                    .rsplit('/')
+                    .next()
+                    .filter(|filename| !filename.is_empty())
+                    .expect("planned encrypted fMP4 resource has a filename");
+                encrypted_resources
+                    .get(filename)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("missing encrypted fixture resource {filename}"))
+            }
+        };
+        assert!(
+            resource.range.is_none(),
+            "generated encrypted fMP4 fixture uses complete resources"
+        );
+        tokio::fs::write(staging.join(&resource.filename), bytes)
+            .await
+            .expect("stage localized encrypted fMP4 resource");
+    }
+    write_playlist(&staging, &plan)
+        .await
+        .expect("write localized encrypted fMP4 playlist");
+
+    let output = root.path().join("decrypted.mp4");
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    assert!(
+        run_ffmpeg(
+            Path::new("ffmpeg"),
+            &staging.join("local.m3u8"),
+            None,
+            SubtitleOutput::default(),
+            &output,
+            &mut abort,
+        )
+        .await
+        .expect("FFmpeg should decrypt and mux the encrypted fMP4 playlist"),
+        "encrypted fMP4 FFmpeg finalization unexpectedly aborted"
+    );
+    assert_has_audio_and_video(Path::new("ffprobe"), &output);
+
+    let decoded = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-xerror", "-i"])
+        .arg(&output)
+        .args(["-f", "null", "-"])
+        .output()
+        .expect("decode FFmpeg-remuxed encrypted fMP4 output");
+    assert_command_succeeded(
+        &decoded,
+        "FFmpeg could not decode decrypted encrypted fMP4 output",
+    );
+}
+
+#[tokio::test]
 async fn hls_fmp4_fixture_downloads_and_finalizes_with_audio_and_video() {
     if !tools_available() {
         return;

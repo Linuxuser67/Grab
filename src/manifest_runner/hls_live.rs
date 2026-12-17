@@ -1987,6 +1987,33 @@ mod destination_part_tests {
     }
 
     #[test]
+    fn nonzero_dseq_without_an_in_window_boundary_keeps_destination_append_eligible() {
+        let ts_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:4,\n11.ts\n#EXTINF:4,\n12.ts\n",
+        )
+        .expect("MPEG-TS capture starts after an earlier discontinuity");
+        let ts_track =
+            track_with_destination_part(&ts_plan, TrackFileFormat::Ts, "video-track.ts");
+        assert!(
+            live_destination_plan_eligible(&ts_track, &ts_plan),
+            "a capture beginning entirely within one epoch may safely append raw TS bytes"
+        );
+
+        let mp4_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4,\n11.m4s\n#EXTINF:4,\n12.m4s\n",
+        )
+        .expect("fMP4 capture starts after an earlier discontinuity");
+        let mp4_track =
+            track_with_destination_part(&mp4_plan, TrackFileFormat::Mp4, "video-track.mp4");
+        assert!(
+            live_destination_plan_eligible(&mp4_track, &mp4_plan),
+            "a capture beginning entirely within one epoch may safely append raw fMP4 bytes"
+        );
+    }
+
+    #[test]
     fn sliding_discontinuity_sequence_disables_live_mpegts_destination_append() {
         let plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,

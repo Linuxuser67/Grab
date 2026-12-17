@@ -6651,6 +6651,50 @@ segment.ts
     }
 
     #[test]
+    fn live_accumulator_preserves_a_discontinuity_when_a_short_window_has_no_overlap() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:4,\n10.ts\n#EXTINF:4,\n11.ts\n",
+        )
+        .expect("initial short-window snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial short-window snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial short-window snapshot");
+
+        // The next playlist contains only MSN 12. Its discontinuity tag was
+        // removed with the old window, and DSEQ carries the epoch increment.
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:12\n#EXTINF:4,\n12.ts\n",
+        )
+        .expect("short window immediately following the retained tail");
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("exact-next MSN permits a no-overlap update");
+        assert_eq!(update.new_segments.len(), 1);
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the no-overlap update");
+
+        let captured = accumulator
+            .local_playlist
+            .as_ref()
+            .expect("committed local playlist");
+        assert!(
+            captured.segments[2].discontinuity,
+            "the removed source transition must be materialized on the first appended segment"
+        );
+        assert_eq!(
+            hls_discontinuity_epochs(captured).expect("captured segment epochs"),
+            [4, 4, 5]
+        );
+    }
+
+    #[test]
     fn live_accumulator_restores_identity_tracking_before_a_sequence_renumber() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

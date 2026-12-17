@@ -1867,7 +1867,6 @@ mod tests {
 #EXT-X-PART:DURATION=0.5,URI="11.1.m4s"
 #EXTINF:1.0,
 11.m4s
-#EXT-X-PART:DURATION=0.5,URI="12.0.m4s",INDEPENDENT=YES
 "#;
         let next_body = br#"#EXTM3U
 #EXT-X-VERSION:9
@@ -1906,6 +1905,71 @@ mod tests {
             .prepare_update(&next)
             .expect("the retained LL-HLS parts must match by discontinuity epoch");
         assert_eq!(update.new_segments.len(), 2);
+    }
+
+    #[test]
+    fn live_parts_preserve_a_slid_discontinuity_without_window_overlap() {
+        let initial_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:4
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="10.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="10.1.m4s"
+#EXTINF:1.0,
+10.m4s
+"#;
+        let next_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:5
+#EXT-X-MEDIA-SEQUENCE:11
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="11.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="11.1.m4s"
+#EXTINF:1.0,
+11.m4s
+#EXT-X-PART:DURATION=0.5,URI="12.0.m4s",INDEPENDENT=YES
+"#;
+
+        let initial = plan_hls_media_playlist(BASE, initial_body)
+            .expect("initial LL-HLS playlist")
+            .expect("LL-HLS planner");
+        let next = plan_hls_media_playlist(BASE, next_body)
+            .expect("no-overlap LL-HLS playlist")
+            .expect("LL-HLS planner");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial LL-HLS window");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial LL-HLS window");
+
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("the next LL-HLS MSN is contiguous without overlap");
+        assert_eq!(update.new_segments.len(), 2);
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the no-overlap LL-HLS update");
+
+        let captured = accumulator
+            .local_playlist
+            .as_ref()
+            .expect("committed LL-HLS playlist");
+        assert!(
+            captured.segments[2].discontinuity,
+            "the removed source transition must be materialized on the first new part"
+        );
+        assert_eq!(
+            crate::manifest::hls_discontinuity_epochs(captured)
+                .expect("captured LL-HLS segment epochs"),
+            [4, 4, 5, 5]
+        );
     }
 
     #[test]

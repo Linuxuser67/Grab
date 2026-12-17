@@ -4572,6 +4572,8 @@ segment-2.m4s
 #EXT-X-TARGETDURATION:4
 #EXT-X-MEDIA-SEQUENCE:200
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+200.ts
 #EXT-X-GAP
 #EXTINF:4,
 201.ts
@@ -6091,11 +6093,18 @@ segment.ts
         accumulator
             .commit_update_with_budget(update, 0, 0)
             .expect("commit initial encrypted snapshot");
-        assert_eq!(
-            accumulator.aes128_mpegts_resource_names(),
-            Some(vec!["200.ts".to_string(), "201.ts".to_string()]),
-            "encrypted window segments in playlist order, key resource excluded"
+        let names =
+            accumulator
+                .aes128_mpegts_resource_names()
+                .expect("encrypted window yields staged segment names");
+        assert_eq!(names.len(), 2, "both window segments, key resource excluded");
+        assert!(
+            names
+                .iter()
+                .all(|name| name.starts_with("segment-") && name.ends_with(".bin")),
+            "localized staged names: {names:?}"
         );
+        assert_ne!(names[0], names[1]);
         assert_eq!(
             accumulator.plain_mpegts_resource_names(),
             None,

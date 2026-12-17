@@ -3207,25 +3207,17 @@ mod destination_part_tests {
             }
             body.into_bytes()
         };
-        let first_plan = crate::manifest::plan_hls_media_playlist(
-            BASE_URL,
-            &window(200, &["200.ts", "201.ts"]),
-        )
-        .expect("plan initial encrypted live window");
+        let first_plan =
+            crate::manifest::plan_hls_media_playlist(BASE_URL, &window(200, &["200.ts", "201.ts"]))
+                .expect("plan initial encrypted live window");
         assert!(first_plan.is_aes128_mpegts_live_candidate());
         let mut accumulator = HlsLiveAccumulator::new();
         let first_update = accumulator
             .prepare_update(&first_plan)
             .expect("prepare first encrypted window");
-        let (first_plain, first_bytes) = stage_encrypted_resources(
-            &first_update.resources,
-            &video_dir,
-            &KEY,
-            &IV,
-            1,
-            None,
-        )
-        .await;
+        let (first_plain, first_bytes) =
+            stage_encrypted_resources(&first_update.resources, &video_dir, &KEY, &IV, 1, None)
+                .await;
         accumulator
             .commit_update_with_budget(first_update, first_bytes, 0)
             .expect("commit first encrypted window");
@@ -3283,24 +3275,16 @@ mod destination_part_tests {
 
         // Next window slides forward by one segment; the part grows by
         // exactly the new segment's plaintext.
-        let next_plan = crate::manifest::plan_hls_media_playlist(
-            BASE_URL,
-            &window(201, &["201.ts", "202.ts"]),
-        )
-        .expect("plan overlapping encrypted live window");
+        let next_plan =
+            crate::manifest::plan_hls_media_playlist(BASE_URL, &window(201, &["201.ts", "202.ts"]))
+                .expect("plan overlapping encrypted live window");
         let next_update = track
             .accumulator
             .prepare_update(&next_plan)
             .expect("prepare next encrypted window");
-        let (next_plain, next_bytes) = stage_encrypted_resources(
-            &next_update.resources,
-            &video_dir,
-            &KEY,
-            &IV,
-            20,
-            None,
-        )
-        .await;
+        let (next_plain, next_bytes) =
+            stage_encrypted_resources(&next_update.resources, &video_dir, &KEY, &IV, 20, None)
+                .await;
         track
             .accumulator
             .commit_update_with_budget(next_update, next_bytes, 0)
@@ -3325,11 +3309,9 @@ mod destination_part_tests {
 
         // A corrupted segment must retire the destination part (staged
         // recording continues) and leave staged ciphertext untouched.
-        let bad_plan = crate::manifest::plan_hls_media_playlist(
-            BASE_URL,
-            &window(202, &["202.ts", "203.ts"]),
-        )
-        .expect("plan corrupt encrypted live window");
+        let bad_plan =
+            crate::manifest::plan_hls_media_playlist(BASE_URL, &window(202, &["202.ts", "203.ts"]))
+                .expect("plan corrupt encrypted live window");
         let bad_update = track
             .accumulator
             .prepare_update(&bad_plan)
@@ -3385,12 +3367,11 @@ mod destination_part_tests {
 
     fn encrypt_segment_for_test(key: &[u8; 16], iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
         use aws_lc_rs::cipher::{
-            EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey, AES_128,
+            AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
         };
         use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
         let unbound = UnboundCipherKey::new(&AES_128, key).expect("test key");
-        let encrypting =
-            PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("test encryptor");
+        let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("test encryptor");
         let mut buffer = plaintext.to_vec();
         encrypting
             .less_safe_encrypt(

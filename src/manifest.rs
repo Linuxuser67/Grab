@@ -6085,11 +6085,14 @@ segment.ts
         accumulator
             .commit_update_with_budget(update, 0, 0)
             .expect("commit initial encrypted snapshot");
-        let names =
-            accumulator
-                .aes128_mpegts_resource_names()
-                .expect("encrypted window yields staged segment names");
-        assert_eq!(names.len(), 2, "both window segments, key resource excluded");
+        let names = accumulator
+            .aes128_mpegts_resource_names()
+            .expect("encrypted window yields staged segment names");
+        assert_eq!(
+            names.len(),
+            2,
+            "both window segments, key resource excluded"
+        );
         assert!(
             names
                 .iter()

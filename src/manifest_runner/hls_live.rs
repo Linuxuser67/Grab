@@ -3197,7 +3197,16 @@ mod destination_part_tests {
             0x00, 0xc9,
         ];
 
-        let body = b"#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:200\\n#EXT-X-KEY:METHOD=AES-128,URI=\\\"key.bin\\\"\\n#EXTINF:4,\\n200.ts\\n#EXTINF:4,\\n201.ts\\n";
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+200.ts
+#EXTINF:4,
+201.ts
+"#;
         let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
             .expect("plan encrypted live playlist with implicit IVs");
         assert!(plan.is_aes128_mpegts_live_candidate());

@@ -1400,6 +1400,7 @@ name = "grab"
 version = "6.7.1-beta.3"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "base64",
  "broadcast-core",

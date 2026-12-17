@@ -370,8 +370,8 @@ fn validate_ll_hls_key_tag(tag: &str) -> Result<(), ManifestError> {
         .as_bytes()
         .strip_prefix(b"#EXT-X-KEY:")
         .ok_or(ManifestError::UnsupportedEncryption)?;
-    let method = hls_attribute_value(attributes, b"METHOD")
-        .ok_or(ManifestError::UnsupportedEncryption)?;
+    let method =
+        hls_attribute_value(attributes, b"METHOD").ok_or(ManifestError::UnsupportedEncryption)?;
     if !method.eq_ignore_ascii_case(b"AES-128") {
         return Err(ManifestError::UnsupportedEncryption);
     }
@@ -402,7 +402,9 @@ fn validate_ll_hls_key_tag(tag: &str) -> Result<(), ManifestError> {
             HlsAttribute::MissingValue => return Err(ManifestError::UnsupportedEncryption),
         };
         if versions.len() > 64
-            || !versions.split(|byte| *byte == b'/').any(|version| version == b"1")
+            || !versions
+                .split(|byte| *byte == b'/')
+                .any(|version| version == b"1")
         {
             return Err(ManifestError::UnsupportedEncryption);
         }
@@ -3304,7 +3306,11 @@ segment.ts
         assert!(plan.low_latency.is_some());
         assert_eq!(plan.local_playlist.media_sequence, 7);
         assert_eq!(plan.local_playlist.segments.len(), 1);
-        assert!(plan.resources.iter().any(|resource| resource.kind == HlsResourceKind::Key));
+        assert!(
+            plan.resources
+                .iter()
+                .any(|resource| resource.kind == HlsResourceKind::Key)
+        );
     }
 
     #[test]
@@ -3351,14 +3357,16 @@ segment.ts
         let local = accumulator
             .local_playlist_bytes()
             .expect("serialize the first committed parent");
-        let parsed = m3u8_rs::parse_media_playlist_res(&local)
-            .expect("parse the committed local playlist");
+        let parsed =
+            m3u8_rs::parse_media_playlist_res(&local).expect("parse the committed local playlist");
         assert_eq!(parsed.media_sequence, 8);
         assert_eq!(parsed.segments.len(), 1);
-        assert!(parsed.segments[0]
-            .key
-            .as_ref()
-            .is_some_and(|key| key.method == m3u8_rs::KeyMethod::AES128));
+        assert!(
+            parsed.segments[0]
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == m3u8_rs::KeyMethod::AES128)
+        );
     }
 
     #[test]

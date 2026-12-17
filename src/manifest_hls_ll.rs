@@ -3368,6 +3368,57 @@ segment.ts
     }
 
     #[test]
+    fn encrypted_ll_hls_resets_media_key_before_reused_clear_map() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:1.0,
+7.m4s
+#EXTINF:1.0,
+8.m4s
+#EXT-X-PART:DURATION=0.5,URI="9.0.part",INDEPENDENT=YES
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("clear-map encrypted LL-HLS playlist should be planned")
+            .expect("LL-HLS planner remains active");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&plan)
+            .expect("prepare complete encrypted parents");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit complete encrypted parents");
+        let bytes = accumulator
+            .local_playlist_bytes()
+            .expect("serialize localized live playlist");
+        let playlist = String::from_utf8(bytes).expect("playlist is UTF-8");
+
+        let first_map = playlist.find("#EXT-X-MAP:").expect("first map");
+        let first_key = playlist.find("#EXT-X-KEY:METHOD=AES-128").expect("first media key");
+        let first_segment = playlist.find("7.m4s").expect("first segment");
+        let reset = playlist.find("#EXT-X-KEY:METHOD=NONE")
+            .expect("clear map must reset the preceding media key");
+        let second_map = playlist[first_map + 1..]
+            .find("#EXT-X-MAP:")
+            .map(|offset| first_map + 1 + offset)
+            .expect("second map");
+        let second_key = playlist[second_map..]
+            .find("#EXT-X-KEY:METHOD=AES-128")
+            .map(|offset| second_map + offset)
+            .expect("second media key");
+        assert!(first_map < first_key);
+        assert!(first_key < first_segment);
+        assert!(first_segment < reset);
+        assert!(reset < second_map);
+        assert!(second_map < second_key);
+    }
+
+    #[test]
     fn encrypted_ll_hls_allows_implicit_media_iv_after_a_clear_init_map() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:7

@@ -7308,6 +7308,46 @@ segment-b.m4s
             plan_hls_media_playlist(BASE_URL, map_before_key_rotation).is_ok(),
             "MAP before KEY preserves the source key active at the initialization section"
         );
+        let repeated_map_after_key_rotation = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+segment-a.m4s
+#EXT-X-MAP:URI="init-b.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key-b.bin",IV=0x00000000000000000000000000000002
+#EXTINF:4,
+segment-b.m4s
+#EXTINF:4,
+segment-c.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, repeated_map_after_key_rotation).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the serializer re-emits MAP for each segment, so a later segment would see key-b instead of the map's original key-a"
+        );
+    }
+
+    #[test]
+    fn live_aes128_initialization_maps_stay_on_the_fallback_path() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+200.m4s
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("an explicitly encrypted live fMP4 map should parse");
+        assert!(plan.is_live);
+        assert_eq!(
+            HlsLiveAccumulator::new().prepare_update(&plan).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "a live sliding window can omit MAP on subsequent updates while the serializer still repeats it for each segment"
+        );
     }
 
     #[test]

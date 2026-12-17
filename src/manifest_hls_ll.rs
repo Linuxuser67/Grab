@@ -3295,7 +3295,7 @@ segment.ts
         }
     }
 
-remove contradictory no-parts test    #[test]
+    #[test]
     fn part_only_encrypted_snapshot_does_not_freeze_the_sequence_base() {
         let first = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2

@@ -970,22 +970,34 @@ fn serialize_hls_playlist(
     playlist
         .write_to(&mut serialized)
         .map_err(|_| ManifestError::Serialize)?;
-    if map_encryption_keys.iter().all(Option::is_none) {
-        return Ok(serialized);
-    }
-
     let mut output = Vec::with_capacity(serialized.len().saturating_add(256));
     let mut segment_index = 0usize;
+    let mut active_key_encrypted = false;
     for line in serialized.split_inclusive(|byte| *byte == b'\n') {
-        if line.starts_with(b"#EXT-X-MAP:")
-            && let Some(Some(key)) = map_encryption_keys.get(segment_index)
-        {
-            output.extend_from_slice(b"#EXT-X-KEY:");
-            key.write_attributes_to(&mut output)
-                .map_err(|_| ManifestError::Serialize)?;
-            output.push(b'\n');
+        if line.starts_with(b"#EXT-X-MAP:") {
+            match map_encryption_keys.get(segment_index).and_then(Option::as_ref) {
+                Some(key) => {
+                    output.extend_from_slice(b"#EXT-X-KEY:");
+                    key.write_attributes_to(&mut output)
+                        .map_err(|_| ManifestError::Serialize)?;
+                    output.push(b'\n');
+                    active_key_encrypted = key.method != KeyMethod::None;
+                }
+                None if active_key_encrypted => {
+                    // The writer repeats EXT-X-MAP for each segment. If the
+                    // map was clear in the source, the preceding segment's
+                    // media key must be reset before that repeated MAP.
+                    output.extend_from_slice(b"#EXT-X-KEY:METHOD=NONE\n");
+                    active_key_encrypted = false;
+                }
+                None => {}
+            }
         }
         output.extend_from_slice(line);
+        if let Some(attributes) = line.strip_prefix(b"#EXT-X-KEY:") {
+            active_key_encrypted = hls_attribute_value(attributes, b"METHOD")
+                .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
+        }
         if line.starts_with(b"#EXTINF:") {
             segment_index = segment_index
                 .checked_add(1)

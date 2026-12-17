@@ -7463,6 +7463,13 @@ segment-1.m4s
 "#;
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("clear-map AES-128 playlist should be planned");
+        let first_segment_uri = plan
+            .local_playlist
+            .segments
+            .first()
+            .expect("first media segment is planned")
+            .uri
+            .clone();
         let bytes = plan
             .local_playlist_bytes()
             .expect("clear-map playlist should serialize");
@@ -7472,7 +7479,9 @@ segment-1.m4s
         let first_key = playlist
             .find("#EXT-X-KEY:METHOD=AES-128")
             .expect("first media key");
-        let first_segment = playlist.find("segment-0.m4s").expect("first segment");
+        let first_segment = playlist
+            .find(&first_segment_uri)
+            .expect("first localized segment");
         let reset = playlist
             .find("#EXT-X-KEY:METHOD=NONE")
             .expect("clear map must reset the preceding media key");

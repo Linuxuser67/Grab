@@ -7366,6 +7366,43 @@ shared.ts
     }
 
     #[test]
+    fn encrypted_fmp4_map_keeps_its_key_before_the_map_tag() {
+        let map_iv = "0x00000000000000000000000000000001";
+        let segment_iv = "0x00000000000000000000000000000002";
+        let body = format!(
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV={map_iv}\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV={segment_iv}\n#EXTINF:1.0,\nsegment.m4s\n#EXT-X-ENDLIST\n"
+        );
+        let plan = plan_hls_media_playlist(BASE_URL, body.as_bytes())
+            .expect("encrypted fMP4 map and media segment should be planned");
+        let key_resources = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == HlsResourceKind::Key)
+            .count();
+        assert_eq!(key_resources, 1, "the shared key URI is fetched once");
+
+        let bytes = plan
+            .local_playlist_bytes()
+            .expect("encrypted fMP4 playlist should serialize");
+        let playlist = String::from_utf8(bytes).expect("local playlist is UTF-8");
+        let map_key_position = playlist
+            .find(map_iv)
+            .expect("map encryption IV is preserved");
+        let map_position = playlist
+            .find("#EXT-X-MAP:")
+            .expect("initialization map is preserved");
+        let segment_key_position = playlist
+            .find(segment_iv)
+            .expect("media segment encryption IV is preserved");
+        let segment_position = playlist
+            .find("#EXTINF:")
+            .expect("media segment follows its key tag");
+        assert!(map_key_position < map_position);
+        assert!(map_position < segment_key_position);
+        assert!(segment_key_position < segment_position);
+    }
+
+    #[test]
     fn aes_128_key_url_is_absolutized_for_ffmpeg() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

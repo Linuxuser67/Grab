@@ -7258,6 +7258,59 @@ third.m4s
     }
 
     #[test]
+    fn encrypted_map_key_order_must_survive_local_playlist_serialization() {
+        let encrypted_map_key_before_map = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+segment.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, encrypted_map_key_before_map).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the parser library serializes MAP before KEY, which would make this encrypted map appear clear"
+        );
+
+        let rotated_key_before_map = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+segment-a.m4s
+#EXT-X-KEY:METHOD=AES-128,URI="key-b.bin",IV=0x00000000000000000000000000000002
+#EXT-X-MAP:URI="init-b.mp4"
+#EXTINF:4,
+segment-b.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, rotated_key_before_map).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the rewritten MAP would otherwise inherit key-a rather than key-b"
+        );
+
+        let map_before_key_rotation = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+segment-a.m4s
+#EXT-X-MAP:URI="init-b.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key-b.bin",IV=0x00000000000000000000000000000002
+#EXTINF:4,
+segment-b.m4s
+#EXT-X-ENDLIST
+"#;
+        assert!(
+            plan_hls_media_playlist(BASE_URL, map_before_key_rotation).is_ok(),
+            "MAP before KEY preserves the source key active at the initialization section"
+        );
+    }
+
+    #[test]
     fn rejects_encrypted_map_when_the_active_key_was_declared_on_an_earlier_segment() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

@@ -1155,6 +1155,7 @@ impl LlHlsPlanBuilder {
             }),
             inherited_variables: Vec::new().into_boxed_slice(),
             independent_segments: false,
+            map_encryption_keys: vec![None; local_playlist.segments.len()].into_boxed_slice(),
         })
     }
 }

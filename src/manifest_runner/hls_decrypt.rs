@@ -1,0 +1,86 @@
+//! Native AES-128-CBC decryption for encrypted HLS segments.
+//!
+//! Live destination-part appending needs decrypted segment bytes before
+//! checkpointing; this module is the pure transform: key/IV validation,
+//! CBC decryption, and strict PKCS#7 unpadding. Any failure is an error
+//! and callers must not append partial plaintext.
+
+/// Decrypt one complete AES-128-CBC HLS segment (PKCS#7 padded).
+pub(crate) fn decrypt_aes128_segment(
+    key: &[u8],
+    iv: &[u8],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, String> {
+    let _ = (key, iv, ciphertext);
+    Err("AES-128 segment decryption is not implemented yet".to_string())
+}
+
+/// Derive the implicit IV for a segment without an explicit `IV`
+/// attribute: the segment's media sequence number as a 128-bit
+/// big-endian integer (RFC 8216 \u{00A7}5.2).
+pub(crate) fn implicit_iv(media_sequence: u64) -> [u8; 16] {
+    let _ = media_sequence;
+    [0; 16]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: [u8; 16] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+        0x0f,
+    ];
+    const IV: [u8; 16] = [
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
+        0x1f,
+    ];
+    // openssl enc -aes-128-cbc -K <KEY hex> -iv <IV hex> over the 47-byte
+    // plaintext 0x47 || 0x00..=0x2d (PKCS#7 padded to 48 bytes).
+    const PLAINTEXT: [u8; 47] = [
+        0x47, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+        0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c,
+        0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b,
+        0x2c, 0x2d,
+    ];
+    const CIPHERTEXT: [u8; 48] = [
+        0xf5, 0xf0, 0x64, 0xab, 0x6d, 0x40, 0xa3, 0x40, 0x5a, 0x9e, 0x92, 0x38, 0x5d, 0xfc, 0x64, 0x0d,
+        0x50, 0x15, 0xb4, 0x0f, 0x31, 0x17, 0x48, 0x2f, 0xe6, 0xaa, 0x57, 0x6a, 0x82, 0x4d, 0x3b, 0x9d,
+        0x8e, 0x02, 0x4a, 0x34, 0x64, 0x39, 0x19, 0xc4, 0x1c, 0xb4, 0x4c, 0x61, 0x84, 0x6b, 0x2a, 0xb2,
+    ];
+
+    #[test]
+    fn decrypts_a_pkcs7_padded_segment() {
+        let plain = decrypt_aes128_segment(&KEY, &IV, &CIPHERTEXT).expect("known vector");
+        assert_eq!(plain, PLAINTEXT);
+    }
+
+    #[test]
+    fn rejects_bad_padding_and_wrong_keystream() {
+        let mut corrupted = CIPHERTEXT;
+        *corrupted.last_mut().expect("non-empty vector") ^= 0xff;
+        assert!(decrypt_aes128_segment(&KEY, &IV, &corrupted).is_err());
+        let wrong_key = [0xff; 16];
+        assert!(decrypt_aes128_segment(&wrong_key, &IV, &CIPHERTEXT).is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_inputs() {
+        assert!(decrypt_aes128_segment(&KEY[..15], &IV, &CIPHERTEXT).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV[..15], &CIPHERTEXT).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV, &CIPHERTEXT[..47]).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV, &[]).is_err());
+    }
+
+    #[test]
+    fn implicit_iv_is_the_big_endian_media_sequence() {
+        assert_eq!(implicit_iv(0), [0; 16]);
+        let mut expected = [0u8; 16];
+        expected[14] = 0x01;
+        expected[15] = 0x02;
+        assert_eq!(implicit_iv(0x0102), expected);
+        let mut expected = [0u8; 16];
+        expected[0..8].copy_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
+        assert_eq!(implicit_iv(0x0102_0304_0506_0708), expected);
+    }
+}

@@ -2002,7 +2002,7 @@ mod destination_part_tests {
 
         let mp4_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4,\n11.m4s\n#EXTINF:4,\n12.m4s\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n11.m4s\n#EXTINF:4,\n12.m4s\n",
         )
         .expect("fMP4 capture starts after an earlier discontinuity");
         let mp4_track =

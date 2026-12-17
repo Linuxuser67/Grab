@@ -93,8 +93,14 @@ enum CheckpointState {
 ///
 /// Each committed resource has a fixed-size SHA-256 record in an append-only
 /// journal. The checkpoint records the durable committed prefix length.
+/// Per-segment byte transform applied before hashing/checkpointing, e.g.
+/// native AES-128 decryption of staged ciphertext segments.
+pub(crate) type SegmentTransform =
+    std::sync::Arc<dyn Fn(&str, &[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
+
 pub(crate) struct OrderedTrackWriter {
     resources: Vec<String>,
+    segment_transform: Option<SegmentTransform>,
     directory: std::path::PathBuf,
     target: std::path::PathBuf,
     part: std::path::PathBuf,
@@ -659,6 +665,7 @@ impl OrderedTrackWriter {
         Ok((
             Some(Self {
                 resources,
+                segment_transform: None,
                 directory: directory.to_path_buf(),
                 target,
                 part,
@@ -683,6 +690,13 @@ impl OrderedTrackWriter {
     #[must_use]
     pub(crate) fn next_resource_index(&self) -> usize {
         self.next_resource_index
+    }
+
+    /// Transform each staged segment's bytes before they are hashed,
+    /// written, and checkpointed. Checkpoint offsets then measure the
+    /// transformed bytes; staged sources are retained for recovery.
+    pub(crate) fn set_segment_transform(&mut self, transform: SegmentTransform) {
+        self.segment_transform = Some(transform);
     }
 
     #[must_use]
@@ -862,6 +876,17 @@ impl OrderedTrackWriter {
         if metadata.len() == 0 || metadata.len() > MAX_RESOURCE_BYTES {
             return Err("A staged manifest segment has an invalid size".to_string());
         }
+        if let Some(transform) = self.segment_transform.clone() {
+            return self
+                .append_transformed_outcome(
+                    &resource_name,
+                    &resource_path,
+                    metadata.len(),
+                    &transform,
+                    abort,
+                )
+                .await;
+        }
         let next_offset = self
             .committed_offset
             .checked_add(metadata.len())
@@ -904,6 +929,70 @@ impl OrderedTrackWriter {
             );
         }
 
+        self.commit_appended_segment(&resource_name, copied, sha256, next_offset)
+            .await
+    }
+
+    /// Transformed variant of the append path: read the whole staged
+    /// segment (already bounded by `MAX_RESOURCE_BYTES`), run it through
+    /// the segment transform, and commit the plaintext bytes. Checkpoint
+    /// offsets measure transformed bytes; a transform failure touches
+    /// neither the part nor the checkpoint.
+    async fn append_transformed_outcome(
+        &mut self,
+        resource_name: &str,
+        resource_path: &std::path::Path,
+        staged_len: u64,
+        transform: &SegmentTransform,
+        abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    ) -> Result<AppendNextOutcome, String> {
+        let ciphertext = tokio::fs::read(resource_path)
+            .await
+            .map_err(|error| format!("Could not read a staged manifest segment: {error}"))?;
+        if ciphertext.len() as u64 != staged_len {
+            return Err(
+                "A staged manifest segment changed while it was being assembled".to_string(),
+            );
+        }
+        let plaintext = transform(resource_name, &ciphertext)?;
+        let next_offset = self
+            .committed_offset
+            .checked_add(plaintext.len() as u64)
+            .filter(|offset| *offset <= MAX_TRACK_BYTES)
+            .ok_or_else(|| "The assembled manifest track exceeds the 1 TiB limit".to_string())?;
+        let mut hashing_output = HashingWriter::new(&mut self.output);
+        let copied = tokio::select! {
+            biased;
+            stop = &mut *abort => {
+                drop(hashing_output);
+                self.output.set_len(self.committed_offset).await
+                    .map_err(|error| format!("Could not roll back an interrupted manifest write: {error}"))?;
+                self.output.sync_all().await
+                    .map_err(|error| format!("Could not sync the interrupted manifest track: {error}"))?;
+                return Ok(AppendNextOutcome::Stopped(
+                    crate::video::stop_intent_or_pause(stop),
+                ));
+            }
+            result = hashing_output.write_all(&plaintext) => {
+                result
+                    .map(|()| plaintext.len() as u64)
+                    .map_err(|error| format!("Could not append a manifest segment in order: {error}"))?
+            }
+        };
+        let sha256 = hashing_output.finish();
+        self.commit_appended_segment(resource_name, copied, sha256, next_offset)
+            .await
+    }
+
+    /// Sync, journal, and checkpoint one appended segment whose bytes are
+    /// already written to the part (shared by the copy and transform paths).
+    async fn commit_appended_segment(
+        &mut self,
+        resource_name: &str,
+        copied: u64,
+        sha256: String,
+        next_offset: u64,
+    ) -> Result<AppendNextOutcome, String> {
         self.output
             .sync_all()
             .await
@@ -939,7 +1028,7 @@ impl OrderedTrackWriter {
         self.committed_offset = next_offset;
         self.next_resource_index = next_resource_index;
         if self.checkpoint_policy == CheckpointPolicy::RetainAfterPublish {
-            remove_committed_source_file_after_commit(&self.directory.join(&resource_name)).await?;
+            remove_committed_source_file_after_commit(&self.directory.join(resource_name)).await?;
         }
         Ok(AppendNextOutcome::Committed)
     }

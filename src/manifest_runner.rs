@@ -30,8 +30,6 @@ use crate::media_types::{
 };
 
 mod dash_live;
-// Wired into the live writer by the AES-128 live-follow-up PRs.
-#[allow(dead_code)]
 mod hls_decrypt;
 mod hls_live;
 mod hls_subtitle;

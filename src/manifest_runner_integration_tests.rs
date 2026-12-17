@@ -3238,8 +3238,8 @@ async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
     }
 
     const KEY: [u8; 16] = [
-        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
-        0x0e, 0x0f,
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+        0x0f,
     ];
     const IV: [u8; 16] = [
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
@@ -3288,10 +3288,13 @@ async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
         .arg(&plaintext_playlist_path)
         .output()
         .expect("generate plaintext MPEG-TS HLS fixture");
-    assert_command_succeeded(&generated, "FFmpeg failed to generate plaintext HLS fixture");
+    assert_command_succeeded(
+        &generated,
+        "FFmpeg failed to generate plaintext HLS fixture",
+    );
 
-    let plaintext_playlist = std::fs::read(&plaintext_playlist_path)
-        .expect("read generated plaintext HLS playlist");
+    let plaintext_playlist =
+        std::fs::read(&plaintext_playlist_path).expect("read generated plaintext HLS playlist");
     let source = m3u8_rs::parse_media_playlist_res(&plaintext_playlist)
         .expect("parse generated plaintext HLS playlist");
     assert!(
@@ -3311,8 +3314,7 @@ async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
         let ciphertext = encrypt_segment(&KEY, &IV, &plaintext);
         let offset =
             u64::try_from(ciphertext_resource.len()).expect("ciphertext fixture offset fits u64");
-        let length =
-            u64::try_from(ciphertext.len()).expect("ciphertext segment length fits u64");
+        let length = u64::try_from(ciphertext.len()).expect("ciphertext segment length fits u64");
         ciphertext_resource.extend_from_slice(&ciphertext);
         ranged_playlist.push_str(&format!(
             "#EXTINF:{},\n#EXT-X-BYTERANGE:{length}@{offset}\nshared.ts\n",

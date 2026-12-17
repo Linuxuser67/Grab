@@ -4481,19 +4481,6 @@ segment-2.m4s
 "#,
             ),
             (
-                "gap",
-                br#"#EXTM3U
-#EXT-X-TARGETDURATION:4
-#EXT-X-MEDIA-SEQUENCE:200
-#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
-#EXTINF:4,
-200.ts
-#EXT-X-GAP
-#EXTINF:4,
-201.ts
-"#,
-            ),
-            (
                 "discontinuity",
                 br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

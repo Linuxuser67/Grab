@@ -1085,6 +1085,20 @@ impl HlsLiveAccumulator {
             .segments
             .iter()
             .any(|segment| segment.uri.starts_with("segment-ll-"));
+        // Local typed playlists cannot prove whether MAP preceded KEY in the
+        // source. METHOD=NONE can also be the only retained trace of a key
+        // that protected an earlier MAP, so do not resume ambiguous journals.
+        let has_initialization_map = playlist
+            .segments
+            .iter()
+            .any(|segment| segment.map.is_some());
+        let has_key_state = playlist
+            .segments
+            .iter()
+            .any(|segment| segment.key.is_some());
+        if has_initialization_map && has_key_state {
+            return Err(ManifestError::UnsupportedEncryption);
+        }
         let mut seen_resources = HashSet::new();
         let mut seen_key_resources = HashSet::new();
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
@@ -1130,7 +1144,6 @@ impl HlsLiveAccumulator {
                     }
                 } else {
                     if key.method != KeyMethod::AES128
-                        || (segment.map.is_some() && key.iv.is_none())
                         || key
                             .keyformat
                             .as_deref()
@@ -2784,22 +2797,20 @@ enum HlsPlaylistKind {
     Media,
 }
 
-/// Return the KEYFORMAT of one EXT-X-KEY attribute list (implicit
-/// "identity" when absent), quote-aware like the other attribute scans.
-fn hls_key_keyformat(attributes: &[u8]) -> Vec<u8> {
-    fn entry_format(entry: &[u8]) -> Option<Vec<u8>> {
+/// Return one attribute value from an HLS attribute list, respecting quoted commas.
+fn hls_attribute_value<'a>(attributes: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    fn entry_value<'a>(entry: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
         let entry = entry.trim_ascii();
         let equals = entry.iter().position(|byte| *byte == b'=')?;
-        if entry[..equals].trim_ascii() != b"KEYFORMAT" {
+        if entry[..equals].trim_ascii() != name {
             return None;
         }
         let value = entry[equals + 1..].trim_ascii();
-        let value = if value.len() >= 2 && value[0] == b'"' && value[value.len() - 1] == b'"' {
-            &value[1..value.len() - 1]
+        if value.len() >= 2 && value[0] == b'"' && value[value.len() - 1] == b'"' {
+            Some(&value[1..value.len() - 1])
         } else {
-            value
-        };
-        Some(value.to_vec())
+            Some(value)
+        }
     }
 
     let mut quoted = false;
@@ -2808,15 +2819,22 @@ fn hls_key_keyformat(attributes: &[u8]) -> Vec<u8> {
         match byte {
             b'"' => quoted = !quoted,
             b',' if !quoted => {
-                if let Some(format) = entry_format(&attributes[start..index]) {
-                    return format;
+                if let Some(value) = entry_value(&attributes[start..index], name) {
+                    return Some(value);
                 }
                 start = index + 1;
             }
             _ => {}
         }
     }
-    entry_format(&attributes[start..]).unwrap_or_else(|| b"identity".to_vec())
+    entry_value(&attributes[start..], name)
+}
+
+/// Return the KEYFORMAT of one EXT-X-KEY attribute list (implicit identity).
+fn hls_key_keyformat(attributes: &[u8]) -> Vec<u8> {
+    hls_attribute_value(attributes, b"KEYFORMAT")
+        .unwrap_or(b"identity")
+        .to_vec()
 }
 
 /// Return true when an attribute list contains the same attribute name twice.
@@ -2916,6 +2934,7 @@ fn validate_rfc8216_playlist_structure(
     let mut saw_media_segment = false;
     let mut saw_discontinuity = false;
     let mut key_format_since_uri: Option<Vec<u8>> = None;
+    let mut active_key_is_encrypted = false;
 
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
@@ -2935,6 +2954,12 @@ fn validate_rfc8216_playlist_structure(
         let attributes = line.get(tag_end + 1..).unwrap_or_default();
 
         if playlist_kind == HlsPlaylistKind::Media && tag == b"#EXT-X-KEY" {
+            // MAP inherits the key that is active at the point where the MAP
+            // tag appears, not the key attached later to its media segment.
+            // Treat malformed/missing METHOD as encrypted and fail closed.
+            active_key_is_encrypted =
+                hls_attribute_value(attributes, b"METHOD") != Some(&b"NONE"[..]);
+
             // Parallel KEY tags with different KEYFORMATs for one segment
             // exceed the single-active-key model; fall back instead of
             // depending on parser last-wins order. Same-format repeats are
@@ -2947,6 +2972,12 @@ fn validate_rfc8216_playlist_structure(
                 }
                 Some(_) => {}
             }
+        }
+        if playlist_kind == HlsPlaylistKind::Media
+            && tag == b"#EXT-X-MAP"
+            && active_key_is_encrypted
+        {
+            return Err(ManifestError::UnsupportedEncryption);
         }
 
         let is_master_tag = tag == b"#EXT-X-MEDIA"
@@ -3535,9 +3566,6 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
                 }
             } else {
                 if key.method != KeyMethod::AES128 {
-                    return Err(ManifestError::UnsupportedEncryption);
-                }
-                if segment.map.is_some() && key.iv.is_none() {
                     return Err(ManifestError::UnsupportedEncryption);
                 }
                 if key
@@ -7309,13 +7337,14 @@ one.ts
     }
 
     #[test]
-    fn carries_active_key_and_map_to_following_segments() {
+    fn clear_map_before_implicit_iv_aes_key_is_preserved_across_segments() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
-#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
-#EXTINF:2,
-first.ts
 #EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:2,
+first.m4s
 #EXTINF:2,
 second.m4s
 #EXTINF:2,
@@ -7323,7 +7352,7 @@ third.m4s
 #EXT-X-ENDLIST
 "#;
         let plan = plan_hls_media_playlist(BASE_URL, body)
-            .expect("key and map scope should persist after their tags");
+            .expect("a clear MAP declared before the AES key needs no explicit IV");
 
         let bytes = plan
             .local_playlist_bytes()
@@ -7331,20 +7360,229 @@ third.m4s
         let parsed =
             m3u8_rs::parse_media_playlist_res(&bytes).expect("serialized playlist should parse");
         assert_eq!(parsed.segments.len(), 3);
-        assert!(
-            parsed
-                .segments
-                .iter()
-                .all(|segment| segment.key.as_ref().is_some_and(|key| key
-                    .uri
-                    .as_deref()
-                    .is_some_and(|uri| uri.starts_with("key-"))))
-        );
-        assert!(parsed.segments[0].map.is_none());
-        let first_map = parsed.segments[1].map.as_ref().map(|map| map.uri.as_str());
-        let second_map = parsed.segments[2].map.as_ref().map(|map| map.uri.as_str());
+        assert!(parsed.segments.iter().all(|segment| {
+            segment
+                .key
+                .as_ref()
+                .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+        }));
+        let first_map = parsed.segments[0].map.as_ref().map(|map| map.uri.as_str());
+        let second_map = parsed.segments[1].map.as_ref().map(|map| map.uri.as_str());
+        let third_map = parsed.segments[2].map.as_ref().map(|map| map.uri.as_str());
         assert_eq!(first_map, second_map);
+        assert_eq!(second_map, third_map);
         assert!(first_map.is_some_and(|uri| uri.starts_with("init-")));
+    }
+
+    #[test]
+    fn encrypted_map_key_order_must_survive_local_playlist_serialization() {
+        let encrypted_map_key_before_map = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+segment.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, encrypted_map_key_before_map).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the parser library serializes MAP before KEY, which would make this encrypted map appear clear"
+        );
+
+        let rotated_key_before_map = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+segment-a.m4s
+#EXT-X-KEY:METHOD=AES-128,URI="key-b.bin",IV=0x00000000000000000000000000000002
+#EXT-X-MAP:URI="init-b.mp4"
+#EXTINF:4,
+segment-b.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, rotated_key_before_map).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the rewritten MAP would otherwise inherit key-a rather than key-b"
+        );
+
+        let map_before_key_rotation = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+segment-a.m4s
+#EXT-X-MAP:URI="init-b.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key-b.bin",IV=0x00000000000000000000000000000002
+#EXTINF:4,
+segment-b.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, map_before_key_rotation).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the typed playlist cannot retain the MAP's original key across a later key rotation"
+        );
+        let repeated_map_after_key_rotation = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+segment-a.m4s
+#EXT-X-MAP:URI="init-b.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key-b.bin",IV=0x00000000000000000000000000000002
+#EXTINF:4,
+segment-b.m4s
+#EXTINF:4,
+segment-c.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, repeated_map_after_key_rotation).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the serializer re-emits MAP for each segment, so a later segment would see key-b instead of the map's original key-a"
+        );
+    }
+
+    #[test]
+    fn encrypted_map_remains_unsupported_when_key_is_reset_before_media() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init-a.mp4"
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+segment-a.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "METHOD=NONE after MAP must not hide that the initialization section was encrypted"
+        );
+    }
+
+    #[test]
+    fn non_aes_encrypted_map_is_rejected_when_key_is_reset_before_media() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="sample-key.bin"
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+segment.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "METHOD=NONE must not hide an unsupported key method that protected the MAP"
+        );
+    }
+
+    #[test]
+    fn local_live_journal_restore_rejects_encrypted_initialization_maps() {
+        let init_url =
+            Url::parse("https://cdn.example.test/init.mp4").expect("valid init resource URL");
+        let key_url =
+            Url::parse("https://cdn.example.test/key.bin").expect("valid key resource URL");
+        let segment_url =
+            Url::parse("https://cdn.example.test/200.m4s").expect("valid segment resource URL");
+        let init_name = resource_filename("init", None, &init_url, None);
+        let key_name = resource_filename_exact_url("key", None, &key_url, None);
+        let segment_name = resource_filename("segment", Some(200), &segment_url, None);
+        let body = format!(
+            r#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="{init_name}"
+#EXT-X-KEY:METHOD=AES-128,URI="{key_name}",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+{segment_name}
+#EXT-X-ENDLIST
+"#
+        );
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(body.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption)
+        );
+    }
+
+    #[test]
+    fn local_live_journal_restore_rejects_map_with_reset_key_state() {
+        let init_url =
+            Url::parse("https://cdn.example.test/init.mp4").expect("valid init resource URL");
+        let segment_url =
+            Url::parse("https://cdn.example.test/200.m4s").expect("valid segment resource URL");
+        let init_name = resource_filename("init", None, &init_url, None);
+        let segment_name = resource_filename("segment", Some(200), &segment_url, None);
+        let body = format!(
+            r#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="{init_name}"
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+{segment_name}
+#EXT-X-ENDLIST
+"#
+        );
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(body.as_bytes()).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "a reset key tag cannot prove the carried initialization map was clear in the source"
+        );
+    }
+
+    #[test]
+    fn live_clear_map_with_aes_segments_stays_on_the_staged_path() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+200.m4s
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("a clear live MAP before the key should remain supported");
+        assert!(plan.is_live);
+        assert!(
+            !plan.is_aes128_mpegts_live_candidate(),
+            "fMP4 maps must not use the destination-part MPEG-TS append path"
+        );
+        let update = HlsLiveAccumulator::new()
+            .prepare_update(&plan)
+            .expect("the staged live-playlist fallback should retain a clear MAP");
+        assert!(update.initial_playlist.is_some());
+    }
+
+    #[test]
+    fn live_encrypted_initialization_map_is_rejected_before_capture() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+200.m4s
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the MAP is declared while AES-128 is active"
+        );
     }
 
     #[test]

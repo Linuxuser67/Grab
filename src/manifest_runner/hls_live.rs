@@ -949,13 +949,16 @@ fn live_capture_output(video: &LiveHlsTrack, audio: Option<&LiveHlsTrack>) -> Li
 /// Whether `plan` still fits the track's destination-part layout. No
 /// destination configured is vacuously eligible. fMP4 delta snapshots may
 /// omit EXT-X-MAP (carried forward); a different init, discontinuity, or
-/// ranged/encrypted segment loses eligibility.
+/// ranged/otherwise-encrypted segment loses eligibility. Identity
+/// AES-128 TS stays eligible: segments are decrypted before append.
 fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool {
     let Some(destination) = track.destination_part.as_ref() else {
         return true;
     };
     match destination.format {
-        TrackFileFormat::Ts => plan.is_plain_mpegts_presentation(),
+        TrackFileFormat::Ts => {
+            plan.is_plain_mpegts_presentation() || plan.is_aes128_mpegts_live_candidate()
+        }
         TrackFileFormat::Mp4 => match plan.single_staged_init_filename() {
             Some(init) => track
                 .accumulator
@@ -1002,26 +1005,120 @@ fn live_hls_track_uses_plain_mpegts_resource_plan(track: &LiveHlsTrack) -> bool 
     track.accumulator.plain_mpegts_resource_names().is_some()
 }
 
-async fn append_live_hls_destination_part(
+fn live_hls_track_uses_aes128_mpegts_resource_plan(track: &LiveHlsTrack) -> bool {
+    track.accumulator.aes128_mpegts_resource_names().is_some()
+}
+
+/// Build the per-segment decrypt transform for an AES-128 track from its
+/// retained local playlist: staged key URI + explicit or media-sequence
+/// IV per segment filename. Clear segments are absent from the map and
+/// pass through unchanged. `None` when the retained playlist cannot
+/// supply complete parameters (caller retires the destination part).
+fn aes128_segment_transform(
     track: &LiveHlsTrack,
+) -> Option<crate::manifest_writer::SegmentTransform> {
+    let playlist = track.accumulator.local_playlist()?;
+    let base_sequence = playlist.media_sequence;
+    let mut params: std::collections::HashMap<String, (String, [u8; 16])> =
+        std::collections::HashMap::new();
+    for (index, segment) in playlist.segments.iter().enumerate() {
+        let Some(key) = segment.key.as_ref() else {
+            continue;
+        };
+        if key.method != m3u8_rs::KeyMethod::AES128 {
+            continue;
+        }
+        let uri = key.uri.as_deref()?;
+        if !crate::file_names::is_single_component(uri) {
+            return None;
+        }
+        let iv = match key.iv.as_deref() {
+            Some(hex) => super::hls_decrypt::parse_iv_hex(hex).ok()?,
+            None => super::hls_decrypt::implicit_iv(base_sequence + index as u64),
+        };
+        params.insert(segment.uri.clone(), (uri.to_string(), iv));
+    }
+    let directory = track.directory.clone();
+    let key_cache: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    Some(std::sync::Arc::new(
+        move |name: &str, ciphertext: &[u8]| -> Result<Vec<u8>, String> {
+            let Some((key_uri, iv)) = params.get(name) else {
+                return Ok(ciphertext.to_vec());
+            };
+            let key = {
+                let mut cache = key_cache
+                    .lock()
+                    .map_err(|_| "AES-128 key cache lock poisoned".to_string())?;
+                match cache.get(key_uri) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let bytes = std::fs::read(directory.join(key_uri)).map_err(|error| {
+                            format!("Could not read the staged AES-128 key: {error}")
+                        })?;
+                        let cached = std::sync::Arc::new(bytes);
+                        cache.insert(key_uri.clone(), cached.clone());
+                        cached
+                    }
+                }
+            };
+            super::hls_decrypt::decrypt_aes128_segment(&key, iv, ciphertext)
+        },
+    ))
+}
+
+async fn append_live_hls_destination_part(
+    track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
     let Some(destination) = track.destination_part.as_ref() else {
         return Ok(None);
     };
-    let resources = match destination.format {
-        TrackFileFormat::Ts => track.accumulator.plain_mpegts_resource_names(),
-        TrackFileFormat::Mp4 => track.accumulator.fmp4_destination_resource_names(),
-        TrackFileFormat::Vtt => None,
-    }
-    .ok_or_else(|| {
-        ManifestRunError::Failed(
-            "The live HLS recording no longer matches its destination part".to_string(),
-        )
-    })?;
+    let item_id = destination.item_id;
+    let (resources, encrypted) = match destination.format {
+        TrackFileFormat::Ts => {
+            if let Some(names) = track.accumulator.plain_mpegts_resource_names() {
+                (names, false)
+            } else if let Some(names) = track.accumulator.aes128_mpegts_resource_names() {
+                (names, true)
+            } else {
+                return Err(ManifestRunError::Failed(
+                    "The live HLS recording no longer matches its destination part".to_string(),
+                ));
+            }
+        }
+        TrackFileFormat::Mp4 => (
+            track
+                .accumulator
+                .fmp4_destination_resource_names()
+                .ok_or_else(|| {
+                    ManifestRunError::Failed(
+                        "The live HLS recording no longer matches its destination part".to_string(),
+                    )
+                })?,
+            false,
+        ),
+        TrackFileFormat::Vtt => {
+            return Err(ManifestRunError::Failed(
+                "The live HLS recording no longer matches its destination part".to_string(),
+            ));
+        }
+    };
     if resources.is_empty() {
         return Ok(None);
     }
+    let segment_transform = if encrypted {
+        match aes128_segment_transform(track) {
+            Some(transform) => Some(transform),
+            None => {
+                retire_live_destination_part(track).await;
+                return Ok(None);
+            }
+        }
+    } else {
+        None
+    };
 
     let (writer, _) =
         crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
@@ -1038,6 +1135,9 @@ async fn append_live_hls_destination_part(
     let Some(mut writer) = writer else {
         return Ok(None);
     };
+    if let Some(transform) = segment_transform {
+        writer.set_segment_transform(transform);
+    }
 
     if writer.next_resource_index() > resources.len() {
         return Err(ManifestRunError::Failed(
@@ -1046,14 +1146,27 @@ async fn append_live_hls_destination_part(
     }
 
     while writer.next_resource_index() < resources.len() {
-        match writer
-            .append_next_outcome(abort)
-            .await
-            .map_err(ManifestRunError::Failed)?
-        {
-            crate::manifest_writer::AppendNextOutcome::Committed => {}
-            crate::manifest_writer::AppendNextOutcome::Stopped(intent) => {
+        match writer.append_next_outcome(abort).await {
+            Ok(crate::manifest_writer::AppendNextOutcome::Committed) => {}
+            Ok(crate::manifest_writer::AppendNextOutcome::Stopped(intent)) => {
                 return Ok(Some(intent));
+            }
+            Err(error) => {
+                if encrypted {
+                    // Decryption/append failure mid-recording: retire the
+                    // destination part and keep recording via the staged
+                    // playlist (finalized at stop), never failing the
+                    // capture over one bad segment.
+                    tracing::warn!(
+                        item_id,
+                        error = %error,
+                        "encrypted live segment could not be appended; retiring destination part to staged recording"
+                    );
+                    drop(writer);
+                    retire_live_destination_part(track).await;
+                    return Ok(None);
+                }
+                return Err(ManifestRunError::Failed(error));
             }
         }
     }
@@ -1088,7 +1201,9 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
     let Some(video_plan) = read_local_live_hls_plan(source_url, video_dir).await? else {
         return Ok(None);
     };
-    let format = if video_plan.is_plain_mpegts_presentation() {
+    let format = if video_plan.is_plain_mpegts_presentation()
+        || video_plan.is_aes128_mpegts_live_candidate()
+    {
         TrackFileFormat::Ts
     } else if video_plan.single_staged_init_filename().is_some() {
         TrackFileFormat::Mp4
@@ -1120,13 +1235,18 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
         format,
         filename: TrackKind::Video.part_filename(format),
     });
-    if let Some(intent) = append_live_hls_destination_part(&video, abort).await? {
+    if let Some(intent) = append_live_hls_destination_part(&mut video, abort).await? {
         return Ok(Some(intent));
     }
 
     if has_audio && let Some(audio_plan) = read_local_live_hls_plan(source_url, audio_dir).await? {
         let audio_format = match format {
-            TrackFileFormat::Ts if audio_plan.is_plain_mpegts_presentation() => TrackFileFormat::Ts,
+            TrackFileFormat::Ts
+                if audio_plan.is_plain_mpegts_presentation()
+                    || audio_plan.is_aes128_mpegts_live_candidate() =>
+            {
+                TrackFileFormat::Ts
+            }
             TrackFileFormat::Mp4 if audio_plan.single_staged_init_filename().is_some() => {
                 TrackFileFormat::Mp4
             }
@@ -1157,7 +1277,7 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
             format: audio_format,
             filename: TrackKind::Audio.part_filename(audio_format),
         });
-        if let Some(intent) = append_live_hls_destination_part(&audio, abort).await? {
+        if let Some(intent) = append_live_hls_destination_part(&mut audio, abort).await? {
             return Ok(Some(intent));
         }
     }
@@ -1407,7 +1527,13 @@ pub(super) async fn run_live_hls_tracks(
     let fmp4_parts = !plain_ts_parts
         && video_plan.single_staged_init_filename().is_some()
         && audio_plan.is_none_or(|plan| plan.single_staged_init_filename().is_some());
-    let mut use_destination_parts = plain_ts_parts || fmp4_parts;
+    let aes128_ts_parts = !plain_ts_parts
+        && !fmp4_parts
+        && video_plan.is_aes128_mpegts_live_candidate()
+        && audio_plan.is_none_or(|plan| {
+            plan.is_plain_mpegts_presentation() || plan.is_aes128_mpegts_live_candidate()
+        });
+    let mut use_destination_parts = plain_ts_parts || fmp4_parts || aes128_ts_parts;
     if use_destination_parts && plain_ts_parts {
         use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(&video);
         if use_destination_parts && let Some(track) = audio.as_ref() {
@@ -1426,7 +1552,14 @@ pub(super) async fn run_live_hls_tracks(
                 .is_some();
         }
     }
-    let destination_format = if plain_ts_parts {
+    if use_destination_parts && aes128_ts_parts {
+        use_destination_parts = live_hls_track_uses_aes128_mpegts_resource_plan(&video);
+        if use_destination_parts && let Some(track) = audio.as_ref() {
+            use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track)
+                || live_hls_track_uses_aes128_mpegts_resource_plan(track);
+        }
+    }
+    let destination_format = if plain_ts_parts || aes128_ts_parts {
         TrackFileFormat::Ts
     } else {
         TrackFileFormat::Mp4
@@ -1470,13 +1603,13 @@ pub(super) async fn run_live_hls_tracks(
     downloaded.store(retained_bytes, Ordering::Relaxed);
     ensure_manifest_mux_spaces(staging, destination_dir, retained_bytes)?;
     if use_destination_parts {
-        if let Some(intent) = append_live_hls_destination_part(&video, abort).await? {
+        if let Some(intent) = append_live_hls_destination_part(&mut video, abort).await? {
             return Ok(LiveHlsCapture::new(
                 stop_capture_outcome(intent),
                 live_capture_output(&video, audio.as_ref()),
             ));
         }
-        if let Some(audio) = audio.as_ref()
+        if let Some(audio) = audio.as_mut()
             && let Some(intent) = append_live_hls_destination_part(audio, abort).await?
         {
             return Ok(LiveHlsCapture::new(
@@ -2953,7 +3086,7 @@ mod destination_part_tests {
         };
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         assert_eq!(
-            append_live_hls_destination_part(&track, &mut abort)
+            append_live_hls_destination_part(&mut track, &mut abort)
                 .await
                 .expect("append initial live HLS window"),
             None
@@ -2999,7 +3132,7 @@ mod destination_part_tests {
             .await
             .expect("persist extended local HLS playlist");
         assert_eq!(
-            append_live_hls_destination_part(&track, &mut abort)
+            append_live_hls_destination_part(&mut track, &mut abort)
                 .await
                 .expect("append next live HLS window"),
             None
@@ -3019,7 +3152,7 @@ mod destination_part_tests {
             .expect("restore saved live HLS capture");
         resumed.destination_part = Some(destination_state);
         assert_eq!(
-            append_live_hls_destination_part(&resumed, &mut abort)
+            append_live_hls_destination_part(&mut resumed, &mut abort)
                 .await
                 .expect("resume already committed HLS part"),
             None
@@ -3273,7 +3406,7 @@ mod destination_part_tests {
         };
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
         assert_eq!(
-            append_live_hls_destination_part(&track, &mut abort)
+            append_live_hls_destination_part(&mut track, &mut abort)
                 .await
                 .expect("append initial LL window"),
             None
@@ -3315,7 +3448,7 @@ mod destination_part_tests {
             .await
             .expect("persist extended local LL playlist");
         assert_eq!(
-            append_live_hls_destination_part(&track, &mut abort)
+            append_live_hls_destination_part(&mut track, &mut abort)
                 .await
                 .expect("append next LL window"),
             None
@@ -3332,7 +3465,7 @@ mod destination_part_tests {
             .expect("restore saved LL capture");
         resumed.destination_part = Some(destination_state);
         assert_eq!(
-            append_live_hls_destination_part(&resumed, &mut abort)
+            append_live_hls_destination_part(&mut resumed, &mut abort)
                 .await
                 .expect("resume already committed LL part"),
             None

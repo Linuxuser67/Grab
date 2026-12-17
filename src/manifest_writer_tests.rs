@@ -30,6 +30,101 @@ fn resource_checkpoint(bytes: &[u8]) -> CommittedResource {
 }
 
 #[tokio::test]
+async fn segment_transform_applies_before_checkpoint_and_failure_rolls_back() {
+    let root = test_directory();
+    let staging = root.join("staging");
+    let track_directory = staging.join("video");
+    let destination = root.join("destination");
+    tokio::fs::create_dir_all(&track_directory)
+        .await
+        .expect("create track staging");
+    tokio::fs::create_dir_all(&destination)
+        .await
+        .expect("create destination");
+    let output = destination.join("recording.mp4");
+    crate::manifest_destination::ensure_plan(&staging, &output, 78, false, false)
+        .expect("create destination plan");
+    // The transform drops a leading marker byte (like PKCS#7 unpadding
+    // shrinks a ciphertext segment), so committed lengths must track the
+    // transformed bytes, never the staged lengths.
+    tokio::fs::write(track_directory.join("first.bin"), b"ahello")
+        .await
+        .expect("write first resource");
+    tokio::fs::write(track_directory.join("bad.bin"), b"aaraa")
+        .await
+        .expect("write failing resource");
+    let resources = vec!["first.bin".to_string(), "bad.bin".to_string()];
+    let (_stop_tx, mut abort) = stop_channel();
+    let (Some(mut writer), _) = OrderedTrackWriter::open_appendable_destination_part(
+        resources.clone(),
+        &track_directory,
+        &staging,
+        "video-track.mp4",
+        &output,
+        78,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .await
+    .expect("open appendable destination part") else {
+        panic!("a fresh destination part must return an active writer");
+    };
+    writer.set_segment_transform(std::sync::Arc::new(|name: &str, bytes: &[u8]| {
+        if name == "bad.bin" {
+            Err("transform refused".to_string())
+        } else {
+            Ok(bytes[1..].to_vec())
+        }
+    }));
+    assert!(writer.append_next(&mut abort).await.expect("append first"));
+    let part = crate::manifest_destination::part_path(
+        &staging,
+        &output,
+        78,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .expect("resolve destination part");
+    assert_eq!(
+        tokio::fs::read(&part).await.expect("read part"),
+        b"hello",
+        "the part holds transformed bytes"
+    );
+    assert_eq!(
+        crate::manifest_writer::committed_resource_prefix_at(
+            &resources,
+            &track_directory,
+            "video-track.mp4",
+            &part,
+        )
+        .await
+        .expect("verify committed prefix"),
+        vec![resource_checkpoint(b"hello")],
+        "checkpoint lengths track transformed bytes"
+    );
+
+    assert!(
+        writer.append_next(&mut abort).await.is_err(),
+        "a transform failure must refuse the append"
+    );
+    assert_eq!(
+        tokio::fs::read(&part)
+            .await
+            .expect("read part after failure"),
+        b"hello",
+        "a failed transform leaves the part byte-identical"
+    );
+    let committed = crate::manifest_writer::committed_resource_prefix_at(
+        &resources,
+        &track_directory,
+        "video-track.mp4",
+        &part,
+    )
+    .await
+    .expect("verify committed prefix after failure");
+    assert_eq!(committed.len(), 1, "checkpoint did not advance on failure");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+}
+
+#[tokio::test]
 async fn appendable_destination_writer_resumes_after_the_resource_plan_grows() {
     let root = test_directory();
     let staging = root.join("staging");

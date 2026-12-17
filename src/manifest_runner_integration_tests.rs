@@ -100,6 +100,29 @@ fn assert_has_audio_and_video(ffprobe: &Path, output: &Path) {
     );
 }
 
+fn assert_has_audio_packets(ffprobe: &Path, input: &Path) {
+    let probe = Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "packet=size",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(input)
+        .output()
+        .expect("probe audio packets in HLS media");
+    assert_command_succeeded(&probe, "ffprobe could not inspect HLS audio packets");
+    assert!(
+        probe.stdout.iter().any(|byte| !byte.is_ascii_whitespace()),
+        "HLS media has an audio stream declaration but no readable audio packets: {}",
+        input.display()
+    );
+}
+
 fn shift_fragmented_mp4_decode_times(path: &Path, delta: u64) {
     fn shift_boxes(bytes: &mut [u8], start: usize, end: usize, delta: u64, shifted: &mut usize) {
         let mut cursor = start;
@@ -3482,6 +3505,7 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
         "FFmpeg failed to generate plaintext fMP4 HLS fixture",
     );
     assert_has_audio_and_video(Path::new("ffprobe"), &plaintext_playlist_path);
+    assert_has_audio_packets(Path::new("ffprobe"), &plaintext_playlist_path);
 
     let plaintext_playlist =
         std::fs::read(&plaintext_playlist_path).expect("read generated plaintext fMP4 playlist");
@@ -3600,6 +3624,7 @@ async fn encrypted_hls_fmp4_init_map_and_segments_are_decrypted_by_ffmpeg() {
     // This separates HLS resource decryption/demux from output stream mapping.
     let localized_playlist = staging.join("local.m3u8");
     assert_has_audio_and_video(Path::new("ffprobe"), &localized_playlist);
+    assert_has_audio_packets(Path::new("ffprobe"), &localized_playlist);
 
     let output = root.path().join("decrypted.mp4");
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();

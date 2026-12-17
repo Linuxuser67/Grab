@@ -998,7 +998,7 @@ fn serialize_hls_playlist(
         }
         output.extend_from_slice(line);
         if let Some(attributes) = line.strip_prefix(b"#EXT-X-KEY:") {
-            active_key_encrypted = hls_attribute_value(attributes.trim_ascii(), b"METHOD")
+            active_key_encrypted = hls_ll::hls_attribute_value(attributes.trim_ascii(), b"METHOD")
                 .is_none_or(|method| !method.eq_ignore_ascii_case(b"NONE"));
         }
         if line.starts_with(b"#EXTINF:") {

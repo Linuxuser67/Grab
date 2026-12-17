@@ -1085,8 +1085,14 @@ impl HlsLiveAccumulator {
         // Local typed playlists cannot prove whether MAP preceded KEY in the
         // source. METHOD=NONE can also be the only retained trace of a key
         // that protected an earlier MAP, so do not resume ambiguous journals.
-        let has_initialization_map = playlist.segments.iter().any(|segment| segment.map.is_some());
-        let has_key_state = playlist.segments.iter().any(|segment| segment.key.is_some());
+        let has_initialization_map = playlist
+            .segments
+            .iter()
+            .any(|segment| segment.map.is_some());
+        let has_key_state = playlist
+            .segments
+            .iter()
+            .any(|segment| segment.key.is_some());
         if has_initialization_map && has_key_state {
             return Err(ManifestError::UnsupportedEncryption);
         }

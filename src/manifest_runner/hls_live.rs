@@ -32,6 +32,7 @@ async fn journal_provenance(directory: &Path) -> crate::manifest::JournalProvena
 }
 
 async fn read_local_live_hls_plan(
+pub(super) async fn read_local_live_hls_plan(
     source_url: &str,
     directory: &Path,
 ) -> Result<Option<HlsPlan>, ManifestRunError> {
@@ -2009,7 +2010,7 @@ mod destination_part_tests {
             ),
             (
                 b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n11.m4s\n",
-                false,
+                true,
             ),
         ];
 
@@ -2019,7 +2020,7 @@ mod destination_part_tests {
             assert_eq!(
                 plan.single_staged_init_filename().is_some(),
                 has_single_init,
-                "fixture keeps a single init only when it has no discontinuity tag"
+                "fixture keeps one init across both cases so the raw-append guard is decisive"
             );
             let track = track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
             assert!(

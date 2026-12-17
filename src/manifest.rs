@@ -2300,9 +2300,7 @@ fn hls_discontinuity_timeline(playlist: &MediaPlaylist) -> Option<HlsDiscontinui
     for (segment, epoch) in playlist.segments.iter().zip(epochs) {
         let start_micros = if uses_absolute_clock {
             if let Some(program_date_time) = segment.program_date_time.as_ref() {
-                let timestamp = program_date_time.timestamp_micros();
-                expected_program_micros = Some(timestamp);
-                timestamp
+                program_date_time.timestamp_micros()
             } else {
                 expected_program_micros?
             }
@@ -2347,17 +2345,19 @@ fn hls_discontinuity_timelines_match(
     let Some(audio_timeline) = hls_discontinuity_timeline(audio) else {
         return false;
     };
-    let video_has_transitions = video.segments.iter().any(|segment| segment.discontinuity);
-    let audio_has_transitions = audio.segments.iter().any(|segment| segment.discontinuity);
+    let video_has_discontinuity_history = video.discontinuity_sequence != 0
+        || video.segments.iter().any(|segment| segment.discontinuity);
+    let audio_has_discontinuity_history = audio.discontinuity_sequence != 0
+        || audio.segments.iter().any(|segment| segment.discontinuity);
 
     if (video_is_live || audio_is_live)
         && (!video_timeline.uses_absolute_clock || !audio_timeline.uses_absolute_clock)
-        && (video_has_transitions || audio_has_transitions)
+        && (video_has_discontinuity_history || audio_has_discontinuity_history)
     {
         return false;
     }
     if video_timeline.uses_absolute_clock != audio_timeline.uses_absolute_clock
-        && (video_has_transitions || audio_has_transitions)
+        && (video_has_discontinuity_history || audio_has_discontinuity_history)
     {
         return false;
     }
@@ -6368,9 +6368,19 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n#EXTINF:4,\n203.ts\n",
         )
         .expect("renumbered live snapshot");
+        let initial_epochs = hls_discontinuity_epochs(&initial.local_playlist)
+            .expect("initial segment epochs");
+        let renumbered_epochs = hls_discontinuity_epochs(&renumbered.local_playlist)
+            .expect("renumbered segment epochs");
         assert_eq!(
-            hls_standard_live_segment_identity(&initial.local_playlist.segments[1]),
-            hls_standard_live_segment_identity(&renumbered.local_playlist.segments[0]),
+            hls_standard_live_segment_identity(
+                &initial.local_playlist.segments[1],
+                initial_epochs[1],
+            ),
+            hls_standard_live_segment_identity(
+                &renumbered.local_playlist.segments[0],
+                renumbered_epochs[0],
+            ),
             "standard live resource identity must ignore the staged filename's MSN prefix"
         );
         let update = accumulator

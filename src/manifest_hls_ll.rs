@@ -246,7 +246,10 @@ fn hls_attribute<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<HlsAt
     None
 }
 
-pub(super) fn hls_attribute_value<'a>(attributes: &'a [u8], expected_name: &[u8]) -> Option<&'a [u8]> {
+pub(super) fn hls_attribute_value<'a>(
+    attributes: &'a [u8],
+    expected_name: &[u8],
+) -> Option<&'a [u8]> {
     match hls_attribute(attributes, expected_name) {
         Some(HlsAttribute::Value(value)) => Some(value),
         Some(HlsAttribute::MissingValue) | None => None,
@@ -3397,9 +3400,12 @@ segment.ts
         let playlist = String::from_utf8(bytes).expect("playlist is UTF-8");
 
         let first_map = playlist.find("#EXT-X-MAP:").expect("first map");
-        let first_key = playlist.find("#EXT-X-KEY:METHOD=AES-128").expect("first media key");
+        let first_key = playlist
+            .find("#EXT-X-KEY:METHOD=AES-128")
+            .expect("first media key");
         let first_segment = playlist.find("7.m4s").expect("first segment");
-        let reset = playlist.find("#EXT-X-KEY:METHOD=NONE")
+        let reset = playlist
+            .find("#EXT-X-KEY:METHOD=NONE")
             .expect("clear map must reset the preceding media key");
         let second_map = playlist[first_map + 1..]
             .find("#EXT-X-MAP:")

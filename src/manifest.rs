@@ -7349,6 +7349,26 @@ segment-a.m4s
     }
 
     #[test]
+    fn local_live_journal_restore_rejects_map_with_reset_key_state() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-MAP:URI="init-200.mp4"
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+segment-200.m4s
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "a reset key tag cannot prove the carried initialization map was clear in the source"
+        );
+    }
+
+    #[test]
     fn live_aes128_initialization_maps_stay_on_the_fallback_path() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:6

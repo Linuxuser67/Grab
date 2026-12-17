@@ -7614,9 +7614,7 @@ segment-1.m4s
             None
         );
         assert!(
-            HlsLiveAccumulator::new()
-                .prepare_update(&plan)
-                .is_ok(),
+            HlsLiveAccumulator::new().prepare_update(&plan).is_ok(),
             "clear initialization sections remain valid for staged live capture"
         );
     }

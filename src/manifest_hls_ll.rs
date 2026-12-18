@@ -1907,11 +1907,9 @@ mod tests {
 #EXT-X-PART:DURATION=0.5,URI="11.1.m4s"
 #EXTINF:1.0,
 11.m4s
-#EXT-X-PART:DURATION=0.5,URI="12.0.m4s",INDEPENDENT=YES
 #EXT-X-PART:DURATION=0.5,URI="12.1.m4s"
 #EXTINF:1.0,
 12.m4s
-#EXT-X-PART:DURATION=0.5,URI="13.0.m4s",INDEPENDENT=YES
 "#;
 
         let initial = plan_hls_media_playlist(BASE, initial_body)

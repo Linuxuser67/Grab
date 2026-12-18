@@ -2019,7 +2019,20 @@ mod destination_part_tests {
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:4,\n11.ts\n#EXTINF:4,\n12.ts\n",
         )
         .expect("sliding playlist after the discontinuity tag was removed");
-        let track = track_with_destination_part(&plan, TrackFileFormat::Ts, "video-track.ts");
+        let mut track = track_with_destination_part(&plan, TrackFileFormat::Ts, "video-track.ts");
+        let retained = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:4,\n10.ts\n",
+        )
+        .expect("retained pre-discontinuity MPEG-TS segment");
+        let update = track
+            .accumulator
+            .prepare_update(&retained)
+            .expect("prepare retained pre-discontinuity segment");
+        track
+            .accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit retained pre-discontinuity segment");
 
         assert!(
             !live_destination_plan_eligible(&track, &plan),
@@ -2040,15 +2053,34 @@ mod destination_part_tests {
             ),
         ];
 
-        for (body, has_single_init) in cases {
+        for (body, slid_boundary) in cases {
             let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
                 .expect("valid fMP4 playlist with discontinuity metadata");
-            assert_eq!(
-                plan.single_staged_init_filename().is_some(),
-                has_single_init,
-                "fixture keeps one init across both cases so the raw-append guard is decisive"
+            assert!(
+                plan.resources.iter().any(|resource| {
+                    resource.kind == crate::manifest::HlsResourceKind::InitMap
+                }),
+                "both cases retain the same whole-file init resource"
             );
-            let track = track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
+            let mut track =
+                track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
+            if slid_boundary {
+                let retained = crate::manifest::plan_hls_media_playlist(
+                    BASE_URL,
+                    b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4,\n10.m4s\n",
+                )
+                .expect("retained pre-discontinuity fMP4 segment");
+                let update = track
+                    .accumulator
+                    .prepare_update(&retained)
+                    .expect("prepare retained pre-discontinuity fMP4 segment");
+                track
+                    .accumulator
+                    .commit_update_with_budget(update, 0, 0)
+                    .expect("commit retained pre-discontinuity fMP4 segment");
+            } else {
+                assert!(plan.local_playlist.segments[0].discontinuity);
+            }
             assert!(
                 !live_destination_plan_eligible(&track, &plan),
                 "raw fMP4 appending must stop at an actual or slid-out discontinuity"

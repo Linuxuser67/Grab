@@ -1536,6 +1536,148 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
 }
 
 #[tokio::test]
+async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts() {
+    let root = TempRoot::new("live-discontinuity-mismatch");
+    let video_dir = root.path().join("video");
+    let audio_dir = root.path().join("audio");
+    let destination = root.path().join("recording.mp4");
+    crate::manifest_destination::ensure_plan(root.path(), &destination, 0, true, false)
+        .expect("persist saved live HLS destination plan with both tracks");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create video staging");
+    tokio::fs::create_dir_all(&audio_dir)
+        .await
+        .expect("create audio staging");
+
+    let video_source = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/video.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:1,\nv0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\nv1.ts\n",
+    )
+    .expect("plan video rendition with a discontinuity");
+    let audio_source = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/audio.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:1,\na0.ts\n#EXTINF:1,\na1.ts\n",
+    )
+    .expect("plan audio rendition without the discontinuity");
+    for resource in &video_source.resources {
+        tokio::fs::write(video_dir.join(&resource.filename), b"committed-video-resource")
+            .await
+            .expect("stage video resource");
+    }
+    for resource in &audio_source.resources {
+        tokio::fs::write(audio_dir.join(&resource.filename), b"committed-audio-resource")
+            .await
+            .expect("stage audio resource");
+    }
+
+    let mut video_accumulator = HlsLiveAccumulator::new();
+    let video_update = video_accumulator
+        .prepare_update(&video_source)
+        .expect("prepare video capture");
+    video_accumulator
+        .commit_update_with_budget(video_update, 0, 0)
+        .expect("commit video capture");
+    tokio::fs::write(
+        video_dir.join("local.m3u8"),
+        video_accumulator
+            .local_playlist_bytes()
+            .expect("serialize video capture"),
+    )
+    .await
+    .expect("persist video capture playlist");
+
+    let mut audio_accumulator = HlsLiveAccumulator::new();
+    let audio_update = audio_accumulator
+        .prepare_update(&audio_source)
+        .expect("prepare audio capture");
+    audio_accumulator
+        .commit_update_with_budget(audio_update, 0, 0)
+        .expect("commit audio capture");
+    tokio::fs::write(
+        audio_dir.join("local.m3u8"),
+        audio_accumulator
+            .local_playlist_bytes()
+            .expect("serialize audio capture"),
+    )
+    .await
+    .expect("persist audio capture playlist");
+
+    for track in [TrackKind::Video, TrackKind::Audio] {
+        let mut part = crate::manifest_destination::open_owned_part(
+            root.path(),
+            &destination,
+            0,
+            track,
+        )
+        .expect("create owned destination part");
+        use std::io::Write as _;
+        part.write_all(b"partial-raw-track-bytes")
+            .expect("write partial destination part");
+        part.sync_all().expect("sync partial destination part");
+    }
+    let video_part = crate::manifest_destination::part_path_async(
+        root.path().to_path_buf(),
+        destination.clone(),
+        0,
+        TrackKind::Video,
+    )
+    .await
+    .expect("resolve owned video part");
+    let audio_part = crate::manifest_destination::part_path_async(
+        root.path().to_path_buf(),
+        destination.clone(),
+        0,
+        TrackKind::Audio,
+    )
+    .await
+    .expect("resolve owned audio part");
+    assert!(tokio::fs::try_exists(&video_part).await.expect("inspect video part"));
+    assert!(tokio::fs::try_exists(&audio_part).await.expect("inspect audio part"));
+
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let result = prepare_live_hls_finalization(ManifestLiveHlsFinalization {
+        transfer: LiveManifestTransfer {
+            client: &client,
+            resource_retry_client: None,
+            concurrency: 1,
+            tx: &tx,
+            downloaded: &downloaded,
+        },
+        source_url: "https://origin.example.test/master.m3u8",
+        dest_dir: root.path(),
+        destination: &destination,
+        item_id: 0,
+        staging: root.path(),
+        finish_only: true,
+        video: &video_source,
+        audio: Some(&audio_source),
+        video_dir: &video_dir,
+        audio_dir: &audio_dir,
+        has_audio: true,
+        guarded_child_hosts: &mut guarded_child_hosts,
+        abort: &mut abort,
+    })
+    .await;
+    assert!(
+        matches!(result, Err(ManifestRunError::Unsupported(_))),
+        "incompatible live discontinuity timelines must be rejected"
+    );
+    assert!(
+        !tokio::fs::try_exists(&video_part).await.expect("inspect video part"),
+        "the video destination part must not survive rejected finalization"
+    );
+    assert!(
+        !tokio::fs::try_exists(&audio_part).await.expect("inspect audio part"),
+        "the surviving audio destination part must not survive rejected finalization"
+    );
+}
+
+#[tokio::test]
 async fn finish_keeps_video_when_live_audio_has_no_committed_segments() {
     let root = TempRoot::new("live-finish-no-audio");
     let video_dir = root.path().join("video");

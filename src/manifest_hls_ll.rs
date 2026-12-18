@@ -854,7 +854,7 @@ struct LlHlsPlanBuilder {
     first_visible_sequence: u64,
     plan: PlanAcc,
     map_filenames: HashMap<(String, Option<ManifestByteRange>), String>,
-    active_map: Option<broadcast_hls::MapTag>,
+    active_map: Option<broadcast_hls::SharedMap>,
     pending_discontinuity: bool,
 }
 
@@ -1547,7 +1547,7 @@ fn plan_range(
 
 fn plan_map(
     base_url: &Url,
-    map: Option<&broadcast_hls::MapTag>,
+    map: Option<&broadcast_hls::SharedMap>,
     resources: &mut Vec<HlsResource>,
     filenames: &mut HashMap<(String, Option<ManifestByteRange>), String>,
 ) -> Result<Option<LocalMap>, ManifestError> {

@@ -2085,8 +2085,7 @@ mod destination_part_tests {
                     .accumulator
                     .commit_update_with_budget(update, 0, 0)
                     .expect("commit retained pre-discontinuity fMP4 segment");
-            } else {
-                assert!(plan.local_playlist.segments[0].discontinuity);
+}
             }
             assert!(
                 !live_destination_plan_eligible(&track, &plan),

@@ -926,11 +926,11 @@ impl OrderedTrackWriter {
                     "The assembled manifest track exceeds the 1 TiB limit".to_string(),
                 )
             })?;
-        let mut input = tokio::fs::File::open(&resource_path).await.map_err(|error| {
-            AppendSegmentError::Io(format!(
-                "Could not open a staged manifest segment: {error}"
-            ))
-        })?;
+        let mut input = tokio::fs::File::open(&resource_path)
+            .await
+            .map_err(|error| {
+                AppendSegmentError::Io(format!("Could not open a staged manifest segment: {error}"))
+            })?;
 
         let mut hashing_output = HashingWriter::new(&mut self.output);
         let copied = tokio::select! {
@@ -994,9 +994,7 @@ impl OrderedTrackWriter {
         abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     ) -> Result<AppendNextOutcome, AppendSegmentError> {
         let ciphertext = tokio::fs::read(resource_path).await.map_err(|error| {
-            AppendSegmentError::Io(format!(
-                "Could not read a staged manifest segment: {error}"
-            ))
+            AppendSegmentError::Io(format!("Could not read a staged manifest segment: {error}"))
         })?;
         if ciphertext.len() as u64 != staged_len {
             return Err(AppendSegmentError::Io(
@@ -1012,9 +1010,7 @@ impl OrderedTrackWriter {
             tokio::task::spawn_blocking(move || transform(&resource_name_owned, ciphertext))
                 .await
                 .map_err(|error| {
-                    AppendSegmentError::Transform(format!(
-                        "segment transform task failed: {error}"
-                    ))
+                    AppendSegmentError::Transform(format!("segment transform task failed: {error}"))
                 })?;
         let plaintext = joined.map_err(AppendSegmentError::Transform)?;
         let next_offset = self

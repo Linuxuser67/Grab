@@ -1141,7 +1141,7 @@ async fn append_live_hls_destination_part(
 
     let (writer, _) =
         crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
-            resources.clone(),
+            resources.to_vec(),
             &track.directory,
             &destination.staging,
             destination.filename,

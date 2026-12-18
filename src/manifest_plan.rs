@@ -181,11 +181,27 @@ impl ManifestLookup {
                     })
                 })
                 .collect(),
-            NativeManifest::HlsMedia(_) => vec![ManifestChoice {
+            NativeManifest::HlsMedia(plan) => vec![ManifestChoice {
                 key: "hls-media".into(),
-                label: gettext("Source playlist"),
-                height: None,
-                bandwidth: None,
+                label: match &plan.media_probe {
+                    Some(probe) => join_label_parts(
+                        resolution_label(
+                            Some(u64::from(probe.width)),
+                            Some(u64::from(probe.height)),
+                        ),
+                        bitrate_label(probe.bandwidth_bps),
+                        codec_label(probe.codec.as_deref()),
+                    ),
+                    None => gettext("Source playlist"),
+                },
+                height: plan
+                    .media_probe
+                    .as_ref()
+                    .map(|probe| u64::from(probe.height)),
+                bandwidth: plan
+                    .media_probe
+                    .as_ref()
+                    .and_then(|probe| probe.bandwidth_bps),
             }],
             NativeManifest::Dash(dash) => dash
                 .video_representations
@@ -1414,6 +1430,31 @@ video/1080p.m3u8
         for codec in ["vp8", "vorbis", "theora", "mp4a", "wvtt", ""] {
             assert_eq!(hls_mp4_codec_kind(codec), None, "{codec}");
         }
+    }
+
+    #[test]
+    fn media_playlist_choice_uses_probed_dimensions() {
+        let mut plan = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/media.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg0.ts\n#EXT-X-ENDLIST\n",
+        )
+        .expect("media playlist should plan");
+        plan.media_probe = Some(crate::manifest::MediaProbeInfo {
+            width: 1280,
+            height: 720,
+            codec: Some("h264".to_string()),
+            bandwidth_bps: Some(4_200_000),
+        });
+        let lookup = ManifestLookup {
+            source_url: "https://cdn.example.test/media.m3u8".to_string(),
+            content_type_identified: false,
+            manifest: NativeManifest::HlsMedia(Box::new(plan)),
+        };
+        let choices = lookup.choices();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].label, "720p · 4.2 Mb/s · h264");
+        assert_eq!(choices[0].height, Some(720));
+        assert_eq!(choices[0].bandwidth, Some(4_200_000));
     }
 
     #[test]

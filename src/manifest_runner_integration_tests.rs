@@ -1645,32 +1645,10 @@ async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts(
             .expect("inspect audio part")
     );
 
-    let client = fixture_client();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
-    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-    let result = prepare_live_hls_finalization(ManifestLiveHlsFinalization {
-        transfer: LiveManifestTransfer {
-            client: &client,
-            resource_retry_client: None,
-            concurrency: 1,
-            tx: &tx,
-            downloaded: &downloaded,
-        },
+    let result = validate_live_hls_finalization_timeline(LiveHlsFinalizationTimelineContext {
         source_url: "https://origin.example.test/master.m3u8",
-        dest_dir: root.path(),
-        destination: &destination,
-        item_id: 0,
-        staging: root.path(),
-        finish_only: true,
-        video: &video_source,
-        audio: Some(&audio_source),
         video_dir: &video_dir,
         audio_dir: &audio_dir,
-        has_audio: true,
-        guarded_child_hosts: &mut guarded_child_hosts,
-        abort: &mut abort,
     })
     .await;
     assert!(

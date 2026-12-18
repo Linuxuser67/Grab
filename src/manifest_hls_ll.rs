@@ -1978,7 +1978,11 @@ mod tests {
         let update = accumulator
             .prepare_update(&next)
             .expect("the next LL-HLS MSN is contiguous without overlap");
-        assert_eq!(update.new_segments.len(), 2);
+        assert_eq!(
+            update.new_segments.len(),
+            3,
+            "the update includes the completed next MSN and its available trailing part"
+        );
         accumulator
             .commit_update_with_budget(update, 0, 0)
             .expect("commit the no-overlap LL-HLS update");
@@ -1994,7 +1998,7 @@ mod tests {
         assert_eq!(
             crate::manifest::hls_discontinuity_epochs(captured)
                 .expect("captured LL-HLS segment epochs"),
-            [4, 4, 5, 5]
+            [4, 4, 5, 5, 5]
         );
         let serialized = accumulator
             .local_playlist_bytes()

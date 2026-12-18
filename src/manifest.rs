@@ -3899,6 +3899,77 @@ video.m3u8
     }
 
     #[test]
+    fn rejects_ll_hls_media_only_tags_in_multivariant_playlists() {
+        let media_only_tags = [
+            "#EXT-X-PART-INF:PART-TARGET=0.5\\n",
+            "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n",
+            "#EXT-X-PART:DURATION=0.5,URI=\\"part.m4s\\"\\n",
+            "#EXT-X-BITRATE:1000\\n",
+            "#EXT-X-SKIP:SKIPPED-SEGMENTS=1\\n",
+            "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\\"part.m4s\\"\\n",
+            "#EXT-X-RENDITION-REPORT:URI=\\"peer.m3u8\\",LAST-MSN=1\\n",
+        ];
+
+        for tag in media_only_tags {
+            let body =
+                format!("#EXTM3U\\n{tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\\nvideo.m3u8\\n");
+            assert!(
+                validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Master)
+                    .is_err(),
+                "media-only tag {tag:?} must not appear in a multivariant playlist"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_repeated_part_inf_server_control_and_skip_tags() {
+        let duplicate_media_tags = [
+            (
+                "#EXT-X-PART-INF:PART-TARGET=0.5\\n#EXT-X-PART-INF:PART-TARGET=0.5\\n",
+                "EXT-X-PART-INF",
+            ),
+            (
+                "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO\\n",
+                "EXT-X-SERVER-CONTROL",
+            ),
+            (
+                "#EXT-X-SKIP:SKIPPED-SEGMENTS=1\\n#EXT-X-SKIP:SKIPPED-SEGMENTS=2\\n",
+                "EXT-X-SKIP",
+            ),
+        ];
+
+        for (tags, name) in duplicate_media_tags {
+            let body = format!(
+                "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:10\\n{tags}#EXTINF:1,\\nsegment.ts\\n"
+            );
+            assert!(
+                validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Media)
+                    .is_err(),
+                "{name} must not occur more than once in a media playlist"
+            );
+        }
+    }
+
+    #[test]
+    fn permits_multiple_partial_segments_and_rendition_reports() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="10.0.m4s"
+#EXT-X-PART:DURATION=0.5,URI="10.1.m4s"
+#EXT-X-RENDITION-REPORT:URI="audio.m3u8",LAST-MSN=10
+#EXT-X-RENDITION-REPORT:URI="video.m3u8",LAST-MSN=10
+"#;
+
+        assert!(
+            validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media).is_ok(),
+            "repeatable segment and metadata tags must remain repeatable"
+        );
+    }
+
+    #[test]
     fn rejects_playlists_without_extm3u_first_line_or_with_bom() {
         // RFC 8216 Sections 4.1 and 4.3.1.1: EXTM3U MUST be the first line
         // and playlist files MUST NOT contain a BOM.

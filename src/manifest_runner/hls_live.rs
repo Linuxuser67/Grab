@@ -1002,11 +1002,41 @@ fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool 
     let Some(destination) = track.destination_part.as_ref() else {
         return true;
     };
-    // Both MPEG-TS and fMP4 destination appending are raw byte assembly. A
-    // non-zero DSEQ is retained evidence of a boundary even after the source
-    // EXT-X-DISCONTINUITY tag has slid out of the current live window.
-    if plan.has_discontinuity_history() {
+    // Destination-part assembly is valid only while the capture remains
+    // within one uninterrupted epoch. A non-zero source DSEQ alone is safe
+    // when capture starts in that epoch; only a boundary within the selected
+    // window or a change from the committed tail makes raw appending unsafe.
+    if plan
+        .local_playlist()
+        .segments
+        .iter()
+        .any(|segment| segment.discontinuity)
+    {
         return false;
+    }
+    let Some(incoming_epoch) = crate::manifest::hls_discontinuity_epochs(plan.local_playlist())
+        .ok()
+        .and_then(|epochs| epochs.first().copied())
+    else {
+        return false;
+    };
+    if let Some(captured) = track.accumulator.local_playlist() {
+        if captured
+            .segments
+            .iter()
+            .any(|segment| segment.discontinuity)
+        {
+            return false;
+        }
+        let Some(captured_epoch) = crate::manifest::hls_discontinuity_epochs(captured)
+            .ok()
+            .and_then(|epochs| epochs.last().copied())
+        else {
+            return false;
+        };
+        if incoming_epoch != captured_epoch {
+            return false;
+        }
     }
     match destination.format {
         TrackFileFormat::Ts => {

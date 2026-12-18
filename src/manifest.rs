@@ -620,8 +620,7 @@ impl HlsPlan {
     /// and staged key resources) with live scope. Complete ordinary Media
     /// Segment byte ranges are staged separately and use the same decryptor;
     /// byte-ranged keys and non-TS resources remain excluded. LL-HLS stays out,
-    /// and discontinuities, discontinuity sequences,
-    /// init maps, and gaps are rejected for the initial implementation so
+    /// and discontinuities, init maps, and gaps are rejected for the initial implementation so
     /// those recordings keep the staged-playlist path. Clear segments
     /// after a rotation to `METHOD=NONE` qualify (pass-through), while
     /// all-clear playlists do not (the plain candidate covers them).
@@ -649,7 +648,6 @@ impl HlsPlan {
         };
         if playlist.lines().any(|line| {
             line == "#EXT-X-DISCONTINUITY"
-                || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
                 || line.starts_with("#EXT-X-BYTERANGE:")
                 || line.starts_with("#EXT-X-MAP:")
                 || line == "#EXT-X-GAP"
@@ -795,9 +793,9 @@ impl HlsPlan {
             return false;
         };
 
-        !playlist.lines().any(|line| {
-            line == "#EXT-X-DISCONTINUITY" || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
-        })
+        !playlist
+            .lines()
+            .any(|line| line == "#EXT-X-DISCONTINUITY")
     }
 
     /// The one staged init filename when every segment shares a single
@@ -901,7 +899,6 @@ impl HlsPlan {
                 || line.starts_with("#EXT-X-KEY:")
                 || line.starts_with("#EXT-X-BYTERANGE:")
                 || line == "#EXT-X-DISCONTINUITY"
-                || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
                 || line == "#EXT-X-GAP"
         })
     }
@@ -922,17 +919,9 @@ impl HlsPlan {
         hls_discontinuity_timelines_match(&self.local_playlist, true, &other.local_playlist, true)
     }
 
-    /// Whether this local playlist declares or contains a discontinuity.
-    ///
-    /// A non-zero DSEQ may represent a tag that has already slid out of a live
-    /// window, so destination byte-appending must treat it as discontinuous too.
-    pub(crate) fn has_discontinuity_history(&self) -> bool {
-        self.local_playlist.discontinuity_sequence != 0
-            || self
-                .local_playlist
-                .segments
-                .iter()
-                .any(|segment| segment.discontinuity)
+    /// Local media playlist with source discontinuities retained on their segments.
+    pub(crate) fn local_playlist(&self) -> &MediaPlaylist {
+        &self.local_playlist
     }
 
     pub(crate) fn segment_count(&self) -> usize {
@@ -1689,7 +1678,6 @@ impl HlsLiveAccumulator {
                 || line.starts_with("#EXT-X-KEY:")
                 || line.starts_with("#EXT-X-BYTERANGE:")
                 || line == "#EXT-X-DISCONTINUITY"
-                || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
                 || line == "#EXT-X-GAP"
         }) {
             return None;
@@ -1748,7 +1736,6 @@ impl HlsLiveAccumulator {
             line.starts_with("#EXT-X-MAP:")
                 || line.starts_with("#EXT-X-BYTERANGE:")
                 || line == "#EXT-X-DISCONTINUITY"
-                || line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")
                 || line == "#EXT-X-GAP"
         }) {
             return None;

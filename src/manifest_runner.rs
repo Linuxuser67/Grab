@@ -2554,6 +2554,32 @@ async fn cleanup_static_destination_parts_after_fallback(
     Ok(())
 }
 
+struct LiveHlsFinalizationTimelineContext<'a> {
+    source_url: &'a str,
+    video_dir: &'a Path,
+    audio_dir: &'a Path,
+}
+
+/// Validate the saved A/V epoch timelines before FFmpeg consumes the local playlists.
+async fn validate_live_hls_finalization_timeline(
+    context: LiveHlsFinalizationTimelineContext<'_>,
+) -> Result<(), ManifestRunError> {
+    let video_capture =
+        hls_live::read_local_live_hls_plan(context.source_url, context.video_dir).await?;
+    let audio_capture =
+        hls_live::read_local_live_hls_plan(context.source_url, context.audio_dir).await?;
+    if let (Some(video_capture), Some(audio_capture)) =
+        (video_capture.as_ref(), audio_capture.as_ref())
+        && !video_capture.has_compatible_live_discontinuity_epochs(audio_capture)
+    {
+        return Err(ManifestRunError::Unsupported(
+            "The live HLS audio and video discontinuity timelines cannot be safely combined"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Capture live HLS tracks, persist the finish decision, and prepare local playlists.
 ///
 /// The returned stop sender keeps the replacement receiver open while FFmpeg finalizes.
@@ -2671,17 +2697,12 @@ async fn prepare_live_hls_finalization(
         return Ok(LiveCapturePreparation::Stopped(ManifestOutcome::Aborted));
     }
     if has_audio {
-        let video_capture = hls_live::read_local_live_hls_plan(source_url, video_dir).await?;
-        let audio_capture = hls_live::read_local_live_hls_plan(source_url, audio_dir).await?;
-        if let (Some(video_capture), Some(audio_capture)) =
-            (video_capture.as_ref(), audio_capture.as_ref())
-            && !video_capture.has_compatible_live_discontinuity_epochs(audio_capture)
-        {
-            return Err(ManifestRunError::Unsupported(
-                "The live HLS audio and video discontinuity timelines cannot be safely combined"
-                    .to_string(),
-            ));
-        }
+        validate_live_hls_finalization_timeline(LiveHlsFinalizationTimelineContext {
+            source_url,
+            video_dir,
+            audio_dir,
+        })
+        .await?;
     }
     if has_audio && !staged_regular_file_exists(&audio_dir.join("local.m3u8")).await {
         has_audio = false;

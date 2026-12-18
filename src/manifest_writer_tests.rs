@@ -68,11 +68,12 @@ async fn segment_transform_applies_before_checkpoint_and_failure_rolls_back() {
     .expect("open appendable destination part") else {
         panic!("a fresh destination part must return an active writer");
     };
-    writer.set_segment_transform(std::sync::Arc::new(|name: &str, bytes: &[u8]| {
+    writer.set_segment_transform(std::sync::Arc::new(|name: &str, mut bytes: Vec<u8>| {
         if name == "bad.bin" {
             Err("transform refused".to_string())
         } else {
-            Ok(bytes[1..].to_vec())
+            bytes.remove(0);
+            Ok(bytes)
         }
     }));
     assert!(writer.append_next(&mut abort).await.expect("append first"));

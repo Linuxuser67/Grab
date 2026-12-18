@@ -1080,7 +1080,7 @@ fn aes128_segment_transform(
         }
         let iv = match key.iv.as_deref() {
             Some(hex) => super::hls_decrypt::parse_iv_hex(hex).ok()?,
-            None => super::hls_decrypt::implicit_iv(base_sequence + index as u64),
+            None => super::hls_decrypt::implicit_iv_at(base_sequence, index as u64)?,
         };
         params.insert(segment.uri.clone(), (uri.to_string(), iv));
     }
@@ -1089,9 +1089,9 @@ fn aes128_segment_transform(
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>>,
     > = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     Some(std::sync::Arc::new(
-        move |name: &str, ciphertext: &[u8]| -> Result<Vec<u8>, String> {
+        move |name: &str, ciphertext: Vec<u8>| -> Result<Vec<u8>, String> {
             let Some((key_uri, iv)) = params.get(name) else {
-                return Ok(ciphertext.to_vec());
+                return Ok(ciphertext);
             };
             let key = {
                 let mut cache = key_cache

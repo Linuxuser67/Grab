@@ -11,7 +11,7 @@
 pub(crate) fn decrypt_aes128_segment(
     key: &[u8],
     iv: &[u8],
-    ciphertext: &[u8],
+    mut buffer: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
     use aws_lc_rs::cipher::{
         AES_128, DecryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey,
@@ -21,24 +21,25 @@ pub(crate) fn decrypt_aes128_segment(
     let iv_array: [u8; 16] = iv
         .try_into()
         .map_err(|_| format!("AES-128 IV must be 16 bytes, got {}", iv.len()))?;
-    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
+    if buffer.is_empty() || !buffer.len().is_multiple_of(16) {
         return Err(format!(
             "AES-128 ciphertext must be a non-empty multiple of 16 bytes, got {}",
-            ciphertext.len()
+            buffer.len()
         ));
     }
     let unbound = UnboundCipherKey::new(&AES_128, key)
         .map_err(|_| format!("AES-128 key must be 16 bytes, got {}", key.len()))?;
     let decrypting_key = PaddedBlockDecryptingKey::cbc_pkcs7(unbound)
         .map_err(|_| "could not construct the AES-128-CBC decryptor".to_string())?;
-    let mut buffer = ciphertext.to_vec();
-    let plaintext = decrypting_key
+    let plaintext_len = decrypting_key
         .decrypt(
             &mut buffer,
             DecryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&iv_array)),
         )
-        .map_err(|_| "AES-128 decryption or PKCS#7 unpadding failed".to_string())?;
-    Ok(plaintext.to_vec())
+        .map_err(|_| "AES-128 decryption or PKCS#7 unpadding failed".to_string())?
+        .len();
+    buffer.truncate(plaintext_len);
+    Ok(buffer)
 }
 
 /// Parse an explicit `IV` attribute (hex, optional `0x` prefix) into
@@ -71,11 +72,18 @@ pub(crate) fn parse_iv_hex(iv: &str) -> Result<[u8; 16], String> {
 
 /// Derive the implicit IV for a segment without an explicit `IV`
 /// attribute: the segment's media sequence number as a 128-bit
-/// big-endian integer (RFC 8216 \u{00A7}5.2).
+/// big-endian integer (RFC 8216 §5.2).
 pub(crate) fn implicit_iv(media_sequence: u64) -> [u8; 16] {
     let mut iv = [0u8; 16];
     iv[8..].copy_from_slice(&media_sequence.to_be_bytes());
     iv
+}
+
+/// Implicit IV for the segment at `index` after `base_sequence`, or
+/// `None` when the server-controlled base overflows `u64` — callers
+/// retire instead of wrapping to a wrong IV.
+pub(crate) fn implicit_iv_at(base_sequence: u64, index: u64) -> Option<[u8; 16]> {
+    base_sequence.checked_add(index).map(implicit_iv)
 }
 
 #[cfg(test)]
@@ -107,7 +115,7 @@ mod tests {
 
     #[test]
     fn decrypts_a_pkcs7_padded_segment() {
-        let plain = decrypt_aes128_segment(&KEY, &IV, &CIPHERTEXT).expect("known vector");
+        let plain = decrypt_aes128_segment(&KEY, &IV, CIPHERTEXT.to_vec()).expect("known vector");
         assert_eq!(plain, PLAINTEXT);
     }
 
@@ -115,17 +123,17 @@ mod tests {
     fn rejects_bad_padding_and_wrong_keystream() {
         let mut corrupted = CIPHERTEXT;
         *corrupted.last_mut().expect("non-empty vector") ^= 0xff;
-        assert!(decrypt_aes128_segment(&KEY, &IV, &corrupted).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV, corrupted.to_vec()).is_err());
         let wrong_key = [0xff; 16];
-        assert!(decrypt_aes128_segment(&wrong_key, &IV, &CIPHERTEXT).is_err());
+        assert!(decrypt_aes128_segment(&wrong_key, &IV, CIPHERTEXT.to_vec()).is_err());
     }
 
     #[test]
     fn rejects_malformed_inputs() {
-        assert!(decrypt_aes128_segment(&KEY[..15], &IV, &CIPHERTEXT).is_err());
-        assert!(decrypt_aes128_segment(&KEY, &IV[..15], &CIPHERTEXT).is_err());
-        assert!(decrypt_aes128_segment(&KEY, &IV, &CIPHERTEXT[..47]).is_err());
-        assert!(decrypt_aes128_segment(&KEY, &IV, &[]).is_err());
+        assert!(decrypt_aes128_segment(&KEY[..15], &IV, CIPHERTEXT.to_vec()).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV[..15], CIPHERTEXT.to_vec()).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV, CIPHERTEXT[..47].to_vec()).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV, Vec::new()).is_err());
     }
 
     #[test]
@@ -145,6 +153,13 @@ mod tests {
         assert!(parse_iv_hex("0xzz").is_err());
         assert!(parse_iv_hex("0x0011").is_err());
         assert!(parse_iv_hex("").is_err());
+    }
+
+    #[test]
+    fn implicit_iv_at_rejects_sequence_overflow() {
+        assert_eq!(implicit_iv_at(u64::MAX, 1), None);
+        assert_eq!(implicit_iv_at(41, 1), Some(implicit_iv(42)));
+        assert_eq!(implicit_iv_at(0, 0), Some(implicit_iv(0)));
     }
 
     #[test]

@@ -96,7 +96,7 @@ enum CheckpointState {
 /// Per-segment byte transform applied before hashing/checkpointing, e.g.
 /// native AES-128 decryption of staged ciphertext segments.
 pub(crate) type SegmentTransform =
-    std::sync::Arc<dyn Fn(&str, &[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&str, Vec<u8>) -> Result<Vec<u8>, String> + Send + Sync>;
 
 pub(crate) struct OrderedTrackWriter {
     resources: Vec<String>,
@@ -954,7 +954,15 @@ impl OrderedTrackWriter {
                 "A staged manifest segment changed while it was being assembled".to_string(),
             );
         }
-        let plaintext = transform(resource_name, &ciphertext)?;
+        // The transform is CPU work over the whole segment (AES-CBC):
+        // keep it off the async executor. The segment bytes move into
+        // the blocking closure and come back as plaintext.
+        let transform = transform.clone();
+        let resource_name_owned = resource_name.to_string();
+        let plaintext =
+            tokio::task::spawn_blocking(move || transform(&resource_name_owned, ciphertext))
+                .await
+                .map_err(|error| format!("segment transform task failed: {error}"))??;
         let next_offset = self
             .committed_offset
             .checked_add(plaintext.len() as u64)

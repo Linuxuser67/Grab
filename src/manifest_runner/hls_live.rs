@@ -194,10 +194,10 @@ pub(super) async fn load_live_hls_track(
             let journal_stamped = journal_is_stamped(directory).await;
             HlsLiveAccumulator::from_local_playlist_bytes_provenance(&bytes, journal_stamped)
                 .map_err(|error| {
-                ManifestRunError::Failed(format!(
-                    "Could not restore the staged live HLS recording: {error}"
-                ))
-            })?
+                    ManifestRunError::Failed(format!(
+                        "Could not restore the staged live HLS recording: {error}"
+                    ))
+                })?
         }
         None => HlsLiveAccumulator::new(),
     };

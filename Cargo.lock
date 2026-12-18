@@ -349,9 +349,9 @@ dependencies = [
 
 [[package]]
 name = "broadcast-common"
-version = "15.2.0"
+version = "15.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17a182d3a35f597533d7f1013a3be83250fcc18d67b3ea0352db9428b2465d23"
+checksum = "8334b9beabcc060f731cadade5fef3bf48e7543bcc29ea9657ee817fbb357705"
 dependencies = [
  "broadcast-core",
  "erased-serde",
@@ -363,18 +363,18 @@ dependencies = [
 
 [[package]]
 name = "broadcast-core"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f96aea15e982d130f55daeaaf2eb9aa14a532b0e3cc0b74cb5df3d50727bbf1"
+checksum = "93598d05db5bcc2eb6d436d1655d86a3b908c2c04273d4d1b29739812587440e"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "broadcast-hls"
-version = "0.11.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dde31e9a535ab777ca5acc5408172aedd72caad6c0715fda588a4d33e46571d3"
+checksum = "dbbb7eb6b9fa790044d173b1de014bc894815596b37b6afd872ef0157d10454e"
 dependencies = [
  "broadcast-common",
  "broadcast-core",
@@ -748,9 +748,9 @@ dependencies = [
 
 [[package]]
 name = "dash-mpd-core"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2f1873e58873fd9ba503adf0d4c8c7164a6d94ea984c927e5ae7529049218a4"
+checksum = "b3d831ef2ba0beb71607b7a422f8a8df313110a23f3d10dc4e8c236f57a42cbf"
 dependencies = [
  "chrono",
  "iso8601",
@@ -4110,7 +4110,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -184,17 +184,13 @@ impl ManifestLookup {
             NativeManifest::HlsMedia(plan) => vec![ManifestChoice {
                 key: "hls-media".into(),
                 label: match &plan.media_probe {
-                    Some(probe) => format!(
-                        "{} · {}",
-                        gettext("Source playlist"),
-                        join_label_parts(
-                            resolution_label(
-                                Some(u64::from(probe.width)),
-                                Some(u64::from(probe.height)),
-                            ),
-                            bitrate_label(probe.bandwidth_bps),
-                            codec_label(probe.codec.as_deref()),
-                        )
+                    Some(probe) => join_label_parts(
+                        resolution_label(
+                            Some(u64::from(probe.width)),
+                            Some(u64::from(probe.height)),
+                        ),
+                        bitrate_label(probe.bandwidth_bps),
+                        codec_label(probe.codec.as_deref()),
                     ),
                     None => gettext("Source playlist"),
                 },
@@ -1456,12 +1452,7 @@ video/1080p.m3u8
         };
         let choices = lookup.choices();
         assert_eq!(choices.len(), 1);
-        assert!(
-            choices[0].label.starts_with("Source playlist"),
-            "{}",
-            choices[0].label
-        );
-        assert!(choices[0].label.contains("720p"), "{}", choices[0].label);
+        assert_eq!(choices[0].label, "720p · 4.2 Mb/s · h264");
         assert_eq!(choices[0].height, Some(720));
         assert_eq!(choices[0].bandwidth, Some(4_200_000));
     }

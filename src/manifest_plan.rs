@@ -1417,6 +1417,36 @@ video/1080p.m3u8
     }
 
     #[test]
+    fn media_playlist_choice_uses_probed_dimensions() {
+        let mut plan = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/media.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg0.ts\n#EXT-X-ENDLIST\n",
+        )
+        .expect("media playlist should plan");
+        plan.media_probe = Some(crate::manifest::MediaProbeInfo {
+            width: 1280,
+            height: 720,
+            codec: Some("h264".to_string()),
+            bandwidth_bps: Some(4_200_000),
+        });
+        let lookup = ManifestLookup {
+            source_url: "https://cdn.example.test/media.m3u8".to_string(),
+            content_type_identified: false,
+            manifest: NativeManifest::HlsMedia(Box::new(plan)),
+        };
+        let choices = lookup.choices();
+        assert_eq!(choices.len(), 1);
+        assert!(
+            choices[0].label.starts_with("Source playlist"),
+            "{}",
+            choices[0].label
+        );
+        assert!(choices[0].label.contains("720p"), "{}", choices[0].label);
+        assert_eq!(choices[0].height, Some(720));
+        assert_eq!(choices[0].bandwidth, Some(4_200_000));
+    }
+
+    #[test]
     fn hls_video_rendition_selection_resolves_the_selected_angle() {
         let body = br#"#EXTM3U
 #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="angles",NAME="Main",URI="video/main.m3u8",STABLE-RENDITION-ID="main"

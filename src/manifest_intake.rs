@@ -1141,6 +1141,11 @@ async fn lookup_with_client_policy(
     }))
 }
 
+/// Parse ffprobe's JSON stream listing for the first video stream.
+fn parse_ffprobe_stream_info(_json: &str) -> Option<crate::manifest::MediaProbeInfo> {
+    None
+}
+
 #[cfg(test)]
 async fn lookup_with_http_fixture_client(
     client: &reqwest::Client,
@@ -2368,6 +2373,128 @@ video.m3u8
             !is_cacheable_static_manifest(&signed_source_lookup),
             "a query-bearing source MPD must not be cached"
         );
+    }
+
+    #[test]
+    fn parse_ffprobe_stream_info_reads_first_video_stream() {
+        let json = r#"{"streams":[{"codec_type":"audio","codec_name":"aac"},{"codec_type":"video","codec_name":"h264","width":1280,"height":720}],"format":{"bit_rate":"4200000"}}"#;
+        let info = parse_ffprobe_stream_info(json).expect("video stream info");
+        assert_eq!((info.width, info.height), (1280, 720));
+        assert_eq!(info.codec.as_deref(), Some("h264"));
+        assert!(parse_ffprobe_stream_info("{}").is_none());
+        assert!(parse_ffprobe_stream_info("not json").is_none());
+        assert!(
+            parse_ffprobe_stream_info(r#"{"streams":[{"codec_type":"audio"}]}"#).is_none(),
+            "audio-only listings yield no video info"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn media_playlist_lookup_probes_first_segment_for_choice_label() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
+            eprintln!("skipping media probe test without an FFmpeg toolchain");
+            return;
+        };
+        let fixture = tempfile::tempdir().expect("create media probe fixture directory");
+        let segment_path = fixture.path().join("seg0.ts");
+        let generated = tokio::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=1280x720:rate=30",
+                "-t",
+                "2",
+                "-an",
+                "-c:v",
+                "mpeg2video",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&segment_path)
+            .status()
+            .await
+            .expect("run FFmpeg segment generator");
+        assert!(generated.success(), "FFmpeg segment generation failed");
+        let segment = tokio::fs::read(&segment_path)
+            .await
+            .expect("read generated segment");
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind media probe fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\nseg0.ts\n#EXT-X-ENDLIST\n"
+            .to_string();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let accepted =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept())
+                        .await;
+                let Ok(Ok((mut socket, _))) = accepted else {
+                    break;
+                };
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let read = socket
+                        .read(&mut chunk)
+                        .await
+                        .expect("read fixture request");
+                    assert_ne!(read, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let (content_type, payload): (&str, Vec<u8>) =
+                    if request.lines().next().is_some_and(|line| line.contains("seg0.ts")) {
+                        ("video/mp2t", segment.clone())
+                    } else {
+                        ("application/vnd.apple.mpegurl", playlist.as_bytes().to_vec())
+                    };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                socket
+                    .write_all(header.as_bytes())
+                    .await
+                    .expect("write fixture header");
+                socket
+                    .write_all(&payload)
+                    .await
+                    .expect("write fixture body");
+            }
+        });
+
+        let url = format!("http://{address}/playlist.m3u8");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local manifest client");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("media playlist lookup")
+            .expect("media playlist should produce a lookup");
+        server.await.expect("media probe fixture task");
+
+        let choices = lookup.choices();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(
+            choices[0].height,
+            Some(720),
+            "first-segment probe should supply the choice height: {}",
+            choices[0].label
+        );
+        assert!(choices[0].label.contains("720p"), "{}", choices[0].label);
     }
 
     #[test]

@@ -376,6 +376,17 @@ pub(crate) enum HlsPlaylistFinality {
     Complete,
 }
 
+/// Probed dimensions of a media playlist's first segment, measured by
+/// the intake lookup. Media playlists carry no variant metadata of
+/// their own, so this is the only source for resolution/bitrate labels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MediaProbeInfo {
+    pub width: u32,
+    pub height: u32,
+    pub codec: Option<String>,
+    pub bandwidth_bps: Option<u64>,
+}
+
 /// Validated HLS media playlist, ordered resources, and local FFmpeg input.
 #[derive(Clone, Debug)]
 pub(crate) struct HlsPlan {
@@ -397,6 +408,8 @@ pub(crate) struct HlsPlan {
     /// multivariant playlist, when declared there.
     pub(crate) independent_segments: bool,
     local_playlist: MediaPlaylist,
+    /// First-segment probe measured during intake lookup, when available.
+    pub(crate) media_probe: Option<MediaProbeInfo>,
 }
 
 impl HlsPlan {
@@ -3969,6 +3982,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         inherited_variables: Vec::new().into_boxed_slice(),
         independent_segments: false,
         local_playlist: playlist,
+        media_probe: None,
     })
 }
 

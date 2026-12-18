@@ -2999,7 +2999,17 @@ fn validate_rfc8216_playlist_structure(
             || tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
             || tag == b"#EXT-X-ENDLIST"
             || tag == b"#EXT-X-PLAYLIST-TYPE"
-            || tag == b"#EXT-X-I-FRAMES-ONLY";
+            || tag == b"#EXT-X-I-FRAMES-ONLY"
+            // RFC 8216bis classifies every LL-HLS delivery tag and BITRATE
+            // as Media Playlist tags. They must not leak into a multivariant
+            // playlist even when the typed parser retains them as extensions.
+            || tag == b"#EXT-X-PART-INF"
+            || tag == b"#EXT-X-SERVER-CONTROL"
+            || tag == b"#EXT-X-PART"
+            || tag == b"#EXT-X-BITRATE"
+            || tag == b"#EXT-X-SKIP"
+            || tag == b"#EXT-X-PRELOAD-HINT"
+            || tag == b"#EXT-X-RENDITION-REPORT";
 
         if (playlist_kind == HlsPlaylistKind::Master && is_media_tag)
             || (playlist_kind == HlsPlaylistKind::Media && is_master_tag)
@@ -3017,7 +3027,12 @@ fn validate_rfc8216_playlist_structure(
                     || tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
                     || tag == b"#EXT-X-ENDLIST"
                     || tag == b"#EXT-X-PLAYLIST-TYPE"
-                    || tag == b"#EXT-X-I-FRAMES-ONLY"));
+                    || tag == b"#EXT-X-I-FRAMES-ONLY"
+                    // These are Media Playlist singleton tags. PART, PRELOAD-
+                    // HINT and RENDITION-REPORT remain repeatable.
+                    || tag == b"#EXT-X-PART-INF"
+                    || tag == b"#EXT-X-SERVER-CONTROL"
+                    || tag == b"#EXT-X-SKIP"));
         if singleton && !seen_singletons.insert(tag) {
             return Err(ManifestError::UnsupportedPlaylist);
         }

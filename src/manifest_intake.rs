@@ -2519,6 +2519,7 @@ video.m3u8
                 "mpegts",
             ])
             .arg(&segment_path)
+            .stdin(std::process::Stdio::null())
             .status()
             .await
             .expect("run FFmpeg segment generator");

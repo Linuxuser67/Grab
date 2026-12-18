@@ -431,7 +431,19 @@ impl HlsPlan {
         manifest_url: &str,
         body: &[u8],
     ) -> Result<Self, ManifestError> {
-        let _validated = HlsLiveAccumulator::from_local_playlist_bytes(body)?;
+        Self::from_local_capture_with_provenance(manifest_url, body, false)
+    }
+
+    /// Like [`Self::from_local_capture`], with journal provenance: stamped
+    /// journals (written by current builds) get the precise encrypted-MAP
+    /// check; unstamped legacy journals keep the strict #1625 guard.
+    pub(crate) fn from_local_capture_with_provenance(
+        manifest_url: &str,
+        body: &[u8],
+        journal_stamped: bool,
+    ) -> Result<Self, ManifestError> {
+        let _validated =
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(body, journal_stamped)?;
         let playlist_url = parse_manifest_url(manifest_url)?;
         let mut local_playlist = parse_hls_media_playlist(body)?;
         // The accumulator journal retains EXT-X-GAP units, but the plan
@@ -1066,6 +1078,20 @@ impl HlsLiveAccumulator {
     /// # Errors
     /// Returns an error for malformed or unsafe staging metadata.
     pub(crate) fn from_local_playlist_bytes(body: &[u8]) -> Result<Self, ManifestError> {
+        Self::from_local_playlist_bytes_provenance(body, false)
+    }
+
+    /// Restore a journal written by `write_live_playlist`.
+    ///
+    /// `journal_stamped` records provenance: current builds stamp their
+    /// journals, so per-segment key state is trustworthy and only a MAP
+    /// segment actually carrying an AES-128 key is rejected. Unstamped
+    /// legacy journals keep the strict shape guard from #1625, because
+    /// their key scope for a MAP cannot be proven from shape alone.
+    pub(crate) fn from_local_playlist_bytes_provenance(
+        body: &[u8],
+        journal_stamped: bool,
+    ) -> Result<Self, ManifestError> {
         if body.len() > MAX_HLS_LOCAL_PLAYLIST_BYTES {
             return Err(ManifestError::Parse(
                 "playlist exceeds its supported size limit".to_string(),
@@ -1085,9 +1111,11 @@ impl HlsLiveAccumulator {
             .segments
             .iter()
             .any(|segment| segment.uri.starts_with("segment-ll-"));
-        // Local typed playlists cannot prove whether MAP preceded KEY in the
-        // source. METHOD=NONE can also be the only retained trace of a key
-        // that protected an earlier MAP, so do not resume ambiguous journals.
+        // Unstamped journals cannot prove whether MAP preceded KEY in the
+        // source (METHOD=NONE can also be the only retained trace of a key
+        // that protected an earlier MAP), so they keep the strict shape
+        // guard. Stamped journals retain faithful per-segment key state:
+        // only a MAP segment actually carrying an AES-128 key is ambiguous.
         let has_initialization_map = playlist
             .segments
             .iter()
@@ -1096,7 +1124,16 @@ impl HlsLiveAccumulator {
             .segments
             .iter()
             .any(|segment| segment.key.is_some());
-        if has_initialization_map && has_key_state {
+        let has_encrypted_map = playlist.segments.iter().any(|segment| {
+            segment.map.is_some()
+                && segment
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| key.method == KeyMethod::AES128)
+        });
+        if (journal_stamped && has_encrypted_map)
+            || (!journal_stamped && has_initialization_map && has_key_state)
+        {
             return Err(ManifestError::UnsupportedEncryption);
         }
         let mut seen_resources = HashSet::new();
@@ -7625,8 +7662,7 @@ segment.m4s
             1,
         );
         assert_eq!(
-            HlsLiveAccumulator::from_local_playlist_bytes_provenance(staged.as_bytes(), true)
-                .err(),
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(staged.as_bytes(), true).err(),
             Some(ManifestError::UnsupportedEncryption),
             "a stamped journal whose MAP segment carries an AES-128 key must not resume"
         );

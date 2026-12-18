@@ -4,6 +4,20 @@ use std::collections::HashSet;
 
 use super::*;
 
+/// Provenance sidecar written beside `local.m3u8` by current builds:
+/// its presence proves the journal's per-segment key state is faithful,
+/// so restore applies the precise encrypted-MAP check instead of the
+/// legacy strict shape guard (see `from_local_playlist_bytes_provenance`).
+const JOURNAL_STAMP_FILENAME: &str = "local.m3u8.grab-journal-v2";
+
+/// True when the track directory carries a current-build journal stamp.
+/// Any inspection failure reads as unstamped (strict legacy guard).
+async fn journal_is_stamped(directory: &Path) -> bool {
+    super::inspect_staged_regular_file(&directory.join(JOURNAL_STAMP_FILENAME))
+        .await
+        .is_ok_and(|metadata| metadata.is_some())
+}
+
 async fn read_local_live_hls_plan(
     source_url: &str,
     directory: &Path,
@@ -32,7 +46,8 @@ async fn read_local_live_hls_plan(
             "Could not read the staged live HLS recording: {error}"
         ))
     })?;
-    HlsPlan::from_local_capture(source_url, &bytes)
+    let journal_stamped = journal_is_stamped(directory).await;
+    HlsPlan::from_local_capture_with_provenance(source_url, &bytes, journal_stamped)
         .map(Some)
         .map_err(|error| {
             ManifestRunError::Failed(format!(
@@ -176,7 +191,9 @@ pub(super) async fn load_live_hls_track(
                     "Could not read the staged live HLS recording: {error}"
                 ))
             })?;
-            HlsLiveAccumulator::from_local_playlist_bytes(&bytes).map_err(|error| {
+            let journal_stamped = journal_is_stamped(directory).await;
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(&bytes, journal_stamped)
+                .map_err(|error| {
                 ManifestRunError::Failed(format!(
                     "Could not restore the staged live HLS recording: {error}"
                 ))
@@ -339,6 +356,16 @@ pub(super) async fn write_live_playlist(
         "local.m3u8.next.part",
         "local.m3u8",
         &bytes,
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await?;
+    // Stamp after the playlist: a crash in between leaves an unstamped
+    // journal, which restore treats with the legacy strict guard.
+    crate::staged_file::write_staged_file_atomic(
+        directory,
+        "local.m3u8.grab-journal-v2.next.part",
+        JOURNAL_STAMP_FILENAME,
+        b"v2\n",
         crate::staged_file::StagedPublish::Replace,
     )
     .await?;

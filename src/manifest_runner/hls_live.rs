@@ -2067,7 +2067,14 @@ mod destination_part_tests {
             if slid_boundary {
                 let retained = crate::manifest::plan_hls_media_playlist(
                     BASE_URL,
-                    b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4,\n10.m4s\n",
+                    br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-DISCONTINUITY-SEQUENCE:4
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+10.m4s
+"#,
                 )
                 .expect("retained pre-discontinuity fMP4 segment");
                 let update = track

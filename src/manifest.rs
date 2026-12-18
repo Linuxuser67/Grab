@@ -533,6 +533,7 @@ impl HlsPlan {
             inherited_variables: Vec::new().into_boxed_slice(),
             independent_segments: false,
             local_playlist,
+            media_probe: None,
         })
     }
 

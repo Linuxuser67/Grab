@@ -1184,7 +1184,7 @@ async fn probe_first_hls_segment(
         })
         .enumerate()
         .next()?;
-    let duration = plan.local_playlist.segments.get(segment_index)?.duration;
+    let duration = plan.local_playlist().segments.get(segment_index)?.duration;
     let mut response = client.get(resource.url.as_str()).send().await.ok()?;
     if !response.status().is_success() {
         return None;

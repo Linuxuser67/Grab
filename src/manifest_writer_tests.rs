@@ -30,6 +30,84 @@ fn resource_checkpoint(bytes: &[u8]) -> CommittedResource {
 }
 
 #[tokio::test]
+async fn append_errors_distinguish_transform_from_io_failures() {
+    let root = test_directory();
+    let staging = root.join("staging");
+    let track_directory = staging.join("video");
+    let destination = root.join("destination");
+    tokio::fs::create_dir_all(&track_directory)
+        .await
+        .expect("create track staging");
+    tokio::fs::create_dir_all(&destination)
+        .await
+        .expect("create destination");
+    let output = destination.join("recording.mp4");
+    crate::manifest_destination::ensure_plan(&staging, &output, 79, false, false)
+        .expect("create destination plan");
+    tokio::fs::write(track_directory.join("bad.bin"), b"aaraa")
+        .await
+        .expect("write failing resource");
+    let resources = vec!["bad.bin".to_string(), "missing.bin".to_string()];
+    let (_stop_tx, mut abort) = stop_channel();
+    let (Some(mut writer), _) = OrderedTrackWriter::open_appendable_destination_part(
+        resources,
+        &track_directory,
+        &staging,
+        "video-track.mp4",
+        &output,
+        79,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .await
+    .expect("open appendable destination part") else {
+        panic!("a fresh destination part must return an active writer");
+    };
+    writer.set_segment_transform(std::sync::Arc::new(|_name: &str, _bytes: Vec<u8>| {
+        Err("transform refused".to_string())
+    }));
+    assert!(
+        matches!(
+            writer.append_next(&mut abort).await,
+            Err(AppendSegmentError::Transform(_))
+        ),
+        "transform failures are classified for the caller's retire decision"
+    );
+
+    // A missing staged resource is an I/O failure, not a transform failure:
+    // callers must not retire the destination part for it. (Separate
+    // plan/output so this writer has a fresh checkpoint namespace.)
+    let output2 = destination.join("second.mp4");
+    let staging2 = root.join("staging2");
+    let track_directory2 = staging2.join("video");
+    tokio::fs::create_dir_all(&track_directory2)
+        .await
+        .expect("create second track staging");
+    crate::manifest_destination::ensure_plan(&staging2, &output2, 80, false, false)
+        .expect("create second destination plan");
+    let (Some(mut writer), _) = OrderedTrackWriter::open_appendable_destination_part(
+        vec!["missing.bin".to_string()],
+        &track_directory2,
+        &staging2,
+        "video-track.mp4",
+        &output2,
+        80,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .await
+    .expect("reopen appendable destination part") else {
+        panic!("the destination part must reopen");
+    };
+    assert!(
+        matches!(
+            writer.append_next(&mut abort).await,
+            Err(AppendSegmentError::Io(_))
+        ),
+        "staged-file failures stay I/O errors"
+    );
+    let _ = tokio::fs::remove_dir_all(&root).await;
+}
+
+#[tokio::test]
 async fn segment_transform_applies_before_checkpoint_and_failure_rolls_back() {
     let root = test_directory();
     let staging = root.join("staging");

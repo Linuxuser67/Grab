@@ -350,6 +350,12 @@ impl fmt::Display for ManifestRunError {
 
 impl std::error::Error for ManifestRunError {}
 
+impl From<crate::manifest_writer::AppendSegmentError> for ManifestRunError {
+    fn from(error: crate::manifest_writer::AppendSegmentError) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
 /// Failures while validating manifest-derived resource hosts.
 #[derive(Debug, Error, PartialEq, Eq)]
 enum ManifestChildUrlError {
@@ -6451,7 +6457,7 @@ async fn fetch_and_write_ordered_track(
                                     Ok(true) => next_resource_index += 1,
                                     Ok(false) => break 'window Ok(false),
                                     Err(error) => {
-                                        break 'window Err(ManifestRunError::Failed(error));
+                                        break 'window Err(ManifestRunError::Failed(error.to_string()));
                                     }
                                 }
                             }
@@ -6535,7 +6541,11 @@ async fn concat_dash_resource_names(
     .await?;
     if let Some(mut writer) = writer {
         while writer.next_resource_index() < resources.len() {
-            if !writer.append_next(abort).await? {
+            if !writer
+                .append_next(abort)
+                .await
+                .map_err(|error| error.to_string())?
+            {
                 return Ok(false);
             }
         }

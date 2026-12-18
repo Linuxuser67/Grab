@@ -427,6 +427,9 @@ impl HlsPlan {
     /// # Errors
     /// Returns an error if the saved playlist is malformed, unsafe, or exceeds
     /// the live capture limits.
+    // Legacy unstamped entry point: production restore paths use the
+    // provenance-aware variant; kept for existing tests/callers.
+    #[allow(dead_code)]
     pub(crate) fn from_local_capture(
         manifest_url: &str,
         body: &[u8],
@@ -1077,6 +1080,8 @@ impl HlsLiveAccumulator {
     ///
     /// # Errors
     /// Returns an error for malformed or unsafe staging metadata.
+    // Legacy unstamped entry point (see `from_local_capture`).
+    #[allow(dead_code)]
     pub(crate) fn from_local_playlist_bytes(body: &[u8]) -> Result<Self, ManifestError> {
         Self::from_local_playlist_bytes_provenance(body, false)
     }

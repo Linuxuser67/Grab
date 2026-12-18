@@ -3901,18 +3901,18 @@ video.m3u8
     #[test]
     fn rejects_ll_hls_media_only_tags_in_multivariant_playlists() {
         let media_only_tags = [
-            "#EXT-X-PART-INF:PART-TARGET=0.5\\n",
-            "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n",
-            "#EXT-X-PART:DURATION=0.5,URI=\\"part.m4s\\"\\n",
-            "#EXT-X-BITRATE:1000\\n",
-            "#EXT-X-SKIP:SKIPPED-SEGMENTS=1\\n",
-            "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\\"part.m4s\\"\\n",
-            "#EXT-X-RENDITION-REPORT:URI=\\"peer.m3u8\\",LAST-MSN=1\\n",
+            r#"#EXT-X-PART-INF:PART-TARGET=0.5"#,
+            r#"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES"#,
+            r#"#EXT-X-PART:DURATION=0.5,URI="part.m4s""#,
+            r#"#EXT-X-BITRATE:1000"#,
+            r#"#EXT-X-SKIP:SKIPPED-SEGMENTS=1"#,
+            r#"#EXT-X-PRELOAD-HINT:TYPE=PART,URI="part.m4s""#,
+            r#"#EXT-X-RENDITION-REPORT:URI="peer.m3u8",LAST-MSN=1"#,
         ];
 
         for tag in media_only_tags {
             let body =
-                format!("#EXTM3U\\n{tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\\nvideo.m3u8\\n");
+                format!("#EXTM3U\n{tag}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n");
             assert!(
                 validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Master)
                     .is_err(),
@@ -3925,22 +3925,22 @@ video.m3u8
     fn rejects_repeated_part_inf_server_control_and_skip_tags() {
         let duplicate_media_tags = [
             (
-                "#EXT-X-PART-INF:PART-TARGET=0.5\\n#EXT-X-PART-INF:PART-TARGET=0.5\\n",
+                "#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n",
                 "EXT-X-PART-INF",
             ),
             (
-                "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO\\n",
+                "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO\n",
                 "EXT-X-SERVER-CONTROL",
             ),
             (
-                "#EXT-X-SKIP:SKIPPED-SEGMENTS=1\\n#EXT-X-SKIP:SKIPPED-SEGMENTS=2\\n",
+                "#EXT-X-SKIP:SKIPPED-SEGMENTS=1\n#EXT-X-SKIP:SKIPPED-SEGMENTS=2\n",
                 "EXT-X-SKIP",
             ),
         ];
 
         for (tags, name) in duplicate_media_tags {
             let body = format!(
-                "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:10\\n{tags}#EXTINF:1,\\nsegment.ts\\n"
+                "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n{tags}#EXTINF:1,\nsegment.ts\n"
             );
             assert!(
                 validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Media)

@@ -793,9 +793,7 @@ impl HlsPlan {
             return false;
         };
 
-        !playlist
-            .lines()
-            .any(|line| line == "#EXT-X-DISCONTINUITY")
+        !playlist.lines().any(|line| line == "#EXT-X-DISCONTINUITY")
     }
 
     /// The one staged init filename when every segment shares a single

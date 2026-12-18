@@ -1647,6 +1647,9 @@ async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts(
 
     let result = validate_live_hls_finalization_timeline(LiveHlsFinalizationTimelineContext {
         source_url: "https://origin.example.test/master.m3u8",
+        staging: root.path(),
+        destination: &destination,
+        item_id: 0,
         video_dir: &video_dir,
         audio_dir: &audio_dir,
     })

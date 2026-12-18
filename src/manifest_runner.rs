@@ -1352,13 +1352,7 @@ async fn prepare_manifest_attempt(
     if !finish_requested && (live_hls || live_dash) {
         tx.send(EngineMsg::LiveDetected).ok();
     }
-    let mut phase = if finish_requested || live_hls {
-        gettextrs::gettext("Finalizing live stream…")
-    } else if live_source || live_dash {
-        gettextrs::gettext("Recording live stream…")
-    } else {
-        gettextrs::gettext("Downloading stream segments…")
-    };
+    let mut phase = initial_manifest_phase(finish_requested, live_hls || live_source || live_dash);
     if skipped_external_subtitles {
         phase.push_str(&format!(
             " ({})",
@@ -2928,6 +2922,18 @@ async fn prepare_live_dash_finalization(
         finish_stop_sender,
         destination_parts: true,
     })
+}
+
+/// Initial row label for one manifest attempt. Only a finish-completion
+/// spawn says "Finalizing…"; fresh and resumed captures are recording.
+fn initial_manifest_phase(finish_requested: bool, live: bool) -> String {
+    if finish_requested {
+        gettextrs::gettext("Finalizing live stream…")
+    } else if live {
+        gettextrs::gettext("Recording live stream…")
+    } else {
+        gettextrs::gettext("Downloading stream segments…")
+    }
 }
 
 /// Run one HLS or static-DASH attempt without automatic resource retries.
@@ -7549,6 +7555,22 @@ async fn run_ffmpeg_with_offsets_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_manifest_phase_labels_live_captures_as_recording() {
+        assert_eq!(
+            initial_manifest_phase(false, true),
+            gettextrs::gettext("Recording live stream…")
+        );
+        assert_eq!(
+            initial_manifest_phase(true, true),
+            gettextrs::gettext("Finalizing live stream…")
+        );
+        assert_eq!(
+            initial_manifest_phase(false, false),
+            gettextrs::gettext("Downloading stream segments…")
+        );
+    }
 
     #[test]
     fn packed_audio_demuxer_recognizes_ac3_and_eac3_segment_extensions() {

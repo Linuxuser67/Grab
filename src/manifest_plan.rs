@@ -181,11 +181,25 @@ impl ManifestLookup {
                     })
                 })
                 .collect(),
-            NativeManifest::HlsMedia(_) => vec![ManifestChoice {
+            NativeManifest::HlsMedia(plan) => vec![ManifestChoice {
                 key: "hls-media".into(),
-                label: gettext("Source playlist"),
-                height: None,
-                bandwidth: None,
+                label: match &plan.media_probe {
+                    Some(probe) => format!(
+                        "{} · {}",
+                        gettext("Source playlist"),
+                        join_label_parts(
+                            resolution_label(
+                                Some(u64::from(probe.width)),
+                                Some(u64::from(probe.height)),
+                            ),
+                            bitrate_label(probe.bandwidth_bps),
+                            codec_label(probe.codec.as_deref()),
+                        )
+                    ),
+                    None => gettext("Source playlist"),
+                },
+                height: plan.media_probe.as_ref().map(|probe| u64::from(probe.height)),
+                bandwidth: plan.media_probe.as_ref().and_then(|probe| probe.bandwidth_bps),
             }],
             NativeManifest::Dash(dash) => dash
                 .video_representations

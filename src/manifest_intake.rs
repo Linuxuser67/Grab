@@ -1109,6 +1109,7 @@ async fn lookup_with_client_policy(
                             })?;
                     plan.requested_playlist_url = original_request_url;
                     plan.playlist_received_at = Some(playlist_received_at);
+                    plan.media_probe = probe_first_hls_segment(client, &plan).await;
                     NativeManifest::HlsMedia(Box::new(plan))
                 }
                 Err(error) => {
@@ -1142,8 +1143,112 @@ async fn lookup_with_client_policy(
 }
 
 /// Parse ffprobe's JSON stream listing for the first video stream.
-fn parse_ffprobe_stream_info(_json: &str) -> Option<crate::manifest::MediaProbeInfo> {
-    None
+fn parse_ffprobe_stream_info(json: &str) -> Option<crate::manifest::MediaProbeInfo> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let streams = value.get("streams")?.as_array()?;
+    let video = streams
+        .iter()
+        .find(|stream| stream.get("codec_type").and_then(|v| v.as_str()) == Some("video"))?;
+    let width = u32::try_from(video.get("width")?.as_u64()?).ok()?;
+    let height = u32::try_from(video.get("height")?.as_u64()?).ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(crate::manifest::MediaProbeInfo {
+        width,
+        height,
+        codec: video
+            .get("codec_name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        bandwidth_bps: None,
+    })
+}
+
+/// Measure the first unfettered segment of a media playlist: fetch a
+/// bounded prefix through the same guarded client as the playlist,
+/// ffprobe it with the managed toolchain, and estimate bitrate from
+/// segment bytes/duration when the whole segment was fetched. Any
+/// failure (no toolchain, fetch/probe error) yields `None` and the
+/// choice keeps its plain label.
+async fn probe_first_hls_segment(
+    client: &reqwest::Client,
+    plan: &crate::manifest::HlsPlan,
+) -> Option<crate::manifest::MediaProbeInfo> {
+    const PROBE_MAX_BYTES: usize = 4 * 1024 * 1024;
+    let (segment_index, resource) = plan
+        .resources
+        .iter()
+        .filter(|resource| {
+            resource.kind == crate::manifest::HlsResourceKind::Segment && resource.range.is_none()
+        })
+        .enumerate()
+        .next()?;
+    let duration = plan
+        .local_playlist
+        .segments
+        .get(segment_index)?
+        .duration;
+    let mut response = client.get(resource.url.as_str()).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut complete = true;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), response.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                bytes.extend_from_slice(&chunk);
+                if bytes.len() >= PROBE_MAX_BYTES {
+                    bytes.truncate(PROBE_MAX_BYTES);
+                    complete = false;
+                    break;
+                }
+            }
+            Ok(Ok(None)) => break,
+            _ => return None,
+        }
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    let ffprobe = crate::video_tools::ffmpeg_binary()?.with_file_name("ffprobe");
+    static PROBE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp_path = std::env::temp_dir().join(format!(
+        "grab-hls-probe-{}-{}.bin",
+        std::process::id(),
+        PROBE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if tokio::fs::write(&temp_path, &bytes).await.is_err() {
+        return None;
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(&ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height,codec_name",
+                "-of",
+                "json",
+            ])
+            .arg(&temp_path)
+            .output(),
+    )
+    .await;
+    let _ = tokio::fs::remove_file(&temp_path).await;
+    let output = output.ok()?.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut info = parse_ffprobe_stream_info(&String::from_utf8_lossy(&output.stdout))?;
+    if complete && duration.is_finite() && duration > 0.0 {
+        info.bandwidth_bps = Some((bytes.len() as f64 * 8.0 / duration).round() as u64);
+    }
+    Some(info)
 }
 
 #[cfg(test)]
@@ -2430,8 +2535,9 @@ video.m3u8
             .await
             .expect("bind media probe fixture");
         let address = listener.local_addr().expect("fixture address");
-        let playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\nseg0.ts\n#EXT-X-ENDLIST\n"
-            .to_string();
+        let playlist =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\nseg0.ts\n#EXT-X-ENDLIST\n"
+                .to_string();
         let server = tokio::spawn(async move {
             for _ in 0..2 {
                 let accepted =
@@ -2443,10 +2549,7 @@ video.m3u8
                 let mut request = Vec::new();
                 let mut chunk = [0_u8; 1024];
                 loop {
-                    let read = socket
-                        .read(&mut chunk)
-                        .await
-                        .expect("read fixture request");
+                    let read = socket.read(&mut chunk).await.expect("read fixture request");
                     assert_ne!(read, 0, "request ended before HTTP headers");
                     request.extend_from_slice(&chunk[..read]);
                     if request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -2454,12 +2557,15 @@ video.m3u8
                     }
                 }
                 let request = String::from_utf8_lossy(&request);
-                let (content_type, payload): (&str, Vec<u8>) =
-                    if request.lines().next().is_some_and(|line| line.contains("seg0.ts")) {
-                        ("video/mp2t", segment.clone())
-                    } else {
-                        ("application/vnd.apple.mpegurl", playlist.as_bytes().to_vec())
-                    };
+                let (content_type, payload): (&str, Vec<u8>) = if request
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.contains("seg0.ts"))
+                {
+                    ("video/mp2t", segment.clone())
+                } else {
+                    ("application/vnd.apple.mpegurl", playlist.as_bytes().to_vec())
+                };
                 let header = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     payload.len()

@@ -6541,7 +6541,11 @@ async fn concat_dash_resource_names(
     .await?;
     if let Some(mut writer) = writer {
         while writer.next_resource_index() < resources.len() {
-            if !writer.append_next(abort).await? {
+            if !writer
+                .append_next(abort)
+                .await
+                .map_err(|error| error.to_string())?
+            {
                 return Ok(false);
             }
         }

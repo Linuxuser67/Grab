@@ -1953,7 +1953,11 @@ pub(crate) async fn write_ordered_track(
     };
 
     while writer.next_resource_index() < resources.len() {
-        if !writer.append_next(abort).await? {
+        if !writer
+            .append_next(abort)
+            .await
+            .map_err(|error| error.to_string())?
+        {
             return Ok(false);
         }
     }

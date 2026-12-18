@@ -1993,22 +1993,48 @@ mod destination_part_tests {
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:4,\n11.ts\n#EXTINF:4,\n12.ts\n",
         )
         .expect("MPEG-TS capture starts after an earlier discontinuity");
+        assert!(ts_plan.is_plain_mpegts_presentation());
+        assert!(ts_plan.is_destination_assemblable_candidate());
         let ts_track = track_with_destination_part(&ts_plan, TrackFileFormat::Ts, "video-track.ts");
         assert!(
             live_destination_plan_eligible(&ts_track, &ts_plan),
             "a capture beginning entirely within one epoch may safely append raw TS bytes"
         );
+        let mut committed_ts = HlsLiveAccumulator::new();
+        let update = committed_ts
+            .prepare_update(&ts_plan)
+            .expect("prepare a nonzero-DSEQ TS capture");
+        committed_ts
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit a nonzero-DSEQ TS capture");
+        assert!(
+            committed_ts.plain_mpegts_resource_names().is_some(),
+            "a nonzero DSEQ must not disable the ordered TS resource plan"
+        );
 
         let mp4_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n11.m4s\n#EXTINF:4,\n12.m4s\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4,\n11.m4s\n#EXTINF:4,\n12.m4s\n",
         )
         .expect("fMP4 capture starts after an earlier discontinuity");
+        assert!(mp4_plan.is_single_init_fmp4_presentation());
+        assert!(mp4_plan.is_destination_assemblable_candidate());
         let mp4_track =
             track_with_destination_part(&mp4_plan, TrackFileFormat::Mp4, "video-track.mp4");
         assert!(
             live_destination_plan_eligible(&mp4_track, &mp4_plan),
             "a capture beginning entirely within one epoch may safely append raw fMP4 bytes"
+        );
+        let mut committed_mp4 = HlsLiveAccumulator::new();
+        let update = committed_mp4
+            .prepare_update(&mp4_plan)
+            .expect("prepare a nonzero-DSEQ fMP4 capture");
+        committed_mp4
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit a nonzero-DSEQ fMP4 capture");
+        assert!(
+            committed_mp4.fmp4_destination_resource_names().is_some(),
+            "a nonzero DSEQ must not disable the ordered fMP4 resource plan"
         );
     }
 
@@ -2036,7 +2062,7 @@ mod destination_part_tests {
 
         assert!(
             !live_destination_plan_eligible(&track, &plan),
-            "a non-zero DSEQ must retire raw TS destination appending after the source tag slides out"
+            "a changed DSEQ must retire raw TS destination appending after the source tag slides out"
         );
     }
 
@@ -2044,24 +2070,47 @@ mod destination_part_tests {
     fn fmp4_destination_append_rejects_discontinuity_tags_and_slid_sequences() {
         let cases: [(&[u8], bool); 2] = [
             (
-                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n11.m4s\n",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:5\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4,\n11.m4s\n",
                 true,
             ),
             (
-                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n11.m4s\n",
-                true,
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n11.m4s\n",
+                false,
             ),
         ];
 
         for (body, slid_boundary) in cases {
             let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
                 .expect("valid fMP4 playlist with discontinuity metadata");
+            assert_eq!(
+                plan.is_single_init_fmp4_presentation(),
+                slid_boundary,
+                "DSEQ-only history stays within one epoch; an in-window transition does not"
+            );
+            assert_eq!(
+                plan.is_destination_assemblable_candidate(),
+                slid_boundary,
+                "only a single-epoch fMP4 playlist is destination-assemblable"
+            );
             assert!(
                 plan.resources
                     .iter()
                     .any(|resource| { resource.kind == crate::manifest::HlsResourceKind::InitMap }),
                 "both cases retain the same whole-file init resource"
             );
+            if slid_boundary {
+                let mut committed = HlsLiveAccumulator::new();
+                let update = committed
+                    .prepare_update(&plan)
+                    .expect("prepare the DSEQ-only fMP4 capture");
+                committed
+                    .commit_update_with_budget(update, 0, 0)
+                    .expect("commit the DSEQ-only fMP4 capture");
+                assert!(
+                    committed.fmp4_destination_resource_names().is_some(),
+                    "a nonzero DSEQ must not disable the ordered fMP4 resource plan"
+                );
+            }
             let mut track =
                 track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
             if slid_boundary {
@@ -2085,7 +2134,6 @@ mod destination_part_tests {
                     .accumulator
                     .commit_update_with_budget(update, 0, 0)
                     .expect("commit retained pre-discontinuity fMP4 segment");
-}
             }
             assert!(
                 !live_destination_plan_eligible(&track, &plan),
@@ -3681,6 +3729,7 @@ mod destination_part_tests {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:4
+#EXT-X-DISCONTINUITY-SEQUENCE:5
 #EXT-X-MEDIA-SEQUENCE:200
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin"
 #EXTINF:4,

@@ -2057,9 +2057,9 @@ mod destination_part_tests {
             let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
                 .expect("valid fMP4 playlist with discontinuity metadata");
             assert!(
-                plan.resources.iter().any(|resource| {
-                    resource.kind == crate::manifest::HlsResourceKind::InitMap
-                }),
+                plan.resources
+                    .iter()
+                    .any(|resource| { resource.kind == crate::manifest::HlsResourceKind::InitMap }),
                 "both cases retain the same whole-file init resource"
             );
             let mut track =

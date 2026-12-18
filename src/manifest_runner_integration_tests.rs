@@ -1561,14 +1561,20 @@ async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts(
     )
     .expect("plan audio rendition without the discontinuity");
     for resource in &video_source.resources {
-        tokio::fs::write(video_dir.join(&resource.filename), b"committed-video-resource")
-            .await
-            .expect("stage video resource");
+        tokio::fs::write(
+            video_dir.join(&resource.filename),
+            b"committed-video-resource",
+        )
+        .await
+        .expect("stage video resource");
     }
     for resource in &audio_source.resources {
-        tokio::fs::write(audio_dir.join(&resource.filename), b"committed-audio-resource")
-            .await
-            .expect("stage audio resource");
+        tokio::fs::write(
+            audio_dir.join(&resource.filename),
+            b"committed-audio-resource",
+        )
+        .await
+        .expect("stage audio resource");
     }
 
     let mut video_accumulator = HlsLiveAccumulator::new();
@@ -1604,13 +1610,9 @@ async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts(
     .expect("persist audio capture playlist");
 
     for track in [TrackKind::Video, TrackKind::Audio] {
-        let mut part = crate::manifest_destination::open_owned_part(
-            root.path(),
-            &destination,
-            0,
-            track,
-        )
-        .expect("create owned destination part");
+        let mut part =
+            crate::manifest_destination::open_owned_part(root.path(), &destination, 0, track)
+                .expect("create owned destination part");
         use std::io::Write as _;
         part.write_all(b"partial-raw-track-bytes")
             .expect("write partial destination part");
@@ -1632,8 +1634,16 @@ async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts(
     )
     .await
     .expect("resolve owned audio part");
-    assert!(tokio::fs::try_exists(&video_part).await.expect("inspect video part"));
-    assert!(tokio::fs::try_exists(&audio_part).await.expect("inspect audio part"));
+    assert!(
+        tokio::fs::try_exists(&video_part)
+            .await
+            .expect("inspect video part")
+    );
+    assert!(
+        tokio::fs::try_exists(&audio_part)
+            .await
+            .expect("inspect audio part")
+    );
 
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1668,11 +1678,15 @@ async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts(
         "incompatible live discontinuity timelines must be rejected"
     );
     assert!(
-        !tokio::fs::try_exists(&video_part).await.expect("inspect video part"),
+        !tokio::fs::try_exists(&video_part)
+            .await
+            .expect("inspect video part"),
         "the video destination part must not survive rejected finalization"
     );
     assert!(
-        !tokio::fs::try_exists(&audio_part).await.expect("inspect audio part"),
+        !tokio::fs::try_exists(&audio_part)
+            .await
+            .expect("inspect audio part"),
         "the surviving audio destination part must not survive rejected finalization"
     );
 }

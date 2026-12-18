@@ -7544,6 +7544,95 @@ segment.m4s
     }
 
     #[test]
+    fn stamped_clear_map_none_journal_restores_but_unstamped_rejects() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n200.m4s\n",
+        )
+        .expect("clear fMP4 live snapshot with an explicit NONE key");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare clear MAP snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit clear MAP snapshot");
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize clear MAP capture");
+
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(&staged).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "unstamped journals keep the strict #1625 guard"
+        );
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(&staged, true)
+            .expect("stamped clear MAP journal must restore");
+        assert_eq!(restored.segment_count(), 1);
+    }
+
+    #[test]
+    fn stamped_mixed_clear_map_then_aes_journal_restores() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.m4s\n#EXTINF:4,\n201.m4s\n",
+        )
+        .expect("mixed clear-MAP then AES live snapshot");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare mixed snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit mixed snapshot");
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize mixed capture");
+
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(&staged).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "unstamped mixed journals keep the strict guard"
+        );
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(&staged, true)
+            .expect("stamped mixed journal must restore: the MAP itself is clear");
+        assert_eq!(restored.segment_count(), 2);
+    }
+
+    #[test]
+    fn stamped_encrypted_map_journal_is_rejected_precisely() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n200.m4s\n",
+        )
+        .expect("clear fMP4 live snapshot");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare clear snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit clear snapshot");
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize clear capture");
+        // Simulate a pre-#1625 journal whose MAP was declared under an
+        // active AES-128 key: inject that key line ahead of the MAP.
+        let staged = String::from_utf8(staged).expect("staged playlist is UTF-8");
+        let staged = staged.replacen(
+            "#EXT-X-MAP:",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXT-X-MAP:",
+            1,
+        );
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(staged.as_bytes(), true)
+                .err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "a stamped journal whose MAP segment carries an AES-128 key must not resume"
+        );
+    }
+
+    #[test]
     fn live_clear_map_with_aes_segments_stays_on_the_staged_path() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:6

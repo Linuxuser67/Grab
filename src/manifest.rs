@@ -3911,8 +3911,7 @@ video.m3u8
         ];
 
         for tag in media_only_tags {
-            let body =
-                format!("#EXTM3U\n{tag}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n");
+            let body = format!("#EXTM3U\n{tag}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n");
             assert!(
                 validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Master)
                     .is_err(),

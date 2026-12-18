@@ -77,12 +77,17 @@ async fn append_errors_distinguish_transform_from_io_failures() {
     // callers must not retire the destination part for it. (Separate
     // plan/output so this writer has a fresh checkpoint namespace.)
     let output2 = destination.join("second.mp4");
-    crate::manifest_destination::ensure_plan(&staging, &output2, 80, false, false)
+    let staging2 = root.join("staging2");
+    let track_directory2 = staging2.join("video");
+    tokio::fs::create_dir_all(&track_directory2)
+        .await
+        .expect("create second track staging");
+    crate::manifest_destination::ensure_plan(&staging2, &output2, 80, false, false)
         .expect("create second destination plan");
     let (Some(mut writer), _) = OrderedTrackWriter::open_appendable_destination_part(
         vec!["missing.bin".to_string()],
-        &track_directory,
-        &staging,
+        &track_directory2,
+        &staging2,
         "video-track.mp4",
         &output2,
         80,

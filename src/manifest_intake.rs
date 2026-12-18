@@ -1255,7 +1255,7 @@ async fn probe_first_hls_segment(
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=width,height,codec_name",
+                "stream=width,height,codec_name,codec_type",
                 "-of",
                 "json",
             ])

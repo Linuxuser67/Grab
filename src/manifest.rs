@@ -3285,7 +3285,17 @@ fn validate_rfc8216_playlist_structure(
             || tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
             || tag == b"#EXT-X-ENDLIST"
             || tag == b"#EXT-X-PLAYLIST-TYPE"
-            || tag == b"#EXT-X-I-FRAMES-ONLY";
+            || tag == b"#EXT-X-I-FRAMES-ONLY"
+            // RFC 8216bis classifies every LL-HLS delivery tag and BITRATE
+            // as Media Playlist tags. They must not leak into a multivariant
+            // playlist even when the typed parser retains them as extensions.
+            || tag == b"#EXT-X-PART-INF"
+            || tag == b"#EXT-X-SERVER-CONTROL"
+            || tag == b"#EXT-X-PART"
+            || tag == b"#EXT-X-BITRATE"
+            || tag == b"#EXT-X-SKIP"
+            || tag == b"#EXT-X-PRELOAD-HINT"
+            || tag == b"#EXT-X-RENDITION-REPORT";
 
         if (playlist_kind == HlsPlaylistKind::Master && is_media_tag)
             || (playlist_kind == HlsPlaylistKind::Media && is_master_tag)
@@ -3303,7 +3313,12 @@ fn validate_rfc8216_playlist_structure(
                     || tag == b"#EXT-X-DISCONTINUITY-SEQUENCE"
                     || tag == b"#EXT-X-ENDLIST"
                     || tag == b"#EXT-X-PLAYLIST-TYPE"
-                    || tag == b"#EXT-X-I-FRAMES-ONLY"));
+                    || tag == b"#EXT-X-I-FRAMES-ONLY"
+                    // These are Media Playlist singleton tags. PART, PRELOAD-
+                    // HINT and RENDITION-REPORT remain repeatable.
+                    || tag == b"#EXT-X-PART-INF"
+                    || tag == b"#EXT-X-SERVER-CONTROL"
+                    || tag == b"#EXT-X-SKIP"));
         if singleton && !seen_singletons.insert(tag) {
             return Err(ManifestError::UnsupportedPlaylist);
         }
@@ -4181,6 +4196,76 @@ video.m3u8
         assert!(
             plan_hls_media_playlist(BASE_URL, mixed_media).is_err(),
             "a media playlist must not contain master-playlist tags"
+        );
+    }
+
+    #[test]
+    fn rejects_ll_hls_media_only_tags_in_multivariant_playlists() {
+        let media_only_tags = [
+            r#"#EXT-X-PART-INF:PART-TARGET=0.5"#,
+            r#"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES"#,
+            r#"#EXT-X-PART:DURATION=0.5,URI="part.m4s""#,
+            r#"#EXT-X-BITRATE:1000"#,
+            r#"#EXT-X-SKIP:SKIPPED-SEGMENTS=1"#,
+            r#"#EXT-X-PRELOAD-HINT:TYPE=PART,URI="part.m4s""#,
+            r#"#EXT-X-RENDITION-REPORT:URI="peer.m3u8",LAST-MSN=1"#,
+        ];
+
+        for tag in media_only_tags {
+            let body = format!("#EXTM3U\n{tag}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n");
+            assert!(
+                validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Master)
+                    .is_err(),
+                "media-only tag {tag:?} must not appear in a multivariant playlist"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_repeated_part_inf_server_control_and_skip_tags() {
+        let duplicate_media_tags = [
+            (
+                "#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n",
+                "EXT-X-PART-INF",
+            ),
+            (
+                "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO\n",
+                "EXT-X-SERVER-CONTROL",
+            ),
+            (
+                "#EXT-X-SKIP:SKIPPED-SEGMENTS=1\n#EXT-X-SKIP:SKIPPED-SEGMENTS=2\n",
+                "EXT-X-SKIP",
+            ),
+        ];
+
+        for (tags, name) in duplicate_media_tags {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n{tags}#EXTINF:1,\nsegment.ts\n"
+            );
+            assert!(
+                validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Media)
+                    .is_err(),
+                "{name} must not occur more than once in a media playlist"
+            );
+        }
+    }
+
+    #[test]
+    fn permits_multiple_partial_segments_and_rendition_reports() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="10.0.m4s"
+#EXT-X-PART:DURATION=0.5,URI="10.1.m4s"
+#EXT-X-RENDITION-REPORT:URI="audio.m3u8",LAST-MSN=10
+#EXT-X-RENDITION-REPORT:URI="video.m3u8",LAST-MSN=10
+"#;
+
+        assert!(
+            validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media).is_ok(),
+            "repeatable segment and metadata tags must remain repeatable"
         );
     }
 

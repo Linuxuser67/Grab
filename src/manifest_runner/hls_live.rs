@@ -1068,6 +1068,25 @@ fn aes128_segment_transform(
     ))
 }
 
+/// Which staged resources feed a destination part on this call.
+enum ResourceSource {
+    Plain(Vec<String>),
+    Aes128(Vec<String>),
+    Fmp4(Vec<String>),
+}
+
+impl ResourceSource {
+    fn names(&self) -> &[String] {
+        match self {
+            Self::Plain(names) | Self::Aes128(names) | Self::Fmp4(names) => names,
+        }
+    }
+
+    fn encrypted(&self) -> bool {
+        matches!(self, Self::Aes128(_))
+    }
+}
+
 async fn append_live_hls_destination_part(
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
@@ -1076,19 +1095,19 @@ async fn append_live_hls_destination_part(
         return Ok(None);
     };
     let item_id = destination.item_id;
-    let (resources, encrypted) = match destination.format {
+    let source = match destination.format {
         TrackFileFormat::Ts => {
             if let Some(names) = track.accumulator.plain_mpegts_resource_names() {
-                (names, false)
+                ResourceSource::Plain(names)
             } else if let Some(names) = track.accumulator.aes128_mpegts_resource_names() {
-                (names, true)
+                ResourceSource::Aes128(names)
             } else {
                 return Err(ManifestRunError::Failed(
                     "The live HLS recording no longer matches its destination part".to_string(),
                 ));
             }
         }
-        TrackFileFormat::Mp4 => (
+        TrackFileFormat::Mp4 => ResourceSource::Fmp4(
             track
                 .accumulator
                 .fmp4_destination_resource_names()
@@ -1097,7 +1116,6 @@ async fn append_live_hls_destination_part(
                         "The live HLS recording no longer matches its destination part".to_string(),
                     )
                 })?,
-            false,
         ),
         TrackFileFormat::Vtt => {
             return Err(ManifestRunError::Failed(
@@ -1105,10 +1123,11 @@ async fn append_live_hls_destination_part(
             ));
         }
     };
+    let resources = source.names();
     if resources.is_empty() {
         return Ok(None);
     }
-    let segment_transform = if encrypted {
+    let segment_transform = if source.encrypted() {
         match aes128_segment_transform(track) {
             Some(transform) => Some(transform),
             None => {
@@ -1151,22 +1170,24 @@ async fn append_live_hls_destination_part(
             Ok(crate::manifest_writer::AppendNextOutcome::Stopped(intent)) => {
                 return Ok(Some(intent));
             }
+            Err(crate::manifest_writer::AppendSegmentError::Transform(error))
+                if source.encrypted() =>
+            {
+                // Decrypt failure mid-recording: retire the destination
+                // part and keep recording via the staged playlist
+                // (finalized at stop), never failing the capture over one
+                // bad segment. I/O failures below still surface.
+                tracing::warn!(
+                    item_id,
+                    error = %error,
+                    "encrypted live segment could not be decrypted; retiring destination part to staged recording"
+                );
+                drop(writer);
+                retire_live_destination_part(track).await;
+                return Ok(None);
+            }
             Err(error) => {
-                if encrypted {
-                    // Decryption/append failure mid-recording: retire the
-                    // destination part and keep recording via the staged
-                    // playlist (finalized at stop), never failing the
-                    // capture over one bad segment.
-                    tracing::warn!(
-                        item_id,
-                        error = %error,
-                        "encrypted live segment could not be appended; retiring destination part to staged recording"
-                    );
-                    drop(writer);
-                    retire_live_destination_part(track).await;
-                    return Ok(None);
-                }
-                return Err(ManifestRunError::Failed(error));
+                return Err(ManifestRunError::Failed(error.to_string()));
             }
         }
     }

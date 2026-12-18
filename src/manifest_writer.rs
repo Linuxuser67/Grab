@@ -71,6 +71,26 @@ pub(crate) enum AppendNextOutcome {
     Stopped(crate::video::StopIntent),
 }
 
+/// Why appending one segment failed. Callers that can fall back (live
+/// encrypted recording retires its destination part) act only on
+/// `Transform`; `Io` failures (staged reads, writes, syncs, checkpoints)
+/// must surface instead of being silently retried on another path.
+#[derive(Debug)]
+pub(crate) enum AppendSegmentError {
+    Io(String),
+    Transform(String),
+}
+
+impl std::fmt::Display for AppendSegmentError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(message) | Self::Transform(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for AppendSegmentError {}
+
 enum CheckpointState {
     Fresh,
     Resume {
@@ -832,7 +852,7 @@ impl OrderedTrackWriter {
     pub(crate) async fn append_next(
         &mut self,
         abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, AppendSegmentError> {
         Ok(matches!(
             self.append_next_outcome(abort).await?,
             AppendNextOutcome::Committed
@@ -862,19 +882,29 @@ impl OrderedTrackWriter {
     pub(crate) async fn append_next_outcome(
         &mut self,
         abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-    ) -> Result<AppendNextOutcome, String> {
+    ) -> Result<AppendNextOutcome, AppendSegmentError> {
         let Some(resource_name) = self.resources.get(self.next_resource_index).cloned() else {
-            return Err("All manifest resources have already been committed".to_string());
+            return Err(AppendSegmentError::Io(
+                "All manifest resources have already been committed".to_string(),
+            ));
         };
         let resource_path = self.directory.join(&resource_name);
         let metadata = tokio::fs::symlink_metadata(&resource_path)
             .await
-            .map_err(|error| format!("Could not inspect a staged manifest segment: {error}"))?;
+            .map_err(|error| {
+                AppendSegmentError::Io(format!(
+                    "Could not inspect a staged manifest segment: {error}"
+                ))
+            })?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err("A staged manifest segment is not a regular file".to_string());
+            return Err(AppendSegmentError::Io(
+                "A staged manifest segment is not a regular file".to_string(),
+            ));
         }
         if metadata.len() == 0 || metadata.len() > MAX_RESOURCE_BYTES {
-            return Err("A staged manifest segment has an invalid size".to_string());
+            return Err(AppendSegmentError::Io(
+                "A staged manifest segment has an invalid size".to_string(),
+            ));
         }
         if let Some(transform) = self.segment_transform.clone() {
             return self
@@ -891,26 +921,38 @@ impl OrderedTrackWriter {
             .committed_offset
             .checked_add(metadata.len())
             .filter(|offset| *offset <= MAX_TRACK_BYTES)
-            .ok_or_else(|| "The assembled manifest track exceeds the 1 TiB limit".to_string())?;
-        let mut input = tokio::fs::File::open(&resource_path)
-            .await
-            .map_err(|error| format!("Could not open a staged manifest segment: {error}"))?;
+            .ok_or_else(|| {
+                AppendSegmentError::Io(
+                    "The assembled manifest track exceeds the 1 TiB limit".to_string(),
+                )
+            })?;
+        let mut input = tokio::fs::File::open(&resource_path).await.map_err(|error| {
+            AppendSegmentError::Io(format!(
+                "Could not open a staged manifest segment: {error}"
+            ))
+        })?;
 
         let mut hashing_output = HashingWriter::new(&mut self.output);
         let copied = tokio::select! {
             biased;
             stop = &mut *abort => {
                 drop(hashing_output);
-                self.output.set_len(self.committed_offset).await
-                    .map_err(|error| format!("Could not roll back an interrupted manifest write: {error}"))?;
-                self.output.sync_all().await
-                    .map_err(|error| format!("Could not sync the interrupted manifest track: {error}"))?;
+                self.output.set_len(self.committed_offset).await.map_err(|error| {
+                    AppendSegmentError::Io(format!(
+                        "Could not roll back an interrupted manifest write: {error}"
+                    ))
+                })?;
+                self.output.sync_all().await.map_err(|error| {
+                    AppendSegmentError::Io(format!(
+                        "Could not sync the interrupted manifest track: {error}"
+                    ))
+                })?;
                 return Ok(AppendNextOutcome::Stopped(
                     crate::video::stop_intent_or_pause(stop),
                 ));
             }
             result = tokio::io::copy(&mut input, &mut hashing_output) => {
-                result.map_err(|error| format!("Could not append a manifest segment in order: {error}"))?
+                result.map_err(|error| AppendSegmentError::Io(format!("Could not append a manifest segment in order: {error}")))?
             }
         };
         let sha256 = hashing_output.finish();
@@ -919,18 +961,23 @@ impl OrderedTrackWriter {
                 .set_len(self.committed_offset)
                 .await
                 .map_err(|error| {
-                    format!("Could not roll back an incomplete manifest write: {error}")
+                    AppendSegmentError::Io(format!(
+                        "Could not roll back an incomplete manifest write: {error}"
+                    ))
                 })?;
             self.output.sync_all().await.map_err(|error| {
-                format!("Could not sync the incomplete manifest track: {error}")
+                AppendSegmentError::Io(format!(
+                    "Could not sync the incomplete manifest track: {error}"
+                ))
             })?;
-            return Err(
+            return Err(AppendSegmentError::Io(
                 "A staged manifest segment changed while it was being assembled".to_string(),
-            );
+            ));
         }
 
         self.commit_appended_segment(&resource_name, copied, sha256, next_offset)
             .await
+            .map_err(AppendSegmentError::Io)
     }
 
     /// Transformed variant of the append path: read the whole staged
@@ -945,38 +992,55 @@ impl OrderedTrackWriter {
         staged_len: u64,
         transform: &SegmentTransform,
         abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-    ) -> Result<AppendNextOutcome, String> {
-        let ciphertext = tokio::fs::read(resource_path)
-            .await
-            .map_err(|error| format!("Could not read a staged manifest segment: {error}"))?;
+    ) -> Result<AppendNextOutcome, AppendSegmentError> {
+        let ciphertext = tokio::fs::read(resource_path).await.map_err(|error| {
+            AppendSegmentError::Io(format!(
+                "Could not read a staged manifest segment: {error}"
+            ))
+        })?;
         if ciphertext.len() as u64 != staged_len {
-            return Err(
+            return Err(AppendSegmentError::Io(
                 "A staged manifest segment changed while it was being assembled".to_string(),
-            );
+            ));
         }
         // The transform is CPU work over the whole segment (AES-CBC):
         // keep it off the async executor. The segment bytes move into
         // the blocking closure and come back as plaintext.
         let transform = transform.clone();
         let resource_name_owned = resource_name.to_string();
-        let plaintext =
+        let joined =
             tokio::task::spawn_blocking(move || transform(&resource_name_owned, ciphertext))
                 .await
-                .map_err(|error| format!("segment transform task failed: {error}"))??;
+                .map_err(|error| {
+                    AppendSegmentError::Transform(format!(
+                        "segment transform task failed: {error}"
+                    ))
+                })?;
+        let plaintext = joined.map_err(AppendSegmentError::Transform)?;
         let next_offset = self
             .committed_offset
             .checked_add(plaintext.len() as u64)
             .filter(|offset| *offset <= MAX_TRACK_BYTES)
-            .ok_or_else(|| "The assembled manifest track exceeds the 1 TiB limit".to_string())?;
+            .ok_or_else(|| {
+                AppendSegmentError::Io(
+                    "The assembled manifest track exceeds the 1 TiB limit".to_string(),
+                )
+            })?;
         let mut hashing_output = HashingWriter::new(&mut self.output);
         let copied = tokio::select! {
             biased;
             stop = &mut *abort => {
                 drop(hashing_output);
-                self.output.set_len(self.committed_offset).await
-                    .map_err(|error| format!("Could not roll back an interrupted manifest write: {error}"))?;
-                self.output.sync_all().await
-                    .map_err(|error| format!("Could not sync the interrupted manifest track: {error}"))?;
+                self.output.set_len(self.committed_offset).await.map_err(|error| {
+                    AppendSegmentError::Io(format!(
+                        "Could not roll back an interrupted manifest write: {error}"
+                    ))
+                })?;
+                self.output.sync_all().await.map_err(|error| {
+                    AppendSegmentError::Io(format!(
+                        "Could not sync the interrupted manifest track: {error}"
+                    ))
+                })?;
                 return Ok(AppendNextOutcome::Stopped(
                     crate::video::stop_intent_or_pause(stop),
                 ));
@@ -984,12 +1048,17 @@ impl OrderedTrackWriter {
             result = hashing_output.write_all(&plaintext) => {
                 result
                     .map(|()| plaintext.len() as u64)
-                    .map_err(|error| format!("Could not append a manifest segment in order: {error}"))?
+                    .map_err(|error| {
+                        AppendSegmentError::Io(format!(
+                            "Could not append a manifest segment in order: {error}"
+                        ))
+                    })?
             }
         };
         let sha256 = hashing_output.finish();
         self.commit_appended_segment(resource_name, copied, sha256, next_offset)
             .await
+            .map_err(AppendSegmentError::Io)
     }
 
     /// Sync, journal, and checkpoint one appended segment whose bytes are

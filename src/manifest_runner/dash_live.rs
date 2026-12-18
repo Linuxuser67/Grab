@@ -349,11 +349,7 @@ async fn append_live_dash_destination_part(
         return Ok(None);
     };
     while writer.next_resource_index() < resource_count {
-        match writer
-            .append_next_outcome(abort)
-            .await
-            .map_err(ManifestRunError::Failed)?
-        {
+        match writer.append_next_outcome(abort).await? {
             crate::manifest_writer::AppendNextOutcome::Committed => {}
             crate::manifest_writer::AppendNextOutcome::Stopped(intent) => {
                 return Ok(Some(intent));

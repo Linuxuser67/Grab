@@ -198,8 +198,14 @@ impl ManifestLookup {
                     ),
                     None => gettext("Source playlist"),
                 },
-                height: plan.media_probe.as_ref().map(|probe| u64::from(probe.height)),
-                bandwidth: plan.media_probe.as_ref().and_then(|probe| probe.bandwidth_bps),
+                height: plan
+                    .media_probe
+                    .as_ref()
+                    .map(|probe| u64::from(probe.height)),
+                bandwidth: plan
+                    .media_probe
+                    .as_ref()
+                    .and_then(|probe| probe.bandwidth_bps),
             }],
             NativeManifest::Dash(dash) => dash
                 .video_representations

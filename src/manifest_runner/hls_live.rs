@@ -31,7 +31,6 @@ async fn journal_provenance(directory: &Path) -> crate::manifest::JournalProvena
     }
 }
 
-async fn read_local_live_hls_plan(
 pub(super) async fn read_local_live_hls_plan(
     source_url: &str,
     directory: &Path,

@@ -1242,7 +1242,7 @@ async fn probe_first_hls_segment(
     }
     let mut info = parse_ffprobe_stream_info(&String::from_utf8_lossy(&output.stdout))?;
     if complete && duration.is_finite() && duration > 0.0 {
-        info.bandwidth_bps = Some((bytes.len() as f64 * 8.0 / duration).round() as u64);
+        info.bandwidth_bps = Some((bytes.len() as f64 * 8.0 / f64::from(duration)).round() as u64);
     }
     Some(info)
 }

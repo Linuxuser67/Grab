@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn decrypts_a_pkcs7_padded_segment() {
-        let plain = decrypt_aes128_segment(&KEY, &IV, &CIPHERTEXT).expect("known vector");
+        let plain = decrypt_aes128_segment(&KEY, &IV, CIPHERTEXT.to_vec()).expect("known vector");
         assert_eq!(plain, PLAINTEXT);
     }
 
@@ -115,17 +115,17 @@ mod tests {
     fn rejects_bad_padding_and_wrong_keystream() {
         let mut corrupted = CIPHERTEXT;
         *corrupted.last_mut().expect("non-empty vector") ^= 0xff;
-        assert!(decrypt_aes128_segment(&KEY, &IV, &corrupted).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV, corrupted.to_vec()).is_err());
         let wrong_key = [0xff; 16];
-        assert!(decrypt_aes128_segment(&wrong_key, &IV, &CIPHERTEXT).is_err());
+        assert!(decrypt_aes128_segment(&wrong_key, &IV, CIPHERTEXT.to_vec()).is_err());
     }
 
     #[test]
     fn rejects_malformed_inputs() {
-        assert!(decrypt_aes128_segment(&KEY[..15], &IV, &CIPHERTEXT).is_err());
-        assert!(decrypt_aes128_segment(&KEY, &IV[..15], &CIPHERTEXT).is_err());
-        assert!(decrypt_aes128_segment(&KEY, &IV, &CIPHERTEXT[..47]).is_err());
-        assert!(decrypt_aes128_segment(&KEY, &IV, &[]).is_err());
+        assert!(decrypt_aes128_segment(&KEY[..15], &IV, CIPHERTEXT.to_vec()).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV[..15], CIPHERTEXT.to_vec()).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV, CIPHERTEXT[..47].to_vec()).is_err());
+        assert!(decrypt_aes128_segment(&KEY, &IV, Vec::new()).is_err());
     }
 
     #[test]
@@ -145,6 +145,13 @@ mod tests {
         assert!(parse_iv_hex("0xzz").is_err());
         assert!(parse_iv_hex("0x0011").is_err());
         assert!(parse_iv_hex("").is_err());
+    }
+
+    #[test]
+    fn implicit_iv_at_rejects_sequence_overflow() {
+        assert_eq!(implicit_iv_at(u64::MAX, 1), None);
+        assert_eq!(implicit_iv_at(41, 1), Some(implicit_iv(42)));
+        assert_eq!(implicit_iv_at(0, 0), Some(implicit_iv(0)));
     }
 
     #[test]

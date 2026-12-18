@@ -1,0 +1,41 @@
+name: update-deps (temporary)
+
+# Temporary generator for the dependency-update PR: resolves the newest
+# semver-compatible lockfile in CI and commits it back to the branch.
+# Paths-filtered to this file so it runs once on PR open; deleted once
+# the generated lockfile lands. All verification then happens in the
+# PR's normal CI like any other change.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/update-deps.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  update-lockfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - run: cargo update
+      # yt-dlp 2.11.1 uses the experimental never type (needs rustc > 1.98);
+      # hold it at the MSRV-compatible 2.11.0 until MSRV moves.
+      - run: cargo update -p yt-dlp --precise 2.11.0
+      - run: python3 build-aux/gen-cargo-sources.py
+      - name: Commit the updated lockfile
+        run: |
+          if git diff --quiet -- Cargo.lock build-aux/cargo-sources.json; then
+            echo "lockfile already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41808237+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock build-aux/cargo-sources.json
+          git commit -m "chore(deps): update Cargo.lock via CI resolver"
+          git push

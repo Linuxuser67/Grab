@@ -97,15 +97,19 @@ struct HlsPartRun {
     first_part_index: u32,
     next_part_index: Option<u32>,
     duration: f64,
-    first_discontinuity: bool,
+    first_discontinuity_epoch: u64,
     map: Option<LocalMap>,
     contiguous: bool,
 }
 
 impl HlsLiveIndex {
-    pub(crate) fn from_units(ids: &[HlsLiveUnitId], segments: &[LocalSegment]) -> Self {
+    pub(crate) fn from_units(
+        ids: &[HlsLiveUnitId],
+        segments: &[LocalSegment],
+        discontinuity_epochs: &[u64],
+    ) -> Self {
         let mut index = Self::default();
-        index.extend(ids, segments, 0);
+        index.extend(ids, segments, discontinuity_epochs, 0);
         index
     }
 
@@ -113,9 +117,15 @@ impl HlsLiveIndex {
         &mut self,
         ids: &[HlsLiveUnitId],
         segments: &[LocalSegment],
+        discontinuity_epochs: &[u64],
         first_index: usize,
     ) {
-        for (offset, (id, segment)) in ids.iter().zip(segments).enumerate() {
+        for (offset, ((id, segment), discontinuity_epoch)) in ids
+            .iter()
+            .zip(segments)
+            .zip(discontinuity_epochs)
+            .enumerate()
+        {
             let index = first_index + offset;
             self.positions.insert(id.clone(), index);
             let HlsLiveUnitId::Part {
@@ -133,7 +143,7 @@ impl HlsLiveIndex {
                         first_part_index: *part_index,
                         next_part_index: part_index.checked_add(1),
                         duration: f64::from(segment.duration),
-                        first_discontinuity: segment.discontinuity,
+                        first_discontinuity_epoch: *discontinuity_epoch,
                         map: segment.map.clone(),
                         contiguous: *part_index == 0
                             && segment.duration.is_finite()
@@ -166,6 +176,7 @@ impl HlsLiveIndex {
         &self,
         id: &HlsLiveUnitId,
         parent: &LocalSegment,
+        discontinuity_epoch: u64,
     ) -> Option<usize> {
         let HlsLiveUnitId::Segment(sequence) = id else {
             return None;
@@ -175,7 +186,7 @@ impl HlsLiveIndex {
             (run.duration - f64::from(parent.duration)).abs() <= PART_DURATION_TOLERANCE;
         (run.contiguous
             && run.first_part_index == 0
-            && run.first_discontinuity == parent.discontinuity
+            && run.first_discontinuity_epoch == discontinuity_epoch
             && run.map == parent.map
             && duration_matches)
             .then_some(run.last_index)
@@ -1587,6 +1598,7 @@ enum LiveUnitClass {
 struct LiveUnitDelta {
     new_segments: Vec<LocalSegment>,
     new_ids: Vec<HlsLiveUnitId>,
+    new_discontinuity_epochs: Vec<u64>,
     referenced_resources: Vec<String>,
 }
 
@@ -1617,16 +1629,18 @@ fn resolve_live_update_segments(
 fn classify_live_update_units(
     ids: &[HlsLiveUnitId],
     segments: &[LocalSegment],
+    discontinuity_epochs: &[u64],
     existing_index: Option<&HlsLiveIndex>,
 ) -> Vec<LiveUnitClass> {
     ids.iter()
         .zip(segments)
-        .map(|(id, segment)| {
+        .zip(discontinuity_epochs)
+        .map(|((id, segment), discontinuity_epoch)| {
             if let Some(index) = existing_index.and_then(|existing| existing.position(id)) {
                 LiveUnitClass::Existing(index)
-            } else if let Some(alias_end) =
-                existing_index.and_then(|existing| existing.completed_parent_alias(id, segment))
-            {
+            } else if let Some(alias_end) = existing_index.and_then(|existing| {
+                existing.completed_parent_alias(id, segment, *discontinuity_epoch)
+            }) {
                 LiveUnitClass::ParentAlias(alias_end)
             } else {
                 LiveUnitClass::New
@@ -1640,6 +1654,7 @@ fn collect_live_unit_delta(
     existing_ids: &[HlsLiveUnitId],
     ids: &[HlsLiveUnitId],
     segments: &[LocalSegment],
+    discontinuity_epochs: &[u64],
     classes: &[LiveUnitClass],
     first_index: usize,
 ) -> Result<LiveUnitDelta, ManifestError> {
@@ -1648,13 +1663,20 @@ fn collect_live_unit_delta(
     let mut last_existing_index = None;
     let mut referenced_resource_set = HashSet::new();
 
-    for ((id, segment), class) in ids.iter().zip(segments).zip(classes).skip(first_index) {
+    for (((id, segment), discontinuity_epoch), class) in ids
+        .iter()
+        .zip(segments)
+        .zip(discontinuity_epochs)
+        .zip(classes)
+        .skip(first_index)
+    {
         match *class {
             LiveUnitClass::Existing(index) => {
                 if saw_new || last_existing_index.is_some_and(|previous| index <= previous) {
                     return Err(ManifestError::LiveUnitOrderChanged);
                 }
-                if accumulator.segment_identities.get(index) != Some(&hls_segment_identity(segment))
+                if accumulator.segment_identities.get(index)
+                    != Some(&hls_segment_identity(segment, *discontinuity_epoch))
                 {
                     return Err(ManifestError::LiveUnitIdentityChanged);
                 }
@@ -1688,6 +1710,7 @@ fn collect_live_unit_delta(
                 saw_new = true;
                 delta.new_ids.push(id.clone());
                 delta.new_segments.push(segment.clone());
+                delta.new_discontinuity_epochs.push(*discontinuity_epoch);
             }
         }
 
@@ -1772,9 +1795,11 @@ pub(super) fn prepare_live_update(
         return Err(ManifestError::LiveUnitIdentityInvalid);
     }
 
+    let snapshot_epochs = crate::manifest::hls_discontinuity_epochs(&snapshot.local_playlist)?;
     let resolved_segments =
         resolve_live_update_segments(existing_segments, &snapshot.local_playlist.segments);
-    let classes = classify_live_update_units(ids, &resolved_segments, existing_index);
+    let classes =
+        classify_live_update_units(ids, &resolved_segments, &snapshot_epochs, existing_index);
     let first_overlap = classes
         .iter()
         .position(|class| !matches!(class, LiveUnitClass::New));
@@ -1798,6 +1823,7 @@ pub(super) fn prepare_live_update(
         existing_ids,
         ids,
         &resolved_segments,
+        &snapshot_epochs,
         &classes,
         first_index,
     )?;
@@ -1829,6 +1855,7 @@ pub(super) fn prepare_live_update(
             .is_none()
             .then(|| snapshot.local_playlist.clone()),
         new_segments: delta.new_segments,
+        new_segment_epochs: delta.new_discontinuity_epochs,
         referenced_resources: delta.referenced_resources,
         new_resource_names,
         // LL-HLS staging names encode the media sequence, so the local
@@ -1849,6 +1876,146 @@ mod tests {
     const BASE: &str = "https://cdn.example.test/live/index.m3u8";
 
     #[test]
+    fn live_part_identity_survives_a_sliding_discontinuity_tag() {
+        let initial_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:4
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-PART:DURATION=0.5,URI="10.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="10.1.m4s"
+#EXTINF:1.0,
+10.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-PART:DURATION=0.5,URI="11.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="11.1.m4s"
+#EXTINF:1.0,
+11.m4s
+"#;
+        let next_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:5
+#EXT-X-MEDIA-SEQUENCE:11
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-PART:DURATION=0.5,URI="11.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="11.1.m4s"
+#EXTINF:1.0,
+11.m4s
+#EXT-X-PART:DURATION=0.5,URI="12.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="12.1.m4s"
+#EXTINF:1.0,
+12.m4s
+"#;
+
+        let initial = plan_hls_media_playlist(BASE, initial_body)
+            .expect("initial LL-HLS playlist")
+            .expect("LL-HLS planner");
+        let next = plan_hls_media_playlist(BASE, next_body)
+            .expect("sliding LL-HLS playlist")
+            .expect("LL-HLS planner");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial LL-HLS window");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial LL-HLS window");
+
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("the retained LL-HLS parts must match by discontinuity epoch");
+        assert_eq!(update.new_segments.len(), 2);
+    }
+
+    #[test]
+    fn live_parts_preserve_a_slid_discontinuity_without_window_overlap() {
+        let initial_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:4
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="10.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="10.1.m4s"
+#EXTINF:1.0,
+10.m4s
+"#;
+        let next_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:5
+#EXT-X-MEDIA-SEQUENCE:11
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="11.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="11.1.m4s"
+#EXTINF:1.0,
+11.m4s
+#EXT-X-PART:DURATION=0.5,URI="12.0.m4s",INDEPENDENT=YES
+"#;
+
+        let initial = plan_hls_media_playlist(BASE, initial_body)
+            .expect("initial LL-HLS playlist")
+            .expect("LL-HLS planner");
+        let next = plan_hls_media_playlist(BASE, next_body)
+            .expect("no-overlap LL-HLS playlist")
+            .expect("LL-HLS planner");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial LL-HLS window");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial LL-HLS window");
+
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("the next LL-HLS MSN is contiguous without overlap");
+        assert_eq!(
+            update.new_segments.len(),
+            3,
+            "the update includes the completed next MSN and its available trailing part"
+        );
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the no-overlap LL-HLS update");
+
+        let captured = accumulator
+            .local_playlist
+            .as_ref()
+            .expect("committed LL-HLS playlist");
+        assert!(
+            captured.segments[2].discontinuity,
+            "the removed source transition must be materialized on the first new part"
+        );
+        assert_eq!(
+            crate::manifest::hls_discontinuity_epochs(captured)
+                .expect("captured LL-HLS segment epochs"),
+            [4, 4, 5, 5, 5]
+        );
+        let serialized = accumulator
+            .local_playlist_bytes()
+            .expect("serialize captured LL-HLS discontinuity timeline");
+        let serialized = std::str::from_utf8(&serialized).expect("local playlist is UTF-8");
+        assert!(serialized.contains("#EXT-X-DISCONTINUITY-SEQUENCE:4"));
+        assert_eq!(
+            serialized
+                .lines()
+                .filter(|line| *line == "#EXT-X-DISCONTINUITY")
+                .count(),
+            1,
+            "staged FFmpeg input must preserve the LL-HLS discontinuity boundary"
+        );
+    }
+
+    #[test]
     fn incremental_index_resolves_parent_alias_without_searching_older_sequences() {
         let mut ids = Vec::new();
         let mut segments = Vec::new();
@@ -1867,7 +2034,8 @@ mod tests {
                 });
             }
         }
-        let index = HlsLiveIndex::from_units(&ids, &segments);
+        let discontinuity_epochs = vec![0; segments.len()];
+        let index = HlsLiveIndex::from_units(&ids, &segments, &discontinuity_epochs);
         assert_eq!(
             index.position(&HlsLiveUnitId::Part {
                 media_sequence: 1_999,
@@ -1883,11 +2051,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            index.completed_parent_alias(&HlsLiveUnitId::Segment(1_999), &parent),
+            index.completed_parent_alias(&HlsLiveUnitId::Segment(1_999), &parent, 0),
             Some(3_997)
         );
         assert_eq!(
-            index.completed_parent_alias(&HlsLiveUnitId::Segment(2_000), &parent),
+            index.completed_parent_alias(&HlsLiveUnitId::Segment(2_000), &parent, 0),
             Some(3_999)
         );
     }

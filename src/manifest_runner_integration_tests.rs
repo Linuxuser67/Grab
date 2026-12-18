@@ -677,6 +677,83 @@ async fn hls_separate_inputs_preserve_rendition_timestamp_offsets() {
     // Without -copyts FFmpeg rebases each HLS input independently.
     let video_playlist = video_dir.join("local.m3u8");
     let audio_playlist = audio_dir.join("local.m3u8");
+
+    // The production finalizer consumes staged HLS playlists after a
+    // discontinuity tag has been retained or materialized by the accumulator.
+    // Verify FFmpeg processes both sides of that boundary instead of silently
+    // truncating or dropping the later segment.
+    let discontinuous_playlist = video_dir.join("discontinuous.m3u8");
+    let mut discontinuous_lines = std::fs::read_to_string(&video_playlist)
+        .expect("read generated video rendition playlist")
+        .lines()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let second_segment_extinf = discontinuous_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("#EXTINF:"))
+        .nth(1)
+        .map(|(index, _)| index)
+        .expect("video fixture contains at least two segments");
+    discontinuous_lines.insert(second_segment_extinf, "#EXT-X-DISCONTINUITY".to_string());
+    std::fs::write(
+        &discontinuous_playlist,
+        format!("{}\n", discontinuous_lines.join("\n")),
+    )
+    .expect("write discontinuous staged HLS playlist");
+
+    let discontinuous_output = root.path().join("discontinuous-video.part.mp4");
+    let (_discontinuity_stop_tx, mut discontinuity_abort) = tokio::sync::oneshot::channel();
+    assert_eq!(
+        run_ffmpeg_with_offsets(
+            Path::new("ffmpeg"),
+            FfmpegInput {
+                path: &discontinuous_playlist,
+                timestamp_offset: None,
+                demuxer: None,
+            },
+            None,
+            InputTimestampPolicy::Preserve,
+            SubtitleOutput::default(),
+            &discontinuous_output,
+            &mut discontinuity_abort,
+        )
+        .await
+        .expect("finalize a staged HLS playlist containing a discontinuity"),
+        ManifestMuxOutcome::Finished,
+        "FFmpeg unexpectedly stopped at a staged HLS discontinuity"
+    );
+    let discontinuous_starts =
+        ffprobe_stream_start_times(Path::new("ffprobe"), &discontinuous_output);
+    assert!(
+        discontinuous_starts.contains_key("video"),
+        "FFmpeg output lost the video stream across the discontinuity"
+    );
+    let discontinuous_duration = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(&discontinuous_output)
+        .output()
+        .expect("probe the discontinuous HLS finalization output");
+    assert_command_succeeded(
+        &discontinuous_duration,
+        "ffprobe rejected the discontinuous HLS finalization output",
+    );
+    let discontinuous_duration = String::from_utf8_lossy(&discontinuous_duration.stdout)
+        .trim()
+        .parse::<f64>()
+        .expect("FFmpeg output has a numeric duration");
+    assert!(
+        discontinuous_duration > 3.5,
+        "FFmpeg did not retain media after the discontinuity: duration={discontinuous_duration}"
+    );
+
     let output = root.path().join("rendition-sync.part.mp4");
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
     assert_eq!(
@@ -1455,6 +1532,143 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
             .await
             .expect("read saved destination part"),
         segment_bytes
+    );
+}
+
+#[tokio::test]
+async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts() {
+    let root = TempRoot::new("live-discontinuity-mismatch");
+    let video_dir = root.path().join("video");
+    let audio_dir = root.path().join("audio");
+    let destination = root.path().join("recording.mp4");
+    crate::manifest_destination::ensure_plan(root.path(), &destination, 0, true, false)
+        .expect("persist saved live HLS destination plan with both tracks");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create video staging");
+    tokio::fs::create_dir_all(&audio_dir)
+        .await
+        .expect("create audio staging");
+
+    let video_source = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/video.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:1,\nv0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\nv1.ts\n",
+    )
+    .expect("plan video rendition with a discontinuity");
+    let audio_source = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/audio.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:1,\na0.ts\n#EXTINF:1,\na1.ts\n",
+    )
+    .expect("plan audio rendition without the discontinuity");
+    for resource in &video_source.resources {
+        tokio::fs::write(
+            video_dir.join(&resource.filename),
+            b"committed-video-resource",
+        )
+        .await
+        .expect("stage video resource");
+    }
+    for resource in &audio_source.resources {
+        tokio::fs::write(
+            audio_dir.join(&resource.filename),
+            b"committed-audio-resource",
+        )
+        .await
+        .expect("stage audio resource");
+    }
+
+    let mut video_accumulator = HlsLiveAccumulator::new();
+    let video_update = video_accumulator
+        .prepare_update(&video_source)
+        .expect("prepare video capture");
+    video_accumulator
+        .commit_update_with_budget(video_update, 0, 0)
+        .expect("commit video capture");
+    tokio::fs::write(
+        video_dir.join("local.m3u8"),
+        video_accumulator
+            .local_playlist_bytes()
+            .expect("serialize video capture"),
+    )
+    .await
+    .expect("persist video capture playlist");
+
+    let mut audio_accumulator = HlsLiveAccumulator::new();
+    let audio_update = audio_accumulator
+        .prepare_update(&audio_source)
+        .expect("prepare audio capture");
+    audio_accumulator
+        .commit_update_with_budget(audio_update, 0, 0)
+        .expect("commit audio capture");
+    tokio::fs::write(
+        audio_dir.join("local.m3u8"),
+        audio_accumulator
+            .local_playlist_bytes()
+            .expect("serialize audio capture"),
+    )
+    .await
+    .expect("persist audio capture playlist");
+
+    for track in [TrackKind::Video, TrackKind::Audio] {
+        let mut part =
+            crate::manifest_destination::open_owned_part(root.path(), &destination, 0, track)
+                .expect("create owned destination part");
+        use std::io::Write as _;
+        part.write_all(b"partial-raw-track-bytes")
+            .expect("write partial destination part");
+        part.sync_all().expect("sync partial destination part");
+    }
+    let video_part = crate::manifest_destination::part_path_async(
+        root.path().to_path_buf(),
+        destination.clone(),
+        0,
+        TrackKind::Video,
+    )
+    .await
+    .expect("resolve owned video part");
+    let audio_part = crate::manifest_destination::part_path_async(
+        root.path().to_path_buf(),
+        destination.clone(),
+        0,
+        TrackKind::Audio,
+    )
+    .await
+    .expect("resolve owned audio part");
+    assert!(
+        tokio::fs::try_exists(&video_part)
+            .await
+            .expect("inspect video part")
+    );
+    assert!(
+        tokio::fs::try_exists(&audio_part)
+            .await
+            .expect("inspect audio part")
+    );
+
+    let result = validate_live_hls_finalization_timeline(LiveHlsFinalizationTimelineContext {
+        source_url: "https://origin.example.test/master.m3u8",
+        staging: root.path(),
+        destination: &destination,
+        item_id: 0,
+        video_dir: &video_dir,
+        audio_dir: &audio_dir,
+    })
+    .await;
+    assert!(
+        matches!(result, Err(ManifestRunError::Unsupported(_))),
+        "incompatible live discontinuity timelines must be rejected"
+    );
+    assert!(
+        !tokio::fs::try_exists(&video_part)
+            .await
+            .expect("inspect video part"),
+        "the video destination part must not survive rejected finalization"
+    );
+    assert!(
+        !tokio::fs::try_exists(&audio_part)
+            .await
+            .expect("inspect audio part"),
+        "the surviving audio destination part must not survive rejected finalization"
     );
 }
 

@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.4" type="development" date="2026-12-18">
+      <description>
+        <ul>
+          <li>Encrypted live HLS now decrypts natively in Grab: identity AES-128 MPEG-TS segments (including byte-range segments) are decrypted as they arrive and appended to the growing destination file, with init-map encryption scope preserved across restarts and clear init-map captures restoring correctly.</li>
+          <li>Discontinuity handling tracks segment epochs across sliding live windows and rendition alignment, retiring byte-appending across epoch boundaries instead of merging media across them.</li>
+          <li>LL-HLS validation now covers media-tag placement in multivariant playlists and the singleton constraints for PART-INF, SERVER-CONTROL and SKIP tags.</li>
+          <li>All Cargo dependencies updated within their existing version specifications; the yt-dlp crate stays at 2.11.0 until the MSRV toolchain moves past 1.98.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.3" type="development" date="2026-12-16">
       <description>
         <ul>

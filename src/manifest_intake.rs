@@ -278,6 +278,21 @@ impl ManifestTransportPolicy {
             }
         }
     }
+
+    /// URL to fetch a planned segment over during intake probing. The
+    /// fixture policy plans against https URLs while serving plain http
+    /// locally, so probing must use the transport scheme.
+    fn segment_fetch_url(self, url: &Url) -> Url {
+        match self {
+            Self::HttpsOnly => url.clone(),
+            #[cfg(test)]
+            Self::HttpFixture => {
+                let mut url = url.clone();
+                let _ = url.set_scheme("http");
+                url
+            }
+        }
+    }
 }
 
 /// Manifest URL hints accepted for native intake before the response is read.
@@ -1109,7 +1124,8 @@ async fn lookup_with_client_policy(
                             })?;
                     plan.requested_playlist_url = original_request_url;
                     plan.playlist_received_at = Some(playlist_received_at);
-                    plan.media_probe = probe_first_hls_segment(client, &plan).await;
+                    plan.media_probe =
+                        probe_first_hls_segment(client, transport_policy, &plan).await;
                     NativeManifest::HlsMedia(Box::new(plan))
                 }
                 Err(error) => {
@@ -1173,6 +1189,7 @@ fn parse_ffprobe_stream_info(json: &str) -> Option<crate::manifest::MediaProbeIn
 /// choice keeps its plain label.
 async fn probe_first_hls_segment(
     client: &reqwest::Client,
+    transport_policy: ManifestTransportPolicy,
     plan: &crate::manifest::HlsPlan,
 ) -> Option<crate::manifest::MediaProbeInfo> {
     const PROBE_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -1185,14 +1202,25 @@ async fn probe_first_hls_segment(
         .enumerate()
         .next()?;
     let duration = plan.local_playlist().segments.get(segment_index)?.duration;
-    let mut response = client.get(resource.url.as_str()).send().await.ok()?;
+    let fetch_url = transport_policy.segment_fetch_url(&resource.url);
+    let sent = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.get(fetch_url.as_str()).send(),
+    )
+    .await;
+    let mut response = match sent {
+        Ok(Ok(response)) => response,
+        _ => return None,
+    };
     if !response.status().is_success() {
         return None;
     }
     let mut bytes: Vec<u8> = Vec::new();
     let mut complete = true;
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        match tokio::time::timeout(Duration::from_secs(10), response.chunk()).await {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        match tokio::time::timeout(remaining, response.chunk()).await {
             Ok(Ok(Some(chunk))) => {
                 bytes.extend_from_slice(&chunk);
                 if bytes.len() >= PROBE_MAX_BYTES {
@@ -2519,11 +2547,14 @@ video.m3u8
                 "mpegts",
             ])
             .arg(&segment_path)
-            .stdin(std::process::Stdio::null())
-            .status()
+            .output()
             .await
             .expect("run FFmpeg segment generator");
-        assert!(generated.success(), "FFmpeg segment generation failed");
+        assert!(
+            generated.status.success(),
+            "FFmpeg segment generation failed: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
         let segment = tokio::fs::read(&segment_path)
             .await
             .expect("read generated segment");
@@ -2546,7 +2577,13 @@ video.m3u8
                 let mut request = Vec::new();
                 let mut chunk = [0_u8; 1024];
                 loop {
-                    let read = socket.read(&mut chunk).await.expect("read fixture request");
+                    let read = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        socket.read(&mut chunk),
+                    )
+                    .await
+                    .expect("fixture request timed out")
+                    .expect("read fixture request");
                     assert_ne!(read, 0, "request ended before HTTP headers");
                     request.extend_from_slice(&chunk[..read]);
                     if request.windows(4).any(|window| window == b"\r\n\r\n") {

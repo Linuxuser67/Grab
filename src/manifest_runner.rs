@@ -1352,13 +1352,7 @@ async fn prepare_manifest_attempt(
     if !finish_requested && (live_hls || live_dash) {
         tx.send(EngineMsg::LiveDetected).ok();
     }
-    let mut phase = if finish_requested || live_hls {
-        gettextrs::gettext("Finalizing live stream…")
-    } else if live_source || live_dash {
-        gettextrs::gettext("Recording live stream…")
-    } else {
-        gettextrs::gettext("Downloading stream segments…")
-    };
+    let mut phase = initial_manifest_phase(finish_requested, live_hls || live_source || live_dash);
     if skipped_external_subtitles {
         phase.push_str(&format!(
             " ({})",
@@ -2933,8 +2927,10 @@ async fn prepare_live_dash_finalization(
 /// Initial row label for one manifest attempt. Only a finish-completion
 /// spawn says "Finalizing…"; fresh and resumed captures are recording.
 fn initial_manifest_phase(finish_requested: bool, live: bool) -> String {
-    if finish_requested || live {
+    if finish_requested {
         gettextrs::gettext("Finalizing live stream…")
+    } else if live {
+        gettextrs::gettext("Recording live stream…")
     } else {
         gettextrs::gettext("Downloading stream segments…")
     }

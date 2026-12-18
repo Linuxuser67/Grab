@@ -32,15 +32,15 @@ chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 m3u8-rs = "6.0.1"
 # Exact-pin the untrusted-input HLS parser; upgrades require fixture/security review.
 # The 0.10 API requires caller-supplied manifest and segment-count limits.
-broadcast-hls = "=0.11.0"
+broadcast-hls = "=0.11.1"
 # Profile presets for broadcast-hls's non-exhaustive Limits (0.11+).
-broadcast-core = "=0.1.1"
+broadcast-core = "=0.1.2"
 # Parse ISO BMFF box trees for structural validation of native fMP4 resources.
 mp4box = { version = "=0.14.0", default-features = false }
 # Parse HLS diagnostics without exposing playlist contents. m3u8-rs exposes nom 7 parser errors.
 nom = "7"
-# DASH MPD parsing and serialization; pin the audited 0.1.0 API used by the planner.
-dash-mpd-core = "=0.1.0"
+# DASH MPD parsing and serialization; pin the audited 0.1.1 API used by the planner.
+dash-mpd-core = "=0.1.1"
 # Read Representation-level DASH Role elements omitted by the typed MPD model.
 quick-xml = "0.42"
 # Read the single verified Deno executable from the official release ZIP.
@@ -91,7 +91,7 @@ tempfile = "3.27.0"
 pretty_assertions = "1"
 proptest = "1"
 # Enable ignored-MPD-element diagnostics only in test builds.
-dash-mpd-core = { version = "=0.1.0", features = ["warn_ignored_elements"] }
+dash-mpd-core = { version = "=0.1.1", features = ["warn_ignored_elements"] }
 
 [profile.release]
 opt-level = 3

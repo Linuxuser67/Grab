@@ -427,11 +427,26 @@ impl HlsPlan {
     /// # Errors
     /// Returns an error if the saved playlist is malformed, unsafe, or exceeds
     /// the live capture limits.
+    // Legacy unstamped entry point: production restore paths use the
+    // provenance-aware variant; kept for existing tests/callers.
+    #[allow(dead_code)]
     pub(crate) fn from_local_capture(
         manifest_url: &str,
         body: &[u8],
     ) -> Result<Self, ManifestError> {
-        let _validated = HlsLiveAccumulator::from_local_playlist_bytes(body)?;
+        Self::from_local_capture_with_provenance(manifest_url, body, JournalProvenance::Legacy)
+    }
+
+    /// Like [`Self::from_local_capture`], with journal provenance: stamped
+    /// journals (written by current builds) get the precise encrypted-MAP
+    /// check; unstamped legacy journals keep the strict #1625 guard.
+    pub(crate) fn from_local_capture_with_provenance(
+        manifest_url: &str,
+        body: &[u8],
+        provenance: JournalProvenance,
+    ) -> Result<Self, ManifestError> {
+        let _validated =
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(body, provenance)?;
         let playlist_url = parse_manifest_url(manifest_url)?;
         let mut local_playlist = parse_hls_media_playlist(body)?;
         // The accumulator journal retains EXT-X-GAP units, but the plan
@@ -1002,6 +1017,39 @@ struct HlsLiveAccumulatorLowLatency {
     index: hls_ll::HlsLiveIndex,
 }
 
+/// Whether the serialized (localized) playlist declares a MAP while an
+/// AES-128 key is active. Localized text preserves KEY/MAP ordering
+/// from the source, unlike parsed segment structs.
+fn serialized_init_map_encrypted(serialized: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(serialized) else {
+        return false;
+    };
+    let mut aes128_active = false;
+    for line in text.lines() {
+        if line.starts_with("#EXT-X-KEY:") {
+            aes128_active = line.contains("METHOD=AES-128");
+        } else if line.starts_with("#EXT-X-MAP:") && aes128_active {
+            return true;
+        }
+    }
+    false
+}
+
+/// Provenance of a restored live journal, recorded at intake/write time
+/// in the stamp sidecar (see `write_live_playlist`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JournalProvenance {
+    /// Written by an older build: MAP/key scope cannot be proven from
+    /// the journal shape alone, so the strict #1625 guard applies.
+    Legacy,
+    /// Stamped by a current build whose intake scan found no MAP under
+    /// an active AES-128 key.
+    StampedClearMap,
+    /// Stamped by a current build whose intake scan found a MAP under
+    /// an active AES-128 key: the init section is encrypted.
+    StampedEncryptedMap,
+}
+
 /// Accumulated, locally rewritten playlist for one live HLS rendition.
 #[derive(Debug, Default)]
 pub(crate) struct HlsLiveAccumulator {
@@ -1009,6 +1057,11 @@ pub(crate) struct HlsLiveAccumulator {
     target_duration: Option<u64>,
     segment_identities: Vec<String>,
     has_retained_gap: bool,
+    /// Intake verdict: some committed MAP was declared under an active
+    /// AES-128 key. Recorded at prepare time (where localized playlist
+    /// text still preserves KEY/MAP ordering), never re-derived from
+    /// the serialized journal at restore.
+    init_map_encrypted: bool,
     low_latency: Option<HlsLiveAccumulatorLowLatency>,
     seen_resources: HashSet<String>,
     seen_key_resources: HashSet<String>,
@@ -1036,6 +1089,7 @@ pub(crate) struct HlsLiveUpdate {
     new_resource_names: Vec<String>,
     media_sequence: u64,
     target_duration: u64,
+    init_map_encrypted: bool,
     kind: HlsLiveUpdateKind,
 }
 
@@ -1065,7 +1119,23 @@ impl HlsLiveAccumulator {
     ///
     /// # Errors
     /// Returns an error for malformed or unsafe staging metadata.
+    // Legacy unstamped entry point (see `from_local_capture`).
+    #[allow(dead_code)]
     pub(crate) fn from_local_playlist_bytes(body: &[u8]) -> Result<Self, ManifestError> {
+        Self::from_local_playlist_bytes_provenance(body, JournalProvenance::Legacy)
+    }
+
+    /// Restore a journal written by `write_live_playlist`.
+    ///
+    /// `provenance` records provenance: current builds stamp their
+    /// journals with the intake MAP-key verdict, so a clear verdict
+    /// restores even when later segments are encrypted. Legacy
+    /// (unstamped) journals keep the strict shape guard from #1625, because
+    /// their key scope for a MAP cannot be proven from shape alone.
+    pub(crate) fn from_local_playlist_bytes_provenance(
+        body: &[u8],
+        provenance: JournalProvenance,
+    ) -> Result<Self, ManifestError> {
         if body.len() > MAX_HLS_LOCAL_PLAYLIST_BYTES {
             return Err(ManifestError::Parse(
                 "playlist exceeds its supported size limit".to_string(),
@@ -1085,9 +1155,12 @@ impl HlsLiveAccumulator {
             .segments
             .iter()
             .any(|segment| segment.uri.starts_with("segment-ll-"));
-        // Local typed playlists cannot prove whether MAP preceded KEY in the
-        // source. METHOD=NONE can also be the only retained trace of a key
-        // that protected an earlier MAP, so do not resume ambiguous journals.
+        // Unstamped journals cannot prove whether MAP preceded KEY in the
+        // source (METHOD=NONE can also be the only retained trace of a key
+        // that protected an earlier MAP), so they keep the strict shape
+        // guard. Stamped journals carry the intake verdict instead: a
+        // clear verdict restores even when later segments are encrypted,
+        // and an encrypted-MAP verdict never resumes.
         let has_initialization_map = playlist
             .segments
             .iter()
@@ -1096,7 +1169,12 @@ impl HlsLiveAccumulator {
             .segments
             .iter()
             .any(|segment| segment.key.is_some());
-        if has_initialization_map && has_key_state {
+        let reject = match provenance {
+            JournalProvenance::Legacy => has_initialization_map && has_key_state,
+            JournalProvenance::StampedClearMap => false,
+            JournalProvenance::StampedEncryptedMap => has_initialization_map,
+        };
+        if reject {
             return Err(ManifestError::UnsupportedEncryption);
         }
         let mut seen_resources = HashSet::new();
@@ -1232,6 +1310,7 @@ impl HlsLiveAccumulator {
             target_duration: Some(target_duration),
             segment_identities,
             has_retained_gap,
+            init_map_encrypted: matches!(provenance, JournalProvenance::StampedEncryptedMap),
             low_latency,
             seen_resources,
             seen_key_resources,
@@ -1362,6 +1441,13 @@ impl HlsLiveAccumulator {
             .collect();
         let changed = !new_segments.is_empty() || !resources.is_empty();
 
+        // Record the init-map encryption verdict from the localized
+        // playlist text, where KEY/MAP ordering is still faithful.
+        // Per-segment key state alone cannot prove it after rewrites.
+        let init_map_encrypted = snapshot
+            .local_playlist_bytes()
+            .map(|bytes| serialized_init_map_encrypted(&bytes))
+            .unwrap_or(false);
         Ok(HlsLiveUpdate {
             resources,
             changed,
@@ -1375,6 +1461,7 @@ impl HlsLiveAccumulator {
             new_resource_names,
             media_sequence: snapshot.local_playlist.media_sequence,
             target_duration,
+            init_map_encrypted,
             kind: HlsLiveUpdateKind::Standard,
         })
     }
@@ -1463,6 +1550,7 @@ impl HlsLiveAccumulator {
                     .map(hls_standard_live_segment_identity),
             );
         }
+        self.init_map_encrypted |= update.init_map_encrypted;
         if !self.has_retained_gap {
             self.has_retained_gap = update
                 .new_segments
@@ -1763,6 +1851,12 @@ impl HlsLiveAccumulator {
 
     pub(crate) fn has_retained_gap_segment(&self) -> bool {
         self.has_retained_gap
+    }
+
+    /// Intake verdict for stamp writing: some committed MAP was declared
+    /// under an active AES-128 key in the source playlist text.
+    pub(crate) fn init_map_encrypted(&self) -> bool {
+        self.init_map_encrypted
     }
 
     /// Number of media segments committed to this recording.
@@ -7540,6 +7634,104 @@ segment.m4s
             HlsLiveAccumulator::from_local_playlist_bytes(body.as_bytes()).err(),
             Some(ManifestError::UnsupportedEncryption),
             "a reset key tag cannot prove the carried initialization map was clear in the source"
+        );
+    }
+
+    #[test]
+    fn stamped_clear_map_none_journal_restores_but_unstamped_rejects() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n200.m4s\n",
+        )
+        .expect("clear fMP4 live snapshot with an explicit NONE key");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare clear MAP snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit clear MAP snapshot");
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize clear MAP capture");
+
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(&staged).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "unstamped journals keep the strict #1625 guard"
+        );
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &staged,
+            JournalProvenance::StampedClearMap,
+        )
+        .expect("stamped clear MAP journal must restore");
+        assert_eq!(restored.segment_count(), 1);
+    }
+
+    #[test]
+    fn stamped_mixed_clear_map_then_aes_journal_restores() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.m4s\n#EXTINF:4,\n201.m4s\n",
+        )
+        .expect("mixed clear-MAP then AES live snapshot");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare mixed snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit mixed snapshot");
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize mixed capture");
+
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes(&staged).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "unstamped mixed journals keep the strict guard"
+        );
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &staged,
+            JournalProvenance::StampedClearMap,
+        )
+        .expect("stamped mixed journal must restore: the MAP itself is clear");
+        assert_eq!(restored.segment_count(), 2);
+    }
+
+    #[test]
+    fn stamped_encrypted_map_journal_is_rejected_precisely() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n200.m4s\n",
+        )
+        .expect("clear fMP4 live snapshot");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare clear snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit clear snapshot");
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize clear capture");
+        // Simulate a pre-#1625 journal whose MAP was declared under an
+        // active AES-128 key: inject that key line ahead of the MAP.
+        let staged = String::from_utf8(staged).expect("staged playlist is UTF-8");
+        let staged = staged.replacen(
+            "#EXT-X-MAP:",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXT-X-MAP:",
+            1,
+        );
+        assert_eq!(
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+                staged.as_bytes(),
+                JournalProvenance::StampedEncryptedMap
+            )
+            .err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "a stamped journal whose MAP segment carries an AES-128 key must not resume"
         );
     }
 

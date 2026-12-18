@@ -1835,6 +1835,7 @@ pub(super) fn prepare_live_update(
         // playlist does not need a separate EXT-X-MEDIA-SEQUENCE base.
         media_sequence: 0,
         target_duration: snapshot.source_target_duration,
+        init_map_encrypted: false,
         kind: HlsLiveUpdateKind::LowLatency {
             new_unit_ids: delta.new_ids,
         },

@@ -4,6 +4,33 @@ use std::collections::HashSet;
 
 use super::*;
 
+/// Provenance sidecar written beside `local.m3u8` by current builds:
+/// its presence proves the journal's per-segment key state is faithful,
+/// so restore applies the precise encrypted-MAP check instead of the
+/// legacy strict shape guard (see `from_local_playlist_bytes_provenance`).
+const JOURNAL_STAMP_FILENAME: &str = "local.m3u8.grab-journal-v2";
+
+/// Journal provenance from the stamp sidecar written beside
+/// `local.m3u8`. Any inspection failure or unrecognized content reads
+/// as legacy (strict guard).
+async fn journal_provenance(directory: &Path) -> crate::manifest::JournalProvenance {
+    use crate::manifest::JournalProvenance;
+    let path = directory.join(JOURNAL_STAMP_FILENAME);
+    let Ok(Some(metadata)) = super::inspect_staged_regular_file(&path).await else {
+        return JournalProvenance::Legacy;
+    };
+    if metadata.len() > 64 {
+        return JournalProvenance::Legacy;
+    }
+    match tokio::fs::read(&path).await {
+        Ok(bytes) if bytes.trim_ascii() == b"v2-encrypted-map" => {
+            JournalProvenance::StampedEncryptedMap
+        }
+        Ok(bytes) if bytes.trim_ascii() == b"v2-clear" => JournalProvenance::StampedClearMap,
+        _ => JournalProvenance::Legacy,
+    }
+}
+
 async fn read_local_live_hls_plan(
     source_url: &str,
     directory: &Path,
@@ -32,7 +59,8 @@ async fn read_local_live_hls_plan(
             "Could not read the staged live HLS recording: {error}"
         ))
     })?;
-    HlsPlan::from_local_capture(source_url, &bytes)
+    let provenance = journal_provenance(directory).await;
+    HlsPlan::from_local_capture_with_provenance(source_url, &bytes, provenance)
         .map(Some)
         .map_err(|error| {
             ManifestRunError::Failed(format!(
@@ -176,11 +204,14 @@ pub(super) async fn load_live_hls_track(
                     "Could not read the staged live HLS recording: {error}"
                 ))
             })?;
-            HlsLiveAccumulator::from_local_playlist_bytes(&bytes).map_err(|error| {
-                ManifestRunError::Failed(format!(
-                    "Could not restore the staged live HLS recording: {error}"
-                ))
-            })?
+            let provenance = journal_provenance(directory).await;
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(&bytes, provenance).map_err(
+                |error| {
+                    ManifestRunError::Failed(format!(
+                        "Could not restore the staged live HLS recording: {error}"
+                    ))
+                },
+            )?
         }
         None => HlsLiveAccumulator::new(),
     };
@@ -339,6 +370,21 @@ pub(super) async fn write_live_playlist(
         "local.m3u8.next.part",
         "local.m3u8",
         &bytes,
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await?;
+    // Stamp after the playlist: a crash in between leaves an unstamped
+    // journal, which restore treats with the legacy strict guard.
+    let stamp: &[u8] = if accumulator.init_map_encrypted() {
+        b"v2-encrypted-map\n"
+    } else {
+        b"v2-clear\n"
+    };
+    crate::staged_file::write_staged_file_atomic(
+        directory,
+        "local.m3u8.grab-journal-v2.next.part",
+        JOURNAL_STAMP_FILENAME,
+        stamp,
         crate::staged_file::StagedPublish::Replace,
     )
     .await?;

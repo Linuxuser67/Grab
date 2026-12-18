@@ -205,12 +205,13 @@ pub(super) async fn load_live_hls_track(
                 ))
             })?;
             let provenance = journal_provenance(directory).await;
-            HlsLiveAccumulator::from_local_playlist_bytes_provenance(&bytes, provenance)
-                .map_err(|error| {
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(&bytes, provenance).map_err(
+                |error| {
                     ManifestRunError::Failed(format!(
                         "Could not restore the staged live HLS recording: {error}"
                     ))
-                })?
+                },
+            )?
         }
         None => HlsLiveAccumulator::new(),
     };

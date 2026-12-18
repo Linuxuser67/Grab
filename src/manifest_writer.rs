@@ -959,11 +959,10 @@ impl OrderedTrackWriter {
         // the blocking closure and come back as plaintext.
         let transform = transform.clone();
         let resource_name_owned = resource_name.to_string();
-        let plaintext = tokio::task::spawn_blocking(move || {
-            transform(&resource_name_owned, ciphertext)
-        })
-        .await
-        .map_err(|error| format!("segment transform task failed: {error}"))??;
+        let plaintext =
+            tokio::task::spawn_blocking(move || transform(&resource_name_owned, ciphertext))
+                .await
+                .map_err(|error| format!("segment transform task failed: {error}"))??;
         let next_offset = self
             .committed_offset
             .checked_add(plaintext.len() as u64)

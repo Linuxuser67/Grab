@@ -7660,8 +7660,11 @@ segment.m4s
             Some(ManifestError::UnsupportedEncryption),
             "unstamped journals keep the strict #1625 guard"
         );
-        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(&staged, JournalProvenance::StampedClearMap)
-            .expect("stamped clear MAP journal must restore");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &staged,
+            JournalProvenance::StampedClearMap,
+        )
+        .expect("stamped clear MAP journal must restore");
         assert_eq!(restored.segment_count(), 1);
     }
 
@@ -7688,8 +7691,11 @@ segment.m4s
             Some(ManifestError::UnsupportedEncryption),
             "unstamped mixed journals keep the strict guard"
         );
-        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(&staged, JournalProvenance::StampedClearMap)
-            .expect("stamped mixed journal must restore: the MAP itself is clear");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &staged,
+            JournalProvenance::StampedClearMap,
+        )
+        .expect("stamped mixed journal must restore: the MAP itself is clear");
         assert_eq!(restored.segment_count(), 2);
     }
 
@@ -7719,7 +7725,11 @@ segment.m4s
             1,
         );
         assert_eq!(
-            HlsLiveAccumulator::from_local_playlist_bytes_provenance(staged.as_bytes(), JournalProvenance::StampedEncryptedMap).err(),
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+                staged.as_bytes(),
+                JournalProvenance::StampedEncryptedMap
+            )
+            .err(),
             Some(ManifestError::UnsupportedEncryption),
             "a stamped journal whose MAP segment carries an AES-128 key must not resume"
         );

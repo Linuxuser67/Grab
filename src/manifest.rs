@@ -2571,7 +2571,10 @@ impl<'a> LiveHlsResourceCollector<'a> {
 }
 
 /// Count raw EXT-X-DISCONTINUITY tags before each media-segment URI.
-/// The trailing count belongs to an open LL-HLS segment, when present.
+///
+/// RFC 8216bis §6.2.1 increments the discontinuity sequence for every tag,
+/// including consecutive tags before the same URI. The trailing count belongs
+/// to an open LL-HLS segment, when present.
 pub(crate) fn hls_discontinuity_tag_counts(
     body: &[u8],
 ) -> Result<(Vec<u64>, u64), ManifestError> {

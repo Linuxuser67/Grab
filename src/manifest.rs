@@ -3593,7 +3593,6 @@ pub(crate) fn parse_hls_master_playlist(
 /// # Errors
 /// Returns an error for unsupported playlist features, invalid URLs or ranges,
 /// unsupported encryption, invalid durations, or an empty media playlist.
-const HLS_METHOD_NONE_PARSE_IV_PREFIX: &str = "__grab_method_none_iv_sentinel";
 
 /// Playlist kind used by the RFC 8216 raw-structure validator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

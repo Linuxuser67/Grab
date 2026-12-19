@@ -1304,7 +1304,7 @@ impl PlanAcc {
                     self.local_segments.push(LocalSegment {
                         uri: filename,
                         duration: media_segment_duration(gap_duration),
-                        discontinuous: context.discontinuous && first_kept_part,
+                        discontinuous: context.discontinuity && first_kept_part,
                         map: context.map.clone(),
                         gap: true,
                         ..Default::default()
@@ -1378,7 +1378,7 @@ impl PlanAcc {
             self.local_segments.push(LocalSegment {
                 uri: filename,
                 duration: media_segment_duration(duration),
-                discontinuous: context.discontinuous && first_kept_part,
+                discontinuous: context.discontinuity && first_kept_part,
                 map: context.map.clone(),
                 ..Default::default()
             });
@@ -1711,7 +1711,7 @@ fn collect_live_unit_delta(
                     return Err(ManifestError::LiveUnitOrderChanged);
                 }
                 if accumulator.segment_identities.get(index)
-                    != Some(&hls_segment_identity(segment, *discontinuity_epoch))
+                    != Some(&hls_segment_identity(segment, None, *discontinuity_epoch))
                 {
                     return Err(ManifestError::LiveUnitIdentityChanged);
                 }
@@ -1749,7 +1749,7 @@ fn collect_live_unit_delta(
             }
         }
 
-        for filename in segment_resource_filenames(segment) {
+        for filename in segment_resource_filenames(segment, None) {
             let filename = filename.to_string();
             if referenced_resource_set.insert(filename.clone()) {
                 delta.referenced_resources.push(filename);

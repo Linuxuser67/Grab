@@ -946,12 +946,13 @@ impl HlsPlan {
             .ok_or(ManifestError::EmptyPlaylist)?;
         first_segment.uri = segment_uri.to_string();
 
+        let probe_epochs = self
+            .discontinuity_epochs
+            .get(..1)
+            .ok_or(ManifestError::UnsupportedPlaylist)?;
+
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        write_hls_playlist_with_epochs(
-            &playlist,
-            &self.discontinuity_epochs[..1],
-            &mut output,
-        )
+        write_hls_playlist_with_epochs(&playlist, probe_epochs, &mut output)
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::InvalidData {
                 ManifestError::LiveCaptureLimit
@@ -2727,25 +2728,14 @@ fn write_hls_playlist_with_epochs(
         })?;
         previous_epoch = epoch;
 
+        for _ in 0..discontinuities {
+            output.write_all(b"#EXT-X-DISCONTINUITY\n")?;
+        }
+
         let rendered_segment = render_playlist.render_segment(index).map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
         })?;
-        let mut inserted_discontinuities = false;
-        for line in rendered_segment.split_inclusive('\n') {
-            if !inserted_discontinuities && line.starts_with("#EXTINF:") {
-                for _ in 0..discontinuities {
-                    output.write_all(b"#EXT-X-DISCONTINUITY\n")?;
-                }
-                inserted_discontinuities = true;
-            }
-            output.write_all(line.as_bytes())?;
-        }
-        if !inserted_discontinuities {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "rendered segment has no EXTINF line",
-            ));
-        }
+        output.write_all(rendered_segment.as_bytes())?;
     }
 
     let trailer = render_playlist.render_endlist().map_err(|error| {
@@ -4228,9 +4218,8 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
     Ok(())
 }
 
-/// Parse a standard Media Playlist with broadcast-hls, then adapt its typed
-/// representation to Grab's established resource-planner model. LL-HLS is
-/// consumed by the dedicated planner before this adapter is reached.
+/// Parse a standard Media Playlist directly into broadcast-hls's canonical
+/// media model. LL-HLS is consumed by the dedicated planner before this path.
 /// Restore the source ordering of MAP and KEY tags in the typed segment
 /// pre-tag list. broadcast-hls models MAP as a shared typed field and KEY as
 /// a pre-tag; retaining this single ordering marker lets local rendering avoid

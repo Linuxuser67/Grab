@@ -2106,8 +2106,8 @@ mod tests {
                 });
                 segments.push(LocalSegment {
                     uri: format!("{sequence}-{part_index}.bin"),
-                    duration: 0.5,
-                    discontinuity: false,
+                    duration: DecimalSeconds::new(0.5).expect("valid duration"),
+                    discontinuous: false,
                     map: None,
                     ..Default::default()
                 });
@@ -2124,8 +2124,8 @@ mod tests {
         );
         let parent = LocalSegment {
             uri: "parent.bin".to_string(),
-            duration: 1.0,
-            discontinuity: false,
+            duration: DecimalSeconds::new(1.0).expect("valid duration"),
+            discontinuous: false,
             map: None,
             ..Default::default()
         };
@@ -2437,7 +2437,7 @@ mod tests {
                 .program_date_time
                 .expect("closed-segment PDT")
                 .render(),
-            "2026-11-10T08:00:00+00:00"
+            "2026-11-10T08:00:00.000Z"
         );
     }
 
@@ -2560,7 +2560,7 @@ mod tests {
                 .program_date_time
                 .expect("open-segment PDT")
                 .render(),
-            "2026-11-10T08:00:01+00:00"
+            "2026-11-10T08:00:01.000Z"
         );
     }
 

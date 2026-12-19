@@ -6857,7 +6857,8 @@ segment.ts
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("consecutive discontinuity tags precede the segment they apply to");
         assert_eq!(
-            plan.discontinuity_epochs.as_ref(),
+            hls_discontinuity_epochs(&plan.local_playlist)
+                .expect("parsed playlist discontinuity epochs"),
             [7, 9, 12],
             "DSEQ is the declared base plus every discontinuity tag before each URI"
         );

@@ -4732,13 +4732,10 @@ video.m3u8
     }
 
     #[test]
-    fn rejects_playlist_versions_above_the_supported_ceiling() {
-        // Draft Section 8 assigns QUERYPARAM variable substitution to
-        // version 11 and delta daterange skipping to version 10; Grab
-        // supports the former and rejects the latter downstream, so the
-        // supported ceiling is 11. Versions 12+ (REQ- attributes, non-CC
-        // INSTREAM-ID) remain outside the profile.
-        for version in [12_usize, 99] {
+    fn accepts_supported_playlist_versions_through_version_thirteen() {
+        // Draft Section 8 assigns REQ-* to version 12 and non-closed-caption
+        // INSTREAM-ID to version 13. Higher versions remain outside this profile.
+        for version in [14_usize, 99] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
             );
@@ -4754,7 +4751,7 @@ video.m3u8
                 "master VERSION:{version} must fall back"
             );
         }
-        for version in [7_usize, 9, 11] {
+        for version in [7_usize, 9, 11, 12, 13] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
             );
@@ -4762,7 +4759,39 @@ video.m3u8
                 plan_hls_media_playlist(BASE_URL, body.as_bytes()).is_ok(),
                 "VERSION:{version} remains supported"
             );
+            let master = format!(
+                "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+            );
+            assert!(
+                parse_hls_master_playlist(BASE_URL, master.as_bytes()).is_ok(),
+                "master VERSION:{version} remains supported"
+            );
         }
+    }
+
+    #[test]
+    fn required_attributes_enforce_their_draft_playlist_version() {
+        let req_v11 = b"#EXTM3U\n#EXT-X-VERSION:11\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,REQ-VIDEO-LAYOUT=\"CH-STEREO\"\nspatial.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nvideo.m3u8\n";
+        assert_eq!(
+            parse_hls_master_playlist(BASE_URL, req_v11).err(),
+            Some(ManifestError::UnsupportedPlaylist),
+            "REQ-* attributes require EXT-X-VERSION:12 or higher"
+        );
+
+        let instream_v12 = b"#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio.m3u8\",INSTREAM-ID=\"audio\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n";
+        assert_eq!(
+            parse_hls_master_playlist(BASE_URL, instream_v12).err(),
+            Some(ManifestError::UnsupportedPlaylist),
+            "non-CLOSED-CAPTIONS INSTREAM-ID requires EXT-X-VERSION:13"
+        );
+
+        let instream_v13 = String::from_utf8(instream_v12.to_vec())
+            .expect("fixture is UTF-8")
+            .replace("VERSION:12", "VERSION:13");
+        assert!(
+            parse_hls_master_playlist(BASE_URL, instream_v13.as_bytes()).is_ok(),
+            "version 13 should accept non-caption INSTREAM-ID"
+        );
     }
 
     #[test]
@@ -5120,11 +5149,11 @@ regular.ts
             Err(ManifestError::InvalidDuration)
         ));
 
-        let required_attribute = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-START:TIME-OFFSET=1.5,REQ-FOO=YES\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
-        assert!(matches!(
-            plan_hls_media_playlist(BASE_URL, required_attribute),
-            Err(ManifestError::UnsupportedPlaylist)
-        ));
+        let required_attribute = b"#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-TARGETDURATION:4\n#EXT-X-START:TIME-OFFSET=1.5,REQ-FOO=YES\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
+        let plan = plan_hls_media_playlist(BASE_URL, required_attribute)
+            .expect("unrecognized REQ-* makes EXT-X-START itself ignorable");
+        assert!(plan.local_playlist.start.is_none());
+        assert_eq!(plan.resources.len(), 1);
     }
 
     #[test]
@@ -5625,7 +5654,7 @@ video/1080.m3u8
             r#"REQ-UNSUPPORTED-FEATURE="value""#,
         ] {
             let body = format!(
-                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,{attribute}\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+                "#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,{attribute}\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
             );
             let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes())
                 .unwrap_or_else(|_| panic!("sibling variant must survive {attribute}"));
@@ -5653,7 +5682,7 @@ video/1080.m3u8
             r#"REQ-UNSUPPORTED-FEATURE="value""#,
         ] {
             let body = format!(
-                "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"audio/req.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
+                "#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"audio/req.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
             );
             let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes()).unwrap_or_else(|_| {
                 panic!("sibling rendition and variant must survive {attribute}")
@@ -5688,6 +5717,21 @@ video.m3u8
             .expect("unreferenced REQ rendition must not fail the master");
         assert_eq!(plan.variants.len(), 1);
         assert!(plan.subtitle_renditions.is_empty());
+
+        // A rejected rendition does not make its GROUP-ID unusable when a
+        // sibling rendition of the same type and group remains supported.
+        let shared_group = br#"#EXTM3U
+#EXT-X-VERSION:12
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Unsupported",URI="audio/unsupported.m3u8",REQ-FEATURE="future"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+        let plan = parse_hls_master_playlist(BASE_URL, shared_group)
+            .expect("a supported sibling keeps the rendition group usable");
+        assert_eq!(plan.variants.len(), 1);
+        assert_eq!(plan.audio_renditions.len(), 1);
+        assert_eq!(plan.audio_renditions[0].name, "English");
     }
 
     #[test]

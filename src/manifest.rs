@@ -1251,9 +1251,7 @@ impl HlsLiveAccumulator {
             if segment.byte_range.is_some()
                 || segment.pre_tags.iter().any(|tag| {
                     let tag_name = hls_extension_tag_name(tag);
-                    tag_name != "X-KEY"
-                        && tag_name != "X-MAP"
-                        && !is_inert_hls_ad_marker(tag_name)
+                    tag_name != "X-KEY" && tag_name != "X-MAP" && !is_inert_hls_ad_marker(tag_name)
                 })
                 || segment
                     .map
@@ -2678,9 +2676,9 @@ fn write_hls_playlist_with_epochs(
             segment.map = None;
         }
     }
-    let rendered = render_playlist.to_m3u8().map_err(|error| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
-    })?;
+    let rendered = render_playlist
+        .to_m3u8()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
     if rendered.len() > MAX_HLS_LOCAL_PLAYLIST_BYTES {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

@@ -1124,8 +1124,13 @@ async fn lookup_with_client_policy(
                             })?;
                     plan.requested_playlist_url = original_request_url;
                     plan.playlist_received_at = Some(playlist_received_at);
-                    plan.media_probe =
-                        probe_first_hls_segment(client, transport_policy, &plan).await;
+                    plan.media_probe = probe_first_hls_segment(
+                        client,
+                        source_header_fallback,
+                        transport_policy,
+                        &plan,
+                    )
+                    .await;
                     NativeManifest::HlsMedia(Box::new(plan))
                 }
                 Err(error) => {
@@ -1181,77 +1186,120 @@ fn parse_ffprobe_stream_info(json: &str) -> Option<crate::manifest::MediaProbeIn
     })
 }
 
-/// Measure the first unfettered segment of a media playlist: fetch a
-/// bounded prefix through the same guarded client as the playlist,
-/// ffprobe it with the managed toolchain, and estimate bitrate from
-/// segment bytes/duration when the whole segment was fetched. Any
-/// failure (no toolchain, fetch/probe error) yields `None` and the
-/// choice keeps its plain label.
+/// Build a bounded local HLS input for the first media segment and ask the
+/// managed ffprobe to inspect it. Keeping the playlist structure lets the HLS
+/// demuxer apply initialization maps, byte ranges, and identity AES-128 keys
+/// exactly as it will during the download. All referenced resources are fetched
+/// through the guarded manifest clients; ffprobe is restricted to local files.
 async fn probe_first_hls_segment(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     transport_policy: ManifestTransportPolicy,
     plan: &crate::manifest::HlsPlan,
 ) -> Option<crate::manifest::MediaProbeInfo> {
-    const PROBE_MAX_BYTES: usize = 4 * 1024 * 1024;
-    let (segment_index, resource) = plan
+    const PROBE_BUDGET: Duration = Duration::from_secs(10);
+    const PROBE_MAX_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
+    const PROBE_MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
+    let deadline = Instant::now().checked_add(PROBE_BUDGET)?;
+    let segment = plan.local_playlist().segments.first()?;
+    let duration = f64::from(segment.duration);
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+
+    let mut filenames = Vec::with_capacity(3);
+    if let Some(map) = segment.map.as_ref() {
+        filenames.push(map.uri.as_str());
+    }
+    if let Some(key_uri) = segment.key.as_ref().and_then(|key| key.uri.as_deref()) {
+        filenames.push(key_uri);
+    }
+    filenames.push(segment.uri.as_str());
+
+    let resources_by_name = plan
         .resources
         .iter()
-        .filter(|resource| {
-            resource.kind == crate::manifest::HlsResourceKind::Segment && resource.range.is_none()
-        })
-        .enumerate()
-        .next()?;
-    let duration = plan.local_playlist().segments.get(segment_index)?.duration;
-    let fetch_url = transport_policy.segment_fetch_url(&resource.url);
-    let sent = tokio::time::timeout(
-        Duration::from_secs(10),
-        client.get(fetch_url.as_str()).send(),
-    )
-    .await;
-    let mut response = match sent {
-        Ok(Ok(response)) => response,
-        _ => return None,
-    };
-    if !response.status().is_success() {
-        return None;
-    }
-    let mut bytes: Vec<u8> = Vec::new();
-    let mut complete = true;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let remaining = deadline.checked_duration_since(Instant::now())?;
-        match tokio::time::timeout(remaining, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => {
-                bytes.extend_from_slice(&chunk);
-                if bytes.len() >= PROBE_MAX_BYTES {
-                    bytes.truncate(PROBE_MAX_BYTES);
-                    complete = false;
-                    break;
-                }
-            }
-            Ok(Ok(None)) => break,
-            _ => return None,
+        .map(|resource| (resource.filename.as_str(), resource))
+        .collect::<HashMap<_, _>>();
+    let mut seen = HashSet::new();
+    let temp_dir = tempfile::Builder::new()
+        .prefix("grab-hls-probe-")
+        .tempdir()
+        .ok()?;
+    let mut total_bytes = 0usize;
+    let mut segment_bytes = 0usize;
+    let mut segment_complete = false;
+
+    for filename in filenames {
+        if !seen.insert(filename) {
+            continue;
         }
+        if !crate::file_names::is_single_component(filename) || filename.contains('\\') {
+            return None;
+        }
+        let resource = *resources_by_name.get(filename)?;
+        let (bytes, complete) = fetch_hls_probe_resource(
+            client,
+            source_header_fallback,
+            transport_policy,
+            resource,
+            deadline,
+            PROBE_MAX_RESOURCE_BYTES,
+        )
+        .await?;
+        if resource.kind == crate::manifest::HlsResourceKind::InitMap && !complete {
+            return None;
+        }
+        if resource.kind == crate::manifest::HlsResourceKind::Key
+            && (bytes.len() != 16 || !complete)
+        {
+            return None;
+        }
+        total_bytes = total_bytes.checked_add(bytes.len())?;
+        if total_bytes > PROBE_MAX_TOTAL_BYTES {
+            return None;
+        }
+        if resource.kind == crate::manifest::HlsResourceKind::Segment {
+            segment_bytes = bytes.len();
+            segment_complete = complete;
+        }
+        if segment_bytes == 0 && resource.kind == crate::manifest::HlsResourceKind::Segment {
+            return None;
+        }
+        tokio::fs::write(temp_dir.path().join(filename), &bytes)
+            .await
+            .ok()?;
     }
-    if bytes.is_empty() {
+    if segment_bytes == 0 {
         return None;
     }
+
+    let mut playlist_bytes = plan
+        .local_playlist_prefix_bytes(1, crate::manifest::HlsPlaylistFinality::Growing)
+        .ok()?;
+    if !playlist_bytes.ends_with(b"\n") {
+        playlist_bytes.push(b'\n');
+    }
+    playlist_bytes.extend_from_slice(b"#EXT-X-ENDLIST\n");
+    let playlist_path = temp_dir.path().join("probe.m3u8");
+    tokio::fs::write(&playlist_path, playlist_bytes)
+        .await
+        .ok()?;
+
     let ffprobe = crate::video_tools::ffmpeg_binary()?.with_file_name("ffprobe");
-    static PROBE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let temp_path = std::env::temp_dir().join(format!(
-        "grab-hls-probe-{}-{}.bin",
-        std::process::id(),
-        PROBE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    if tokio::fs::write(&temp_path, &bytes).await.is_err() {
-        return None;
-    }
+    let remaining = deadline.checked_duration_since(Instant::now())?;
     let output = tokio::time::timeout(
-        Duration::from_secs(10),
+        remaining,
         tokio::process::Command::new(&ffprobe)
+            .kill_on_drop(true)
             .args([
                 "-v",
                 "error",
+                "-protocol_whitelist",
+                "file,crypto,data",
+                "-allowed_extensions",
+                "ALL",
                 "-select_streams",
                 "v:0",
                 "-show_entries",
@@ -1259,20 +1307,156 @@ async fn probe_first_hls_segment(
                 "-of",
                 "json",
             ])
-            .arg(&temp_path)
+            .arg(&playlist_path)
             .output(),
     )
-    .await;
-    let _ = tokio::fs::remove_file(&temp_path).await;
-    let output = output.ok()?.ok()?;
+    .await
+    .ok()?
+    .ok()?;
     if !output.status.success() {
         return None;
     }
+
     let mut info = parse_ffprobe_stream_info(&String::from_utf8_lossy(&output.stdout))?;
-    if complete && duration.is_finite() && duration > 0.0 {
-        info.bandwidth_bps = Some((bytes.len() as f64 * 8.0 / f64::from(duration)).round() as u64);
+    if segment_complete {
+        info.bandwidth_bps =
+            Some((segment_bytes as f64 * 8.0 / f64::from(duration)).round() as u64);
     }
     Some(info)
+}
+
+async fn fetch_hls_probe_resource(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
+    transport_policy: ManifestTransportPolicy,
+    resource: &crate::manifest::HlsResource,
+    deadline: Instant,
+    max_bytes: usize,
+) -> Option<(Vec<u8>, bool)> {
+    let url = transport_policy.segment_fetch_url(&resource.url);
+    let range_header = resource.range.map(|range| {
+        range
+            .inclusive_end()
+            .map(|end| format!("bytes={}-{}", range.offset, end))
+    });
+    let range_header = match range_header {
+        Some(Some(header)) => Some(header),
+        Some(None) => return None,
+        None => None,
+    };
+    if resource
+        .range
+        .is_some_and(|range| usize::try_from(range.length).map_or(true, |length| length > max_bytes))
+    {
+        return None;
+    }
+
+    let mut response = send_hls_probe_request(client, &url, range_header.as_deref(), deadline).await?;
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        let fallback = source_header_fallback?;
+        response = send_hls_probe_request(fallback, &url, range_header.as_deref(), deadline).await?;
+    }
+
+    if let Some(range) = resource.range {
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+            || !hls_probe_content_range_matches(&response, range)
+        {
+            return None;
+        }
+        let expected_length = usize::try_from(range.length).ok()?;
+        let (bytes, complete) =
+            read_hls_probe_response(response, max_bytes, Some(expected_length), deadline).await?;
+        return (complete && bytes.len() == expected_length).then_some((bytes, true));
+    }
+
+    if !response.status().is_success() {
+        return None;
+    }
+    let response_is_complete = response.status() == reqwest::StatusCode::OK;
+    let (bytes, complete) = read_hls_probe_response(response, max_bytes, None, deadline).await?;
+    Some((bytes, complete && response_is_complete))
+}
+
+async fn send_hls_probe_request(
+    client: &reqwest::Client,
+    url: &Url,
+    range_header: Option<&str>,
+    deadline: Instant,
+) -> Option<reqwest::Response> {
+    let mut request = client
+        .get(url.as_str())
+        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    if let Some(range) = range_header {
+        request = request.header(reqwest::header::RANGE, range);
+    }
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    tokio::time::timeout(remaining, request.send())
+        .await
+        .ok()?
+        .ok()
+}
+
+fn hls_probe_content_range_matches(
+    response: &reqwest::Response,
+    expected: crate::manifest::ManifestByteRange,
+) -> bool {
+    let Some(value) = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let Some(range) = value.strip_prefix("bytes ") else {
+        return false;
+    };
+    let Some((actual_range, _total)) = range.split_once('/') else {
+        return false;
+    };
+    let Some((start, end)) = actual_range.split_once('-') else {
+        return false;
+    };
+    let Some(actual_start) = start.parse::<u64>().ok() else {
+        return false;
+    };
+    let Some(actual_end) = end.parse::<u64>().ok() else {
+        return false;
+    };
+    actual_start == expected.offset && expected.inclusive_end() == Some(actual_end)
+}
+
+async fn read_hls_probe_response(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    expected_length: Option<usize>,
+    deadline: Instant,
+) -> Option<(Vec<u8>, bool)> {
+    let mut bytes = Vec::new();
+    let mut complete = true;
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let chunk = tokio::time::timeout(remaining, response.chunk())
+            .await
+            .ok()?
+            .ok()?;
+        let Some(chunk) = chunk else {
+            break;
+        };
+        let remaining_capacity = max_bytes.checked_sub(bytes.len())?;
+        if chunk.len() > remaining_capacity {
+            if expected_length.is_some() {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk[..remaining_capacity]);
+            complete = false;
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() || expected_length.is_some_and(|length| bytes.len() != length) {
+        return None;
+    }
+    Some((bytes, complete))
 }
 
 #[cfg(test)]

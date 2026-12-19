@@ -2139,20 +2139,26 @@ impl HlsLiveAccumulator {
 /// `single_staged_init_filename` and `fmp4_destination_resource_names`:
 /// the segment's staged init URI when the segment is clear, contiguous,
 /// positively timed, and mapped by a whole-file EXT-X-MAP.
-fn fmp4_segment_init_uri(segment: &MediaSegment) -> Option<&str> {
-    // Retained live gap units are journal entries, never playable media:
-    // reject explicitly instead of relying on downstream count mismatches.
-    if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
-        return None;
-    }
-    if segment.discontinuity
+fn resolved_hls_segment_keys(
+    playlist: &MediaPlaylist,
+) -> Result<Vec<Option<SharedKey>>, ManifestError> {
+    playlist
+        .segment_key_results()
+        .map_err(|_| ManifestError::UnsupportedEncryption)?
+        .into_iter()
+        .map(|result| result.map_err(|_| ManifestError::UnsupportedEncryption))
+        .collect()
+}
+
+fn fmp4_segment_init_uri(
+    segment: &MediaSegment,
+    key: Option<&SharedKey>,
+) -> Option<&str> {
+    if segment.gap
+        || segment.discontinuous
         || segment.byte_range.is_some()
-        || !segment.duration.is_finite()
-        || segment.duration <= 0.0
-        || segment
-            .key
-            .as_ref()
-            .is_some_and(|key| key.method != KeyMethod::None)
+        || segment.duration.get() <= 0.0
+        || key.is_some_and(|key| key.method != EncryptionMethod::None)
     {
         return None;
     }
@@ -2163,10 +2169,13 @@ fn fmp4_segment_init_uri(segment: &MediaSegment) -> Option<&str> {
     Some(map.uri.as_str())
 }
 
-fn segment_resource_filenames(segment: &MediaSegment) -> Vec<&str> {
-    // Retained live gap units carry a staged-name URI but no file: they are
-    // journal entries, never resources to fetch, verify, or repair.
-    if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
+fn segment_resource_filenames<'a>(
+    segment: &'a MediaSegment,
+    key: Option<&'a SharedKey>,
+) -> Vec<&'a str> {
+    // Retained live gap units are journal entries, never resources to fetch,
+    // verify, or repair.
+    if segment.gap {
         return Vec::new();
     }
     let mut filenames = Vec::with_capacity(3);
@@ -2174,9 +2183,7 @@ fn segment_resource_filenames(segment: &MediaSegment) -> Vec<&str> {
     if let Some(map) = segment.map.as_ref() {
         filenames.push(map.uri.as_str());
     }
-    if let Some(key) = segment.key.as_ref()
-        && let Some(uri) = key.uri.as_deref()
-    {
+    if let Some(uri) = key.and_then(|key| key.uri.as_deref()) {
         filenames.push(uri);
     }
     filenames
@@ -2281,35 +2288,34 @@ fn standard_live_has_resource_overlap(
 /// The staged MAP filename hashes the stable URL identity plus the byte
 /// range (see `resource_filename`), so comparing MAP filenames compares
 /// both; the range never survives into the local playlist as a field.
-fn hls_standard_live_segment_identity(segment: &MediaSegment) -> String {
+fn hls_key_iv_identity(key: &SharedKey, segment: &MediaSegment) -> String {
+    let iv = key.iv.map(|iv| format!("0x{}", iv.iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
+        .or_else(|| {
+            (key.method == EncryptionMethod::Aes128)
+                .then(|| standard_live_resource_sequence(&segment.uri))
+                .flatten()
+                .map(|sequence| format!("0x{sequence:032x}"))
+        });
+    format!(
+        "{:?}|{}|{:?}|{:?}|{:?}",
+        key.method,
+        key.uri.as_deref().unwrap_or_default(),
+        iv,
+        key.keyformat,
+        key.keyformatversions
+    )
+}
+
+fn hls_standard_live_segment_identity(
+    segment: &MediaSegment,
+    key: Option<&SharedKey>,
+) -> String {
     let media_identity = standard_live_resource_identity(&segment.uri).unwrap_or(&segment.uri);
-    let key_identity = segment
-        .key
-        .as_ref()
-        .map(|key| {
-            // An implicit AES-128 IV is the source MSN. Treat the equivalent
-            // explicit IV (materialized for local staging) as the same key
-            // identity on subsequent exact-MSN reloads.
-            let iv = key.iv.clone().or_else(|| {
-                (key.method == KeyMethod::AES128)
-                    .then(|| standard_live_resource_sequence(&segment.uri))
-                    .flatten()
-                    .map(|sequence| format!("0x{sequence:032x}"))
-            });
-            format!(
-                "{:?}|{}|{:?}|{:?}|{:?}",
-                key.method,
-                key.uri.as_deref().unwrap_or_default(),
-                iv,
-                key.keyformat,
-                key.keyformatversions
-            )
-        })
-        .unwrap_or_default();
+    let key_identity = key.map_or_else(String::new, |key| hls_key_iv_identity(key, segment));
     format!(
         "{}|{}|{}|{}|{}",
         media_identity,
-        segment.duration.to_bits(),
+        segment.duration.get().to_bits(),
         segment.title.as_deref().unwrap_or_default(),
         segment.map.as_ref().map_or("", |map| map.uri.as_str()),
         key_identity
@@ -2357,10 +2363,12 @@ fn standard_live_epoch_pattern_matches(
 fn standard_live_overlap(
     retained: &[String],
     retained_segments: &[MediaSegment],
+    retained_keys: &[Option<SharedKey>],
     retained_epochs: &[u64],
     rebased_boundary_index: Option<usize>,
     snapshot_media_sequence: u64,
     snapshot: &[MediaSegment],
+    snapshot_keys: &[Option<SharedKey>],
     snapshot_epochs: &[u64],
 ) -> Result<(usize, usize), ManifestError> {
     if snapshot.is_empty() {
@@ -2370,12 +2378,18 @@ fn standard_live_overlap(
         return Ok((0, 0));
     }
 
-    if snapshot.len() != snapshot_epochs.len() || retained.len() != retained_epochs.len() {
+    if snapshot.len() != snapshot_epochs.len()
+        || snapshot.len() != snapshot_keys.len()
+        || retained_segments.len() != retained_keys.len()
+        || retained.len() != retained_epochs.len()
+        || retained.len() != retained_segments.len()
+    {
         return Err(ManifestError::UnsupportedPlaylist);
     }
     let identities = snapshot
         .iter()
-        .map(hls_standard_live_segment_identity)
+        .zip(snapshot_keys)
+        .map(|(segment, key)| hls_standard_live_segment_identity(segment, key.as_ref()))
         .collect::<Vec<_>>();
 
     // Segment identities can repeat (looping/slate content). While the
@@ -2494,7 +2508,9 @@ fn standard_live_overlap(
 
 fn segment_resource_pairs<'a>(
     retained: &'a MediaSegment,
+    retained_key: Option<&'a SharedKey>,
     incoming: &'a MediaSegment,
+    incoming_key: Option<&'a SharedKey>,
 ) -> Vec<(&'a str, &'a str)> {
     let mut pairs = vec![(retained.uri.as_str(), incoming.uri.as_str())];
     if let (Some(retained_map), Some(incoming_map)) = (retained.map.as_ref(), incoming.map.as_ref())
@@ -2502,7 +2518,7 @@ fn segment_resource_pairs<'a>(
     {
         pairs.push((retained_map.uri.as_str(), incoming_map.uri.as_str()));
     }
-    if let (Some(retained_key), Some(incoming_key)) = (retained.key.as_ref(), incoming.key.as_ref())
+    if let (Some(retained_key), Some(incoming_key)) = (retained_key, incoming_key)
         && let (Some(retained_uri), Some(incoming_uri)) =
             (retained_key.uri.as_deref(), incoming_key.uri.as_deref())
         && retained_uri == incoming_uri
@@ -2869,39 +2885,29 @@ fn hls_discontinuity_timelines_match(
         )
 }
 
-fn hls_segment_identity(segment: &MediaSegment, discontinuity_epoch: u64) -> String {
+fn hls_segment_identity(
+    segment: &MediaSegment,
+    key: Option<&SharedKey>,
+    discontinuity_epoch: u64,
+) -> String {
     let map_uri = segment
         .map
         .as_ref()
         .map(|map| map.uri.as_str())
         .unwrap_or_default();
-    let key_identity = segment
-        .key
-        .as_ref()
-        .map(|key| {
-            format!(
-                "{:?}|{}|{:?}|{:?}|{:?}",
-                key.method,
-                key.uri.as_deref().unwrap_or_default(),
-                key.iv,
-                key.keyformat,
-                key.keyformatversions
-            )
-        })
-        .unwrap_or_default();
-    let is_gap = segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP");
+    let key_identity = key.map_or_else(String::new, |key| hls_key_iv_identity(key, segment));
     let identity = format!(
         "{}|{}|{}|{}|{}|{}|{}",
         segment.uri,
-        segment.duration.to_bits(),
+        segment.duration.get().to_bits(),
         segment.title.as_deref().unwrap_or_default(),
         discontinuity_epoch,
         map_uri,
         key_identity,
-        is_gap
+        segment.gap
     );
     if let Some(program_date_time) = segment.program_date_time.as_ref() {
-        format!("{identity}|{}", program_date_time.to_rfc3339())
+        format!("{identity}|{}", program_date_time.render())
     } else {
         identity
     }

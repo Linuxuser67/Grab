@@ -2790,20 +2790,41 @@ video.m3u8
                     }
                 }
                 let request = String::from_utf8_lossy(&request);
-                let (content_type, payload): (&str, Vec<u8>) = if request
+                let is_segment = request
                     .lines()
                     .next()
-                    .is_some_and(|line| line.contains("seg0.ts"))
-                {
-                    ("video/mp2t", segment.clone())
+                    .is_some_and(|line| line.contains("seg0.ts"));
+                if is_segment {
+                    assert!(
+                        request.lines().any(|line| {
+                            line.eq_ignore_ascii_case("range: bytes=0-4194303")
+                        }),
+                        "un-ranged probe resources must use a bounded Range request: {request}"
+                    );
+                }
+                let (status, content_type, payload, content_range): (
+                    &str,
+                    &str,
+                    Vec<u8>,
+                    String,
+                ) = if is_segment {
+                    let end = segment.len() - 1;
+                    (
+                        "206 Partial Content",
+                        "video/mp2t",
+                        segment.clone(),
+                        format!("Content-Range: bytes 0-{end}/{}\r\n", segment.len()),
+                    )
                 } else {
                     (
+                        "200 OK",
                         "application/vnd.apple.mpegurl",
                         playlist.as_bytes().to_vec(),
+                        String::new(),
                     )
                 };
                 let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{content_range}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     payload.len()
                 );
                 socket

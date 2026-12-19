@@ -9810,6 +9810,43 @@ segment.ts
     }
 
     #[test]
+    fn method_none_clears_keyformat_method_state_before_rekey() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=NONE
+#EXT-X-KEY:METHOD=AES-128,URI="identity.key"
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("METHOD=NONE clears every active key format before re-keying");
+        assert!(plan.resources.iter().any(|resource| {
+            resource.kind == HlsResourceKind::Key
+                && resource.url.path().ends_with("identity.key")
+        }));
+    }
+
+    #[test]
+    fn conflicting_methods_on_overlapping_keyformats_are_rejected_across_segments() {
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="identity.key"
+#EXTINF:4,
+first.ts
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="vendor.key",KEYFORMAT="com.example.vendor"
+#EXTINF:4,
+second.ts
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "the identity AES-128 key remains active when the vendor format is added"
+        );
+    }
+
+    #[test]
     fn parallel_keyformats_with_different_methods_fall_back() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:5

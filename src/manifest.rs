@@ -3682,9 +3682,7 @@ fn validate_rfc8216_playlist_structure(
         let tag = &line[..tag_end];
         let attributes = line.get(tag_end + 1..).unwrap_or_default();
 
-        if tag.starts_with(b"#EXT-X-")
-            && hls_attribute_list_has_required_attribute(attributes)
-        {
+        if tag.starts_with(b"#EXT-X-") && hls_attribute_list_has_required_attribute(attributes) {
             required_version = required_version.max(12);
         }
         if playlist_kind == HlsPlaylistKind::Master

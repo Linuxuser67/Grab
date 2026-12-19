@@ -435,7 +435,7 @@ struct VideoLookupResult {
 
 enum MediaLookupOutcome {
     Manifest(Box<crate::manifest_intake::ManifestLookup>),
-    DirectFile,
+    DirectFile(String),
     Gallery(Vec<crate::gallery_probe::GalleryItem>),
     Video(Box<VideoLookupResult>),
 }
@@ -587,13 +587,13 @@ async fn lookup_media(
         total_ms = started.elapsed().as_millis() as u64,
         result = match &result {
             Ok(MediaLookupOutcome::Manifest(..)) => "manifest",
-            Ok(MediaLookupOutcome::DirectFile) => "direct_file",
+            Ok(MediaLookupOutcome::DirectFile(_)) => "direct_file",
             Ok(MediaLookupOutcome::Gallery(_)) => "gallery",
             Ok(MediaLookupOutcome::Video(_)) => "video",
             Err(_) => "error",
         },
         lookup_winner = match &result {
-            Ok(MediaLookupOutcome::Manifest(..) | MediaLookupOutcome::DirectFile) => "native",
+            Ok(MediaLookupOutcome::Manifest(..) | MediaLookupOutcome::DirectFile(_)) => "native",
             Ok(_) => "extractors",
             Err(_) => "none",
         },
@@ -711,7 +711,7 @@ fn attach_native_fallback_reason(
 }
 
 enum OpaqueLookupDecision {
-    DirectFile,
+    DirectFile(String),
     Manifest(crate::extension_server::ManifestHint),
     Extractors(Result<MediaLookupOutcome, MediaLookupFailure>),
 }
@@ -733,7 +733,9 @@ async fn arbitrate_opaque_resource_lookup(
 
     tokio::select! {
         direct = &mut direct_future => match direct {
-            DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
+            DirectResourceOutcome::DirectFile(content_type) => {
+                OpaqueLookupDecision::DirectFile(content_type)
+            },
             DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
             DirectResourceOutcome::Unknown => {
                 OpaqueLookupDecision::Extractors(extractor_future.await)
@@ -754,8 +756,8 @@ async fn arbitrate_opaque_resource_lookup(
                 )
                 .await
                 {
-                    Ok(crate::direct_resource_intake::DirectResourceOutcome::DirectFile(_)) => {
-                        OpaqueLookupDecision::DirectFile
+                    Ok(crate::direct_resource_intake::DirectResourceOutcome::DirectFile(content_type)) => {
+                        OpaqueLookupDecision::DirectFile(content_type)
                     }
                     Ok(crate::direct_resource_intake::DirectResourceOutcome::Manifest(kind)) => {
                         OpaqueLookupDecision::Manifest(kind)
@@ -769,7 +771,9 @@ async fn arbitrate_opaque_resource_lookup(
                 // page URL. Give the bounded direct probe its full opportunity
                 // to identify a direct file or native manifest.
                 match direct_future.await {
-                    DirectResourceOutcome::DirectFile(_) => OpaqueLookupDecision::DirectFile,
+                    DirectResourceOutcome::DirectFile(content_type) => {
+                        OpaqueLookupDecision::DirectFile(content_type)
+                    },
                     DirectResourceOutcome::Manifest(kind) => OpaqueLookupDecision::Manifest(kind),
                     DirectResourceOutcome::Unknown => {
                         OpaqueLookupDecision::Extractors(extractor_result)
@@ -885,13 +889,16 @@ mod opaque_resource_arbitration_tests {
         let result = arbitrate_opaque_resource_lookup(
             async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
-                DirectResourceOutcome::DirectFile("application/octet-stream".to_string())
+                DirectResourceOutcome::DirectFile("video/mp4".to_string())
             },
             async { Err(MediaLookupFailure::Failed("extractor failed".to_string())) },
         )
         .await;
 
-        assert!(matches!(result, OpaqueLookupDecision::DirectFile));
+        assert!(matches!(
+            result,
+            OpaqueLookupDecision::DirectFile(content_type) if content_type == "video/mp4"
+        ));
     }
 
     #[tokio::test]
@@ -1057,7 +1064,9 @@ async fn lookup_media_inner(
             login.clone(),
         );
         return match arbitrate_opaque_resource_lookup(direct_future, extractor_future).await {
-            OpaqueLookupDecision::DirectFile => Ok(MediaLookupOutcome::DirectFile),
+            OpaqueLookupDecision::DirectFile(content_type) => {
+                Ok(MediaLookupOutcome::DirectFile(content_type))
+            }
             OpaqueLookupDecision::Extractors(result) => result,
             OpaqueLookupDecision::Manifest(manifest_hint) => {
                 let referer_context =
@@ -2729,6 +2738,11 @@ pub(crate) fn enqueue_and_close_async<F>(
     });
 }
 
+struct PlainQueueMetadata<'a> {
+    captions: Vec<crate::extension_server::Caption>,
+    media_mime_type: Option<&'a str>,
+}
+
 /// Queue a probed link as a plain file and collapse the card: the fallback when
 /// extraction finds no playable media on an unlisted page. `Err` when plain intake rejects the URL.
 async fn queue_plain(
@@ -2737,15 +2751,21 @@ async fn queue_plain(
     close_card: &Rc<dyn Fn()>,
     url: &str,
     referer: Option<String>,
-    captions: Vec<crate::extension_server::Caption>,
+    metadata: PlainQueueMetadata<'_>,
     scheduled_at: Option<i64>,
 ) -> Result<(), String> {
     let destination = Some(dest.borrow().clone());
     // Batch guard defers start_next until the Scheduled status is set.
     let (item, guard) = manager
-        .enqueue_async_batched(url, destination.as_deref(), None, referer.as_deref())
+        .enqueue_async_batched_with_media_mime_type(
+            url,
+            destination.as_deref(),
+            None,
+            referer.as_deref(),
+            metadata.media_mime_type,
+        )
         .await?;
-    item.set_handoff_captions(captions);
+    item.set_handoff_captions(metadata.captions);
     apply_scheduled_at(&item, scheduled_at);
     close_card();
     drop(guard);
@@ -4753,14 +4773,17 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 let _enqueue_host_lease = step_b.public_host_leases.borrow().lease_guard();
                 let (ytdlp_result, gallery_error, probe_json_key, native_fallback_reason) =
                     match outcome {
-                        MediaLookupOutcome::DirectFile => {
+                        MediaLookupOutcome::DirectFile(media_mime_type) => {
                             if let Err(error) = queue_plain(
                                 &manager_b,
                                 &dest_b,
                                 &close_b,
                                 &url,
                                 source_referer.clone(),
-                                handoff_captions_for_url(&step_b, &url),
+                                PlainQueueMetadata {
+                                    captions: handoff_captions_for_url(&step_b, &url),
+                                    media_mime_type: Some(&media_mime_type),
+                                },
                                 scheduled_at_b.get(),
                             )
                             .await
@@ -4892,7 +4915,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &direct,
                                 source_referer.clone(),
-                                handoff_captions_for_url(&step_b, &direct),
+                                PlainQueueMetadata {
+                                    captions: handoff_captions_for_url(&step_b, &direct),
+                                    media_mime_type: None,
+                                },
                                 scheduled_at_b.get(),
                             )
                             .await
@@ -4925,7 +4951,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &url,
                                 source_referer.clone(),
-                                handoff_captions_for_url(&step_b, &url),
+                                PlainQueueMetadata {
+                                    captions: handoff_captions_for_url(&step_b, &url),
+                                    media_mime_type: None,
+                                },
                                 scheduled_at_b.get(),
                             )
                             .await
@@ -5004,7 +5033,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &url,
                                 source_referer.clone(),
-                                handoff_captions_for_url(&step_b, &url),
+                                PlainQueueMetadata {
+                                    captions: handoff_captions_for_url(&step_b, &url),
+                                    media_mime_type: None,
+                                },
                                 scheduled_at_b.get(),
                             )
                             .await

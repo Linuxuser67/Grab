@@ -1490,6 +1490,20 @@ impl DownloadManager {
         filename: Option<&str>,
         referer: Option<&str>,
     ) -> Result<(DownloadItem, BatchGuard), String> {
+        self.enqueue_async_batched_with_media_mime_type(url, dest_dir, filename, referer, None)
+            .await
+    }
+
+    /// Enqueue a direct resource with its response MIME hint. Set it before
+    /// insertion so the initial GTK row classifies an opaque URL correctly.
+    pub(crate) async fn enqueue_async_batched_with_media_mime_type(
+        self: &Rc<Self>,
+        url: &str,
+        dest_dir: Option<&str>,
+        filename: Option<&str>,
+        referer: Option<&str>,
+        media_mime_type: Option<&str>,
+    ) -> Result<(DownloadItem, BatchGuard), String> {
         let dir = self.resolve_dir(dest_dir);
         let listing_dir = dir.clone();
         let existing = gio::spawn_blocking(move || {
@@ -1499,8 +1513,14 @@ impl DownloadManager {
         .map_err(|error| format!("Could not inspect download folder: {error:?}"))?
         .map_err(|error| format!("Could not inspect download folder: {error}"))?;
         let guard = self.batch_guard();
-        let item =
-            self.enqueue_with_listing_and_referer(url, Some(&dir), filename, &existing, referer)?;
+        let item = self.enqueue_with_listing_and_referer(
+            url,
+            Some(&dir),
+            filename,
+            &existing,
+            referer,
+            media_mime_type,
+        )?;
         Ok((item, guard))
     }
 
@@ -1525,7 +1545,7 @@ impl DownloadManager {
         filename: Option<&str>,
         existing: &[String],
     ) -> Result<DownloadItem, String> {
-        self.enqueue_with_listing_and_referer(url, dest_dir, filename, existing, None)
+        self.enqueue_with_listing_and_referer(url, dest_dir, filename, existing, None, None)
     }
 
     fn enqueue_with_listing_and_referer(
@@ -1535,6 +1555,7 @@ impl DownloadManager {
         filename: Option<&str>,
         existing: &[String],
         referer: Option<&str>,
+        media_mime_type: Option<&str>,
     ) -> Result<DownloadItem, String> {
         let url = normalize_url(url)?;
         let dir = self.resolve_dir(dest_dir);
@@ -1562,6 +1583,11 @@ impl DownloadManager {
         });
         let item = DownloadItem::new(self.alloc_id_for_in(existing), &url, &name, &dir);
         item.set_referer(referer.unwrap_or_default());
+        if let Some(media_mime_type) =
+            media_mime_type.filter(|mime_type| mime_type.len() <= 127 && mime_type.contains('/'))
+        {
+            item.set_media_mime_type(media_mime_type.to_string());
+        }
         if crate::torrent::is_magnet(&url) {
             // Magnets carry no archive to recompute the output folder from later, so record their subfolder now.
             item.set_output_dir(
@@ -2390,6 +2416,9 @@ impl DownloadManager {
             dest_dir,
         );
         item.set_referer(stored.referer.clone().unwrap_or_default());
+        if let Some(media_mime_type) = stored.media_mime_type.as_deref() {
+            item.set_media_mime_type(media_mime_type.to_string());
+        }
         item.set_seed_accounting(
             stored.seed_elapsed_seconds,
             stored.seed_uploaded_bytes,
@@ -2643,6 +2672,7 @@ impl DownloadManager {
             progress,
             referer,
             video_source,
+            media_mime_type,
             group,
             caption_sidecars,
             ..
@@ -2661,6 +2691,9 @@ impl DownloadManager {
         }
         let item = DownloadItem::new(self.claim_id_in(stored_id, existing), &url, &name, &dir);
         item.set_referer(referer.unwrap_or_default());
+        if let Some(media_mime_type) = media_mime_type {
+            item.set_media_mime_type(media_mime_type);
+        }
         item.set_group(group);
         item.set_caption_sidecars(caption_sidecars);
         item.set_progress(progress.clamp(0.0, 1.0));

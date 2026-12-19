@@ -470,16 +470,50 @@ fn file_media_for_extension(filename: &str) -> Option<RowMedia> {
     }
 }
 
-/// Classify a row's media from manager lookups. Pure over the lookups so the
-/// mapping is unit-testable; `build_row` does the GTK and the gettext.
-/// `filename` classifies plain direct files by extension (gif → image, …).
-pub(crate) fn row_media(
+/// Classify a supported response MIME type. Generic and unknown types defer to
+/// filename extensions, which may be more precise than the server header.
+fn file_media_for_mime_type(mime_type: &str) -> Option<RowMedia> {
+    if mime_type.len() > 127 {
+        return None;
+    }
+    let mime_type = mime_type.split(';').next()?.trim().to_ascii_lowercase();
+    let (top_level, subtype) = mime_type.split_once('/')?;
+    if top_level.is_empty() || subtype.is_empty() {
+        return None;
+    }
+    match top_level {
+        "image" => Some(RowMedia::Image),
+        "video" => Some(RowMedia::VideoFile),
+        "audio" => Some(RowMedia::AudioFile),
+        _ => match mime_type.as_str() {
+            "application/pdf"
+            | "application/epub+zip"
+            | "application/x-djvu"
+            | "application/vnd.ms-xpsdocument" => Some(RowMedia::Document),
+            "application/zip"
+            | "application/x-tar"
+            | "application/gzip"
+            | "application/x-gzip"
+            | "application/x-bzip2"
+            | "application/x-xz"
+            | "application/x-7z-compressed"
+            | "application/vnd.rar"
+            | "application/x-rar-compressed" => Some(RowMedia::Archive),
+            _ => None,
+        },
+    }
+}
+
+/// Classify a queue row from its source role, response MIME type, and filename.
+/// This helper is pure for unit tests; `build_row` owns GTK and gettext.
+pub(crate) fn row_media_with_mime_type(
     live: bool,
     audio_only: bool,
     torrent: bool,
     page: bool,
     gallery: bool,
     filename: &str,
+    mime_type: &str,
 ) -> RowMedia {
     if gallery {
         RowMedia::Gallery
@@ -492,8 +526,62 @@ pub(crate) fn row_media(
     } else if page {
         RowMedia::Video
     } else {
-        file_media_for_extension(filename).unwrap_or(RowMedia::File)
+        file_media_for_mime_type(mime_type)
+            .or_else(|| file_media_for_extension(filename))
+            .unwrap_or(RowMedia::File)
     }
+}
+
+/// Extension-only wrapper used by tests that exercise filename classification.
+#[cfg(test)]
+pub(crate) fn row_media(
+    live: bool,
+    audio_only: bool,
+    torrent: bool,
+    page: bool,
+    gallery: bool,
+    filename: &str,
+) -> RowMedia {
+    row_media_with_mime_type(live, audio_only, torrent, page, gallery, filename, "")
+}
+
+/// Resolve a queue row's media identity from manager roles and persisted MIME metadata.
+fn row_media_for_item(
+    item: &crate::download::DownloadItem,
+    manager: &crate::download::DownloadManager,
+) -> RowMedia {
+    let source = manager.video_source(item.id());
+    row_media_with_mime_type(
+        manager.is_live_video(item.id())
+            || matches!(
+                source,
+                Some(crate::media_types::VideoSource::Page { is_live: true, .. })
+            ),
+        matches!(
+            source,
+            Some(
+                crate::media_types::VideoSource::Page {
+                    audio_only: true,
+                    ..
+                } | crate::media_types::VideoSource::Playlist {
+                    audio_only: true,
+                    ..
+                }
+            )
+        ),
+        crate::torrent::is_torrent(&item.url()),
+        matches!(
+            source,
+            Some(
+                crate::media_types::VideoSource::Page { .. }
+                    | crate::media_types::VideoSource::Manifest { .. }
+                    | crate::media_types::VideoSource::Playlist { .. }
+            )
+        ),
+        item.is_gallery(),
+        &item.filename(),
+        &item.media_mime_type(),
+    )
 }
 
 /// Status label for a row: scheduled downloads show their start time
@@ -1265,40 +1353,9 @@ pub(crate) fn build_row(
 
     let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
 
-    // Leading media icon: identity, refreshed only for failure — red is
-    // reserved for the failed state, so live capture stays neutral here and
-    // refresh_row tints the icon only while the download has failed.
-    let source = manager.video_source(item.id());
-    let media = row_media(
-        manager.is_live_video(item.id())
-            || matches!(
-                source,
-                Some(crate::media_types::VideoSource::Page { is_live: true, .. })
-            ),
-        matches!(
-            source,
-            Some(
-                crate::media_types::VideoSource::Page {
-                    audio_only: true,
-                    ..
-                } | crate::media_types::VideoSource::Playlist {
-                    audio_only: true,
-                    ..
-                }
-            )
-        ),
-        crate::torrent::is_torrent(&item.url()),
-        matches!(
-            source,
-            Some(
-                crate::media_types::VideoSource::Page { .. }
-                    | crate::media_types::VideoSource::Manifest { .. }
-                    | crate::media_types::VideoSource::Playlist { .. }
-            )
-        ),
-        item.is_gallery(),
-        &item.filename(),
-    );
+    // MIME metadata covers opaque URLs without extensions; the filename
+    // extension remains the fallback for generic server MIME types.
+    let media = row_media_for_item(item, manager);
     let media_icon = gtk4::Image::builder()
         .icon_name(media.icon_name())
         .pixel_size(16)

@@ -60,6 +60,10 @@ impl DownloadManager {
             .referer
             .as_deref()
             .and_then(crate::referrer::origin_only);
+        item.media_mime_type = item
+            .media_mime_type
+            .take()
+            .filter(|mime_type| mime_type.len() <= 127 && mime_type.contains('/'));
         // Bound restored list payloads before any row construction: a
         // tampered queue file must not amplify into per-entry rows.
         if let Some(selected) = item.selected_files.as_mut() {

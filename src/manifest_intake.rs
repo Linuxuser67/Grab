@@ -1208,6 +1208,12 @@ async fn probe_first_hls_segment(
         return None;
     }
 
+    let segment_local_extension = if segment.map.is_some() { "m4s" } else { "ts" };
+    let segment_local_filename = format!(
+        "{}.{segment_local_extension}",
+        segment.uri.strip_suffix(".bin")?
+    );
+
     let mut filenames = Vec::with_capacity(3);
     if let Some(map) = segment.map.as_ref() {
         filenames.push(map.uri.as_str());
@@ -1268,7 +1274,12 @@ async fn probe_first_hls_segment(
         if segment_bytes == 0 && resource.kind == crate::manifest::HlsResourceKind::Segment {
             return None;
         }
-        tokio::fs::write(temp_dir.path().join(filename), &bytes)
+        let local_filename = if resource.kind == crate::manifest::HlsResourceKind::Segment {
+            &segment_local_filename
+        } else {
+            filename
+        };
+        tokio::fs::write(temp_dir.path().join(local_filename), &bytes)
             .await
             .ok()?;
     }
@@ -1276,13 +1287,25 @@ async fn probe_first_hls_segment(
         return None;
     }
 
-    let mut playlist_bytes = plan
-        .local_playlist_prefix_bytes(1, crate::manifest::HlsPlaylistFinality::Growing)
-        .ok()?;
-    if !playlist_bytes.ends_with(b"\n") {
-        playlist_bytes.push(b'\n');
+    let mut local_playlist = plan.local_playlist().clone();
+    local_playlist.segments.truncate(1);
+    local_playlist.end_list = true;
+    local_playlist.playlist_type = None;
+    let first_segment = local_playlist.segments.first_mut()?;
+    if let Some(map) = first_segment.map.as_mut()
+        && let Some(byte_range) = map.byte_range.as_mut()
+    {
+        byte_range.offset = Some(0);
     }
-    playlist_bytes.extend_from_slice(b"#EXT-X-ENDLIST\n");
+    if let Some(byte_range) = first_segment.byte_range.as_mut() {
+        byte_range.offset = Some(0);
+    }
+    let mut playlist_bytes = Vec::new();
+    local_playlist.write_to(&mut playlist_bytes).ok()?;
+    let playlist_text = std::str::from_utf8(&playlist_bytes).ok()?;
+    let playlist_bytes = playlist_text
+        .replace(segment.uri.as_str(), &segment_local_filename)
+        .into_bytes();
     let playlist_path = temp_dir.path().join("probe.m3u8");
     tokio::fs::write(&playlist_path, playlist_bytes)
         .await
@@ -1302,8 +1325,6 @@ async fn probe_first_hls_segment(
                 "-protocol_whitelist",
                 "file,crypto",
                 "-allowed_extensions",
-                "ALL",
-                "-allowed_segment_extensions",
                 "ALL",
                 "-select_streams",
                 "v:0",

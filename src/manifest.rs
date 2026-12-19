@@ -4309,6 +4309,7 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
         .map(|playlist_type| match playlist_type {
             broadcast_hls::PlaylistType::Vod => MediaPlaylistType::Vod,
             broadcast_hls::PlaylistType::Event => MediaPlaylistType::Event,
+            other => MediaPlaylistType::Other(other.name().to_string()),
         });
     let unknown_tags = parsed
         .extra_tags

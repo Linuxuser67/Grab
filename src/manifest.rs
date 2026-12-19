@@ -4840,6 +4840,21 @@ video.m3u8
     }
 
     #[test]
+    fn unknown_required_attributes_ignore_the_entire_tag() {
+        let body = b"#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\",REQ-FUTURE-MAP=YES\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("unknown REQ-* attributes make their containing tag ignorable");
+        assert!(
+            !plan
+                .resources
+                .iter()
+                .any(|resource| resource.kind == HlsResourceKind::InitMap),
+            "the entire EXT-X-MAP tag must be ignored"
+        );
+        assert_eq!(plan.resources.len(), 1);
+    }
+
+    #[test]
     fn required_attributes_enforce_their_draft_playlist_version() {
         let req_v11 = b"#EXTM3U\n#EXT-X-VERSION:11\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,REQ-VIDEO-LAYOUT=\"CH-STEREO\"\nspatial.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nvideo.m3u8\n";
         assert_eq!(

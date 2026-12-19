@@ -9743,6 +9743,25 @@ segment.ts
     }
 
     #[test]
+    fn media_planner_rejects_daterange_without_start_date() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-DATERANGE:ID="ad-1",CLASS="com.example.ad"
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
+        assert!(
+            matches!(
+                plan_hls_media_playlist(BASE_URL, body),
+                Err(ManifestError::Parse(_))
+            ),
+            "standalone DATERANGE without START-DATE must fail closed"
+        );
+    }
+
+    #[test]
     fn parallel_keyformats_with_different_methods_fall_back() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:5

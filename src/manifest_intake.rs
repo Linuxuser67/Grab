@@ -1346,17 +1346,18 @@ async fn fetch_hls_probe_resource(
         Some(None) => return None,
         None => None,
     };
-    if resource
-        .range
-        .is_some_and(|range| usize::try_from(range.length).map_or(true, |length| length > max_bytes))
-    {
+    if resource.range.is_some_and(|range| {
+        usize::try_from(range.length).map_or(true, |length| length > max_bytes)
+    }) {
         return None;
     }
 
-    let mut response = send_hls_probe_request(client, &url, range_header.as_deref(), deadline).await?;
+    let mut response =
+        send_hls_probe_request(client, &url, range_header.as_deref(), deadline).await?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
         let fallback = source_header_fallback?;
-        response = send_hls_probe_request(fallback, &url, range_header.as_deref(), deadline).await?;
+        response =
+            send_hls_probe_request(fallback, &url, range_header.as_deref(), deadline).await?;
     }
 
     if let Some(range) = resource.range {

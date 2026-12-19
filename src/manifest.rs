@@ -952,8 +952,7 @@ impl HlsPlan {
             .ok_or(ManifestError::UnsupportedPlaylist)?;
 
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        write_hls_playlist_with_epochs(&playlist, probe_epochs, &mut output)
-        .map_err(|error| {
+        write_hls_playlist_with_epochs(&playlist, probe_epochs, &mut output).map_err(|error| {
             if error.kind() == std::io::ErrorKind::InvalidData {
                 ManifestError::LiveCaptureLimit
             } else {
@@ -2188,7 +2187,10 @@ pub(crate) fn resolved_hls_segment_keys(
         .collect()
 }
 
-fn fmp4_segment_init_uri<'a>(segment: &'a MediaSegment, key: Option<&SharedKey>) -> Option<&'a str> {
+fn fmp4_segment_init_uri<'a>(
+    segment: &'a MediaSegment,
+    key: Option<&SharedKey>,
+) -> Option<&'a str> {
     if segment.gap
         || segment.discontinuous
         || segment.byte_range.is_some()
@@ -2706,9 +2708,9 @@ fn write_hls_playlist_with_epochs(
         segment.discontinuous = false;
     }
 
-    let header = render_playlist.render_header().map_err(|error| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
-    })?;
+    let header = render_playlist
+        .render_header()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
     output.write_all(header.as_bytes())?;
 
     let mut previous_epoch = playlist.discontinuity_sequence;
@@ -2750,9 +2752,9 @@ fn write_hls_playlist_with_epochs(
         }
     }
 
-    let trailer = render_playlist.render_endlist().map_err(|error| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
-    })?;
+    let trailer = render_playlist
+        .render_endlist()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
     output.write_all(trailer.as_bytes())?;
     Ok(())
 }
@@ -2798,14 +2800,15 @@ fn hls_discontinuity_timeline(
     let first = playlist.segments.first()?;
     let uses_absolute_clock = first.program_date_time.is_some();
     let mut elapsed_micros = 0_i64;
-    let mut expected_program_micros = first
-        .program_date_time
-        .as_ref()
-        .and_then(|program_date_time| {
-            chrono::DateTime::parse_from_rfc3339(&program_date_time.render())
-                .ok()
-                .map(|timestamp| timestamp.timestamp_micros())
-        });
+    let mut expected_program_micros =
+        first
+            .program_date_time
+            .as_ref()
+            .and_then(|program_date_time| {
+                chrono::DateTime::parse_from_rfc3339(&program_date_time.render())
+                    .ok()
+                    .map(|timestamp| timestamp.timestamp_micros())
+            });
     let mut intervals = Vec::with_capacity(playlist.segments.len());
 
     for (segment, epoch) in playlist.segments.iter().zip(epochs.iter().copied()) {
@@ -4409,7 +4412,6 @@ fn validate_hls_gap_markers(body: &[u8]) -> Result<(), ManifestError> {
     }
     Ok(())
 }
-
 
 fn has_required_unknown_attributes<T>(attributes: &[(String, T)]) -> bool {
     attributes.iter().any(|(name, _)| name.starts_with("REQ-"))
@@ -7830,9 +7832,8 @@ segment.ts
             .expect("resolve initial live identity keys");
         assert!(
             initial_keys.iter().all(|key| {
-                key.as_ref().is_some_and(|key| {
-                    key.method == EncryptionMethod::Aes128 && key.iv.is_none()
-                })
+                key.as_ref()
+                    .is_some_and(|key| key.method == EncryptionMethod::Aes128 && key.iv.is_none())
             }),
             "the fixture must use source-derived implicit IVs"
         );
@@ -8464,7 +8465,9 @@ segment.ts
             .expect("retained encrypted playlist")
             .clone();
         let first_new_index = key_state_playlist.segments.len();
-        key_state_playlist.segments.extend(update.new_segments.iter().cloned());
+        key_state_playlist
+            .segments
+            .extend(update.new_segments.iter().cloned());
         let key_states = resolved_hls_segment_keys(&key_state_playlist)
             .expect("resolve rebased new-segment key state");
         let expected_iv = {
@@ -8496,9 +8499,11 @@ segment.ts
             .expect("retained rebased encrypted playlist")
             .clone();
         let next_new_index = key_state_playlist.segments.len();
-        key_state_playlist.segments.extend(update.new_segments.iter().cloned());
-        let key_states = resolved_hls_segment_keys(&key_state_playlist)
-            .expect("resolve following key state");
+        key_state_playlist
+            .segments
+            .extend(update.new_segments.iter().cloned());
+        let key_states =
+            resolved_hls_segment_keys(&key_state_playlist).expect("resolve following key state");
         let expected_iv = {
             let mut iv = [0_u8; 16];
             iv[15] = 0xd4;
@@ -9331,9 +9336,7 @@ two.ts
         assert_eq!(parsed.segments.len(), 1);
         assert!(parsed.segments[0].uri.starts_with("segment-"));
         assert!(
-            resolved_hls_segment_keys(&parsed)
-                .expect("resolve staged identity keys")[0]
-                .is_some()
+            resolved_hls_segment_keys(&parsed).expect("resolve staged identity keys")[0].is_some()
         );
         assert!(parsed.playlist_type.is_none());
         assert!(!parsed.endlist);
@@ -9408,9 +9411,8 @@ third.m4s
         assert_eq!(parsed.segments.len(), 3);
         let parsed_keys = resolved_hls_segment_keys(&parsed).expect("resolve local identity keys");
         assert!(parsed_keys.iter().all(|key| {
-            key.as_ref().is_some_and(|key| {
-                key.method == EncryptionMethod::Aes128 && key.iv.is_none()
-            })
+            key.as_ref()
+                .is_some_and(|key| key.method == EncryptionMethod::Aes128 && key.iv.is_none())
         }));
         let first_map = parsed.segments[0].map.as_ref().map(|map| map.uri.as_str());
         let second_map = parsed.segments[1].map.as_ref().map(|map| map.uri.as_str());

@@ -2994,13 +2994,13 @@ pub(crate) fn parse_hls_master_playlist(
     // Classify first so a media playlist probed as a master retains the
     // expected fallback signal; validate raw tags before the final typed parse.
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Master)?;
+    let ignored_required_tags = strip_ignored_hls_required_tags(body, HlsPlaylistKind::Master);
+    let body = ignored_required_tags.as_deref().unwrap_or(body);
 
     let (expanded_body, inherited_variables) =
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
     let expanded = expanded_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(expanded, HlsPlaylistKind::Master)?;
-    let ignored_start_tags = strip_ignored_hls_start_tags(expanded);
-    let expanded = ignored_start_tags.as_deref().unwrap_or(expanded);
     // Some CDNs quote enumerated YES/NO values (FORCED="NO"); m3u8-rs'
     // strict bool parser rejects the whole EXT-X-MEDIA line then, and
     // Grab's autoselect cross-check would reject the master. Unquote
@@ -3545,22 +3545,53 @@ fn hls_attribute_list_has_required_attribute(attributes: &[u8]) -> bool {
     entry_has_required_attribute(&attributes[start..])
 }
 
-/// Remove EXT-X-START tags whose unknown REQ-* attribute requires the whole
-/// tag to be ignored under Section 6.3.1. The caller validates the source
-/// playlist first so version requirements are still checked against raw text.
-fn strip_ignored_hls_start_tags(body: &[u8]) -> Option<Vec<u8>> {
+/// Remove tags carrying an unknown REQ-* attribute before variable expansion
+/// and typed parsing. The raw-structure validator runs first, so the source
+/// playlist's version requirement is checked before any ignored tag disappears.
+///
+/// STREAM-INF and MEDIA tags in a multivariant playlist are retained for the
+/// typed parser's existing variant/rendition filtering. Other REQ-* tags are
+/// ignored here, including media tags such as MAP and START.
+fn strip_ignored_hls_required_tags(
+    body: &[u8],
+    playlist_kind: HlsPlaylistKind,
+) -> Option<Vec<u8>> {
     let mut output = Vec::with_capacity(body.len());
     let mut changed = false;
+    let mut skip_stream_uri = false;
+
     for line in body.split_inclusive(|byte| *byte == b'\n') {
         let trimmed = line.trim_ascii();
-        if let Some(attributes) = trimmed.strip_prefix(b"#EXT-X-START:")
+        if skip_stream_uri {
+            skip_stream_uri = false;
+            if !trimmed.is_empty() && !trimmed.starts_with(b"#") {
+                changed = true;
+                continue;
+            }
+        }
+
+        let tag_end = trimmed
+            .iter()
+            .position(|byte| *byte == b':')
+            .unwrap_or(trimmed.len());
+        let tag = &trimmed[..tag_end];
+        let attributes = trimmed.get(tag_end + 1..).unwrap_or_default();
+        let is_stream_inf = tag == b"#EXT-X-STREAM-INF";
+        let typed_master_tag = playlist_kind == HlsPlaylistKind::Master
+            && (is_stream_inf || tag == b"#EXT-X-MEDIA");
+        if tag.starts_with(b"#EXT")
+            && tag != b"#EXTINF"
+            && !typed_master_tag
             && hls_attribute_list_has_required_attribute(attributes)
         {
             changed = true;
+            skip_stream_uri = is_stream_inf;
             continue;
         }
+
         output.extend_from_slice(line);
     }
+
     changed.then_some(output)
 }
 
@@ -3682,7 +3713,9 @@ fn validate_rfc8216_playlist_structure(
         let tag = &line[..tag_end];
         let attributes = line.get(tag_end + 1..).unwrap_or_default();
 
-        if tag.starts_with(b"#EXT-X-") && hls_attribute_list_has_required_attribute(attributes) {
+        let has_required_attribute =
+            tag != b"#EXTINF" && hls_attribute_list_has_required_attribute(attributes);
+        if tag.starts_with(b"#EXT-X-") && has_required_attribute {
             required_version = required_version.max(12);
         }
         if playlist_kind == HlsPlaylistKind::Master
@@ -3691,6 +3724,15 @@ fn validate_rfc8216_playlist_structure(
             && hls_attribute_value(attributes, b"INSTREAM-ID").is_some()
         {
             required_version = required_version.max(13);
+        }
+
+        // Unknown REQ-* attributes make their whole tag ignorable. Keep the
+        // two typed multivariant forms for their existing post-parse filters;
+        // every other tag bypasses semantic, ordering and duplicate checks.
+        let typed_master_tag = playlist_kind == HlsPlaylistKind::Master
+            && matches!(tag, b"#EXT-X-STREAM-INF" | b"#EXT-X-MEDIA");
+        if has_required_attribute && !typed_master_tag {
+            continue;
         }
 
         if playlist_kind == HlsPlaylistKind::Media && tag == b"#EXT-X-KEY" {
@@ -3985,12 +4027,13 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
             "playlist exceeds its supported size limit".to_string(),
         ));
     }
+    validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
+    let ignored_required_tags = strip_ignored_hls_required_tags(body, HlsPlaylistKind::Media);
+    let body = ignored_required_tags.as_deref().unwrap_or(body);
     let expanded_body =
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
-    let ignored_start_tags = strip_ignored_hls_start_tags(body);
-    let body = ignored_start_tags.as_deref().unwrap_or(body);
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
         .query_pairs()

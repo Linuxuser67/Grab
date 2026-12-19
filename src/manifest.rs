@@ -5248,17 +5248,29 @@ video/1080.m3u8
     }
 
     #[test]
-    fn unknown_required_variant_attributes_fall_back_instead_of_being_ignored() {
+    fn required_variant_attributes_skip_only_the_affected_variant() {
+        // Draft Section 4.4.6.2: an unrecognized REQ-VIDEO-LAYOUT makes the
+        // client ignore that variant (and its URI line), not the playlist.
+        // The same per-variant rule applies to any REQ-* attribute Grab
+        // does not implement; sibling variants stay selectable.
         for attribute in [
             r#"REQ-VIDEO-LAYOUT="CH-STEREO""#,
             r#"REQ-UNSUPPORTED-FEATURE="value""#,
         ] {
-            let body =
+            let body = format!(
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,{attribute}\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+            );
+            let variants = parse_hls_master_playlist(BASE_URL, body.as_bytes())
+                .unwrap_or_else(|_| panic!("sibling variant must survive {attribute}"));
+            assert_eq!(variants.len(), 1, "only the REQ variant is skipped");
+            assert!(variants[0].url.path().ends_with("video.m3u8"));
+
+            let only_required =
                 format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,{attribute}\nvideo.m3u8\n");
             assert_eq!(
-                parse_hls_master_playlist(BASE_URL, body.as_bytes()).err(),
-                Some(ManifestError::UnsupportedPlaylist),
-                "required variant attribute {attribute} must not be discarded"
+                parse_hls_master_playlist(BASE_URL, only_required.as_bytes()).err(),
+                Some(ManifestError::NoVideoVariants),
+                "a master whose only variant carries {attribute} has no playable variant"
             );
         }
     }

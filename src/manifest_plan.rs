@@ -1167,9 +1167,15 @@ fn codec_label(codecs: Option<&str>) -> Option<String> {
     let prefix = first_token.split('.').next().unwrap_or(first_token);
     let lowered = prefix.to_ascii_lowercase();
     let friendly = match lowered.as_str() {
-        "mp4a" => match first_token.split('.').nth(2) {
-            Some("34" | "6b" | "69") => "MP3",
-            _ => "AAC",
+        "mp4a" => {
+            let object_type = first_token
+                .split('.')
+                .nth(2)
+                .or_else(|| first_token.split('.').nth(1));
+            match object_type {
+                Some("34" | "6b" | "69") => "MP3",
+                _ => "AAC",
+            }
         },
         "opus" => "Opus",
         "ec-3" | "ec3" => "E-AC-3",

@@ -1124,8 +1124,13 @@ async fn lookup_with_client_policy(
                             })?;
                     plan.requested_playlist_url = original_request_url;
                     plan.playlist_received_at = Some(playlist_received_at);
-                    plan.media_probe =
-                        probe_first_hls_segment(client, transport_policy, &plan).await;
+                    plan.media_probe = probe_first_hls_segment(
+                        client,
+                        source_header_fallback,
+                        transport_policy,
+                        &plan,
+                    )
+                    .await;
                     NativeManifest::HlsMedia(Box::new(plan))
                 }
                 Err(error) => {
@@ -1181,77 +1186,135 @@ fn parse_ffprobe_stream_info(json: &str) -> Option<crate::manifest::MediaProbeIn
     })
 }
 
-/// Measure the first unfettered segment of a media playlist: fetch a
-/// bounded prefix through the same guarded client as the playlist,
-/// ffprobe it with the managed toolchain, and estimate bitrate from
-/// segment bytes/duration when the whole segment was fetched. Any
-/// failure (no toolchain, fetch/probe error) yields `None` and the
-/// choice keeps its plain label.
+/// Build a bounded local HLS input for the first media segment and ask the
+/// managed ffprobe to inspect it. Keeping the playlist structure lets the HLS
+/// demuxer apply initialization maps, byte ranges, and identity AES-128 keys
+/// exactly as it will during the download. All referenced resources are fetched
+/// through the guarded manifest clients; ffprobe is restricted to local files.
 async fn probe_first_hls_segment(
     client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
     transport_policy: ManifestTransportPolicy,
     plan: &crate::manifest::HlsPlan,
 ) -> Option<crate::manifest::MediaProbeInfo> {
-    const PROBE_MAX_BYTES: usize = 4 * 1024 * 1024;
-    let (segment_index, resource) = plan
+    const PROBE_BUDGET: Duration = Duration::from_secs(10);
+    const PROBE_MAX_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
+    const PROBE_MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
+    let deadline = Instant::now().checked_add(PROBE_BUDGET)?;
+    let segment = plan.local_playlist().segments.first()?;
+    let duration = f64::from(segment.duration);
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+
+    let segment_local_extension = if segment.map.is_some() { "m4s" } else { "ts" };
+    let segment_local_filename = format!(
+        "{}.{segment_local_extension}",
+        segment.uri.strip_suffix(".bin")?
+    );
+
+    let mut filenames = Vec::with_capacity(3);
+    if let Some(map) = segment.map.as_ref() {
+        filenames.push(map.uri.as_str());
+    }
+    if let Some(key_uri) = segment.key.as_ref().and_then(|key| key.uri.as_deref()) {
+        filenames.push(key_uri);
+    }
+    filenames.push(segment.uri.as_str());
+
+    let resources_by_name = plan
         .resources
         .iter()
-        .filter(|resource| {
-            resource.kind == crate::manifest::HlsResourceKind::Segment && resource.range.is_none()
-        })
-        .enumerate()
-        .next()?;
-    let duration = plan.local_playlist().segments.get(segment_index)?.duration;
-    let fetch_url = transport_policy.segment_fetch_url(&resource.url);
-    let sent = tokio::time::timeout(
-        Duration::from_secs(10),
-        client.get(fetch_url.as_str()).send(),
-    )
-    .await;
-    let mut response = match sent {
-        Ok(Ok(response)) => response,
-        _ => return None,
-    };
-    if !response.status().is_success() {
-        return None;
-    }
-    let mut bytes: Vec<u8> = Vec::new();
-    let mut complete = true;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let remaining = deadline.checked_duration_since(Instant::now())?;
-        match tokio::time::timeout(remaining, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => {
-                bytes.extend_from_slice(&chunk);
-                if bytes.len() >= PROBE_MAX_BYTES {
-                    bytes.truncate(PROBE_MAX_BYTES);
-                    complete = false;
-                    break;
-                }
-            }
-            Ok(Ok(None)) => break,
-            _ => return None,
+        .filter(|resource| filenames.contains(&resource.filename.as_str()))
+        .map(|resource| (resource.filename.as_str(), resource))
+        .collect::<HashMap<_, _>>();
+    let mut seen = HashSet::new();
+    let temp_dir = tempfile::Builder::new()
+        .prefix("grab-hls-probe-")
+        .tempdir()
+        .ok()?;
+    let mut total_bytes = 0usize;
+    let mut segment_bytes = 0usize;
+    let mut segment_complete = false;
+
+    for filename in filenames {
+        if !seen.insert(filename) {
+            continue;
         }
+        if !crate::file_names::is_single_component(filename) || filename.contains('\\') {
+            return None;
+        }
+        let resource = *resources_by_name.get(filename)?;
+        let (bytes, complete) = fetch_hls_probe_resource(
+            client,
+            source_header_fallback,
+            transport_policy,
+            resource,
+            deadline,
+            PROBE_MAX_RESOURCE_BYTES,
+        )
+        .await?;
+        if resource.kind == crate::manifest::HlsResourceKind::InitMap && !complete {
+            return None;
+        }
+        if resource.kind == crate::manifest::HlsResourceKind::Key
+            && (bytes.len() != 16 || !complete)
+        {
+            return None;
+        }
+        total_bytes = total_bytes.checked_add(bytes.len())?;
+        if total_bytes > PROBE_MAX_TOTAL_BYTES {
+            return None;
+        }
+        if resource.kind == crate::manifest::HlsResourceKind::Segment {
+            segment_bytes = bytes.len();
+            segment_complete = complete;
+        }
+        if segment_bytes == 0 && resource.kind == crate::manifest::HlsResourceKind::Segment {
+            return None;
+        }
+        let local_filename = if resource.kind == crate::manifest::HlsResourceKind::Segment {
+            &segment_local_filename
+        } else {
+            filename
+        };
+        tokio::fs::write(temp_dir.path().join(local_filename), &bytes)
+            .await
+            .ok()?;
     }
-    if bytes.is_empty() {
+    if segment_bytes == 0 {
         return None;
     }
+
+    let mut local_playlist = plan.local_playlist().clone();
+    local_playlist.segments.truncate(1);
+    local_playlist.end_list = true;
+    local_playlist.playlist_type = None;
+    let first_segment = local_playlist.segments.first_mut()?;
+    first_segment.uri.clone_from(&segment_local_filename);
+    let mut playlist_bytes = Vec::new();
+    local_playlist.write_to(&mut playlist_bytes).ok()?;
+    let playlist_path = temp_dir.path().join("probe.m3u8");
+    tokio::fs::write(&playlist_path, playlist_bytes)
+        .await
+        .ok()?;
+
     let ffprobe = crate::video_tools::ffmpeg_binary()?.with_file_name("ffprobe");
-    static PROBE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let temp_path = std::env::temp_dir().join(format!(
-        "grab-hls-probe-{}-{}.bin",
-        std::process::id(),
-        PROBE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    if tokio::fs::write(&temp_path, &bytes).await.is_err() {
-        return None;
-    }
+    let remaining = deadline.checked_duration_since(Instant::now())?;
     let output = tokio::time::timeout(
-        Duration::from_secs(10),
+        remaining,
         tokio::process::Command::new(&ffprobe)
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .args([
                 "-v",
                 "error",
+                "-protocol_whitelist",
+                "file,crypto",
+                "-allowed_extensions",
+                "ALL",
                 "-select_streams",
                 "v:0",
                 "-show_entries",
@@ -1259,20 +1322,156 @@ async fn probe_first_hls_segment(
                 "-of",
                 "json",
             ])
-            .arg(&temp_path)
+            .arg(&playlist_path)
             .output(),
     )
-    .await;
-    let _ = tokio::fs::remove_file(&temp_path).await;
-    let output = output.ok()?.ok()?;
+    .await
+    .ok()?
+    .ok()?;
     if !output.status.success() {
         return None;
     }
+
     let mut info = parse_ffprobe_stream_info(&String::from_utf8_lossy(&output.stdout))?;
-    if complete && duration.is_finite() && duration > 0.0 {
-        info.bandwidth_bps = Some((bytes.len() as f64 * 8.0 / f64::from(duration)).round() as u64);
+    if segment_complete {
+        info.bandwidth_bps = Some((segment_bytes as f64 * 8.0 / duration).round() as u64);
     }
     Some(info)
+}
+
+async fn fetch_hls_probe_resource(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
+    transport_policy: ManifestTransportPolicy,
+    resource: &crate::manifest::HlsResource,
+    deadline: Instant,
+    max_bytes: usize,
+) -> Option<(Vec<u8>, bool)> {
+    let url = transport_policy.segment_fetch_url(&resource.url);
+    let range_header = resource.range.map(|range| {
+        range
+            .inclusive_end()
+            .map(|end| format!("bytes={}-{}", range.offset, end))
+    });
+    let range_header = match range_header {
+        Some(Some(header)) => Some(header),
+        Some(None) => return None,
+        None => None,
+    };
+    if resource.range.is_some_and(|range| {
+        usize::try_from(range.length).map_or(true, |length| length > max_bytes)
+    }) {
+        return None;
+    }
+
+    let mut response =
+        send_hls_probe_request(client, &url, range_header.as_deref(), deadline).await?;
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        let fallback = source_header_fallback?;
+        response =
+            send_hls_probe_request(fallback, &url, range_header.as_deref(), deadline).await?;
+    }
+
+    if let Some(range) = resource.range {
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+            || !hls_probe_content_range_matches(&response, range)
+        {
+            return None;
+        }
+        let expected_length = usize::try_from(range.length).ok()?;
+        let (bytes, complete) =
+            read_hls_probe_response(response, max_bytes, Some(expected_length), deadline).await?;
+        return (complete && bytes.len() == expected_length).then_some((bytes, true));
+    }
+
+    if !response.status().is_success() {
+        return None;
+    }
+    let response_is_complete = response.status() == reqwest::StatusCode::OK;
+    let (bytes, complete) = read_hls_probe_response(response, max_bytes, None, deadline).await?;
+    Some((bytes, complete && response_is_complete))
+}
+
+async fn send_hls_probe_request(
+    client: &reqwest::Client,
+    url: &Url,
+    range_header: Option<&str>,
+    deadline: Instant,
+) -> Option<reqwest::Response> {
+    let mut request = client
+        .get(url.as_str())
+        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    if let Some(range) = range_header {
+        request = request.header(reqwest::header::RANGE, range);
+    }
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    tokio::time::timeout(remaining, request.send())
+        .await
+        .ok()?
+        .ok()
+}
+
+fn hls_probe_content_range_matches(
+    response: &reqwest::Response,
+    expected: crate::manifest::ManifestByteRange,
+) -> bool {
+    let Some(value) = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let Some(range) = value.strip_prefix("bytes ") else {
+        return false;
+    };
+    let Some((actual_range, _total)) = range.split_once('/') else {
+        return false;
+    };
+    let Some((start, end)) = actual_range.split_once('-') else {
+        return false;
+    };
+    let Some(actual_start) = start.parse::<u64>().ok() else {
+        return false;
+    };
+    let Some(actual_end) = end.parse::<u64>().ok() else {
+        return false;
+    };
+    actual_start == expected.offset && expected.inclusive_end() == Some(actual_end)
+}
+
+async fn read_hls_probe_response(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    expected_length: Option<usize>,
+    deadline: Instant,
+) -> Option<(Vec<u8>, bool)> {
+    let mut bytes = Vec::new();
+    let mut complete = true;
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let chunk = tokio::time::timeout(remaining, response.chunk())
+            .await
+            .ok()?
+            .ok()?;
+        let Some(chunk) = chunk else {
+            break;
+        };
+        let remaining_capacity = max_bytes.checked_sub(bytes.len())?;
+        if chunk.len() > remaining_capacity {
+            if expected_length.is_some() {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk[..remaining_capacity]);
+            complete = false;
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() || expected_length.is_some_and(|length| bytes.len() != length) {
+        return None;
+    }
+    Some((bytes, complete))
 }
 
 #[cfg(test)]
@@ -2638,6 +2837,342 @@ video.m3u8
             choices[0].label
         );
         assert!(choices[0].label.contains("720p"), "{}", choices[0].label);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn media_playlist_probe_includes_fmp4_init_and_byte_range_resources() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
+            eprintln!("skipping media probe test without an FFmpeg toolchain");
+            return;
+        };
+        let fixture = tempfile::tempdir().expect("create fMP4 probe fixture directory");
+        let playlist_path = fixture.path().join("generated.m3u8");
+        let generated = tokio::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=12",
+                "-t",
+                "2",
+                "-c:v",
+                "mpeg4",
+                "-q:v",
+                "5",
+                "-f",
+                "hls",
+                "-hls_time",
+                "2",
+                "-hls_playlist_type",
+                "vod",
+                "-hls_segment_type",
+                "fmp4",
+                "-hls_fmp4_init_filename",
+                "generated-init.mp4",
+                "-hls_segment_filename",
+            ])
+            .arg(fixture.path().join("generated-%03d.m4s"))
+            .arg(&playlist_path)
+            .output()
+            .await
+            .expect("generate fMP4 media fixture");
+        assert!(
+            generated.status.success(),
+            "FFmpeg fMP4 fixture generation failed: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+
+        let init = tokio::fs::read(fixture.path().join("generated-init.mp4"))
+            .await
+            .expect("read generated fMP4 initialization section");
+        let segment = tokio::fs::read(fixture.path().join("generated-000.m4s"))
+            .await
+            .expect("read generated fMP4 media fragment");
+        assert!(!init.is_empty());
+        assert!(!segment.is_empty());
+
+        // Model a single-file byte-range presentation: both the initialization
+        // section and the media fragment are independent ranges of one object.
+        let init_length = init.len();
+        let segment_offset = init_length;
+        let mut bundle = init;
+        bundle.extend_from_slice(&segment);
+        let playlist = format!(
+            concat!(
+                "#EXTM3U\n",
+                "#EXT-X-VERSION:7\n",
+                "#EXT-X-TARGETDURATION:2\n",
+                "#EXT-X-MAP:URI=\"bundle.mp4\",BYTERANGE=\"{init_length}@0\"\n",
+                "#EXTINF:2.0,\n",
+                "#EXT-X-BYTERANGE:{segment_length}@{segment_offset}\n",
+                "bundle.mp4\n",
+                "#EXT-X-ENDLIST\n",
+            ),
+            init_length = init_length,
+            segment_length = segment.len(),
+            segment_offset = segment_offset
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind byte-range fMP4 fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let range_requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server_range_requests = range_requests.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let accepted =
+                    tokio::time::timeout(Duration::from_secs(10), listener.accept()).await;
+                let Ok(Ok((mut socket, _))) = accepted else {
+                    break;
+                };
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let read =
+                        tokio::time::timeout(Duration::from_secs(10), socket.read(&mut chunk))
+                            .await
+                            .expect("fixture request timed out")
+                            .expect("read fixture request");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("fixture request path");
+                let (status, extra_headers, payload) = if path == "/media.m3u8" {
+                    ("200 OK", String::new(), playlist.as_bytes().to_vec())
+                } else {
+                    let range = request
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("range").then_some(value.trim())
+                        })
+                        .and_then(|value| value.strip_prefix("bytes="))
+                        .expect("resource request must carry a byte range");
+                    let (start, end) = range.split_once('-').expect("valid byte range");
+                    let start = start.parse::<usize>().expect("range start");
+                    let end = end.parse::<usize>().expect("range end");
+                    let payload = bundle
+                        .get(start..=end)
+                        .expect("requested range is within the bundled media")
+                        .to_vec();
+                    server_range_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (
+                        "206 Partial Content",
+                        format!("Content-Range: bytes {start}-{end}/{}\r\n", bundle.len()),
+                        payload,
+                    )
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                socket
+                    .write_all(header.as_bytes())
+                    .await
+                    .expect("write fixture response header");
+                socket
+                    .write_all(&payload)
+                    .await
+                    .expect("write fixture response body");
+            }
+        });
+
+        let url = format!("http://{address}/media.m3u8");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local manifest client");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("media playlist lookup")
+            .expect("media playlist should produce a lookup");
+        server.abort();
+
+        let choices = lookup.choices();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(
+            choices[0].height,
+            Some(64),
+            "the probe must include the fMP4 init section and requested media range: {}",
+            choices[0].label
+        );
+        assert_eq!(
+            range_requests.load(std::sync::atomic::Ordering::Relaxed),
+            2,
+            "the initialization section and media fragment must both be fetched by range"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn media_playlist_probe_fetches_and_uses_the_aes128_key() {
+        use aws_lc_rs::cipher::{
+            AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
+        };
+        use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
+            eprintln!("skipping encrypted media probe test without an FFmpeg toolchain");
+            return;
+        };
+        let fixture = tempfile::tempdir().expect("create encrypted probe fixture directory");
+        let segment_path = fixture.path().join("generated.ts");
+        let generated = tokio::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=12",
+                "-t",
+                "2",
+                "-an",
+                "-c:v",
+                "mpeg2video",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&segment_path)
+            .output()
+            .await
+            .expect("generate encrypted probe media segment");
+        assert!(
+            generated.status.success(),
+            "FFmpeg TS fixture generation failed: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let plaintext = tokio::fs::read(&segment_path)
+            .await
+            .expect("read generated TS segment");
+
+        const KEY: [u8; 16] = [
+            0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed,
+            0xfe, 0x0f,
+        ];
+        const MEDIA_SEQUENCE: u8 = 42;
+        let mut iv = [0_u8; 16];
+        iv[15] = MEDIA_SEQUENCE;
+        let unbound = UnboundCipherKey::new(&AES_128, &KEY).expect("test AES-128 key");
+        let encrypting =
+            PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("test AES-128 encryptor");
+        let mut ciphertext = plaintext;
+        encrypting
+            .less_safe_encrypt(
+                &mut ciphertext,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(iv)),
+            )
+            .expect("encrypt complete HLS media segment");
+
+        let playlist = format!(
+            concat!(
+                "#EXTM3U\n",
+                "#EXT-X-VERSION:3\n",
+                "#EXT-X-TARGETDURATION:2\n",
+                "#EXT-X-MEDIA-SEQUENCE:{MEDIA_SEQUENCE}\n",
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n",
+                "#EXTINF:2.0,\n",
+                "segment.ts\n",
+                "#EXT-X-ENDLIST\n",
+            ),
+            MEDIA_SEQUENCE = MEDIA_SEQUENCE
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind encrypted media probe fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let accepted =
+                    tokio::time::timeout(Duration::from_secs(2), listener.accept()).await;
+                let Ok(Ok((mut socket, _))) = accepted else {
+                    break;
+                };
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let read =
+                        tokio::time::timeout(Duration::from_secs(2), socket.read(&mut chunk))
+                            .await
+                            .expect("encrypted probe fixture request timed out")
+                            .expect("read encrypted probe fixture request");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let path = String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("fixture request path")
+                    .to_string();
+                let (content_type, payload): (&str, Vec<u8>) = match path.as_str() {
+                    "/media.m3u8" => (
+                        "application/vnd.apple.mpegurl",
+                        playlist.as_bytes().to_vec(),
+                    ),
+                    "/key.bin" => ("application/octet-stream", KEY.to_vec()),
+                    "/segment.ts" => ("video/mp2t", ciphertext.clone()),
+                    _ => panic!("unexpected encrypted probe fixture resource: {path}"),
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                socket
+                    .write_all(header.as_bytes())
+                    .await
+                    .expect("write encrypted probe response header");
+                socket
+                    .write_all(&payload)
+                    .await
+                    .expect("write encrypted probe response body");
+            }
+        });
+
+        let url = format!("http://{address}/media.m3u8");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local encrypted manifest client");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("encrypted media playlist lookup")
+            .expect("encrypted media playlist should produce a lookup");
+        server.await.expect("encrypted media probe fixture task");
+
+        let choices = lookup.choices();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(
+            choices[0].height,
+            Some(64),
+            "the probe must fetch the AES-128 key and let ffprobe use the implicit source-MSN IV: {}",
+            choices[0].label
+        );
     }
 
     #[test]

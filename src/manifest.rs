@@ -7502,6 +7502,39 @@ segment.ts
     }
 
     #[test]
+    fn restored_accumulator_reports_discontinuity_epoch_overflow_when_rebasing() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:18446744073709551614\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize committed capture"),
+        )
+        .expect("restore committed capture");
+
+        let resumed = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n211.ts\n",
+        )
+        .expect("snapshot with a discontinuity after a journal gap");
+        assert_eq!(
+            restored.prepare_update(&resumed).err(),
+            Some(ManifestError::DiscontinuitySequenceOverflow),
+            "adding a resumed discontinuity to the maximum local DSEQ must report DSEQ overflow"
+        );
+    }
+
+    #[test]
     fn restored_accumulator_rebases_across_missed_discontinuities() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

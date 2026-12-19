@@ -1006,7 +1006,7 @@ impl LlHlsPlanBuilder {
                 PartContext {
                     base_url: &self.base_url,
                     media_sequence,
-                    source_target_duration: u32::try_from(self.source_target_duration).map_err(|_| ManifestError::DurationOverflow)?,
+                    source_target_duration: self.source_target_duration,
                     part_target: self.part_target,
                     parent_complete: true,
                     map,

@@ -5260,10 +5260,10 @@ video/1080.m3u8
             let body = format!(
                 "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,{attribute}\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
             );
-            let variants = parse_hls_master_playlist(BASE_URL, body.as_bytes())
+            let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes())
                 .unwrap_or_else(|_| panic!("sibling variant must survive {attribute}"));
-            assert_eq!(variants.len(), 1, "only the REQ variant is skipped");
-            assert!(variants[0].url.path().ends_with("video.m3u8"));
+            assert_eq!(plan.variants.len(), 1, "only the REQ variant is skipped");
+            assert!(plan.variants[0].url.path().ends_with("video.m3u8"));
 
             let only_required =
                 format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,{attribute}\nvideo.m3u8\n");

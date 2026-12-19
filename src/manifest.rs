@@ -940,6 +940,16 @@ impl HlsPlan {
         playlist.segments.truncate(1);
         playlist.endlist = true;
         playlist.playlist_type = None;
+        // ffprobe needs only the completed media segment and its map/key
+        // resources. Do not carry live-edge parts, preload hints, reports or
+        // delta-update state into this finalized one-segment probe playlist.
+        playlist.low_latency = None;
+        playlist.open_segment = None;
+        playlist.rendition_reports.clear();
+        playlist.skip = None;
+        for segment in &mut playlist.segments {
+            segment.parts.clear();
+        }
         let first_segment = playlist
             .segments
             .first_mut()
@@ -2728,14 +2738,27 @@ fn write_hls_playlist_with_epochs(
         })?;
         previous_epoch = epoch;
 
-        for _ in 0..discontinuities {
-            output.write_all(b"#EXT-X-DISCONTINUITY\n")?;
-        }
-
         let rendered_segment = render_playlist.render_segment(index).map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
         })?;
-        output.write_all(rendered_segment.as_bytes())?;
+        let mut inserted_discontinuities = false;
+        for line in rendered_segment.split_inclusive('\n') {
+            // Preserve the prior writer's placement: repeated D tags are
+            // restored immediately before EXTINF after all segment pre-tags.
+            if !inserted_discontinuities && line.starts_with("#EXTINF:") {
+                for _ in 0..discontinuities {
+                    output.write_all(b"#EXT-X-DISCONTINUITY\n")?;
+                }
+                inserted_discontinuities = true;
+            }
+            output.write_all(line.as_bytes())?;
+        }
+        if !inserted_discontinuities {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "rendered segment has no EXTINF line",
+            ));
+        }
     }
 
     let trailer = render_playlist.render_endlist().map_err(|error| {
@@ -3949,7 +3972,7 @@ fn unquote_hls_enumerated_yes_no(body: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Validate RFC 8216 playlist-kind separation, singleton tags and tag ordering
-/// before m3u8-rs folds the raw tag stream into typed structures.
+/// before broadcast-hls folds the raw tag stream into typed structures.
 fn validate_rfc8216_playlist_structure(
     body: &[u8],
     playlist_kind: HlsPlaylistKind,

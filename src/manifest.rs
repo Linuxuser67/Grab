@@ -956,14 +956,20 @@ impl HlsPlan {
     }
 
     pub(crate) fn local_playlist_bytes(&self) -> Result<Vec<u8>, ManifestError> {
-        let mut output = Vec::new();
+        let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
         write_hls_playlist_with_epochs(
             &self.local_playlist,
             &self.discontinuity_epochs,
             &mut output,
         )
-        .map_err(|_| ManifestError::Serialize)?;
-        Ok(output)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                ManifestError::LiveCaptureLimit
+            } else {
+                ManifestError::Serialize
+            }
+        })?;
+        Ok(output.into_inner())
     }
 
     /// Serialize only the committed segment prefix for an incremental local HLS input.
@@ -997,14 +1003,20 @@ impl HlsPlan {
             playlist.playlist_type = None;
         }
 
-        let mut output = Vec::new();
+        let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
         write_hls_playlist_with_epochs(
             &playlist,
             &self.discontinuity_epochs[..segment_count],
             &mut output,
         )
-        .map_err(|_| ManifestError::Serialize)?;
-        Ok(output)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                ManifestError::LiveCaptureLimit
+            } else {
+                ManifestError::Serialize
+            }
+        })?;
+        Ok(output.into_inner())
     }
 }
 
@@ -4388,7 +4400,6 @@ fn build_hls_plan(
     let mut total_duration = Duration::ZERO;
     let mut maximum_segment_duration = 0.0_f64;
     let mut pending_method_none_reset = false;
-    let mut pending_discontinuity = false;
     let mut omitted_gap_before = false;
 
     let gap_removal = hls_gaps::plan_gap_removal(&playlist)?;
@@ -4493,9 +4504,7 @@ fn build_hls_plan(
         }
 
         if skip_gap_segment {
-            // A discontinuity attached to an omitted segment still separates
-            // the next retained segment from the previous retained segment.
-            pending_discontinuity |= segment.discontinuity;
+            // Exact source epochs below carry discontinuities across omitted gaps.
             // Gap resources are not fetched, so do not apply the native
             // same-origin guard to their URLs. Preserve byte-range continuation
             // only when the source URL and range can be parsed safely.
@@ -4534,11 +4543,6 @@ fn build_hls_plan(
                 .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
         {
             return Err(ManifestError::UnsupportedEncryption);
-        }
-
-        if pending_discontinuity {
-            segment.discontinuity = true;
-            pending_discontinuity = false;
         }
 
         let segment_url = resolve_hls_media_resource_url(&base_url, &segment.uri)?;

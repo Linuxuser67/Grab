@@ -2479,9 +2479,8 @@ fn standard_live_overlap(
     // implicit AES-128 IVs tied to their original source MSNs. Exact-MSN
     // overlap above is safe; a renumbered encrypted window is not.
     if retained_keys.iter().chain(snapshot_keys).any(|key| {
-        key.as_ref().is_some_and(|key| {
-            key.method == EncryptionMethod::Aes128 && key.iv.is_none()
-        })
+        key.as_ref()
+            .is_some_and(|key| key.method == EncryptionMethod::Aes128 && key.iv.is_none())
     }) {
         return Err(ManifestError::LiveSequenceGap);
     }
@@ -5177,8 +5176,7 @@ mod tests {
 
     fn parse_local_hls_media_playlist(bytes: &[u8]) -> Result<MediaPlaylist, String> {
         let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-        MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS)
-            .map_err(|error| error.to_string())
+        MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| error.to_string())
     }
 
     #[test]
@@ -5793,8 +5791,8 @@ segment-2.ts
             let local = plan
                 .local_playlist_bytes()
                 .expect("serialized local playlist");
-            let local = parse_local_hls_media_playlist(&local)
-                .expect("serialized playlist should parse");
+            let local =
+                parse_local_hls_media_playlist(&local).expect("serialized playlist should parse");
             assert!(local.start.is_none());
             assert_eq!(local.segments.len(), 2);
         }
@@ -7141,8 +7139,8 @@ media.mp4
         let bytes = plan
             .local_playlist_bytes()
             .expect("local playlist should serialize");
-        let parsed = parse_local_hls_media_playlist(&bytes)
-            .expect("serialized local playlist should parse");
+        let parsed =
+            parse_local_hls_media_playlist(&bytes).expect("serialized local playlist should parse");
         assert_eq!(parsed.msn.value(), 338_559);
         assert_eq!(parsed.target_duration, 4);
         assert_eq!(parsed.version, 6);
@@ -9337,8 +9335,8 @@ two.ts
         let growing = plan
             .local_playlist_prefix_bytes(1, HlsPlaylistFinality::Growing)
             .expect("first committed segment should serialize as a growing playlist");
-        let parsed = parse_local_hls_media_playlist(&growing)
-            .expect("growing local playlist should parse");
+        let parsed =
+            parse_local_hls_media_playlist(&growing).expect("growing local playlist should parse");
         assert_eq!(parsed.msn.value(), 17);
         assert_eq!(parsed.segments.len(), 1);
         assert!(parsed.segments[0].uri.starts_with("segment-"));
@@ -9388,8 +9386,8 @@ one.ts
             .expect(
                 "the complete local snapshot can be finalized independently of source live state",
             );
-        let parsed = parse_local_hls_media_playlist(&bytes)
-            .expect("finalized local playlist should parse");
+        let parsed =
+            parse_local_hls_media_playlist(&bytes).expect("finalized local playlist should parse");
         assert_eq!(parsed.segments.len(), 1);
         assert!(parsed.endlist);
     }

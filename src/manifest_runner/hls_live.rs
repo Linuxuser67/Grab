@@ -3840,7 +3840,9 @@ mod destination_part_tests {
             .local_playlist()
             .expect("committed local playlist");
         assert_eq!(playlist.msn.value(), 200);
-        let keys = playlist.segment_keys().expect("resolve broadcast identity keys");
+        let keys = playlist
+            .segment_keys()
+            .expect("resolve broadcast identity keys");
         assert!(
             keys.iter().all(|key| {
                 key.as_ref().is_some_and(|key| {

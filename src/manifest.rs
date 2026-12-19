@@ -9827,6 +9827,31 @@ segment.ts
     }
 
     #[test]
+    fn ll_hls_rejects_non_finite_decimal_durations_before_broadcast_parse() {
+        let oversized = "9".repeat(400);
+        let tags = [
+            format!("#EXT-X-PART:DURATION={oversized},URI=\"part.m4s\""),
+            format!("#EXT-X-PART-INF:PART-TARGET={oversized}"),
+            format!(
+                "#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"
+            ),
+            format!("#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL={oversized},CAN-BLOCK-RELOAD=YES"),
+            format!("#EXT-X-SERVER-CONTROL:HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"),
+        ];
+
+        for tag in tags {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n{tag}\n#EXT-X-PART:DURATION=0.5,URI=\"part.m4s\"\n"
+            );
+            assert_eq!(
+                plan_hls_media_playlist(BASE_URL, body.as_bytes()).err(),
+                Some(ManifestError::InvalidDuration),
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
     fn conflicting_methods_on_overlapping_keyformats_are_rejected_across_segments() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4

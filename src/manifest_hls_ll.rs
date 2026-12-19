@@ -6,8 +6,12 @@
 use std::borrow::Cow;
 
 use super::*;
-use broadcast_hls::{MediaPlaylist as LlMediaPlaylist, PartSpec as LlPartSpec};
-use m3u8_rs::{Map as LocalMap, MediaSegment as LocalSegment};
+use broadcast_hls::{
+    DecimalSeconds, MapTag, MediaPlaylist as LlMediaPlaylist, MediaSegment as LocalSegment,
+    PartSpec as LlPartSpec, ProgramDateTime, SharedMap,
+};
+
+type LocalMap = SharedMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HlsLiveUnitId {
@@ -142,12 +146,12 @@ impl HlsLiveIndex {
                         last_index: index,
                         first_part_index: *part_index,
                         next_part_index: part_index.checked_add(1),
-                        duration: f64::from(segment.duration),
+                        duration: segment.duration.get(),
                         first_discontinuity_epoch: *discontinuity_epoch,
                         map: segment.map.clone(),
                         contiguous: *part_index == 0
-                            && segment.duration.is_finite()
-                            && segment.duration > 0.0,
+                            && segment.duration.get().is_finite()
+                            && segment.duration.get() > 0.0,
                     });
                 }
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
@@ -155,14 +159,14 @@ impl HlsLiveIndex {
                     if run.last_index.checked_add(1) != Some(index)
                         || run.next_part_index != Some(*part_index)
                         || run.map != segment.map
-                        || !segment.duration.is_finite()
-                        || segment.duration <= 0.0
+                        || !segment.duration.get().is_finite()
+                        || segment.duration.get() <= 0.0
                     {
                         run.contiguous = false;
                     }
                     run.last_index = index;
                     run.next_part_index = part_index.checked_add(1);
-                    run.duration += f64::from(segment.duration);
+                    run.duration += segment.duration.get();
                 }
             }
         }
@@ -183,7 +187,7 @@ impl HlsLiveIndex {
         };
         let run = self.part_runs.get(sequence)?;
         let duration_matches =
-            (run.duration - f64::from(parent.duration)).abs() <= PART_DURATION_TOLERANCE;
+            (run.duration - parent.duration.get()).abs() <= PART_DURATION_TOLERANCE;
         (run.contiguous
             && run.first_part_index == 0
             && run.first_discontinuity_epoch == discontinuity_epoch
@@ -213,12 +217,8 @@ fn target_duration_seconds(seconds: u64) -> f64 {
     seconds as f64
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "m3u8-rs stores segment durations as f32; validation is performed in f64 first"
-)]
-fn media_segment_duration(duration: Duration) -> f32 {
-    duration.as_secs_f64() as f32
+fn media_segment_duration(duration: Duration) -> DecimalSeconds {
+    DecimalSeconds::from_duration(duration)
 }
 
 fn has_required_unknown_attributes<T>(attributes: &[(String, T)]) -> bool {
@@ -657,12 +657,9 @@ pub(crate) fn plan_hls_media_playlist(
     .map(Some)
 }
 
-/// Convert broadcast-hls's typed UTC timestamp to m3u8-rs's output date-time type.
-fn output_program_date_time(
-    timestamp: broadcast_hls::ProgramDateTime,
-) -> Result<chrono::DateTime<chrono::FixedOffset>, ManifestError> {
-    chrono::DateTime::parse_from_rfc3339(&timestamp.render())
-        .map_err(|_| ManifestError::UnsupportedPlaylist)
+/// The parsed timestamp is already the canonical HLS date-time type.
+fn output_program_date_time(timestamp: ProgramDateTime) -> Result<ProgramDateTime, ManifestError> {
+    Ok(timestamp)
 }
 
 /// Validate a retained PDT tag using broadcast-hls's typed parser.
@@ -939,7 +936,7 @@ impl LlHlsPlanBuilder {
                     discontinuity,
                     map,
                     program_date_time,
-                    unknown_tags: vec![gap_journal_tag()],
+                    gap: true,
                     ..Default::default()
                 });
                 self.plan
@@ -1009,7 +1006,7 @@ impl LlHlsPlanBuilder {
                 PartContext {
                     base_url: &self.base_url,
                     media_sequence,
-                    source_target_duration: self.source_target_duration,
+                    source_target_duration: u32::try_from(self.source_target_duration).map_err(|_| ManifestError::DurationOverflow)?,
                     part_target: self.part_target,
                     parent_complete: true,
                     map,
@@ -1153,14 +1150,14 @@ impl LlHlsPlanBuilder {
             ..
         } = self.plan;
         let mut local_playlist = MediaPlaylist {
-            version: None,
+            version: 0,
             target_duration: self.source_target_duration,
-            media_sequence: 0,
+            msn: broadcast_hls::MediaSequence::ZERO,
             discontinuity_sequence: playlist.discontinuity_sequence,
             independent_segments: false,
             segments: local_segments,
-            end_list: true,
-            playlist_type: Some(MediaPlaylistType::Vod),
+            endlist: true,
+            playlist_type: Some(broadcast_hls::PlaylistType::Vod),
             ..Default::default()
         };
         if local_playlist.segments.len() != discontinuity_epochs.len() {
@@ -1172,10 +1169,10 @@ impl LlHlsPlanBuilder {
             .iter_mut()
             .zip(&discontinuity_epochs)
         {
-            segment.discontinuity = *epoch > previous_epoch;
+            segment.discontinuous = *epoch > previous_epoch;
             previous_epoch = *epoch;
         }
-        local_playlist.version = Some(minimum_hls_playlist_version(&local_playlist));
+        local_playlist.version = u8::try_from(minimum_hls_playlist_version(&local_playlist)).map_err(|_| ManifestError::UnsupportedPlaylist)?;
 
         let rendition_reports = parse_rendition_reports(
             &self.base_url,
@@ -1309,7 +1306,7 @@ impl PlanAcc {
                     self.local_segments.push(LocalSegment {
                         uri: filename,
                         duration: media_segment_duration(gap_duration),
-                        discontinuity: context.discontinuity && first_kept_part,
+                        discontinuous: context.discontinuity && first_kept_part,
                         map: context.map.clone(),
                         unknown_tags: vec![gap_journal_tag()],
                         ..Default::default()
@@ -1528,13 +1525,6 @@ fn validate_start_point(playlist: &LlMediaPlaylist) -> Result<(), ManifestError>
     Ok(())
 }
 
-fn gap_journal_tag() -> m3u8_rs::ExtTag {
-    m3u8_rs::ExtTag {
-        tag: "X-GAP".to_string(),
-        rest: None,
-    }
-}
-
 fn validate_part(part: &LlPartSpec) -> Result<(), ManifestError> {
     // GAP parts are omitted by the caller before validation.
     if has_required_unknown_attributes(&part.extra_attrs) {
@@ -1627,11 +1617,11 @@ fn plan_map(
             filename
         }
     };
-    Ok(Some(LocalMap {
+    Ok(Some(SharedMap::new(MapTag {
         uri: filename,
         byte_range: None,
-        other_attributes: HashMap::new(),
-    }))
+        extra_attrs: Vec::new(),
+    })))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1801,7 +1791,7 @@ pub(super) fn prepare_live_update(
             .position(|id| matches!(id, HlsLiveUnitId::Part { .. }))
         && snapshot.local_playlist.segments[..part_position]
             .iter()
-            .all(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
+            .all(|segment| segment.gap)
         && (match ids[part_position] {
             HlsLiveUnitId::Part { part_index, .. } => part_index != 0,
             _ => false,
@@ -2777,7 +2767,7 @@ mod tests {
             plan.local_playlist.segments[1]
                 .unknown_tags
                 .iter()
-                .any(|tag| tag.tag == "X-GAP"),
+                .any(|tag| tag.starts_with("#EXT-X-GAP")),
             "the staged gap segment carries EXT-X-GAP for restore"
         );
         let segment_resources = plan
@@ -3116,7 +3106,7 @@ mod tests {
             crate::manifest::fmp4_segment_init_uri(&segment),
             Some("init.mp4")
         );
-        segment.unknown_tags = vec![m3u8_rs::ExtTag {
+        segment.pre_tags = vec![m3u8_rs::ExtTag {
             tag: "X-GAP".to_string(),
             rest: None,
         }];

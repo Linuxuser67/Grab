@@ -9507,13 +9507,13 @@ clear-2.ts
     #[test]
     fn identity_key_remains_effective_alongside_non_identity_keyformats() {
         // RFC 8216 permits multiple simultaneous EXT-X-KEY tags with distinct
-        // KEYFORMAT values. A later DRM key must not shadow the identity key
-        // required for Grab's native AES-128 fetch path.
+        // KEYFORMAT values when they represent the same key and METHOD. A later
+        // unsupported format must not shadow the identity AES-128 key.
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-KEY:METHOD=AES-128,URI="keys/identity.key"
-#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://asset-42",KEYFORMAT="com.apple.streamingkeydelivery"
+#EXT-X-KEY:METHOD=AES-128,URI="keys/vendor.key",KEYFORMAT="com.example.test"
 #EXTINF:4,
 segment.ts
 #EXT-X-ENDLIST
@@ -9533,12 +9533,13 @@ segment.ts
         );
 
         let local = String::from_utf8(
-            plan.local_playlist_bytes().expect("serialize local playlist"),
+            plan.local_playlist_bytes()
+                .expect("serialize local playlist"),
         )
         .expect("local playlist is UTF-8");
         assert!(local.contains("#EXT-X-KEY:METHOD=AES-128"));
-        assert!(!local.contains("skd://"));
-        assert!(!local.contains("streamingkeydelivery"));
+        assert!(!local.contains("vendor.key"));
+        assert!(!local.contains("com.example.test"));
     }
 
     #[test]

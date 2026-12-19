@@ -210,7 +210,7 @@ fn row_media_plain_direct_falls_back_to_file() {
 }
 
 #[test]
-fn row_media_opaque_mime_classifies_extensionless_files() {
+fn opaque_video_mime_selects_video_file_icon_without_a_filename_extension() {
     assert_eq!(
         row_media_with_mime_type(false, false, false, false, false, "playback", "video/mp4"),
         RowMedia::VideoFile

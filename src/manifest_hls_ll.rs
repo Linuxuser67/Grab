@@ -933,7 +933,7 @@ impl LlHlsPlanBuilder {
                 self.plan.local_segments.push(LocalSegment {
                     uri: filename,
                     duration: media_segment_duration(duration),
-                    discontinuity,
+                    discontinuous: discontinuity,
                     map,
                     program_date_time,
                     gap: true,
@@ -975,7 +975,7 @@ impl LlHlsPlanBuilder {
                 self.plan.local_segments.push(LocalSegment {
                     uri: filename,
                     duration: media_segment_duration(duration),
-                    discontinuity,
+                    discontinuous: discontinuity,
                     map,
                     program_date_time,
                     ..Default::default()
@@ -1024,12 +1024,10 @@ impl LlHlsPlanBuilder {
                 // All-gap parts push nothing: guard instead of indexing.
                 // Shift past omitted leading gap parts so the PDT marks
                 // the first kept part's actual start.
-                let shifted = program_date_time
-                    .checked_add_signed(
-                        chrono::TimeDelta::from_std(omitted_leading).unwrap_or_default(),
-                    )
-                    .unwrap_or(program_date_time);
-                slot.program_date_time = Some(shifted);
+                slot.program_date_time = Some(super::shift_program_date_time(
+                    program_date_time,
+                    omitted_leading,
+                )?);
             }
         }
         Ok(())
@@ -1093,12 +1091,10 @@ impl LlHlsPlanBuilder {
         if let Some(program_date_time) = open_date_time
             && let Some(slot) = self.plan.local_segments.get_mut(first_part_position)
         {
-            let shifted = program_date_time
-                .checked_add_signed(
-                    chrono::TimeDelta::from_std(omitted_leading).unwrap_or_default(),
-                )
-                .unwrap_or(program_date_time);
-            slot.program_date_time = Some(shifted);
+            slot.program_date_time = Some(super::shift_program_date_time(
+                program_date_time,
+                omitted_leading,
+            )?);
         }
         Ok(())
     }
@@ -1116,7 +1112,7 @@ impl LlHlsPlanBuilder {
                 .plan
                 .local_segments
                 .iter()
-                .any(|segment| !segment.duration.is_finite() || segment.duration <= 0.0)
+                .any(|segment| !segment.duration.get().is_finite() || segment.duration.get() <= 0.0)
         {
             return Err(ManifestError::UnsupportedPlaylist);
         }
@@ -1151,7 +1147,8 @@ impl LlHlsPlanBuilder {
         } = self.plan;
         let mut local_playlist = MediaPlaylist {
             version: 0,
-            target_duration: self.source_target_duration,
+            target_duration: u32::try_from(self.source_target_duration)
+                .map_err(|_| ManifestError::DurationOverflow)?,
             msn: broadcast_hls::MediaSequence::ZERO,
             discontinuity_sequence: playlist.discontinuity_sequence,
             independent_segments: false,
@@ -1172,7 +1169,8 @@ impl LlHlsPlanBuilder {
             segment.discontinuous = *epoch > previous_epoch;
             previous_epoch = *epoch;
         }
-        local_playlist.version = u8::try_from(minimum_hls_playlist_version(&local_playlist)).map_err(|_| ManifestError::UnsupportedPlaylist)?;
+        local_playlist.version = u8::try_from(minimum_hls_playlist_version(&local_playlist))
+            .map_err(|_| ManifestError::UnsupportedPlaylist)?;
 
         let rendition_reports = parse_rendition_reports(
             &self.base_url,
@@ -1380,7 +1378,7 @@ impl PlanAcc {
             self.local_segments.push(LocalSegment {
                 uri: filename,
                 duration: media_segment_duration(duration),
-                discontinuity: context.discontinuity && first_kept_part,
+                discontinuous: context.discontinuity && first_kept_part,
                 map: context.map.clone(),
                 ..Default::default()
             });

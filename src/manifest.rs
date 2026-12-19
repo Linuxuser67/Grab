@@ -10568,7 +10568,6 @@ video/720.m3u8
     }
 }
 
-
 #[cfg(test)]
 mod broadcast_hls_canonical_media_model_tests {
     use super::*;

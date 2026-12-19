@@ -4866,24 +4866,7 @@ fn build_hls_plan(
 }
 
 fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
-    minimum_version_for_segments(&playlist.segments)
-}
-
-fn minimum_version_for_segments(segments: &[MediaSegment]) -> usize {
-    let has_initialization_map = segments.iter().any(|segment| segment.map.is_some());
-    let has_key_format_attributes = segments.iter().any(|segment| {
-        segment
-            .key
-            .as_ref()
-            .is_some_and(|key| key.keyformat.is_some() || key.keyformatversions.is_some())
-    });
-    if has_initialization_map {
-        6
-    } else if has_key_format_attributes {
-        5
-    } else {
-        3
-    }
+    usize::from(playlist.computed_version().unwrap_or_default())
 }
 
 fn is_valid_https_resource_url(url: &Url) -> bool {

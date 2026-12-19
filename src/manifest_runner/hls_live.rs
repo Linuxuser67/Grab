@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+use gettextrs::ngettext;
+
 use super::*;
 
 /// Provenance sidecar written beside `local.m3u8` by current builds:
@@ -652,6 +654,7 @@ async fn apply_live_hls_snapshot_step(
     };
     let changed = update.changed;
     let end_list = update.end_list;
+    let missed_source_segments = update.missed_source_segments();
     let reload_delay = if plan
         .low_latency
         .as_ref()
@@ -883,6 +886,21 @@ async fn apply_live_hls_snapshot_step(
         return Ok(LiveHlsApplyOutcome::Snapshot(
             LiveHlsSnapshotOutcome::Stopped(intent),
         ));
+    }
+    if let Some(missed_segments) = missed_source_segments {
+        tracing::warn!(
+            playlist = %diagnostic_url(&playlist_url),
+            missed_source_segments = missed_segments,
+            "live HLS capture resumed after the source window advanced"
+        );
+        let count = u32::try_from(missed_segments).unwrap_or(u32::MAX);
+        let detail = ngettext(
+            "Missed {n} source segment while the live capture was paused",
+            "Missed {n} source segments while the live capture was paused",
+            count,
+        )
+        .replace("{n}", &missed_segments.to_string());
+        tx.send(EngineMsg::Phase(detail)).ok();
     }
     track.playlist_url = playlist_url;
     track.ended = end_list;

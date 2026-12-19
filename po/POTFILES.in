@@ -19,6 +19,7 @@ src/inline_gallery.rs
 src/manifest_intake.rs
 src/manifest_plan.rs
 src/manifest_runner.rs
+src/manifest_runner/hls_live.rs
 src/preferences.rs
 src/torrent.rs
 src/video.rs

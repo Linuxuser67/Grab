@@ -1122,6 +1122,7 @@ pub(crate) struct HlsLiveUpdate {
     new_segment_epochs: Vec<u64>,
     referenced_resources: Vec<String>,
     new_resource_names: Vec<String>,
+    missed_source_segments: Option<u64>,
     media_sequence: u64,
     target_duration: u64,
     init_map_encrypted: bool,
@@ -1131,6 +1132,11 @@ pub(crate) struct HlsLiveUpdate {
 }
 
 impl HlsLiveUpdate {
+    /// Source media-sequence numbers omitted while a restored live capture was paused.
+    pub(crate) fn missed_source_segments(&self) -> Option<u64> {
+        self.missed_source_segments
+    }
+
     /// Every local resource name referenced or repaired by the current remote window.
     pub(crate) fn referenced_resource_names(&self) -> impl Iterator<Item = &str> {
         self.referenced_resources.iter().map(String::as_str)
@@ -1422,12 +1428,16 @@ impl HlsLiveAccumulator {
         let rebased_boundary_index = self.rebased_boundary_index;
         let retained_epochs = self.segment_epochs.as_slice();
         let can_rebase_restored_gap = self.restored_from_journal
+            && !snapshot.local_playlist.segments.is_empty()
             && expected_next_sequence
                 .is_some_and(|expected| snapshot.local_playlist.media_sequence > expected)
             && !standard_live_has_resource_overlap(
                 retained_segments,
                 &snapshot.local_playlist.segments,
             );
+        let missed_source_segments = expected_next_sequence
+            .filter(|_| can_rebase_restored_gap)
+            .and_then(|expected| snapshot.local_playlist.media_sequence.checked_sub(expected));
         let mut rebased_after_journal_gap = false;
         let (overlap_start, overlap_len) = match standard_live_overlap(
             &self.segment_identities,
@@ -1632,6 +1642,7 @@ impl HlsLiveAccumulator {
             new_segment_epochs,
             referenced_resources,
             new_resource_names,
+            missed_source_segments,
             media_sequence: snapshot.local_playlist.media_sequence,
             target_duration,
             init_map_encrypted,
@@ -7728,6 +7739,7 @@ segment.ts
             .prepare_update(&initial)
             .expect("unchanged restored snapshot");
         assert!(unchanged.new_segments.is_empty());
+        assert_eq!(unchanged.missed_source_segments(), None);
         restored
             .commit_update_with_budget(unchanged, 0, 0)
             .expect("commit unchanged restored snapshot");
@@ -7835,6 +7847,11 @@ segment.ts
         let update = restored
             .prepare_update(&resumed)
             .expect("resumed capture must rebase across missed discontinuities");
+        assert_eq!(
+            update.missed_source_segments(),
+            Some(8),
+            "the resumed update records source MSN values 202 through 209 as skipped"
+        );
         assert_eq!(update.new_segments.len(), 2);
         restored
             .commit_update_with_budget(update, 0, 0)

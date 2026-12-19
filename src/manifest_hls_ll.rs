@@ -1859,6 +1859,7 @@ pub(super) fn prepare_live_update(
         new_segment_epochs: delta.new_discontinuity_epochs,
         referenced_resources: delta.referenced_resources,
         new_resource_names,
+        missed_source_segments: None,
         // LL-HLS staging names encode the media sequence, so the local
         // playlist does not need a separate EXT-X-MEDIA-SEQUENCE base.
         media_sequence: 0,

@@ -2435,16 +2435,11 @@ fn standard_live_overlap(
     // Identity-only recovery may renumber the local playlist while leaving
     // implicit AES-128 IVs tied to their original source MSNs. Exact-MSN
     // overlap above is safe; a renumbered encrypted window is not.
-    if retained_segments
-        .iter()
-        .chain(snapshot.iter())
-        .any(|segment| {
-            segment
-                .key
-                .as_ref()
-                .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+    if retained_keys.iter().chain(snapshot_keys).any(|key| {
+        key.as_ref().is_some_and(|key| {
+            key.method == EncryptionMethod::Aes128 && key.iv.is_none()
         })
-    {
+    }) {
         return Err(ManifestError::LiveSequenceGap);
     }
 

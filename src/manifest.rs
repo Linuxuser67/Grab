@@ -668,7 +668,10 @@ impl HlsPlan {
                         .keyformatversions
                         .as_deref()
                         .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
-                        || key.uri.as_deref().is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
+                        || key
+                            .uri
+                            .as_deref()
+                            .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
                     {
                         return false;
                     }
@@ -4557,8 +4560,8 @@ fn build_hls_plan(
             .value()
             .checked_add(u64::try_from(index).map_err(|_| ManifestError::DurationOverflow)?)
             .ok_or(ManifestError::DurationOverflow)?;
-        let stable_live_identity =
-            is_live || (playlist.playlist_type != Some(PlaylistType::Vod) && playlist.msn.value() > 0);
+        let stable_live_identity = is_live
+            || (playlist.playlist_type != Some(PlaylistType::Vod) && playlist.msn.value() > 0);
         let resource_index = if stable_live_identity {
             usize::try_from(media_sequence).map_err(|_| ManifestError::DurationOverflow)?
         } else {

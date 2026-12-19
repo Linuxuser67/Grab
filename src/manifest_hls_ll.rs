@@ -461,15 +461,9 @@ mod ll_hls_tag_flag_tests {
         let tags = [
             format!("#EXT-X-PART:DURATION={oversized},URI=\"part.m4s\""),
             format!("#EXT-X-PART-INF:PART-TARGET={oversized}"),
-            format!(
-                "#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"
-            ),
-            format!(
-                "#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL={oversized},CAN-BLOCK-RELOAD=YES"
-            ),
-            format!(
-                "#EXT-X-SERVER-CONTROL:HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"
-            ),
+            format!("#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"),
+            format!("#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL={oversized},CAN-BLOCK-RELOAD=YES"),
+            format!("#EXT-X-SERVER-CONTROL:HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"),
         ];
 
         for tag in tags {
@@ -477,7 +471,7 @@ mod ll_hls_tag_flag_tests {
                 "#EXTM3U\n#EXT-X-TARGETDURATION:4\n{tag}\n#EXT-X-PART:DURATION=0.5,URI=\"part.m4s\"\n"
             );
             assert_eq!(
-                plan_hls_media_playlist(BASE, body.as_bytes()).err(),
+                plan_hls_media_playlist("https://cdn.example.test/live/index.m3u8", body.as_bytes()).err(),
                 Some(ManifestError::InvalidDuration),
                 "{tag}"
             );

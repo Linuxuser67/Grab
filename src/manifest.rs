@@ -2884,9 +2884,9 @@ fn validate_hls_closed_caption_groups(
     let mut declared_groups = HashSet::new();
     for alternative in alternatives {
         if alternative.media_type != AlternativeMediaType::ClosedCaptions {
-            if alternative.instream_id.is_some() {
-                return Err(ManifestError::UnsupportedPlaylist);
-            }
+            // RFC 8216bis version 13 permits INSTREAM-ID on other rendition
+            // types. Grab does not use that selector, so retain the rendition
+            // while leaving the attribute semantically unused.
             continue;
         }
 
@@ -3682,7 +3682,9 @@ fn validate_rfc8216_playlist_structure(
         let tag = &line[..tag_end];
         let attributes = line.get(tag_end + 1..).unwrap_or_default();
 
-        if hls_attribute_list_has_required_attribute(attributes) {
+        if tag.starts_with(b"#EXT-X-")
+            && hls_attribute_list_has_required_attribute(attributes)
+        {
             required_version = required_version.max(12);
         }
         if playlist_kind == HlsPlaylistKind::Master

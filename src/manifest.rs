@@ -1700,14 +1700,16 @@ impl HlsLiveAccumulator {
                     return Err(ManifestError::UnsupportedPlaylist);
                 };
                 playlist.segments.clear();
-                playlist.media_sequence = update.media_sequence;
-                playlist.target_duration = update.target_duration;
+                playlist.msn = broadcast_hls::MediaSequence::new(update.media_sequence);
+                playlist.target_duration = u32::try_from(update.target_duration)
+                    .map_err(|_| ManifestError::DurationOverflow)?;
                 playlist.playlist_type = Some(PlaylistType::Vod);
-                playlist.end_list = true;
+                playlist.endlist = true;
                 playlist
             }
         };
 
+        let previous_segment_count = playlist.segments.len();
         let segment_limit = match &update.kind {
             HlsLiveUpdateKind::LowLatency { .. } => MAX_HLS_LIVE_UNITS,
             HlsLiveUpdateKind::Standard if self.low_latency.is_some() => MAX_HLS_LIVE_UNITS,
@@ -1735,7 +1737,7 @@ impl HlsLiveAccumulator {
                     return Err(ManifestError::LiveUnitIdentityChanged);
                 }
                 if *epoch > previous {
-                    segment.discontinuity = true;
+                    segment.discontinuous = true;
                 }
             }
             previous_epoch = Some(*epoch);
@@ -1748,7 +1750,7 @@ impl HlsLiveAccumulator {
                     .len()
                     .checked_add(offset)
                     .and_then(|index| u64::try_from(index).ok())
-                    .and_then(|index| playlist.media_sequence.checked_add(index));
+                    .and_then(|index| playlist.msn.value().checked_add(index));
                 expected_sequence.is_some_and(|expected| {
                     standard_live_resource_sequence(&segment.uri)
                         .is_some_and(|source| source != expected)
@@ -1757,11 +1759,11 @@ impl HlsLiveAccumulator {
         playlist.segments.extend(new_segments.iter().cloned());
         let mut committed_epochs = self.segment_epochs.clone();
         committed_epochs.extend(update.new_segment_epochs.iter().copied());
-        // Only the new segments can raise the required version: the
-        // existing playlist version already carries the max over every
-        // previously committed segment.
-        let required_version = minimum_version_for_segments(&new_segments);
-        playlist.version = Some(playlist.version.unwrap_or_default().max(required_version));
+        // broadcast-hls derives the required version from the typed content.
+        // Preserve any larger explicit version already selected for the journal.
+        playlist.version = playlist
+            .version
+            .max(playlist.computed_version().unwrap_or_default());
 
         // Validate the bounded serialized result before mutating the accumulator.
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
@@ -1775,6 +1777,8 @@ impl HlsLiveAccumulator {
             },
         )?;
 
+        let committed_keys = resolved_hls_segment_keys(&playlist)?;
+        let new_segment_keys = &committed_keys[previous_segment_count..];
         self.target_duration = Some(update.target_duration);
         self.local_playlist = Some(playlist);
         self.segment_epochs
@@ -1788,23 +1792,27 @@ impl HlsLiveAccumulator {
             self.segment_identities.extend(
                 new_segments
                     .iter()
+                    .zip(new_segment_keys)
                     .zip(&update.new_segment_epochs)
-                    .map(|(segment, epoch)| hls_segment_identity(segment, *epoch)),
+                    .map(|((segment, key), epoch)| {
+                        hls_segment_identity(segment, key.as_ref(), *epoch)
+                    }),
             );
         } else {
-            self.segment_identities
-                .extend(new_segments.iter().map(hls_standard_live_segment_identity));
+            self.segment_identities.extend(
+                new_segments
+                    .iter()
+                    .zip(new_segment_keys)
+                    .map(|(segment, key)| {
+                        hls_standard_live_segment_identity(segment, key.as_ref())
+                    }),
+            );
         }
         self.init_map_encrypted |= update.init_map_encrypted;
         if !self.has_retained_gap {
-            self.has_retained_gap = new_segments
-                .iter()
-                .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
+            self.has_retained_gap = new_segments.iter().any(|segment| segment.gap)
                 || update.initial_playlist.as_ref().is_some_and(|playlist| {
-                    playlist
-                        .segments
-                        .iter()
-                        .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"))
+                    playlist.segments.iter().any(|segment| segment.gap)
                 });
         }
         if let HlsLiveUpdateKind::LowLatency { new_unit_ids } = update.kind {
@@ -1825,9 +1833,10 @@ impl HlsLiveAccumulator {
         // instead of rebuilding it over the whole playlist per commit.
         let mut key_resources = std::mem::take(&mut self.seen_key_resources);
         key_resources.extend(
-            new_segments
+            new_segment_keys
                 .iter()
-                .filter_map(|segment| segment.key.as_ref()?.uri.as_deref())
+                .flatten()
+                .filter_map(|key| key.uri.as_deref())
                 .map(str::to_string),
         );
         // Repair commits re-stage resources for segments already in the

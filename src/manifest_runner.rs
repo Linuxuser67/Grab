@@ -794,6 +794,39 @@ mod pre_muxed_hls_ts_tests {
             !live_video.has_compatible_live_discontinuity_epochs(&mismatched_live_audio),
             "matching wall-clock time with a mismatched epoch must be rejected"
         );
+
+        // Renditions cut segments independently, so the same discontinuity
+        // lands on slightly different segment boundaries (1.02 s here vs
+        // 1.00 s audio). The epochs agree; only the boundary placement
+        // drifts, by far less than a segment duration.
+        let drift_video = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/video.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXTINF:0.51,\nvideo-0.m4s\n#EXTINF:0.51,\nvideo-1.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:0.51,\nvideo-2.m4s\n#EXTINF:0.51,\nvideo-3.m4s\n#EXT-X-ENDLIST\n",
+        )
+        .expect("video rendition with a drifted discontinuity boundary");
+        let drift_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/audio.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXTINF:0.5,\naudio-0.m4s\n#EXTINF:0.5,\naudio-1.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:0.5,\naudio-2.m4s\n#EXTINF:0.5,\naudio-3.m4s\n#EXT-X-ENDLIST\n",
+        )
+        .expect("audio rendition with a drifted discontinuity boundary");
+        assert!(
+            tracks(drift_video.clone(), Some(drift_audio), None)
+                .hls_renditions_have_compatible_discontinuity_epochs(),
+            "boundary drift well under a segment duration must not reject matching epochs"
+        );
+
+        // Same boundary counts, but placed more than a target duration
+        // apart: the renditions do not describe the same transition.
+        let far_audio = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/audio.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXTINF:1.53,\naudio-0.m4s\n#EXTINF:1.53,\naudio-1.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:1.53,\naudio-2.m4s\n#EXTINF:1.53,\naudio-3.m4s\n#EXT-X-ENDLIST\n",
+        )
+        .expect("audio rendition with a far-displaced discontinuity boundary");
+        assert!(
+            !tracks(drift_video, Some(far_audio), None)
+                .hls_renditions_have_compatible_discontinuity_epochs(),
+            "boundaries displaced by more than a target duration must be rejected"
+        );
     }
 
     #[test]

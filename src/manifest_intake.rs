@@ -1269,7 +1269,10 @@ async fn probe_first_hls_segment(
             return None;
         }
         #[cfg(test)]
-        eprintln!("staged HLS probe dependency: {filename} ({} bytes)", bytes.len());
+        eprintln!(
+            "staged HLS probe dependency: {filename} ({} bytes)",
+            bytes.len()
+        );
         tokio::fs::write(temp_dir.path().join(filename), &bytes)
             .await
             .ok()?;

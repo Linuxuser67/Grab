@@ -4938,7 +4938,7 @@ fn build_hls_plan(
                             filename: filename.clone(),
                             kind: HlsResourceKind::Key,
                         });
-                        key_filenames.insert(key_url_string, filename.clone());
+                        key_filenames.insert(key_url_string.clone(), filename.clone());
                         filename
                     }
                 };
@@ -7390,7 +7390,7 @@ segment.ts
         assert_eq!(local.target_duration, 4);
         assert_eq!(local.playlist_type, Some(PlaylistType::Vod));
         assert!(
-            local.end_list,
+            local.endlist,
             "the local snapshot is always finalized VOD syntax"
         );
     }

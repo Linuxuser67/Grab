@@ -1,6 +1,6 @@
 //! Conservative handling for unavailable HLS media segments.
 
-use m3u8_rs::MediaPlaylist;
+use broadcast_hls::MediaPlaylist;
 
 use super::ManifestError;
 
@@ -17,22 +17,11 @@ pub(super) struct GapRemovalPlan {
 /// contains only resources Grab actually fetched; it does not invent a
 /// discontinuity because EXT-X-GAP alone does not assert a timestamp reset.
 pub(super) fn plan_gap_removal(playlist: &MediaPlaylist) -> Result<GapRemovalPlan, ManifestError> {
-    let mut segments = vec![false; playlist.segments.len()];
-    for (index, segment) in playlist.segments.iter().enumerate() {
-        let mut gap_tags = segment.unknown_tags.iter().filter(|tag| tag.tag == "X-GAP");
-        let Some(gap_tag) = gap_tags.next() else {
-            continue;
-        };
-        if gap_tags.next().is_some()
-            || gap_tag
-                .rest
-                .as_deref()
-                .is_some_and(|attributes| !attributes.trim().is_empty())
-        {
-            return Err(unsupported_gap("duplicate or malformed EXT-X-GAP tag"));
-        }
-        segments[index] = true;
-    }
+    let segments = playlist
+        .segments
+        .iter()
+        .map(|segment| segment.gap)
+        .collect::<Vec<_>>();
 
     Ok(GapRemovalPlan { segments })
 }

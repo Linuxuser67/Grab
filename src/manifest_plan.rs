@@ -1207,6 +1207,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn codec_labels_select_video_tokens_and_recognize_mp3_object_types() {
+        for (codecs, friendly) in [
+            ("mp4a.40.2,avc1.640028", "H.264"),
+            ("mp4a.40.34,avc1.640028", "H.264"),
+            ("mp4s,avc1.640028", "H.264"),
+            ("mp4a.40.34", "MP3"),
+            ("mp4a.6b", "MP3"),
+            ("mp4a.69", "MP3"),
+            ("mp4a.40.2", "AAC"),
+        ] {
+            assert_eq!(
+                codec_label(Some(codecs)).as_deref(),
+                Some(friendly),
+                "{codecs} should display as {friendly}"
+            );
+        }
+        // MPEG-4 Systems (mp4s) is not a video codec and must not be
+        // presented as the MPEG-4 Visual codec.
+        assert_eq!(codec_label(Some("mp4s")).as_deref(), Some("mp4s"));
+    }
+
+    #[test]
     fn codec_label_uses_friendly_names_for_known_codecs() {
         // Picker rows ellipsize long raw codec strings (the closed
         // ComboRow clips the codec first), so known codecs display as

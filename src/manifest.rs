@@ -3579,20 +3579,6 @@ pub(crate) fn parse_hls_master_playlist(
     })
 }
 
-/// Parse an HLS media playlist and construct its deterministic fetch plan.
-///
-/// Byte ranges are converted to explicit offsets, init maps are fetched once per
-/// distinct URI/range pair, and every media sequence gets a stable local filename.
-/// AES-128 identity keys are included in the local fetch plan and the rewritten
-/// playlist points FFmpeg at the staged key file; other encryption methods are
-/// deliberately rejected. Ordinary live playlists and the supported LL-HLS
-/// part/blocking-reload path are accepted for incremental capture. Delta updates
-/// are reconstructed against committed state; unsupported encryption or
-/// incomplete continuity remain on yt-dlp fallback.
-///
-/// # Errors
-/// Returns an error for unsupported playlist features, invalid URLs or ranges,
-/// unsupported encryption, invalid durations, or an empty media playlist.
 
 /// Playlist kind used by the RFC 8216 raw-structure validator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4434,6 +4420,20 @@ fn legacy_hls_key(key: &broadcast_hls::SharedKey) -> m3u8_rs::Key {
     }
 }
 
+/// Parse an HLS media playlist and construct its deterministic fetch plan.
+///
+/// Byte ranges are converted to explicit offsets, init maps are fetched once per
+/// distinct URI/range pair, and every media sequence gets a stable local filename.
+/// AES-128 identity keys are included in the local fetch plan and the rewritten
+/// playlist points FFmpeg at the staged key file; other encryption methods are
+/// deliberately rejected. Ordinary live playlists and the supported LL-HLS
+/// part/blocking-reload path are accepted for incremental capture. Delta updates
+/// are reconstructed against committed state; unsupported encryption or
+/// incomplete continuity remain on yt-dlp fallback.
+///
+/// # Errors
+/// Returns an error for unsupported playlist features, invalid URLs or ranges,
+/// unsupported encryption, invalid durations, or an empty media playlist.
 pub(crate) fn plan_hls_media_playlist(
     manifest_url: &str,
     body: &[u8],

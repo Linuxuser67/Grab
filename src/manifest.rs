@@ -2636,8 +2636,9 @@ fn write_hls_playlist_with_epochs(
         ));
     }
 
-    let mut serialized = Vec::new();
+    let mut serialized = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
     playlist.write_to(&mut serialized)?;
+    let serialized = serialized.into_inner();
     let mut previous_epoch = playlist.discontinuity_sequence;
     let mut segment_index = 0_usize;
 

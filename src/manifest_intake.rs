@@ -1268,11 +1268,6 @@ async fn probe_first_hls_segment(
         if segment_bytes == 0 && resource.kind == crate::manifest::HlsResourceKind::Segment {
             return None;
         }
-        #[cfg(test)]
-        eprintln!(
-            "staged HLS probe dependency: {filename} ({} bytes)",
-            bytes.len()
-        );
         tokio::fs::write(temp_dir.path().join(filename), &bytes)
             .await
             .ok()?;
@@ -1300,12 +1295,15 @@ async fn probe_first_hls_segment(
         tokio::process::Command::new(&ffprobe)
             .kill_on_drop(true)
             .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .args([
                 "-v",
                 "error",
                 "-protocol_whitelist",
                 "file,crypto",
                 "-allowed_extensions",
+                "ALL",
+                "-allowed_segment_extensions",
                 "ALL",
                 "-select_streams",
                 "v:0",
@@ -1321,24 +1319,10 @@ async fn probe_first_hls_segment(
     .ok()?
     .ok()?;
     if !output.status.success() {
-        #[cfg(test)]
-        eprintln!(
-            "HLS local ffprobe failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
         return None;
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let Some(mut info) = parse_ffprobe_stream_info(&stdout) else {
-        #[cfg(test)]
-        eprintln!(
-            "HLS local ffprobe returned no video stream; stdout: {stdout}; stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return None;
-    };
+    let mut info = parse_ffprobe_stream_info(&String::from_utf8_lossy(&output.stdout))?;
     if segment_complete {
         info.bandwidth_bps = Some((segment_bytes as f64 * 8.0 / duration).round() as u64);
     }

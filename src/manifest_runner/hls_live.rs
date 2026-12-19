@@ -893,10 +893,11 @@ async fn apply_live_hls_snapshot_step(
             missed_source_segments = missed_segments,
             "live HLS capture resumed after the source window advanced"
         );
+        let count = u32::try_from(missed_segments).unwrap_or(u32::MAX);
         let detail = ngettext(
             "Missed {n} source segment while the live capture was paused",
             "Missed {n} source segments while the live capture was paused",
-            missed_segments.min(u64::from(u32::MAX)) as u32,
+            count,
         )
         .replace("{n}", &missed_segments.to_string());
         tx.send(EngineMsg::Phase(detail)).ok();

@@ -1428,6 +1428,7 @@ impl HlsLiveAccumulator {
         let rebased_boundary_index = self.rebased_boundary_index;
         let retained_epochs = self.segment_epochs.as_slice();
         let can_rebase_restored_gap = self.restored_from_journal
+            && !snapshot.local_playlist.segments.is_empty()
             && expected_next_sequence
                 .is_some_and(|expected| snapshot.local_playlist.media_sequence > expected)
             && !standard_live_has_resource_overlap(
@@ -7468,6 +7469,7 @@ segment.ts
             .prepare_update(&initial)
             .expect("unchanged restored snapshot");
         assert!(unchanged.new_segments.is_empty());
+        assert_eq!(unchanged.missed_source_segments(), None);
         restored
             .commit_update_with_budget(unchanged, 0, 0)
             .expect("commit unchanged restored snapshot");

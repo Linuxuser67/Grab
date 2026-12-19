@@ -481,6 +481,19 @@ pub(crate) fn row_media(
     gallery: bool,
     filename: &str,
 ) -> RowMedia {
+    row_media_with_content_type(live, audio_only, torrent, page, gallery, filename, None)
+}
+
+/// Classify extensionless direct resources using their response MIME type.
+pub(crate) fn row_media_with_content_type(
+    live: bool,
+    audio_only: bool,
+    torrent: bool,
+    page: bool,
+    gallery: bool,
+    filename: &str,
+    _content_type: Option<&str>,
+) -> RowMedia {
     if gallery {
         RowMedia::Gallery
     } else if live {

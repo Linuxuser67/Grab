@@ -2,8 +2,8 @@ use crate::download::DownloadStatus;
 use crate::inline_add::{fmt_item_duration, playlist_count_label};
 use crate::media_types::PlaylistKind;
 use crate::window_rows::{
-    PulseTick, RowMedia, StopCopy, media_icon_failed, pulse_tick, row_media, should_pulse,
-    stop_copy, stop_icon,
+    PulseTick, RowMedia, StopCopy, media_icon_failed, pulse_tick, row_media,
+    row_media_with_content_type, should_pulse, stop_copy, stop_icon,
 };
 use gtk4::glib::object::Cast as _;
 use gtk4::prelude::*;
@@ -228,6 +228,23 @@ fn row_media_direct_video_file() {
         RowMedia::VideoFile
     );
 }
+
+#[test]
+fn opaque_video_mime_selects_video_file_icon_without_a_filename_extension() {
+    assert_eq!(
+        row_media_with_content_type(
+            false,
+            false,
+            false,
+            false,
+            false,
+            "download.bin",
+            Some("video/mp4"),
+        ),
+        RowMedia::VideoFile
+    );
+}
+
 
 #[test]
 fn row_media_direct_audio_file() {

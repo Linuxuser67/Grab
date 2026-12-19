@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use broadcast_hls::{
-    EncryptionMethod, MapTag, MediaKey, MediaPlaylist, MediaSegment, PlaylistType,
-    ProgramDateTime, SharedKey, SharedMap,
+    EncryptionMethod, MapTag, MediaKey, MediaPlaylist, MediaSegment, PlaylistType, ProgramDateTime,
+    SharedKey, SharedMap,
 };
 use m3u8_rs::{AlternativeMediaType, Playlist};
 use sha2::{Digest, Sha256};
@@ -144,13 +144,11 @@ fn shift_program_date_time(
 ) -> Result<ProgramDateTime, ManifestError> {
     let parsed = chrono::DateTime::parse_from_rfc3339(&timestamp.render())
         .map_err(|_| ManifestError::UnsupportedPlaylist)?;
-    let delta = chrono::TimeDelta::from_std(shift)
-        .map_err(|_| ManifestError::DurationOverflow)?;
+    let delta = chrono::TimeDelta::from_std(shift).map_err(|_| ManifestError::DurationOverflow)?;
     let shifted = parsed
         .checked_add_signed(delta)
         .ok_or(ManifestError::DurationOverflow)?;
-    ProgramDateTime::parse(&shifted.to_rfc3339())
-        .map_err(|_| ManifestError::UnsupportedPlaylist)
+    ProgramDateTime::parse(&shifted.to_rfc3339()).map_err(|_| ManifestError::UnsupportedPlaylist)
 }
 
 /// A checked byte range in a remote HLS resource.
@@ -589,7 +587,10 @@ impl HlsPlan {
                         .keyformatversions
                         .as_deref()
                         .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
-                        || key.uri.as_deref().is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
+                        || key
+                            .uri
+                            .as_deref()
+                            .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
                     {
                         return false;
                     }
@@ -1241,9 +1242,7 @@ impl HlsLiveAccumulator {
         {
             // Gap journal units are inert markers only: they never own fetched
             // resources or encryption state.
-            if segment.gap
-                && (!is_safe_staged_resource_name(&segment.uri) || key.is_some())
-            {
+            if segment.gap && (!is_safe_staged_resource_name(&segment.uri) || key.is_some()) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
             if segment.byte_range.is_some()
@@ -1271,10 +1270,12 @@ impl HlsLiveAccumulator {
                     }
                 } else {
                     if key.method != EncryptionMethod::Aes128
-                        || key.keyformatversions
+                        || key
+                            .keyformatversions
                             .as_deref()
                             .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
-                        || key.uri
+                        || key
+                            .uri
                             .as_deref()
                             .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
                     {
@@ -1811,9 +1812,10 @@ impl HlsLiveAccumulator {
         self.init_map_encrypted |= update.init_map_encrypted;
         if !self.has_retained_gap {
             self.has_retained_gap = new_segments.iter().any(|segment| segment.gap)
-                || update.initial_playlist.as_ref().is_some_and(|playlist| {
-                    playlist.segments.iter().any(|segment| segment.gap)
-                });
+                || update
+                    .initial_playlist
+                    .as_ref()
+                    .is_some_and(|playlist| playlist.segments.iter().any(|segment| segment.gap));
         }
         if let HlsLiveUpdateKind::LowLatency { new_unit_ids } = update.kind {
             let state = self
@@ -2150,10 +2152,7 @@ fn resolved_hls_segment_keys(
         .collect()
 }
 
-fn fmp4_segment_init_uri(
-    segment: &MediaSegment,
-    key: Option<&SharedKey>,
-) -> Option<&str> {
+fn fmp4_segment_init_uri(segment: &MediaSegment, key: Option<&SharedKey>) -> Option<&str> {
     if segment.gap
         || segment.discontinuous
         || segment.byte_range.is_some()
@@ -2289,7 +2288,16 @@ fn standard_live_has_resource_overlap(
 /// range (see `resource_filename`), so comparing MAP filenames compares
 /// both; the range never survives into the local playlist as a field.
 fn hls_key_iv_identity(key: &SharedKey, segment: &MediaSegment) -> String {
-    let iv = key.iv.map(|iv| format!("0x{}", iv.iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
+    let iv = key
+        .iv
+        .map(|iv| {
+            format!(
+                "0x{}",
+                iv.iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            )
+        })
         .or_else(|| {
             (key.method == EncryptionMethod::Aes128)
                 .then(|| standard_live_resource_sequence(&segment.uri))
@@ -2306,10 +2314,7 @@ fn hls_key_iv_identity(key: &SharedKey, segment: &MediaSegment) -> String {
     )
 }
 
-fn hls_standard_live_segment_identity(
-    segment: &MediaSegment,
-    key: Option<&SharedKey>,
-) -> String {
+fn hls_standard_live_segment_identity(segment: &MediaSegment, key: Option<&SharedKey>) -> String {
     let media_identity = standard_live_resource_identity(&segment.uri).unwrap_or(&segment.uri);
     let key_identity = key.map_or_else(String::new, |key| hls_key_iv_identity(key, segment));
     format!(
@@ -4250,9 +4255,10 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
     let normalized = normalize_hls_media_playlist_type(body)?;
     let text = std::str::from_utf8(&normalized)
         .map_err(|_| ManifestError::Parse("HLS playlist is not valid UTF-8".to_string()))?;
-    let mut playlist = MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| {
-        ManifestError::Parse(format!("could not parse HLS media playlist: {error}"))
-    })?;
+    let mut playlist =
+        MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| {
+            ManifestError::Parse(format!("could not parse HLS media playlist: {error}"))
+        })?;
 
     preserve_hls_map_tag_order(body, &mut playlist)?;
 
@@ -4274,7 +4280,11 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
         .map(|line| line.trim_ascii())
         .filter(|line| *line == b"#EXT-X-GAP")
         .count();
-    let parsed_gap_count = playlist.segments.iter().filter(|segment| segment.gap).count();
+    let parsed_gap_count = playlist
+        .segments
+        .iter()
+        .filter(|segment| segment.gap)
+        .count();
     if source_gap_count != parsed_gap_count {
         return Err(unsupported_hls_gap(
             "duplicate or unassociated EXT-X-GAP tag",
@@ -4403,7 +4413,9 @@ fn install_hls_key_pre_tag(
     let insert_at = match map_position {
         Some(position) if insert_before_map => position,
         Some(position) => position + 1,
-        None => key_position.unwrap_or(segment.pre_tags.len()).min(segment.pre_tags.len()),
+        None => key_position
+            .unwrap_or(segment.pre_tags.len())
+            .min(segment.pre_tags.len()),
     };
     segment.pre_tags.insert(insert_at, key_tag);
 }
@@ -4461,10 +4473,7 @@ fn replace_local_hls_map_tag(
     Ok(())
 }
 
-fn localized_hls_map(
-    source: &SharedMap,
-    filename: String,
-) -> SharedMap {
+fn localized_hls_map(source: &SharedMap, filename: String) -> SharedMap {
     SharedMap::new(MapTag {
         uri: filename,
         byte_range: None,
@@ -4518,7 +4527,12 @@ fn build_hls_plan(
         playlist
             .extra_tags
             .iter()
-            .chain(playlist.segments.iter().flat_map(|segment| segment.pre_tags.iter()))
+            .chain(
+                playlist
+                    .segments
+                    .iter()
+                    .flat_map(|segment| segment.pre_tags.iter()),
+            )
             .map(|tag| hls_extension_tag_name(tag)),
     )?;
     playlist.extra_tags.clear();
@@ -4543,9 +4557,8 @@ fn build_hls_plan(
             .value()
             .checked_add(u64::try_from(index).map_err(|_| ManifestError::DurationOverflow)?)
             .ok_or(ManifestError::DurationOverflow)?;
-        let stable_live_identity = is_live
-            || (playlist.playlist_type != Some(PlaylistType::Vod)
-                && playlist.msn.value() > 0);
+        let stable_live_identity =
+            is_live || (playlist.playlist_type != Some(PlaylistType::Vod) && playlist.msn.value() > 0);
         let resource_index = if stable_live_identity {
             usize::try_from(media_sequence).map_err(|_| ManifestError::DurationOverflow)?
         } else {
@@ -4621,8 +4634,7 @@ fn build_hls_plan(
         // Keep only inert vendor markers and the ordered MAP marker. KEY tags
         // are regenerated below from the crate's effective identity-key state.
         segment.pre_tags.retain(|tag| {
-            tag.starts_with("#EXT-X-MAP:")
-                || is_inert_hls_ad_marker(hls_extension_tag_name(tag))
+            tag.starts_with("#EXT-X-MAP:") || is_inert_hls_ad_marker(hls_extension_tag_name(tag))
         });
 
         let segment_duration = segment.duration.get();
@@ -4640,9 +4652,8 @@ fn build_hls_plan(
         maximum_segment_duration = maximum_segment_duration.max(segment_duration);
 
         if omitted_gap_before
-            && source_key.is_some_and(|key| {
-                key.method == EncryptionMethod::Aes128 && key.iv.is_none()
-            })
+            && source_key
+                .is_some_and(|key| key.method == EncryptionMethod::Aes128 && key.iv.is_none())
         {
             return Err(ManifestError::UnsupportedEncryption);
         }
@@ -4702,7 +4713,8 @@ fn build_hls_plan(
                     filename
                 }
             };
-            let localized = localized_hls_map(active_map.as_ref().expect("active map"), filename.clone());
+            let localized =
+                localized_hls_map(active_map.as_ref().expect("active map"), filename.clone());
             segment.map = Some(localized);
             replace_local_hls_map_tag(segment, &filename)?;
         } else {
@@ -4790,7 +4802,8 @@ fn build_hls_plan(
         if emitted_key_tag.is_some() || clear_transition {
             install_hls_key_pre_tag(
                 segment,
-                emitted_key_tag.or_else(|| clear_transition.then(|| "#EXT-X-KEY:METHOD=NONE".to_string())),
+                emitted_key_tag
+                    .or_else(|| clear_transition.then(|| "#EXT-X-KEY:METHOD=NONE".to_string())),
                 clear_transition,
             );
         } else {
@@ -4836,8 +4849,8 @@ fn build_hls_plan(
         return Err(ManifestError::InvalidDuration);
     }
     if is_live {
-        playlist.target_duration = u32::try_from(source_target_duration)
-            .map_err(|_| ManifestError::DurationOverflow)?;
+        playlist.target_duration =
+            u32::try_from(source_target_duration).map_err(|_| ManifestError::DurationOverflow)?;
     } else {
         playlist.target_duration = rounded_target_duration as u32;
     }

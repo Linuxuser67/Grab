@@ -3720,14 +3720,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/psl/psl-2.1.271.crate",
-        "sha256": "25275108ac5be41cf3447b3abd2b6235f105947785db0fef91d7bea08cce80b6",
-        "dest": "cargo/psl-2.1.271"
+        "url": "https://static.crates.io/crates/psl/psl-2.1.280.crate",
+        "sha256": "81994f2abe983e828d924803ec8acc3b2067d080b48315f7a636315b127075c4",
+        "dest": "cargo/psl-2.1.280"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"25275108ac5be41cf3447b3abd2b6235f105947785db0fef91d7bea08cce80b6\", \"files\": {}}",
-        "dest": "cargo/psl-2.1.271",
+        "contents": "{\"package\": \"81994f2abe983e828d924803ec8acc3b2067d080b48315f7a636315b127075c4\", \"files\": {}}",
+        "dest": "cargo/psl-2.1.280",
         "dest-filename": ".cargo-checksum.json"
     },
     {

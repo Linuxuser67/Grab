@@ -7524,7 +7524,7 @@ segment.ts
 
         let resumed = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n211.ts\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:18446744073709551614\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n211.ts\n",
         )
         .expect("snapshot with a discontinuity after a journal gap");
         assert_eq!(

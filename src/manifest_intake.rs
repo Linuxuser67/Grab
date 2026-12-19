@@ -1404,8 +1404,7 @@ async fn fetch_hls_probe_resource(
         if !complete || bytes.len() != expected_length {
             return None;
         }
-        let resource_is_complete =
-            total.is_some_and(|total| end.checked_add(1) == Some(total));
+        let resource_is_complete = total.is_some_and(|total| end.checked_add(1) == Some(total));
         return Some((bytes, resource_is_complete));
     }
 
@@ -1438,9 +1437,7 @@ async fn send_hls_probe_request(
         .ok()
 }
 
-fn hls_probe_content_range(
-    response: &reqwest::Response,
-) -> Option<(u64, u64, Option<u64>)> {
+fn hls_probe_content_range(response: &reqwest::Response) -> Option<(u64, u64, Option<u64>)> {
     let value = response
         .headers()
         .get(reqwest::header::CONTENT_RANGE)?
@@ -2831,27 +2828,23 @@ video.m3u8
                         "un-ranged probe resources must use a bounded Range request: {request}"
                     );
                 }
-                let (status, content_type, payload, content_range): (
-                    &str,
-                    &str,
-                    Vec<u8>,
-                    String,
-                ) = if is_segment {
-                    let end = segment.len() - 1;
-                    (
-                        "206 Partial Content",
-                        "video/mp2t",
-                        segment.clone(),
-                        format!("Content-Range: bytes 0-{end}/{}\r\n", segment.len()),
-                    )
-                } else {
-                    (
-                        "200 OK",
-                        "application/vnd.apple.mpegurl",
-                        playlist.as_bytes().to_vec(),
-                        String::new(),
-                    )
-                };
+                let (status, content_type, payload, content_range): (&str, &str, Vec<u8>, String) =
+                    if is_segment {
+                        let end = segment.len() - 1;
+                        (
+                            "206 Partial Content",
+                            "video/mp2t",
+                            segment.clone(),
+                            format!("Content-Range: bytes 0-{end}/{}\r\n", segment.len()),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            "application/vnd.apple.mpegurl",
+                            playlist.as_bytes().to_vec(),
+                            String::new(),
+                        )
+                    };
                 let header = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{content_range}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     payload.len()

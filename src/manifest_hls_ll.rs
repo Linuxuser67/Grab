@@ -456,6 +456,35 @@ mod ll_hls_tag_flag_tests {
     }
 
     #[test]
+    fn rejects_non_finite_ll_hls_duration_attributes_before_broadcast_parse() {
+        let oversized = "9".repeat(400);
+        let tags = [
+            format!("#EXT-X-PART:DURATION={oversized},URI=\"part.m4s\""),
+            format!("#EXT-X-PART-INF:PART-TARGET={oversized}"),
+            format!(
+                "#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"
+            ),
+            format!(
+                "#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL={oversized},CAN-BLOCK-RELOAD=YES"
+            ),
+            format!(
+                "#EXT-X-SERVER-CONTROL:HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"
+            ),
+        ];
+
+        for tag in tags {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n{tag}\n#EXT-X-PART:DURATION=0.5,URI=\"part.m4s\"\n"
+            );
+            assert_eq!(
+                plan_hls_media_playlist(BASE, body.as_bytes()).err(),
+                Some(ManifestError::InvalidDuration),
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
     fn scanner_preserves_raw_part_hold_back_before_parser_normalization() {
         let flags = scan_ll_hls_tag_flags(
             b"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.0\n",

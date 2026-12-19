@@ -7532,6 +7532,11 @@ segment.ts
         let update = restored
             .prepare_update(&resumed)
             .expect("resumed capture must rebase across missed discontinuities");
+        assert_eq!(
+            update.missed_source_segments(),
+            Some(8),
+            "the resumed update records source MSN values 202 through 209 as skipped"
+        );
         assert_eq!(update.new_segments.len(), 2);
         restored
             .commit_update_with_budget(update, 0, 0)

@@ -2825,9 +2825,9 @@ video.m3u8
                     .is_some_and(|line| line.contains("seg0.ts"));
                 if is_segment {
                     assert!(
-                        request.lines().any(|line| {
-                            line.eq_ignore_ascii_case("range: bytes=0-4194303")
-                        }),
+                        request
+                            .lines()
+                            .any(|line| { line.eq_ignore_ascii_case("range: bytes=0-4194303") }),
                         "un-ranged probe resources must use a bounded Range request: {request}"
                     );
                 }

@@ -8103,6 +8103,44 @@ segment.m4s
     }
 
     #[test]
+    fn clear_map_before_key_stamp_round_trips_through_writer_provenance() {
+        // The MAP precedes the AES-128 key in the source, so the init
+        // section is clear. Deriving provenance from the accumulator the
+        // way `write_live_playlist` does must yield a restorable journal
+        // even with two segments (per-segment serialization writes MAP
+        // before KEY on every segment, which must not flip the verdict).
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.m4s\n#EXTINF:4,\n201.m4s\n",
+        )
+        .expect("mixed clear-MAP then AES live snapshot");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare mixed snapshot");
+        assert!(
+            !update.init_map_encrypted,
+            "a MAP declared before the key is clear and must not stamp as encrypted"
+        );
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit mixed snapshot");
+        assert!(!accumulator.init_map_encrypted());
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize mixed capture");
+        let provenance = if accumulator.init_map_encrypted() {
+            JournalProvenance::StampedEncryptedMap
+        } else {
+            JournalProvenance::StampedClearMap
+        };
+        let restored =
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(&staged, provenance)
+                .expect("journal stamped by the writer must restore");
+        assert_eq!(restored.segment_count(), 2);
+    }
+
+    #[test]
     fn stamped_encrypted_map_journal_is_rejected_precisely() {
         let mut accumulator = HlsLiveAccumulator::new();
         let snapshot = plan_hls_media_playlist(

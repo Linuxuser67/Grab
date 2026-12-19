@@ -2,8 +2,8 @@ use crate::download::DownloadStatus;
 use crate::inline_add::{fmt_item_duration, playlist_count_label};
 use crate::media_types::PlaylistKind;
 use crate::window_rows::{
-    PulseTick, RowMedia, StopCopy, media_icon_failed, pulse_tick, row_media, should_pulse,
-    stop_copy, stop_icon,
+    PulseTick, RowMedia, StopCopy, media_icon_failed, pulse_tick, row_media,
+    row_media_with_mime_type, should_pulse, stop_copy, stop_icon,
 };
 use gtk4::glib::object::Cast as _;
 use gtk4::prelude::*;
@@ -206,6 +206,58 @@ fn row_media_plain_direct_falls_back_to_file() {
     assert_eq!(
         row_media(false, false, false, false, false, "f.bin"),
         RowMedia::File
+    );
+}
+
+#[test]
+fn row_media_opaque_mime_classifies_extensionless_files() {
+    assert_eq!(
+        row_media_with_mime_type(false, false, false, false, false, "playback", "video/mp4"),
+        RowMedia::VideoFile
+    );
+    assert_eq!(
+        row_media_with_mime_type(
+            false,
+            false,
+            false,
+            false,
+            false,
+            "playback",
+            "VIDEO/WEBM; codecs=vp9"
+        ),
+        RowMedia::VideoFile
+    );
+    assert_eq!(
+        row_media_with_mime_type(false, false, false, false, false, "download", "audio/mpeg"),
+        RowMedia::AudioFile
+    );
+    assert_eq!(
+        row_media_with_mime_type(false, false, false, false, false, "download", "image/avif"),
+        RowMedia::Image
+    );
+    assert_eq!(
+        row_media_with_mime_type(
+            false,
+            false,
+            false,
+            false,
+            false,
+            "download",
+            "application/octet-stream"
+        ),
+        RowMedia::File
+    );
+    assert_eq!(
+        row_media_with_mime_type(
+            false,
+            false,
+            false,
+            false,
+            false,
+            "download.pdf",
+            "video/mp4"
+        ),
+        RowMedia::VideoFile
     );
 }
 

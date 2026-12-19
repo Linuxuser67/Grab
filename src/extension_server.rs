@@ -2278,17 +2278,20 @@ async fn inspect_hls_master_children_with_client(
         body.extend_from_slice(&chunk);
     }
 
-    let m3u8_rs::Playlist::MasterPlaylist(master) = m3u8_rs::parse_playlist_res(&body).ok()? else {
-        return None;
-    };
+    let playlist_text = std::str::from_utf8(&body).ok()?;
+    let master = broadcast_hls::MasterPlaylist::parse_tolerant(
+        playlist_text,
+        &crate::manifest::BROADCAST_HLS_PARSE_LIMITS,
+    )
+    .ok()?
+    .into_playlist();
     let max_variant_height = master
         .variants
         .iter()
         .filter_map(|variant| {
             variant
                 .resolution
-                .as_ref()
-                .map(|resolution| resolution.height)
+                .map(|(_, height)| u64::from(height))
         })
         .filter(|height| (1..=MAX_HLS_VARIANT_HEIGHT).contains(height))
         .max();
@@ -2298,7 +2301,7 @@ async fn inspect_hls_master_children_with_client(
     for variant in master.variants {
         add_hls_inspection_child_key(&base, &variant.uri, &mut child_keys);
     }
-    for rendition in master.alternatives {
+    for rendition in master.media {
         if let Some(uri) = rendition.uri.as_deref() {
             add_hls_inspection_child_key(&base, uri, &mut child_keys);
         }

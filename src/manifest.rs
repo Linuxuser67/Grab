@@ -2418,8 +2418,7 @@ fn hls_discontinuity_timelines_match(
         intervals
             .windows(2)
             .filter_map(|pair| {
-                (pair[1].epoch != pair[0].epoch)
-                    .then_some((pair[1].start_micros, pair[1].epoch))
+                (pair[1].epoch != pair[0].epoch).then_some((pair[1].start_micros, pair[1].epoch))
             })
             .filter(|(at_micros, _)| *at_micros > common_start && *at_micros < common_end)
             .collect()
@@ -2427,13 +2426,12 @@ fn hls_discontinuity_timelines_match(
     let video_boundaries = boundaries_in_range(&video_timeline.intervals);
     let audio_boundaries = boundaries_in_range(&audio_timeline.intervals);
     video_boundaries.len() == audio_boundaries.len()
-        && video_boundaries
-            .iter()
-            .zip(&audio_boundaries)
-            .all(|((video_at, video_epoch), (audio_at, audio_epoch))| {
+        && video_boundaries.iter().zip(&audio_boundaries).all(
+            |((video_at, video_epoch), (audio_at, audio_epoch))| {
                 video_epoch == audio_epoch
                     && video_at.saturating_sub(*audio_at).abs() <= tolerance_micros
-            })
+            },
+        )
 }
 
 fn hls_segment_identity(segment: &m3u8_rs::MediaSegment, discontinuity_epoch: u64) -> String {

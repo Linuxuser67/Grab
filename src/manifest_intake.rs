@@ -2820,11 +2820,11 @@ video.m3u8
 
     #[tokio::test(flavor = "current_thread")]
     async fn media_playlist_probe_fetches_and_uses_the_aes128_key() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         use aws_lc_rs::cipher::{
             AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
         };
         use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
             eprintln!("skipping encrypted media probe test without an FFmpeg toolchain");
@@ -2883,18 +2883,16 @@ video.m3u8
             )
             .expect("encrypt complete HLS media segment");
 
-        let playlist = format!(
-            concat!(
-                "#EXTM3U\n",
-                "#EXT-X-VERSION:3\n",
-                "#EXT-X-TARGETDURATION:2\n",
-                "#EXT-X-MEDIA-SEQUENCE:{MEDIA_SEQUENCE}\n",
-                "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n",
-                "#EXTINF:2.0,\n",
-                "segment.ts\n",
-                "#EXT-X-ENDLIST\n",
-            )
-        );
+        let playlist = format!(concat!(
+            "#EXTM3U\n",
+            "#EXT-X-VERSION:3\n",
+            "#EXT-X-TARGETDURATION:2\n",
+            "#EXT-X-MEDIA-SEQUENCE:{MEDIA_SEQUENCE}\n",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n",
+            "#EXTINF:2.0,\n",
+            "segment.ts\n",
+            "#EXT-X-ENDLIST\n",
+        ));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("bind encrypted media probe fixture");

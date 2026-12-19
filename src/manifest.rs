@@ -7144,6 +7144,108 @@ segment.ts
     }
 
     #[test]
+    fn restored_accumulator_rebases_after_window_slides_past_journal() {
+        // Pausing a live capture long enough for the origin window to
+        // slide past the journal must not finalize the recording on
+        // resume: capture continues from the live edge, with a
+        // discontinuity where the missed segments would have been.
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize committed capture"),
+        )
+        .expect("restore committed capture before resume");
+
+        let resumed = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXTINF:4,\n211.ts\n#EXTINF:4,\n212.ts\n",
+        )
+        .expect("live snapshot after the window slid past the journal");
+        let mut restored = restored;
+        let update = restored
+            .prepare_update(&resumed)
+            .expect("resumed capture must continue from the live edge after a forward gap");
+        assert_eq!(update.new_segments.len(), 3);
+        restored
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit rebased resume snapshot");
+
+        let captured = restored
+            .local_playlist
+            .as_ref()
+            .expect("committed local playlist");
+        assert_eq!(captured.segments.len(), 5);
+        assert!(
+            captured.segments[2].discontinuity,
+            "the missed-segment gap must be materialized as a discontinuity"
+        );
+        assert_eq!(
+            hls_discontinuity_epochs(captured).expect("captured segment epochs"),
+            [0, 0, 1, 1, 1]
+        );
+    }
+
+    #[test]
+    fn restored_accumulator_rebases_across_missed_discontinuities() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+        let mut restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize committed capture"),
+        )
+        .expect("restore committed capture before resume");
+
+        // Several discontinuities happened while paused: the resumed
+        // window starts at epoch 7 while the journal tail is epoch 4.
+        let resumed = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:7\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXTINF:4,\n211.ts\n",
+        )
+        .expect("live snapshot after missed discontinuities");
+        let update = restored
+            .prepare_update(&resumed)
+            .expect("resumed capture must rebase across missed discontinuities");
+        assert_eq!(update.new_segments.len(), 2);
+        restored
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit rebased resume snapshot");
+
+        let captured = restored
+            .local_playlist
+            .as_ref()
+            .expect("committed local playlist");
+        assert!(captured.segments[2].discontinuity);
+        assert_eq!(
+            hls_discontinuity_epochs(captured).expect("captured segment epochs"),
+            [4, 4, 5, 5],
+            "the junction materializes exactly one discontinuity"
+        );
+    }
+
+    #[test]
     fn live_accumulator_restores_identity_tracking_before_a_sequence_renumber() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

@@ -1220,6 +1220,7 @@ async fn probe_first_hls_segment(
     let resources_by_name = plan
         .resources
         .iter()
+        .filter(|resource| filenames.contains(&resource.filename.as_str()))
         .map(|resource| (resource.filename.as_str(), resource))
         .collect::<HashMap<_, _>>();
     let mut seen = HashSet::new();

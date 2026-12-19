@@ -4167,8 +4167,10 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
     let normalized = normalize_hls_media_playlist_type(body)?;
     let text = std::str::from_utf8(&normalized)
         .map_err(|_| ManifestError::Parse("HLS playlist is not valid UTF-8".to_string()))?;
-    let parsed = broadcast_hls::MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS)
-        .map_err(|_| ManifestError::Parse("broadcast-hls rejected the Media Playlist".to_string()))?;
+    let parsed =
+        broadcast_hls::MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|_| {
+            ManifestError::Parse("broadcast-hls rejected the Media Playlist".to_string())
+        })?;
 
     if parsed.diagnostics.iter().any(|diagnostic| {
         matches!(
@@ -4195,7 +4197,10 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
         ));
     }
     if parsed.open_segment.is_some()
-        || parsed.segments.iter().any(|segment| !segment.parts.is_empty())
+        || parsed
+            .segments
+            .iter()
+            .any(|segment| !segment.parts.is_empty())
     {
         return Err(ManifestError::UnsupportedPlaylistFeature(
             "#EXT-X-PART".to_string(),
@@ -4214,7 +4219,9 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
         .count();
     let parsed_gap_count = parsed.segments.iter().filter(|segment| segment.gap).count();
     if source_gap_count != parsed_gap_count {
-        return Err(unsupported_hls_gap("duplicate or unassociated EXT-X-GAP tag"));
+        return Err(unsupported_hls_gap(
+            "duplicate or unassociated EXT-X-GAP tag",
+        ));
     }
 
     let segment_keys = parsed
@@ -4253,8 +4260,7 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
             .pre_tags
             .iter()
             .filter(|tag| {
-                !tag.starts_with("#EXT-X-KEY:")
-                    && !tag.starts_with("#EXT-X-PROGRAM-DATE-TIME:")
+                !tag.starts_with("#EXT-X-KEY:") && !tag.starts_with("#EXT-X-PROGRAM-DATE-TIME:")
             })
             .filter_map(|tag| legacy_hls_ext_tag(tag))
             .collect::<Vec<_>>();
@@ -4299,10 +4305,12 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
         precise: start.precise.then_some(true),
         other_attributes: HashMap::new(),
     });
-    let playlist_type = parsed.playlist_type.map(|playlist_type| match playlist_type {
-        broadcast_hls::PlaylistType::Vod => MediaPlaylistType::Vod,
-        broadcast_hls::PlaylistType::Event => MediaPlaylistType::Event,
-    });
+    let playlist_type = parsed
+        .playlist_type
+        .map(|playlist_type| match playlist_type {
+            broadcast_hls::PlaylistType::Vod => MediaPlaylistType::Vod,
+            broadcast_hls::PlaylistType::Event => MediaPlaylistType::Event,
+        });
     let unknown_tags = parsed
         .extra_tags
         .iter()
@@ -9733,6 +9741,25 @@ segment.ts
         assert!(local.contains("#EXT-X-KEY:METHOD=AES-128"));
         assert!(!local.contains("vendor.key"));
         assert!(!local.contains("com.example.test"));
+    }
+
+    #[test]
+    fn parallel_keyformats_with_different_methods_fall_back() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:5
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-KEY:METHOD=AES-128,URI="keys/identity.key"
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="keys/vendor.key",KEYFORMAT="com.example.test"
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::UnsupportedEncryption),
+            "parallel formats with conflicting encryption methods cannot describe one key"
+        );
     }
 
     #[test]

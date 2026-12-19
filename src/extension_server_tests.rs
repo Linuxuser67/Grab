@@ -647,7 +647,7 @@ async fn hls_inspection_returns_query_free_child_path_keys() {
     let body = concat!(
         "#EXTM3U\n",
         "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",URI=\"audio.m3u8?sig=audio\"\n",
-        "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",URI=\"https://subtitles.example.test/subs.m3u8?sig=subtitle\"\n",
+        "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",FORCED=\"NO\",URI=\"https://subtitles.example.test/subs.m3u8?sig=subtitle\"\n",
         "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080,AUDIO=\"aud\",SUBTITLES=\"subs\"\n",
         "video.m3u8?sig=video\n",
         "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=10000x9000\n",

@@ -1176,7 +1176,7 @@ fn codec_label(codecs: Option<&str>) -> Option<String> {
                 Some("34" | "6b" | "69") => "MP3",
                 _ => "AAC",
             }
-        },
+        }
         "opus" => "Opus",
         "ec-3" | "ec3" => "E-AC-3",
         "ac-3" | "ac3" => "AC-3",

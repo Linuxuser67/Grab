@@ -1596,8 +1596,7 @@ impl HlsLiveAccumulator {
             // A short sliding window may leave no overlap even on the exact
             // next MSN. Translate source DSEQ with the mapping retained from
             // the earlier resumed snapshot, rather than reusing origin epochs.
-            let mapping =
-                resume_epoch_mapping.ok_or(ManifestError::LiveSequenceGap)?;
+            let mapping = resume_epoch_mapping.ok_or(ManifestError::LiveSequenceGap)?;
             for epoch in &mut new_segment_epochs {
                 let offset = epoch
                     .checked_sub(mapping.source_base)
@@ -1765,11 +1764,8 @@ impl HlsLiveAccumulator {
                     .map(|(segment, epoch)| hls_segment_identity(segment, *epoch)),
             );
         } else {
-            self.segment_identities.extend(
-                new_segments
-                    .iter()
-                    .map(hls_standard_live_segment_identity),
-            );
+            self.segment_identities
+                .extend(new_segments.iter().map(hls_standard_live_segment_identity));
         }
         self.init_map_encrypted |= update.init_map_encrypted;
         if !self.has_retained_gap {

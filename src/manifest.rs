@@ -2649,7 +2649,7 @@ fn hls_discontinuity_epochs_from_body(
     hls_discontinuity_epochs_from_counts(playlist.discontinuity_sequence, &tag_counts)
 }
 
-/// Serialize while restoring repeated discontinuity tags lost by m3u8-rs.
+/// Serialize through broadcast-hls while restoring repeated discontinuity epochs.
 fn write_hls_playlist_with_epochs(
     playlist: &MediaPlaylist,
     epochs: &[u64],
@@ -2662,18 +2662,38 @@ fn write_hls_playlist_with_epochs(
         ));
     }
 
-    let mut serialized = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-    playlist.write_to(&mut serialized)?;
-    let serialized = serialized.into_inner();
+    // MAP is also retained in the ordered pre-tag list when its source
+    // position relative to KEY matters. Suppress only the duplicate typed
+    // MAP field in those segments; ordinary LL-HLS maps remain typed and are
+    // emitted by the crate renderer as usual.
+    let mut render_playlist = playlist.clone();
+    for segment in &mut render_playlist.segments {
+        if segment
+            .pre_tags
+            .iter()
+            .any(|tag| tag.starts_with("#EXT-X-MAP:"))
+        {
+            segment.map = None;
+        }
+    }
+    let rendered = render_playlist.to_m3u8().map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+    })?;
+    if rendered.len() > MAX_HLS_LOCAL_PLAYLIST_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "serialized live HLS playlist exceeds its size limit",
+        ));
+    }
+
     let mut previous_epoch = playlist.discontinuity_sequence;
     let mut segment_index = 0_usize;
-
-    for line in serialized.split_inclusive(|byte| *byte == b'\n') {
-        let tag = line.trim_ascii();
-        if tag == b"#EXT-X-DISCONTINUITY" {
+    for line in rendered.split_inclusive('\\n') {
+        let tag = line.trim();
+        if tag == "#EXT-X-DISCONTINUITY" {
             continue;
         }
-        if tag.starts_with(b"#EXTINF:") {
+        if tag.starts_with("#EXTINF:") {
             let Some(epoch) = epochs.get(segment_index).copied() else {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -2687,12 +2707,12 @@ fn write_hls_playlist_with_epochs(
                 )
             })?;
             for _ in 0..count {
-                output.write_all(b"#EXT-X-DISCONTINUITY\n")?;
+                output.write_all(b"#EXT-X-DISCONTINUITY\\n")?;
             }
             previous_epoch = epoch;
             segment_index += 1;
         }
-        output.write_all(line)?;
+        output.write_all(line.as_bytes())?;
     }
 
     if segment_index != epochs.len() {

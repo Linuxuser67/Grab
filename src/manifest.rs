@@ -7285,6 +7285,27 @@ segment.ts
             hls_discontinuity_epochs(captured).expect("extended segment epochs"),
             [4, 4, 5, 6, 6]
         );
+
+        let short_window = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:8\n#EXT-X-MEDIA-SEQUENCE:213\n#EXTINF:4,\n213.ts\n",
+        )
+        .expect("one-segment exact-successor reload after resume");
+        let update = restored
+            .prepare_update(&short_window)
+            .expect("exact-successor short window must retain the resumed local epoch");
+        assert_eq!(update.new_segments.len(), 1);
+        restored
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit exact-successor short window");
+        let captured = restored
+            .local_playlist
+            .as_ref()
+            .expect("local playlist after exact successor");
+        assert_eq!(
+            hls_discontinuity_epochs(captured).expect("epochs after exact successor"),
+            [4, 4, 5, 6, 6, 6]
+        );
     }
 
     #[test]

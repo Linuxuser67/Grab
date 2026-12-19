@@ -4179,7 +4179,7 @@ fn preserve_hls_map_tag_order(
     let mut keys_before_map = 0usize;
     let mut maps = HashMap::<usize, (usize, String)>::new();
 
-    for raw_line in body.split(|byte| *byte == b'\\n') {
+    for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
         if line.is_empty() {
             continue;

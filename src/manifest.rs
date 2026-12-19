@@ -2203,7 +2203,7 @@ fn standard_live_playlist_has_sequence_gap(playlist: &MediaPlaylist) -> bool {
 /// This anchor permits local DSEQ offsets only for overlaps beginning at or
 /// after the gap; their relative discontinuity pattern must still match.
 fn standard_live_playlist_rebased_boundary_index(playlist: &MediaPlaylist) -> Option<usize> {
-    let mut previous_sequence = None;
+    let mut previous_sequence: Option<u64> = None;
     let mut rebased_boundary = None;
     for (index, segment) in playlist.segments.iter().enumerate() {
         let source_sequence = standard_live_resource_sequence(&segment.uri);

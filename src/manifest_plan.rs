@@ -1131,31 +1131,46 @@ fn bitrate_label(bandwidth: Option<u64>) -> Option<String> {
 
 fn codec_label(codecs: Option<&str>) -> Option<String> {
     let codecs = codecs.filter(|codecs| !codecs.is_empty())?;
-    // Raw codec strings (`avc1.640028,mp4a.40.2`) ellipsize in closed
-    // picker rows, losing the codec first; show a short friendly name
-    // for known codecs and keep the sanitized raw label otherwise.
-    let first_token = codecs.split(',').next().unwrap_or(codecs);
+    // CODECS is a comma-separated set, not an ordered media-type tuple. Pick
+    // a recognized video codec regardless of whether an audio codec appears
+    // first, then use a recognized audio codec for audio-only choices.
+    let tokens = codecs.split(',').map(str::trim).collect::<Vec<_>>();
+    for token in &tokens {
+        let prefix = token.split('.').next().unwrap_or(token);
+        let lowered = prefix.to_ascii_lowercase();
+        let friendly = match lowered.as_str() {
+            "avc1" | "avc3" | "avc" | "h264" => Some("H.264"),
+            "hev1" | "hvc1" | "hev" | "hevc" => Some("HEVC"),
+            "av01" | "av1" => Some("AV1"),
+            "vp09" | "vp9" => Some("VP9"),
+            "vp08" | "vp8" => Some("VP8"),
+            "vp07" | "vp7" => Some("VP7"),
+            "h263" => Some("H.263"),
+            "mp4v" | "mpeg4" | "mpeg4video" => Some("MPEG-4"),
+            "mpeg2video" | "mpeg2" => Some("MPEG-2"),
+            "mpeg1video" | "mpeg1" => Some("MPEG-1"),
+            "theora" => Some("Theora"),
+            "wmv3" => Some("WMV3"),
+            "prores" => Some("ProRes"),
+            "dnxhd" => Some("DNxHD"),
+            "ffv1" => Some("FFV1"),
+            "dirac" => Some("Dirac"),
+            "mjpeg" | "mjpg" => Some("MJPEG"),
+            _ => None,
+        };
+        if let Some(friendly) = friendly {
+            return Some(friendly.to_string());
+        }
+    }
+
+    let first_token = tokens.first().copied()?;
     let prefix = first_token.split('.').next().unwrap_or(first_token);
     let lowered = prefix.to_ascii_lowercase();
     let friendly = match lowered.as_str() {
-        "avc1" | "avc3" | "avc" | "h264" => "H.264",
-        "hev1" | "hvc1" | "hev" | "hevc" => "HEVC",
-        "av01" | "av1" => "AV1",
-        "vp09" | "vp9" => "VP9",
-        "vp08" | "vp8" => "VP8",
-        "vp07" | "vp7" => "VP7",
-        "h263" => "H.263",
-        "mp4v" | "mp4s" | "mpeg4" | "mpeg4video" => "MPEG-4",
-        "mpeg2video" | "mpeg2" => "MPEG-2",
-        "mpeg1video" | "mpeg1" => "MPEG-1",
-        "theora" => "Theora",
-        "wmv3" => "WMV3",
-        "prores" => "ProRes",
-        "dnxhd" => "DNxHD",
-        "ffv1" => "FFV1",
-        "dirac" => "Dirac",
-        "mjpeg" | "mjpg" => "MJPEG",
-        "mp4a" => "AAC",
+        "mp4a" => match first_token.split('.').nth(2) {
+            Some("34" | "6b" | "69") => "MP3",
+            _ => "AAC",
+        },
         "opus" => "Opus",
         "ec-3" | "ec3" => "E-AC-3",
         "ac-3" | "ac3" => "AC-3",

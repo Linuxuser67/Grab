@@ -2709,9 +2709,10 @@ pub(crate) fn parse_hls_master_playlist(
     // of failing the whole master. Rendition REQ-* attributes still
     // reject the playlist for now.
     master.variants.retain(|variant| {
-        !variant.other_attributes.as_ref().is_some_and(|attributes| {
-            attributes.keys().any(|name| name.starts_with("REQ-"))
-        })
+        !variant
+            .other_attributes
+            .as_ref()
+            .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")))
     });
     let has_unknown_required_rendition_attribute = master.alternatives.iter().any(|alternative| {
         alternative

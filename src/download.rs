@@ -1586,7 +1586,7 @@ impl DownloadManager {
         if let Some(media_mime_type) =
             media_mime_type.filter(|mime_type| mime_type.len() <= 127 && mime_type.contains('/'))
         {
-            item.set_media_mime_type(media_mime_type);
+            item.set_media_mime_type(media_mime_type.to_string());
         }
         if crate::torrent::is_magnet(&url) {
             // Magnets carry no archive to recompute the output folder from later, so record their subfolder now.
@@ -2417,7 +2417,7 @@ impl DownloadManager {
         );
         item.set_referer(stored.referer.clone().unwrap_or_default());
         if let Some(media_mime_type) = stored.media_mime_type.as_deref() {
-            item.set_media_mime_type(media_mime_type);
+            item.set_media_mime_type(media_mime_type.to_string());
         }
         item.set_seed_accounting(
             stored.seed_elapsed_seconds,

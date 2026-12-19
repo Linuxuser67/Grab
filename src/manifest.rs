@@ -2731,9 +2731,7 @@ pub(crate) fn parse_hls_master_playlist(
             let has_required_attribute = alternative
                 .other_attributes
                 .as_ref()
-                .is_some_and(|attributes| {
-                    attributes.keys().any(|name| name.starts_with("REQ-"))
-                });
+                .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")));
             if has_required_attribute {
                 let kind = match &alternative.media_type {
                     m3u8_rs::AlternativeMediaType::Audio => "AUDIO",

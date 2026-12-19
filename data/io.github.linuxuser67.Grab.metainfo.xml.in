@@ -58,6 +58,18 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.5" type="development" date="2026-12-19">
+      <description>
+        <ul>
+          <li>Live captures now report recording progress from the start instead of showing a finalizing state while the stream is still being captured.</li>
+          <li>Media (non-master) playlists now show their probed resolution, bitrate and codec in the quality picker, matching master-playlist and DASH choices.</li>
+          <li>Live journal resume fixed for captures whose clear initialization section precedes AES-128 segment encryption: such recordings now restore and continue correctly after a restart.</li>
+          <li>Discontinuity alignment between separate audio and video renditions now tolerates segment-boundary drift instead of rejecting renditions whose epochs match.</li>
+          <li>Master playlists with required (REQ-*) attributes, such as spatial-video layouts, now skip only the affected variants and renditions instead of failing the whole playlist.</li>
+          <li>Pinned parser dependencies updated: broadcast-hls 0.11.1, broadcast-core 0.1.2 and dash-mpd-core 0.1.1.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.4" type="development" date="2026-12-18">
       <description>
         <ul>

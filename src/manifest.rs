@@ -1385,6 +1385,13 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::LiveCaptureLimit);
         }
         let snapshot_epochs = snapshot.discontinuity_epochs.as_ref();
+        let snapshot_keys = resolved_hls_segment_keys(&snapshot.local_playlist)?;
+        let retained_keys = self
+            .local_playlist
+            .as_ref()
+            .map(resolved_hls_segment_keys)
+            .transpose()?
+            .unwrap_or_default();
         let target_duration = snapshot.source_target_duration;
         if target_duration == 0
             || self
@@ -1400,6 +1407,7 @@ impl HlsLiveAccumulator {
             .map_or(&[][..], |playlist| playlist.segments.as_slice());
         if retained_segments.len() != self.segment_identities.len()
             || retained_segments.len() != self.segment_epochs.len()
+            || retained_segments.len() != retained_keys.len()
         {
             return Err(ManifestError::UnsupportedPlaylist);
         }
@@ -1418,7 +1426,7 @@ impl HlsLiveAccumulator {
         let can_rebase_restored_gap = self.restored_from_journal
             && !snapshot.local_playlist.segments.is_empty()
             && expected_next_sequence
-                .is_some_and(|expected| snapshot.local_playlist.media_sequence > expected)
+                .is_some_and(|expected| snapshot.local_playlist.msn.value() > expected)
             && !standard_live_has_resource_overlap(
                 retained_segments,
                 &snapshot.local_playlist.segments,
@@ -1430,10 +1438,12 @@ impl HlsLiveAccumulator {
         let (overlap_start, overlap_len) = match standard_live_overlap(
             &self.segment_identities,
             retained_segments,
+            &retained_keys,
             retained_epochs,
             rebased_boundary_index,
             snapshot.local_playlist.media_sequence,
             &snapshot.local_playlist.segments,
+            &snapshot_keys,
             snapshot_epochs,
         ) {
             Ok(overlap) => overlap,
@@ -1461,34 +1471,53 @@ impl HlsLiveAccumulator {
             for offset in 0..overlap_len {
                 let retained = &retained_segments[overlap_start + offset];
                 let incoming = &snapshot.local_playlist.segments[offset];
-                for filename in segment_resource_filenames(retained) {
+                let retained_key = retained_keys
+                    .get(overlap_start + offset)
+                    .and_then(Option::as_ref);
+                let incoming_key = snapshot_keys.get(offset).and_then(Option::as_ref);
+                for filename in segment_resource_filenames(retained, retained_key) {
                     resource_collector.reference(filename);
                 }
-                for (retained_name, incoming_name) in segment_resource_pairs(retained, incoming) {
+                for (retained_name, incoming_name) in
+                    segment_resource_pairs(retained, retained_key, incoming, incoming_key)
+                {
                     resource_collector.collect(retained_name, incoming_name)?;
                 }
             }
         }
 
         let materialize_implicit_ivs = rebased_after_journal_gap || retained_sequence_gap;
-        for segment in snapshot.local_playlist.segments.iter().skip(overlap_len) {
+        for (index, segment) in snapshot
+            .local_playlist
+            .segments
+            .iter()
+            .enumerate()
+            .skip(overlap_len)
+        {
             let mut new_segment = segment.clone();
             if materialize_implicit_ivs
-                && let Some(key) = new_segment.key.as_mut()
-                && key.method == KeyMethod::AES128
+                && let Some(key) = snapshot_keys.get(index).and_then(Option::as_ref)
+                && key.method == EncryptionMethod::Aes128
                 && key.iv.is_none()
             {
                 // The local playlist keeps its original MEDIA-SEQUENCE.
                 // Once a forward gap is spliced into it, FFmpeg's implicit
-                // IV formula no longer maps to the source MSN. Pin the
-                // source value explicitly for every subsequently appended
-                // encrypted segment as well.
+                // IV formula no longer maps to the source MSN. Materialize
+                // the original source MSN in a new identity KEY tag.
                 let source_sequence = standard_live_resource_sequence(&new_segment.uri)
                     .ok_or(ManifestError::LiveSequenceGap)?;
-                key.iv = Some(format!("0x{source_sequence:032x}"));
+                let mut explicit_key = (**key).clone();
+                let mut iv = [0_u8; 16];
+                iv[8..].copy_from_slice(&source_sequence.to_be_bytes());
+                explicit_key.iv = Some(iv);
+                let tag = explicit_key
+                    .to_tag_line()
+                    .map_err(|_| ManifestError::UnsupportedEncryption)?;
+                new_segment.pre_tags.push(tag);
             }
             new_segments.push(new_segment);
-            for filename in segment_resource_filenames(segment) {
+            let key = snapshot_keys.get(index).and_then(Option::as_ref);
+            for filename in segment_resource_filenames(segment, key) {
                 resource_collector.collect(filename, filename)?;
             }
         }
@@ -1496,15 +1525,13 @@ impl HlsLiveAccumulator {
         // Missing resources from older captured segments must not be silently
         // omitted from the final local playlist.
         if let Some(retained_playlist) = self.local_playlist.as_ref() {
-            for filename in retained_playlist
-                .segments
-                .iter()
-                .flat_map(segment_resource_filenames)
-            {
-                if !self.seen_resources.contains(filename)
-                    && !resource_collector.has_scheduled_download(filename)
-                {
-                    return Err(ManifestError::UnsupportedPlaylist);
+            for (segment, key) in retained_playlist.segments.iter().zip(&retained_keys) {
+                for filename in segment_resource_filenames(segment, key.as_ref()) {
+                    if !self.seen_resources.contains(filename)
+                        && !resource_collector.has_scheduled_download(filename)
+                    {
+                        return Err(ManifestError::UnsupportedPlaylist);
+                    }
                 }
             }
         }
@@ -1559,7 +1586,7 @@ impl HlsLiveAccumulator {
             new_segments
                 .first_mut()
                 .ok_or(ManifestError::UnsupportedPlaylist)?
-                .discontinuity = true;
+                .discontinuous = true;
         } else if overlap_len > 0
             && rebased_boundary_index.is_some_and(|boundary| overlap_start >= boundary)
         {
@@ -1631,7 +1658,7 @@ impl HlsLiveAccumulator {
             referenced_resources,
             new_resource_names,
             missed_source_segments,
-            media_sequence: snapshot.local_playlist.media_sequence,
+            media_sequence: snapshot.local_playlist.msn.value(),
             target_duration,
             init_map_encrypted,
             rebased_after_journal_gap,

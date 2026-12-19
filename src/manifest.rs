@@ -6,7 +6,11 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use m3u8_rs::{AlternativeMediaType, KeyMethod, MediaPlaylist, MediaPlaylistType, Playlist};
+use broadcast_hls::{
+    EncryptionMethod, MapTag, MediaKey, MediaPlaylist, MediaSegment, PlaylistType,
+    ProgramDateTime, SharedKey, SharedMap,
+};
+use m3u8_rs::{AlternativeMediaType, Playlist};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
@@ -510,7 +514,7 @@ impl HlsPlan {
             return Err(ManifestError::EmptyPlaylist);
         }
         local_playlist.end_list = true;
-        local_playlist.playlist_type = Some(MediaPlaylistType::Vod);
+        local_playlist.playlist_type = Some(PlaylistType::Vod);
 
         Ok(Self {
             resources: Vec::new().into_boxed_slice(),
@@ -1132,7 +1136,7 @@ pub(crate) struct HlsLiveUpdate {
     pub(crate) changed: bool,
     pub(crate) end_list: bool,
     initial_playlist: Option<MediaPlaylist>,
-    new_segments: Vec<m3u8_rs::MediaSegment>,
+    new_segments: Vec<MediaSegment>,
     new_segment_epochs: Vec<u64>,
     referenced_resources: Vec<String>,
     new_resource_names: Vec<String>,
@@ -1200,7 +1204,7 @@ impl HlsLiveAccumulator {
         }
         let mut playlist = parse_hls_media_playlist(body)?;
         if !playlist.end_list
-            || playlist.playlist_type != Some(MediaPlaylistType::Vod)
+            || playlist.playlist_type != Some(PlaylistType::Vod)
             || playlist.segments.is_empty()
             || playlist.target_duration == 0
             || !playlist.unknown_tags.is_empty()
@@ -1701,7 +1705,7 @@ impl HlsLiveAccumulator {
                 playlist.segments.clear();
                 playlist.media_sequence = update.media_sequence;
                 playlist.target_duration = update.target_duration;
-                playlist.playlist_type = Some(MediaPlaylistType::Vod);
+                playlist.playlist_type = Some(PlaylistType::Vod);
                 playlist.end_list = true;
                 playlist
             }
@@ -2135,7 +2139,7 @@ impl HlsLiveAccumulator {
 /// `single_staged_init_filename` and `fmp4_destination_resource_names`:
 /// the segment's staged init URI when the segment is clear, contiguous,
 /// positively timed, and mapped by a whole-file EXT-X-MAP.
-fn fmp4_segment_init_uri(segment: &m3u8_rs::MediaSegment) -> Option<&str> {
+fn fmp4_segment_init_uri(segment: &MediaSegment) -> Option<&str> {
     // Retained live gap units are journal entries, never playable media:
     // reject explicitly instead of relying on downstream count mismatches.
     if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
@@ -2159,7 +2163,7 @@ fn fmp4_segment_init_uri(segment: &m3u8_rs::MediaSegment) -> Option<&str> {
     Some(map.uri.as_str())
 }
 
-fn segment_resource_filenames(segment: &m3u8_rs::MediaSegment) -> Vec<&str> {
+fn segment_resource_filenames(segment: &MediaSegment) -> Vec<&str> {
     // Retained live gap units carry a staged-name URI but no file: they are
     // journal entries, never resources to fetch, verify, or repair.
     if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
@@ -2261,8 +2265,8 @@ fn standard_live_playlist_rebased_boundary_index(playlist: &MediaPlaylist) -> Op
 /// present in retained history. Shared resource identity with changed segment
 /// metadata is an unverifiable overlap, not proof that the window slid past it.
 fn standard_live_has_resource_overlap(
-    retained_segments: &[m3u8_rs::MediaSegment],
-    snapshot_segments: &[m3u8_rs::MediaSegment],
+    retained_segments: &[MediaSegment],
+    snapshot_segments: &[MediaSegment],
 ) -> bool {
     let retained_resources = retained_segments
         .iter()
@@ -2277,7 +2281,7 @@ fn standard_live_has_resource_overlap(
 /// The staged MAP filename hashes the stable URL identity plus the byte
 /// range (see `resource_filename`), so comparing MAP filenames compares
 /// both; the range never survives into the local playlist as a field.
-fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
+fn hls_standard_live_segment_identity(segment: &MediaSegment) -> String {
     let media_identity = standard_live_resource_identity(&segment.uri).unwrap_or(&segment.uri);
     let key_identity = segment
         .key
@@ -2352,11 +2356,11 @@ fn standard_live_epoch_pattern_matches(
 /// which accepts an alignment only when the evidence is unambiguous.
 fn standard_live_overlap(
     retained: &[String],
-    retained_segments: &[m3u8_rs::MediaSegment],
+    retained_segments: &[MediaSegment],
     retained_epochs: &[u64],
     rebased_boundary_index: Option<usize>,
     snapshot_media_sequence: u64,
-    snapshot: &[m3u8_rs::MediaSegment],
+    snapshot: &[MediaSegment],
     snapshot_epochs: &[u64],
 ) -> Result<(usize, usize), ManifestError> {
     if snapshot.is_empty() {
@@ -2489,8 +2493,8 @@ fn standard_live_overlap(
 }
 
 fn segment_resource_pairs<'a>(
-    retained: &'a m3u8_rs::MediaSegment,
-    incoming: &'a m3u8_rs::MediaSegment,
+    retained: &'a MediaSegment,
+    incoming: &'a MediaSegment,
 ) -> Vec<(&'a str, &'a str)> {
     let mut pairs = vec![(retained.uri.as_str(), incoming.uri.as_str())];
     if let (Some(retained_map), Some(incoming_map)) = (retained.map.as_ref(), incoming.map.as_ref())
@@ -2865,7 +2869,7 @@ fn hls_discontinuity_timelines_match(
         )
 }
 
-fn hls_segment_identity(segment: &m3u8_rs::MediaSegment, discontinuity_epoch: u64) -> String {
+fn hls_segment_identity(segment: &MediaSegment, discontinuity_epoch: u64) -> String {
     let map_uri = segment
         .map
         .as_ref()
@@ -4257,7 +4261,7 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
             return Err(ManifestError::InvalidDuration);
         }
 
-        segments.push(m3u8_rs::MediaSegment {
+        segments.push(MediaSegment {
             uri: segment.uri.clone(),
             duration,
             title: segment.title.clone(),
@@ -4279,9 +4283,9 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
     let playlist_type = parsed
         .playlist_type
         .map(|playlist_type| match playlist_type {
-            broadcast_hls::PlaylistType::Vod => MediaPlaylistType::Vod,
-            broadcast_hls::PlaylistType::Event => MediaPlaylistType::Event,
-            other => MediaPlaylistType::Other(other.name().to_string()),
+            broadcast_hls::PlaylistType::Vod => PlaylistType::Vod,
+            broadcast_hls::PlaylistType::Event => PlaylistType::Event,
+            other => PlaylistType::Other(other.name().to_string()),
         });
     let mut unknown_tags = parsed
         .extra_tags
@@ -4298,7 +4302,7 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
         }
     }
 
-    Ok(m3u8_rs::MediaPlaylist {
+    Ok(MediaPlaylist {
         version: (parsed.version > 0).then_some(usize::from(parsed.version)),
         target_duration: u64::from(parsed.target_duration),
         media_sequence: parsed.msn.value(),
@@ -4565,7 +4569,7 @@ fn build_hls_plan(
     // A VOD playlist is immutable by definition. Some servers omit the
     // redundant ENDLIST marker, but clients must not reload such playlists as
     // live sources (RFC 8216, Sections 4.3.3.5 and 6.2.1).
-    let declared_vod = playlist.playlist_type == Some(MediaPlaylistType::Vod);
+    let declared_vod = playlist.playlist_type == Some(PlaylistType::Vod);
     let end_list = playlist.end_list || declared_vod;
     let is_live = !end_list;
     let source_target_duration = playlist.target_duration;
@@ -4574,13 +4578,13 @@ fn build_hls_plan(
     }
 
     match playlist.playlist_type.as_ref() {
-        Some(MediaPlaylistType::Other(value)) => {
+        Some(PlaylistType::Other(value)) => {
             return Err(ManifestError::UnsupportedPlaylistFeature(format!(
                 "#EXT-X-PLAYLIST-TYPE:{}",
                 value.escape_default()
             )));
         }
-        Some(MediaPlaylistType::Vod) | Some(MediaPlaylistType::Event) | None => {}
+        Some(PlaylistType::Vod) | Some(PlaylistType::Event) | None => {}
     }
 
     if playlist.segments.is_empty() {
@@ -4650,7 +4654,7 @@ fn build_hls_plan(
         // Use source positions for durable staging names. Omitted gap segments must not
         // renumber the surviving resources in an EVENT/sequence-based playlist.
         let stable_live_identity = is_live
-            || (playlist.playlist_type != Some(MediaPlaylistType::Vod)
+            || (playlist.playlist_type != Some(PlaylistType::Vod)
                 && playlist.media_sequence > 0);
         let resource_index = if stable_live_identity {
             usize::try_from(media_sequence).map_err(|_| ManifestError::DurationOverflow)?
@@ -4945,7 +4949,7 @@ fn build_hls_plan(
     // records the complete playlist, so do not pass this hint to FFmpeg.
     playlist.start = None;
     playlist.version = Some(minimum_hls_playlist_version(&playlist));
-    playlist.playlist_type = Some(MediaPlaylistType::Vod);
+    playlist.playlist_type = Some(PlaylistType::Vod);
     playlist.end_list = true;
 
     Ok(HlsPlan {
@@ -4969,7 +4973,7 @@ fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
     minimum_version_for_segments(&playlist.segments)
 }
 
-fn minimum_version_for_segments(segments: &[m3u8_rs::MediaSegment]) -> usize {
+fn minimum_version_for_segments(segments: &[MediaSegment]) -> usize {
     let has_initialization_map = segments.iter().any(|segment| segment.map.is_some());
     let has_key_format_attributes = segments.iter().any(|segment| {
         segment
@@ -7064,7 +7068,7 @@ media.mp4
         assert_eq!(parsed.media_sequence, 338_559);
         assert_eq!(parsed.target_duration, 4);
         assert_eq!(parsed.version, Some(6));
-        assert_eq!(parsed.playlist_type, Some(MediaPlaylistType::Vod));
+        assert_eq!(parsed.playlist_type, Some(PlaylistType::Vod));
         assert!(parsed.end_list);
         assert_eq!(parsed.segments.len(), 2);
         assert!(
@@ -7128,7 +7132,7 @@ media.mp4
         .expect("parse rebuilt local plan");
         assert_eq!(local.segments.len(), 1);
         assert_eq!(local.segments[0].uri, source.resources[0].filename);
-        assert_eq!(local.playlist_type, Some(MediaPlaylistType::Vod));
+        assert_eq!(local.playlist_type, Some(PlaylistType::Vod));
         assert!(local.end_list);
     }
 
@@ -7315,7 +7319,7 @@ segment.ts
         .expect("local snapshot parses");
         assert_eq!(local.media_sequence, 100);
         assert_eq!(local.target_duration, 4);
-        assert_eq!(local.playlist_type, Some(MediaPlaylistType::Vod));
+        assert_eq!(local.playlist_type, Some(PlaylistType::Vod));
         assert!(
             local.end_list,
             "the local snapshot is always finalized VOD syntax"
@@ -10269,7 +10273,7 @@ one.ts
         )
         .expect("local VOD playlist should parse");
         assert!(local.end_list);
-        assert_eq!(local.playlist_type, Some(MediaPlaylistType::Vod));
+        assert_eq!(local.playlist_type, Some(PlaylistType::Vod));
     }
 
     #[test]

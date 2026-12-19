@@ -3579,7 +3579,6 @@ pub(crate) fn parse_hls_master_playlist(
     })
 }
 
-
 /// Playlist kind used by the RFC 8216 raw-structure validator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HlsPlaylistKind {

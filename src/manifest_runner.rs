@@ -2602,19 +2602,10 @@ async fn validate_live_hls_finalization_timeline(
         (video_capture.as_ref(), audio_capture.as_ref())
         && !video_capture.has_compatible_live_discontinuity_epochs(audio_capture)
     {
-        // Neither raw destination part is safe to publish when the source
-        // renditions cannot be aligned. Attempt both cleanups before surfacing
-        // the timeline rejection so an invalid half-capture cannot survive.
-        let video_cleanup = cleanup_manifest_destination_part_if_present(
-            context.staging,
-            context.destination,
-            context.item_id,
-            context.video_dir,
-            TrackKind::Video,
-            TrackKind::Video.part_filename(TrackFileFormat::Ts),
-        )
-        .await;
-        let audio_cleanup = cleanup_manifest_destination_part_if_present(
+        // The video rendition remains independently usable. Retire only
+        // the incompatible audio part and playlist so the finalizer publishes
+        // the valid video capture without attempting to combine mismatched epochs.
+        cleanup_manifest_destination_part_if_present(
             context.staging,
             context.destination,
             context.item_id,
@@ -2622,13 +2613,10 @@ async fn validate_live_hls_finalization_timeline(
             TrackKind::Audio,
             TrackKind::Audio.part_filename(TrackFileFormat::Ts),
         )
-        .await;
-        video_cleanup?;
-        audio_cleanup?;
-        return Err(ManifestRunError::Unsupported(
-            "The live HLS audio and video discontinuity timelines cannot be safely combined"
-                .to_string(),
-        ));
+        .await?;
+        remove_regular_file_if_present(&context.audio_dir.join("local.m3u8"))
+            .await
+            .map_err(ManifestRunError::Failed)?;
     }
     Ok(())
 }

@@ -4166,6 +4166,81 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
 /// Parse a standard Media Playlist with broadcast-hls, then adapt its typed
 /// representation to Grab's established resource-planner model. LL-HLS is
 /// consumed by the dedicated planner before this adapter is reached.
+/// Restore the source ordering of MAP and KEY tags in the typed segment
+/// pre-tag list. broadcast-hls models MAP as a shared typed field and KEY as
+/// a pre-tag; retaining this single ordering marker lets local rendering avoid
+/// changing whether an initialization section was declared before or after
+/// an encryption-key transition.
+fn preserve_hls_map_tag_order(
+    body: &[u8],
+    playlist: &mut MediaPlaylist,
+) -> Result<(), ManifestError> {
+    let mut segment_index = 0usize;
+    let mut keys_before_map = 0usize;
+    let mut maps = HashMap::<usize, (usize, String)>::new();
+
+    for raw_line in body.split(|byte| *byte == b'\\n') {
+        let line = raw_line.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with(b"#EXT-X-KEY:") {
+            keys_before_map = keys_before_map
+                .checked_add(1)
+                .ok_or(ManifestError::DurationOverflow)?;
+        } else if line.starts_with(b"#EXT-X-MAP:") {
+            maps.insert(
+                segment_index,
+                (
+                    keys_before_map,
+                    String::from_utf8(line.to_vec())
+                        .map_err(|_| ManifestError::UnsupportedPlaylist)?,
+                ),
+            );
+        } else if !line.starts_with(b"#") {
+            segment_index = segment_index
+                .checked_add(1)
+                .ok_or(ManifestError::DurationOverflow)?;
+            keys_before_map = 0;
+        }
+    }
+
+    for (index, (key_count, map_tag)) in maps {
+        let segment = playlist
+            .segments
+            .get_mut(index)
+            .ok_or(ManifestError::UnsupportedPlaylist)?;
+        let key_positions = segment
+            .pre_tags
+            .iter()
+            .enumerate()
+            .filter_map(|(position, tag)| tag.starts_with("#EXT-X-KEY:").then_some(position))
+            .collect::<Vec<_>>();
+        let insert_at = if key_count == 0 {
+            0
+        } else {
+            key_positions
+                .get(key_count.saturating_sub(1))
+                .copied()
+                .map(|position| position + 1)
+                .unwrap_or(segment.pre_tags.len())
+        };
+        segment.pre_tags.insert(insert_at, map_tag);
+    }
+    Ok(())
+}
+
+fn replace_local_hls_map_tag(segment: &mut MediaSegment, filename: &str) {
+    if let Some(tag) = segment
+        .pre_tags
+        .iter_mut()
+        .rev()
+        .find(|tag| tag.starts_with("#EXT-X-MAP:"))
+    {
+        *tag = format!("#EXT-X-MAP:URI=\"{filename}\"");
+    }
+}
+
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
     validate_hls_extinf_segments(body)?;
     validate_hls_cumulative_duration(body)?;
@@ -4175,9 +4250,11 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
     let normalized = normalize_hls_media_playlist_type(body)?;
     let text = std::str::from_utf8(&normalized)
         .map_err(|_| ManifestError::Parse("HLS playlist is not valid UTF-8".to_string()))?;
-    let playlist = MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| {
+    let mut playlist = MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| {
         ManifestError::Parse(format!("could not parse HLS media playlist: {error}"))
     })?;
+
+    preserve_hls_map_tag_order(body, &mut playlist)?;
 
     if playlist.diagnostics.iter().any(|diagnostic| {
         matches!(

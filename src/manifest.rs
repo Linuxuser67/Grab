@@ -7242,7 +7242,7 @@ segment.ts
         // window starts at epoch 7 while the journal tail is epoch 4.
         let resumed = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:7\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXTINF:4,\n211.ts\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:7\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n211.ts\n",
         )
         .expect("live snapshot after missed discontinuities");
         let update = restored
@@ -7260,8 +7260,30 @@ segment.ts
         assert!(captured.segments[2].discontinuity);
         assert_eq!(
             hls_discontinuity_epochs(captured).expect("captured segment epochs"),
-            [4, 4, 5, 5],
-            "the junction materializes exactly one discontinuity"
+            [4, 4, 5, 6],
+            "the junction and in-window discontinuity are both retained"
+        );
+
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:7\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n211.ts\n#EXTINF:4,\n212.ts\n",
+        )
+        .expect("next snapshot overlaps the resumed window");
+        let update = restored
+            .prepare_update(&next)
+            .expect("overlapping reload must translate source DSEQ to the local epoch");
+        assert_eq!(update.new_segments.len(), 1);
+        restored
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the segment after the resumed window");
+
+        let captured = restored
+            .local_playlist
+            .as_ref()
+            .expect("extended local playlist");
+        assert_eq!(
+            hls_discontinuity_epochs(captured).expect("extended segment epochs"),
+            [4, 4, 5, 6, 6]
         );
     }
 
@@ -7322,6 +7344,50 @@ segment.ts
                 .as_ref()
                 .and_then(|key| key.iv.as_deref()),
             Some("0x000000000000000000000000000000d4")
+        );
+    }
+
+    #[test]
+    fn restored_accumulator_rejects_unverifiable_resource_overlap_and_backward_windows() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial snapshot");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize committed capture"),
+        )
+        .expect("restore committed capture");
+
+        let changed_overlap = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:3,\n201.ts\n#EXTINF:4,\n212.ts\n",
+        )
+        .expect("forward window with a shared resource but changed segment metadata");
+        assert_eq!(
+            restored.prepare_update(&changed_overlap).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a shared resource with changed metadata is not a fully slid window"
+        );
+
+        let backward = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:190\n#EXTINF:4,\n190.ts\n#EXTINF:4,\n191.ts\n",
+        )
+        .expect("backward, unrelated live window");
+        assert_eq!(
+            restored.prepare_update(&backward).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a backward source sequence must remain fail-closed"
         );
     }
 

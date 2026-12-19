@@ -5291,9 +5291,14 @@ video/1080.m3u8
             let body = format!(
                 "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"audio/req.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
             );
-            let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes())
-                .unwrap_or_else(|_| panic!("sibling rendition and variant must survive {attribute}"));
-            assert_eq!(plan.variants.len(), 1, "only the dependent variant is skipped");
+            let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes()).unwrap_or_else(|_| {
+                panic!("sibling rendition and variant must survive {attribute}")
+            });
+            assert_eq!(
+                plan.variants.len(),
+                1,
+                "only the dependent variant is skipped"
+            );
             assert!(plan.variants[0].url.path().ends_with("video.m3u8"));
             assert_eq!(plan.audio_renditions.len(), 1);
             assert_eq!(plan.audio_renditions[0].group_id, "audio");

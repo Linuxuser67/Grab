@@ -9833,8 +9833,7 @@ segment.ts
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("METHOD=NONE clears every active key format before re-keying");
         assert!(plan.resources.iter().any(|resource| {
-            resource.kind == HlsResourceKind::Key
-                    && resource.url.path().ends_with("identity.key")
+            resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("identity.key")
         }));
     }
 
@@ -10092,7 +10091,8 @@ a.ts
             .expect("identity key remains usable when the vendor alternative comes first");
         assert!(
             plan.resources.iter().any(|resource| {
-                resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("identity.key")
+                resource.kind == HlsResourceKind::Key
+                    && resource.url.path().ends_with("identity.key")
             }),
             "the identity key must be fetched regardless of alternative declaration order"
         );

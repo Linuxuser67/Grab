@@ -4871,6 +4871,15 @@ video.m3u8
     }
 
     #[test]
+    fn extinf_title_text_does_not_trigger_required_attribute_version() {
+        let body = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,REQ-FOO=VALUE\nsegment.ts\n#EXT-X-ENDLIST\n";
+        assert!(
+            plan_hls_media_playlist(BASE_URL, body).is_ok(),
+            "REQ-like text inside an EXTINF title is not an attribute and must not require version 12"
+        );
+    }
+
+    #[test]
     fn rejects_duplicate_independent_segments_tags_in_master_playlists() {
         let body = br#"#EXTM3U
 #EXT-X-INDEPENDENT-SEGMENTS
@@ -5741,8 +5750,8 @@ video/1080.m3u8
                 format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,{attribute}\nvideo.m3u8\n");
             assert_eq!(
                 parse_hls_master_playlist(BASE_URL, only_required.as_bytes()).err(),
-                Some(ManifestError::NoVideoVariants),
-                "a master whose only variant carries {attribute} has no playable variant"
+                Some(ManifestError::UnsupportedPlaylist),
+                "a master whose only variant carries {attribute} has no supported variant"
             );
         }
     }
@@ -5777,8 +5786,8 @@ video/1080.m3u8
             );
             assert_eq!(
                 parse_hls_master_playlist(BASE_URL, only_required.as_bytes()).err(),
-                Some(ManifestError::NoVideoVariants),
-                "filtering the only rendition leaves no playable variant for {attribute}"
+                Some(ManifestError::UnsupportedPlaylist),
+                "filtering the only rendition leaves no supported variant for {attribute}"
             );
         }
 

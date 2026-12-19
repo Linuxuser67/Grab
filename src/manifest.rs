@@ -4862,6 +4862,12 @@ video.m3u8
             parse_hls_master_playlist(BASE_URL, instream_v13.as_bytes()).is_ok(),
             "version 13 should accept non-caption INSTREAM-ID"
         );
+
+        let closed_caption_v7 = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"cc\",NAME=\"English\",INSTREAM-ID=\"CC1\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS=\"cc\"\nvideo.m3u8\n";
+        assert!(
+            parse_hls_master_playlist(BASE_URL, closed_caption_v7).is_ok(),
+            "CLOSED-CAPTIONS INSTREAM-ID keeps the earlier version requirement"
+        );
     }
 
     #[test]

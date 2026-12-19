@@ -973,7 +973,7 @@ impl HlsPlan {
 
         let mut playlist = self.local_playlist.clone();
         playlist.segments.truncate(segment_count);
-        playlist.end_list = finality == HlsPlaylistFinality::Complete;
+        playlist.endlist = finality == HlsPlaylistFinality::Complete;
         if finality == HlsPlaylistFinality::Growing {
             playlist.playlist_type = None;
         }
@@ -1249,7 +1249,7 @@ impl HlsLiveAccumulator {
             if segment.byte_range.is_some()
                 || segment.pre_tags.iter().any(|tag| {
                     let tag_name = hls_extension_tag_name(tag);
-                    tag_name != "KEY" && !is_inert_hls_ad_marker(tag_name)
+                    tag_name != "X-KEY" && !is_inert_hls_ad_marker(tag_name)
                 })
                 || segment
                     .map
@@ -1433,7 +1433,7 @@ impl HlsLiveAccumulator {
             );
         let missed_source_segments = expected_next_sequence
             .filter(|_| can_rebase_restored_gap)
-            .and_then(|expected| snapshot.local_playlist.media_sequence.checked_sub(expected));
+            .and_then(|expected| snapshot.local_playlist.msn.value().checked_sub(expected));
         let mut rebased_after_journal_gap = false;
         let (overlap_start, overlap_len) = match standard_live_overlap(
             &self.segment_identities,
@@ -1441,7 +1441,7 @@ impl HlsLiveAccumulator {
             &retained_keys,
             retained_epochs,
             rebased_boundary_index,
-            snapshot.local_playlist.media_sequence,
+            snapshot.local_playlist.msn.value(),
             &snapshot.local_playlist.segments,
             &snapshot_keys,
             snapshot_epochs,
@@ -1452,7 +1452,7 @@ impl HlsLiveAccumulator {
                 (self.segment_identities.len(), 0)
             }
             Err(ManifestError::LiveSequenceGap)
-                if expected_next_sequence == Some(snapshot.local_playlist.media_sequence) =>
+                if expected_next_sequence == Some(snapshot.local_playlist.msn.value()) =>
             {
                 (self.segment_identities.len(), 0)
             }
@@ -1616,7 +1616,7 @@ impl HlsLiveAccumulator {
             }
         } else if overlap_len == 0
             && rebased_boundary_index.is_some()
-            && expected_next_sequence == Some(snapshot.local_playlist.media_sequence)
+            && expected_next_sequence == Some(snapshot.local_playlist.msn.value())
         {
             // A short sliding window may leave no overlap even on the exact
             // next MSN. Translate source DSEQ with the mapping retained from
@@ -2246,7 +2246,7 @@ fn standard_live_playlist_has_sequence_gap(playlist: &MediaPlaylist) -> bool {
             };
             u64::try_from(index)
                 .ok()
-                .and_then(|index| playlist.media_sequence.checked_add(index))
+                .and_then(|index| playlist.msn.value().checked_add(index))
                 .is_some_and(|expected_sequence| source_sequence != expected_sequence)
         })
 }
@@ -2259,7 +2259,7 @@ fn standard_live_playlist_rebased_boundary_index(playlist: &MediaPlaylist) -> Op
     let mut rebased_boundary = None;
     for (index, segment) in playlist.segments.iter().enumerate() {
         let source_sequence = standard_live_resource_sequence(&segment.uri);
-        if segment.discontinuity
+        if segment.discontinuous
             && source_sequence.is_some_and(|sequence| {
                 previous_sequence.is_some_and(|previous| {
                     previous
@@ -2709,7 +2709,7 @@ fn hls_discontinuity_epochs(playlist: &MediaPlaylist) -> Result<Vec<u64>, Manife
     let mut epoch = playlist.discontinuity_sequence;
     let mut epochs = Vec::with_capacity(playlist.segments.len());
     for segment in &playlist.segments {
-        if segment.discontinuity {
+        if segment.discontinuous {
             epoch = epoch
                 .checked_add(1)
                 .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
@@ -2761,7 +2761,7 @@ fn hls_discontinuity_timeline(
             elapsed_micros
         };
 
-        let duration = std::time::Duration::try_from_secs_f64(f64::from(segment.duration)).ok()?;
+        let duration = std::time::Duration::try_from_secs_f64(segment.duration.get()).ok()?;
         let duration_micros = i64::try_from(duration.as_micros()).ok()?;
         let end_micros = start_micros.checked_add(duration_micros)?;
         intervals.push(HlsDiscontinuityInterval {
@@ -4359,7 +4359,7 @@ fn build_hls_plan(
 
     // RFC 8216, Section 6.3.1: clients ignore genuinely unrecognized tags.
     // The recognized semantic tags above are handled or rejected explicitly.
-    playlist.unknown_tags.clear();
+    playlist.extra_tags.clear();
 
     let mut resources = Vec::with_capacity(playlist.segments.len());
     let mut retained_url_bytes = 0usize;
@@ -4391,7 +4391,7 @@ fn build_hls_plan(
         // renumber the surviving resources in an EVENT/sequence-based playlist.
         let stable_live_identity = is_live
             || (playlist.playlist_type != Some(PlaylistType::Vod)
-                && playlist.media_sequence > 0);
+                && playlist.msn.value() > 0);
         let resource_index = if stable_live_identity {
             usize::try_from(media_sequence).map_err(|_| ManifestError::DurationOverflow)?
         } else {
@@ -4467,7 +4467,7 @@ fn build_hls_plan(
         }
         segment.map = active_map.clone();
 
-        let segment_duration = f64::from(segment.duration);
+        let segment_duration = segment.duration.get();
         if !segment_duration.is_finite() || segment_duration.is_sign_negative() {
             return Err(ManifestError::InvalidDuration);
         }
@@ -4654,7 +4654,7 @@ fn build_hls_plan(
     }
     let mut previous_epoch = playlist.discontinuity_sequence;
     for (segment, epoch) in retained_segments.iter_mut().zip(&retained_epochs) {
-        segment.discontinuity = *epoch > previous_epoch;
+        segment.discontinuous = *epoch > previous_epoch;
         previous_epoch = *epoch;
     }
     playlist.segments = retained_segments;
@@ -4686,7 +4686,7 @@ fn build_hls_plan(
     playlist.start = None;
     playlist.version = Some(minimum_hls_playlist_version(&playlist));
     playlist.playlist_type = Some(PlaylistType::Vod);
-    playlist.end_list = true;
+    playlist.endlist = true;
 
     Ok(HlsPlan {
         resources: resources.into_boxed_slice(),
@@ -7375,7 +7375,7 @@ segment.ts
             accumulator
                 .local_playlist
                 .as_ref()
-                .map(|playlist| playlist.media_sequence),
+                .map(|playlist| playlist.msn.value()),
             Some(200),
             "the local VOD sequence remains anchored to the first committed segment"
         );

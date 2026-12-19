@@ -1002,9 +1002,11 @@ fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool 
         return true;
     };
     // Destination-part assembly is valid only while the capture remains
-    // within one uninterrupted epoch. A non-zero source DSEQ alone is safe
-    // when capture starts in that epoch; only a boundary within the selected
-    // window or a change from the committed tail makes raw appending unsafe.
+    // within one uninterrupted epoch. Use the retained epoch vectors here:
+    // MediaPlaylist's boolean marker cannot distinguish repeated tags. A
+    // non-zero source DSEQ alone is safe when capture starts in that epoch;
+    // only a boundary within the selected window or a changed committed tail
+    // makes raw appending unsafe.
     let incoming_playlist = plan.local_playlist();
     if plan
         .discontinuity_epochs

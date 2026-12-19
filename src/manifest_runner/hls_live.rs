@@ -3839,13 +3839,13 @@ mod destination_part_tests {
         let playlist = accumulator
             .local_playlist()
             .expect("committed local playlist");
-        assert_eq!(playlist.media_sequence, 200);
+        assert_eq!(playlist.msn.value(), 200);
+        let keys = playlist.segment_keys().expect("resolve broadcast identity keys");
         assert!(
-            playlist.segments.iter().all(|segment| {
-                segment
-                    .key
-                    .as_ref()
-                    .is_some_and(|key| key.method == m3u8_rs::KeyMethod::AES128 && key.iv.is_none())
+            keys.iter().all(|key| {
+                key.as_ref().is_some_and(|key| {
+                    key.method == broadcast_hls::EncryptionMethod::Aes128 && key.iv.is_none()
+                })
             }),
             "the localized playlist must preserve implicit-IV signaling"
         );

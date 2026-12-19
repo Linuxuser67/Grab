@@ -477,7 +477,7 @@ impl HlsPlan {
         // onto the next kept segment, mirroring the completed-omit path.
         let mut retained_segments = Vec::with_capacity(local_playlist.segments.len());
         let mut retained_epochs = Vec::with_capacity(local_playlist.segments.len());
-        let mut previous_epoch = local_playlist.discontinuity_sequence;
+        let mut previous_epoch = local_playlist.discontinuous_sequence;
         let mut pending_pdt: Option<ProgramDateTime> = None;
         for (mut segment, epoch) in std::mem::take(&mut local_playlist.segments)
             .into_iter()
@@ -905,10 +905,10 @@ impl HlsPlan {
     pub(crate) fn has_compatible_discontinuity_epochs(&self, other: &Self) -> bool {
         hls_discontinuity_timelines_match(
             &self.local_playlist,
-            &self.discontinuity_epochs,
+            &self.discontinuous_epochs,
             self.is_live,
             &other.local_playlist,
-            &other.discontinuity_epochs,
+            &other.discontinuous_epochs,
             other.is_live,
         )
     }
@@ -917,10 +917,10 @@ impl HlsPlan {
     pub(crate) fn has_compatible_live_discontinuity_epochs(&self, other: &Self) -> bool {
         hls_discontinuity_timelines_match(
             &self.local_playlist,
-            &self.discontinuity_epochs,
+            &self.discontinuous_epochs,
             true,
             &other.local_playlist,
-            &other.discontinuity_epochs,
+            &other.discontinuous_epochs,
             true,
         )
     }
@@ -938,7 +938,7 @@ impl HlsPlan {
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
         write_hls_playlist_with_epochs(
             &self.local_playlist,
-            &self.discontinuity_epochs,
+            &self.discontinuous_epochs,
             &mut output,
         )
         .map_err(|error| {
@@ -985,7 +985,7 @@ impl HlsPlan {
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
         write_hls_playlist_with_epochs(
             &playlist,
-            &self.discontinuity_epochs[..segment_count],
+            &self.discontinuous_epochs[..segment_count],
             &mut output,
         )
         .map_err(|error| {
@@ -1388,7 +1388,7 @@ impl HlsLiveAccumulator {
         if snapshot.local_playlist.segments.len() > MAX_HLS_LIVE_SEGMENTS {
             return Err(ManifestError::LiveCaptureLimit);
         }
-        let snapshot_epochs = snapshot.discontinuity_epochs.as_ref();
+        let snapshot_epochs = snapshot.discontinuous_epochs.as_ref();
         let snapshot_keys = resolved_hls_segment_keys(&snapshot.local_playlist)?;
         let retained_keys = self
             .local_playlist
@@ -2646,7 +2646,7 @@ fn hls_discontinuity_epochs_from_body(
     if tag_counts.len() != playlist.segments.len() {
         return Err(ManifestError::UnsupportedPlaylist);
     }
-    hls_discontinuity_epochs_from_counts(playlist.discontinuity_sequence, &tag_counts)
+    hls_discontinuity_epochs_from_counts(playlist.discontinuous_sequence, &tag_counts)
 }
 
 /// Serialize through broadcast-hls while restoring repeated discontinuity epochs.
@@ -2686,7 +2686,7 @@ fn write_hls_playlist_with_epochs(
         ));
     }
 
-    let mut previous_epoch = playlist.discontinuity_sequence;
+    let mut previous_epoch = playlist.discontinuous_sequence;
     let mut segment_index = 0_usize;
     for line in rendered.split_inclusive('\n') {
         let tag = line.trim();
@@ -2727,7 +2727,7 @@ fn write_hls_playlist_with_epochs(
 /// Compute epochs from the parser's boolean representation for tests of legacy playlists.
 #[cfg(test)]
 fn hls_discontinuity_epochs(playlist: &MediaPlaylist) -> Result<Vec<u64>, ManifestError> {
-    let mut epoch = playlist.discontinuity_sequence;
+    let mut epoch = playlist.discontinuous_sequence;
     let mut epochs = Vec::with_capacity(playlist.segments.len());
     for segment in &playlist.segments {
         if segment.discontinuous {
@@ -2821,14 +2821,14 @@ fn hls_discontinuity_timelines_match(
     let Some(audio_timeline) = hls_discontinuity_timeline(audio, audio_epochs) else {
         return false;
     };
-    let video_has_discontinuity_history = video.discontinuity_sequence != 0
+    let video_has_discontinuity_history = video.discontinuous_sequence != 0
         || video_epochs
             .iter()
-            .any(|epoch| *epoch > video.discontinuity_sequence);
-    let audio_has_discontinuity_history = audio.discontinuity_sequence != 0
+            .any(|epoch| *epoch > video.discontinuous_sequence);
+    let audio_has_discontinuity_history = audio.discontinuous_sequence != 0
         || audio_epochs
             .iter()
-            .any(|epoch| *epoch > audio.discontinuity_sequence);
+            .any(|epoch| *epoch > audio.discontinuous_sequence);
 
     if !video_has_discontinuity_history && !audio_has_discontinuity_history {
         return true;
@@ -4542,7 +4542,7 @@ fn build_hls_plan(
     }
 
     let source_discontinuity_epochs = hls_discontinuity_epochs_from_counts(
-        playlist.discontinuity_sequence,
+        playlist.discontinuous_sequence,
         &discontinuity_tag_counts,
     )?;
     let segment_keys = resolved_hls_segment_keys(&playlist)?;
@@ -4853,7 +4853,7 @@ fn build_hls_plan(
             retained_epochs.push(source_discontinuity_epochs[index]);
         }
     }
-    let mut previous_epoch = playlist.discontinuity_sequence;
+    let mut previous_epoch = playlist.discontinuous_sequence;
     for (segment, epoch) in retained_segments.iter_mut().zip(&retained_epochs) {
         segment.discontinuous = *epoch > previous_epoch;
         previous_epoch = *epoch;
@@ -5017,6 +5017,12 @@ mod tests {
     use super::*;
 
     const BASE_URL: &str = "https://cdn.example.test/path/master.m3u8";
+
+    fn parse_local_hls_media_playlist(bytes: &[u8]) -> Result<MediaPlaylist, String> {
+        let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+        MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS)
+            .map_err(|error| error.to_string())
+    }
 
     #[test]
     fn oversized_key_uri_is_rejected_before_per_segment_cloning() {
@@ -5630,7 +5636,7 @@ segment-2.ts
             let local = plan
                 .local_playlist_bytes()
                 .expect("serialized local playlist");
-            let local = m3u8_rs::parse_media_playlist_res(&local)
+            let local = parse_local_hls_media_playlist(&local)
                 .expect("serialized playlist should parse");
             assert!(local.start.is_none());
             assert_eq!(local.segments.len(), 2);
@@ -6978,7 +6984,7 @@ media.mp4
         let bytes = plan
             .local_playlist_bytes()
             .expect("local playlist should serialize");
-        let parsed = m3u8_rs::parse_media_playlist_res(&bytes)
+        let parsed = parse_local_hls_media_playlist(&bytes)
             .expect("serialized local playlist should parse");
         assert_eq!(parsed.media_sequence, 338_559);
         assert_eq!(parsed.target_duration, 4);
@@ -7039,7 +7045,7 @@ media.mp4
         assert!(!restored.is_live);
         assert!(restored.end_list);
         assert!(restored.resources.is_empty());
-        let local = m3u8_rs::parse_media_playlist_res(
+        let local = parse_local_hls_media_playlist(
             &restored
                 .local_playlist_bytes()
                 .expect("serialize rebuilt local plan"),
@@ -7161,7 +7167,7 @@ segment.ts
                 .count(),
             1
         );
-        let local = m3u8_rs::parse_media_playlist_res(
+        let local = parse_local_hls_media_playlist(
             &plan
                 .local_playlist_bytes()
                 .expect("serialize local playlist"),
@@ -7226,7 +7232,7 @@ segment.ts
         assert!(plan.resources[0].filename.starts_with("segment-000100-"));
         assert!(plan.resources[1].filename.starts_with("segment-000101-"));
 
-        let local = m3u8_rs::parse_media_playlist_res(
+        let local = parse_local_hls_media_playlist(
             &plan
                 .local_playlist_bytes()
                 .expect("serialize local VOD snapshot"),
@@ -7403,7 +7409,7 @@ segment.ts
             .local_playlist_bytes()
             .expect("serialize the last committed playlist");
         let playlist =
-            m3u8_rs::parse_media_playlist_res(&bytes).expect("parse last committed playlist");
+            parse_local_hls_media_playlist(&bytes).expect("parse last committed playlist");
         assert_eq!(playlist.segments.len(), 1);
         assert!(playlist.segments[0].uri.starts_with("segment-000650-"));
     }
@@ -7422,7 +7428,7 @@ segment.ts
         accumulator
             .commit_update_with_budget(initial_update, 0, 0)
             .expect("commit initial live playlist");
-        let first = m3u8_rs::parse_media_playlist_res(
+        let first = parse_local_hls_media_playlist(
             &accumulator
                 .local_playlist_bytes()
                 .expect("serialize initial local playlist"),
@@ -7441,7 +7447,7 @@ segment.ts
         accumulator
             .commit_update_with_budget(later_update, 0, 0)
             .expect("commit later init-map window");
-        let accumulated = m3u8_rs::parse_media_playlist_res(
+        let accumulated = parse_local_hls_media_playlist(
             &accumulator
                 .local_playlist_bytes()
                 .expect("serialize upgraded local playlist"),
@@ -7462,7 +7468,7 @@ segment.ts
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("consecutive discontinuity tags precede the segment they apply to");
         assert_eq!(
-            plan.discontinuity_epochs.as_ref(),
+            plan.discontinuous_epochs.as_ref(),
             [7, 9, 12],
             "DSEQ is the declared base plus every discontinuity tag before each URI"
         );
@@ -8049,7 +8055,7 @@ segment.ts
             .as_ref()
             .expect("committed local playlist");
         assert!(
-            captured.segments[2].discontinuity,
+            captured.segments[2].discontinuous,
             "the removed source transition must be materialized on the first appended segment"
         );
         assert_eq!(
@@ -8126,7 +8132,7 @@ segment.ts
             .expect("committed local playlist");
         assert_eq!(captured.segments.len(), 5);
         assert!(
-            captured.segments[2].discontinuity,
+            captured.segments[2].discontinuous,
             "the missed-segment gap must be materialized as a discontinuity"
         );
         assert_eq!(
@@ -8224,7 +8230,7 @@ segment.ts
             .local_playlist
             .as_ref()
             .expect("committed local playlist");
-        assert!(captured.segments[2].discontinuity);
+        assert!(captured.segments[2].discontinuous);
         assert_eq!(
             hls_discontinuity_epochs(captured).expect("captured segment epochs"),
             [4, 4, 5, 6],
@@ -9001,7 +9007,7 @@ three.m4s
             .local_playlist_bytes()
             .expect("local playlist should serialize");
         let parsed =
-            m3u8_rs::parse_media_playlist_res(&bytes).expect("serialized playlist should parse");
+            parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
         let map_names = parsed
             .segments
             .iter()
@@ -9057,7 +9063,7 @@ two.ts
             .local_playlist_bytes()
             .expect("playlist should serialize");
         let parsed =
-            m3u8_rs::parse_media_playlist_res(&bytes).expect("serialized playlist should parse");
+            parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
         assert_eq!(parsed.version, Some(3));
         assert_eq!(parsed.target_duration, 3);
     }
@@ -9114,7 +9120,7 @@ one.ts
             .local_playlist_bytes()
             .expect("playlist should serialize");
         let parsed =
-            m3u8_rs::parse_media_playlist_res(&bytes).expect("serialized playlist should parse");
+            parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
         assert!(
             parsed.segments[0]
                 .key
@@ -9150,7 +9156,7 @@ two.ts
         let growing = plan
             .local_playlist_prefix_bytes(1, HlsPlaylistFinality::Growing)
             .expect("first committed segment should serialize as a growing playlist");
-        let parsed = m3u8_rs::parse_media_playlist_res(&growing)
+        let parsed = parse_local_hls_media_playlist(&growing)
             .expect("growing local playlist should parse");
         assert_eq!(parsed.media_sequence, 17);
         assert_eq!(parsed.segments.len(), 1);
@@ -9162,7 +9168,7 @@ two.ts
         let complete = plan
             .local_playlist_prefix_bytes(2, HlsPlaylistFinality::Complete)
             .expect("complete source playlist should serialize with ENDLIST");
-        let parsed = m3u8_rs::parse_media_playlist_res(&complete)
+        let parsed = parse_local_hls_media_playlist(&complete)
             .expect("complete local playlist should parse");
         assert_eq!(parsed.segments.len(), 2);
         assert!(parsed.end_list);
@@ -9197,7 +9203,7 @@ one.ts
             .expect(
                 "the complete local snapshot can be finalized independently of source live state",
             );
-        let parsed = m3u8_rs::parse_media_playlist_res(&bytes)
+        let parsed = parse_local_hls_media_playlist(&bytes)
             .expect("finalized local playlist should parse");
         assert_eq!(parsed.segments.len(), 1);
         assert!(parsed.end_list);
@@ -9225,7 +9231,7 @@ third.m4s
             .local_playlist_bytes()
             .expect("local playlist should serialize");
         let parsed =
-            m3u8_rs::parse_media_playlist_res(&bytes).expect("serialized playlist should parse");
+            parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
         assert_eq!(parsed.segments.len(), 3);
         assert!(parsed.segments.iter().all(|segment| {
             segment
@@ -10181,7 +10187,7 @@ one.ts
         assert_eq!(plan.resources.len(), 1);
         assert!(plan.is_plain_mpegts_presentation());
 
-        let local = m3u8_rs::parse_media_playlist_res(
+        let local = parse_local_hls_media_playlist(
             &plan
                 .local_playlist_bytes()
                 .expect("serialize local VOD playlist"),

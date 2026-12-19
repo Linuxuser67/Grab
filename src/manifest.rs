@@ -2884,9 +2884,9 @@ fn validate_hls_closed_caption_groups(
     let mut declared_groups = HashSet::new();
     for alternative in alternatives {
         if alternative.media_type != AlternativeMediaType::ClosedCaptions {
-            if alternative.instream_id.is_some() {
-                return Err(ManifestError::UnsupportedPlaylist);
-            }
+            // RFC 8216bis version 13 permits INSTREAM-ID on other rendition
+            // types. Grab does not use that selector, so retain the rendition
+            // while leaving the attribute semantically unused.
             continue;
         }
 
@@ -2999,6 +2999,8 @@ pub(crate) fn parse_hls_master_playlist(
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
     let expanded = expanded_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(expanded, HlsPlaylistKind::Master)?;
+    let ignored_start_tags = strip_ignored_hls_start_tags(expanded);
+    let expanded = ignored_start_tags.as_deref().unwrap_or(expanded);
     // Some CDNs quote enumerated YES/NO values (FORCED="NO"); m3u8-rs'
     // strict bool parser rejects the whole EXT-X-MEDIA line then, and
     // Grab's autoselect cross-check would reject the master. Unquote
@@ -3035,10 +3037,11 @@ pub(crate) fn parse_hls_master_playlist(
             .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")))
     });
     // Section 6.3.1 ignores a whole tag carrying an unrecognized REQ-*
-    // attribute, so a REQ-* rendition is dropped (keeping the parallel
-    // AUTSELECT scan in sync) and variants referencing its group are
-    // dropped with it. A length mismatch between the scan and the typed
-    // alternatives is left for `validate_hls_rendition_groups` to reject.
+    // attribute, so a REQ-* rendition is removed (keeping the parallel
+    // AUTOSELECT scan in sync). A group remains usable when another
+    // supported rendition of the same type and GROUP-ID survives. A length
+    // mismatch between the scan and typed alternatives is left for
+    // `validate_hls_rendition_groups` to reject.
     let mut removed_rendition_groups: HashSet<(&'static str, String)> = HashSet::new();
     if master.alternatives.len() == autoselect_attribute_values.len() {
         let mut kept_alternatives = Vec::with_capacity(master.alternatives.len());
@@ -3069,6 +3072,18 @@ pub(crate) fn parse_hls_master_playlist(
         master.alternatives = kept_alternatives;
         autoselect_attribute_values = kept_autoselect;
     }
+    removed_rendition_groups.retain(|(removed_kind, removed_group)| {
+        !master.alternatives.iter().any(|alternative| {
+            let kind = match &alternative.media_type {
+                m3u8_rs::AlternativeMediaType::Audio => "AUDIO",
+                m3u8_rs::AlternativeMediaType::Video => "VIDEO",
+                m3u8_rs::AlternativeMediaType::Subtitles => "SUBTITLES",
+                m3u8_rs::AlternativeMediaType::ClosedCaptions => "CLOSED-CAPTIONS",
+                m3u8_rs::AlternativeMediaType::Other(_) => "OTHER",
+            };
+            kind == *removed_kind && alternative.group_id.as_str() == removed_group.as_str()
+        })
+    });
     if !removed_rendition_groups.is_empty() {
         master.variants.retain(|variant| {
             let group_removed = |kind: &'static str, group: &Option<String>| {
@@ -3503,6 +3518,52 @@ fn hls_key_keyformat(attributes: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
+/// Return true when an attribute name begins with the forward-compatibility
+/// REQ- prefix. Attribute values are quote-aware because they may contain commas.
+fn hls_attribute_list_has_required_attribute(attributes: &[u8]) -> bool {
+    fn entry_has_required_attribute(entry: &[u8]) -> bool {
+        entry
+            .iter()
+            .position(|byte| *byte == b'=')
+            .is_some_and(|equals| entry[..equals].trim_ascii().starts_with(b"REQ-"))
+    }
+
+    let mut quoted = false;
+    let mut start = 0;
+    for (index, byte) in attributes.iter().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                if entry_has_required_attribute(&attributes[start..index]) {
+                    return true;
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    entry_has_required_attribute(&attributes[start..])
+}
+
+/// Remove EXT-X-START tags whose unknown REQ-* attribute requires the whole
+/// tag to be ignored under Section 6.3.1. The caller validates the source
+/// playlist first so version requirements are still checked against raw text.
+fn strip_ignored_hls_start_tags(body: &[u8]) -> Option<Vec<u8>> {
+    let mut output = Vec::with_capacity(body.len());
+    let mut changed = false;
+    for line in body.split_inclusive(|byte| *byte == b'\n') {
+        let trimmed = line.trim_ascii();
+        if let Some(attributes) = trimmed.strip_prefix(b"#EXT-X-START:")
+            && hls_attribute_list_has_required_attribute(attributes)
+        {
+            changed = true;
+            continue;
+        }
+        output.extend_from_slice(line);
+    }
+    changed.then_some(output)
+}
+
 /// Return true when an attribute list contains the same attribute name twice.
 ///
 /// The scan is quote-aware because quoted attribute values may contain commas.
@@ -3601,6 +3662,8 @@ fn validate_rfc8216_playlist_structure(
     let mut saw_discontinuity = false;
     let mut key_format_since_uri: Option<Vec<u8>> = None;
     let mut active_key_is_encrypted = false;
+    let mut declared_version = None;
+    let mut required_version = 1_usize;
 
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
@@ -3618,6 +3681,17 @@ fn validate_rfc8216_playlist_structure(
             .unwrap_or(line.len());
         let tag = &line[..tag_end];
         let attributes = line.get(tag_end + 1..).unwrap_or_default();
+
+        if tag.starts_with(b"#EXT-X-") && hls_attribute_list_has_required_attribute(attributes) {
+            required_version = required_version.max(12);
+        }
+        if playlist_kind == HlsPlaylistKind::Master
+            && tag == b"#EXT-X-MEDIA"
+            && hls_attribute_value(attributes, b"TYPE") != Some(&b"CLOSED-CAPTIONS"[..])
+            && hls_attribute_value(attributes, b"INSTREAM-ID").is_some()
+        {
+            required_version = required_version.max(13);
+        }
 
         if playlist_kind == HlsPlaylistKind::Media && tag == b"#EXT-X-KEY" {
             // MAP inherits the key that is active at the point where the MAP
@@ -3708,13 +3782,10 @@ fn validate_rfc8216_playlist_structure(
             let version = std::str::from_utf8(attributes.trim_ascii())
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok());
-            // Grab supports RFC 8216 version 7 plus draft extensions
-            // through version 11 (QUERYPARAM). Version 12+ REQ semantics
-            // stay gated by their feature checks; higher versions may
-            // redefine tags (Section 6.3.1).
-            if !matches!(version, Some(1..=11)) {
+            if !matches!(version, Some(1..=13)) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
+            declared_version = version;
         }
 
         if playlist_kind == HlsPlaylistKind::Media {
@@ -3744,6 +3815,10 @@ fn validate_rfc8216_playlist_structure(
         if has_attribute_list && hls_attribute_list_has_duplicate_names(attributes) {
             return Err(ManifestError::UnsupportedPlaylist);
         }
+    }
+
+    if required_version > declared_version.unwrap_or(1) {
+        return Err(ManifestError::UnsupportedPlaylist);
     }
 
     Ok(())
@@ -3914,6 +3989,8 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
+    let ignored_start_tags = strip_ignored_hls_start_tags(body);
+    let body = ignored_start_tags.as_deref().unwrap_or(body);
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url
         .query_pairs()
@@ -3946,17 +4023,10 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
 }
 
 fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan, ManifestError> {
-    if let Some(start) = playlist.start.as_ref() {
-        if !start.time_offset.is_finite() {
-            return Err(ManifestError::InvalidDuration);
-        }
-        if start
-            .other_attributes
-            .keys()
-            .any(|name| name.starts_with("REQ-"))
-        {
-            return Err(ManifestError::UnsupportedPlaylist);
-        }
+    if let Some(start) = playlist.start.as_ref()
+        && !start.time_offset.is_finite()
+    {
+        return Err(ManifestError::InvalidDuration);
     }
     // A VOD playlist is immutable by definition. Some servers omit the
     // redundant ENDLIST marker, but clients must not reload such playlists as
@@ -4732,13 +4802,10 @@ video.m3u8
     }
 
     #[test]
-    fn rejects_playlist_versions_above_the_supported_ceiling() {
-        // Draft Section 8 assigns QUERYPARAM variable substitution to
-        // version 11 and delta daterange skipping to version 10; Grab
-        // supports the former and rejects the latter downstream, so the
-        // supported ceiling is 11. Versions 12+ (REQ- attributes, non-CC
-        // INSTREAM-ID) remain outside the profile.
-        for version in [12_usize, 99] {
+    fn accepts_supported_playlist_versions_through_version_thirteen() {
+        // Draft Section 8 assigns REQ-* to version 12 and non-closed-caption
+        // INSTREAM-ID to version 13. Higher versions remain outside this profile.
+        for version in [14_usize, 99] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
             );
@@ -4754,7 +4821,7 @@ video.m3u8
                 "master VERSION:{version} must fall back"
             );
         }
-        for version in [7_usize, 9, 11] {
+        for version in [7_usize, 9, 11, 12, 13] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
             );
@@ -4762,7 +4829,54 @@ video.m3u8
                 plan_hls_media_playlist(BASE_URL, body.as_bytes()).is_ok(),
                 "VERSION:{version} remains supported"
             );
+            let master = format!(
+                "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+            );
+            assert!(
+                parse_hls_master_playlist(BASE_URL, master.as_bytes()).is_ok(),
+                "master VERSION:{version} remains supported"
+            );
         }
+    }
+
+    #[test]
+    fn required_attributes_enforce_their_draft_playlist_version() {
+        let req_v11 = b"#EXTM3U\n#EXT-X-VERSION:11\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,REQ-VIDEO-LAYOUT=\"CH-STEREO\"\nspatial.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nvideo.m3u8\n";
+        assert_eq!(
+            parse_hls_master_playlist(BASE_URL, req_v11).err(),
+            Some(ManifestError::UnsupportedPlaylist),
+            "REQ-* attributes require EXT-X-VERSION:12 or higher"
+        );
+
+        let instream_v12 = b"#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio.m3u8\",INSTREAM-ID=\"audio\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n";
+        assert_eq!(
+            parse_hls_master_playlist(BASE_URL, instream_v12).err(),
+            Some(ManifestError::UnsupportedPlaylist),
+            "non-CLOSED-CAPTIONS INSTREAM-ID requires EXT-X-VERSION:13"
+        );
+
+        let instream_v13 = String::from_utf8(instream_v12.to_vec())
+            .expect("fixture is UTF-8")
+            .replace("VERSION:12", "VERSION:13");
+        assert!(
+            parse_hls_master_playlist(BASE_URL, instream_v13.as_bytes()).is_ok(),
+            "version 13 should accept non-caption INSTREAM-ID"
+        );
+
+        let closed_caption_v7 = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"cc\",NAME=\"English\",INSTREAM-ID=\"CC1\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CLOSED-CAPTIONS=\"cc\"\nvideo.m3u8\n";
+        assert!(
+            parse_hls_master_playlist(BASE_URL, closed_caption_v7).is_ok(),
+            "CLOSED-CAPTIONS INSTREAM-ID keeps the earlier version requirement"
+        );
+    }
+
+    #[test]
+    fn extinf_title_text_does_not_trigger_required_attribute_version() {
+        let body = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,REQ-FOO=VALUE\nsegment.ts\n#EXT-X-ENDLIST\n";
+        assert!(
+            plan_hls_media_playlist(BASE_URL, body).is_ok(),
+            "REQ-like text inside an EXTINF title is not an attribute and must not require version 12"
+        );
     }
 
     #[test]
@@ -5120,11 +5234,11 @@ regular.ts
             Err(ManifestError::InvalidDuration)
         ));
 
-        let required_attribute = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-START:TIME-OFFSET=1.5,REQ-FOO=YES\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
-        assert!(matches!(
-            plan_hls_media_playlist(BASE_URL, required_attribute),
-            Err(ManifestError::UnsupportedPlaylist)
-        ));
+        let required_attribute = b"#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-TARGETDURATION:4\n#EXT-X-START:TIME-OFFSET=1.5,REQ-FOO=YES\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
+        let plan = plan_hls_media_playlist(BASE_URL, required_attribute)
+            .expect("unrecognized REQ-* makes EXT-X-START itself ignorable");
+        assert!(plan.local_playlist.start.is_none());
+        assert_eq!(plan.resources.len(), 1);
     }
 
     #[test]
@@ -5625,7 +5739,7 @@ video/1080.m3u8
             r#"REQ-UNSUPPORTED-FEATURE="value""#,
         ] {
             let body = format!(
-                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,{attribute}\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+                "#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,{attribute}\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
             );
             let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes())
                 .unwrap_or_else(|_| panic!("sibling variant must survive {attribute}"));
@@ -5636,8 +5750,8 @@ video/1080.m3u8
                 format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,{attribute}\nvideo.m3u8\n");
             assert_eq!(
                 parse_hls_master_playlist(BASE_URL, only_required.as_bytes()).err(),
-                Some(ManifestError::NoVideoVariants),
-                "a master whose only variant carries {attribute} has no playable variant"
+                Some(ManifestError::UnsupportedPlaylist),
+                "a master whose only variant carries {attribute} has no supported variant"
             );
         }
     }
@@ -5653,7 +5767,7 @@ video/1080.m3u8
             r#"REQ-UNSUPPORTED-FEATURE="value""#,
         ] {
             let body = format!(
-                "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"audio/req.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
+                "#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"audio/req.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
             );
             let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes()).unwrap_or_else(|_| {
                 panic!("sibling rendition and variant must survive {attribute}")
@@ -5672,14 +5786,15 @@ video/1080.m3u8
             );
             assert_eq!(
                 parse_hls_master_playlist(BASE_URL, only_required.as_bytes()).err(),
-                Some(ManifestError::NoVideoVariants),
-                "filtering the only rendition leaves no playable variant for {attribute}"
+                Some(ManifestError::UnsupportedPlaylist),
+                "filtering the only rendition leaves no supported variant for {attribute}"
             );
         }
 
         // An unreferenced REQ-* rendition is simply absent; the variant
         // does not depend on it.
         let unreferenced = br#"#EXTM3U
+#EXT-X-VERSION:12
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs-req",NAME="Req subs",URI="subs/req.m3u8",REQ-UNSUPPORTED-FEATURE="value"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000
 video.m3u8
@@ -5688,6 +5803,21 @@ video.m3u8
             .expect("unreferenced REQ rendition must not fail the master");
         assert_eq!(plan.variants.len(), 1);
         assert!(plan.subtitle_renditions.is_empty());
+
+        // A rejected rendition does not make its GROUP-ID unusable when a
+        // sibling rendition of the same type and group remains supported.
+        let shared_group = br#"#EXTM3U
+#EXT-X-VERSION:12
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Unsupported",URI="audio/unsupported.m3u8",REQ-FEATURE="future"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+video.m3u8
+"#;
+        let plan = parse_hls_master_playlist(BASE_URL, shared_group)
+            .expect("a supported sibling keeps the rendition group usable");
+        assert_eq!(plan.variants.len(), 1);
+        assert_eq!(plan.audio_renditions.len(), 1);
+        assert_eq!(plan.audio_renditions[0].name, "English");
     }
 
     #[test]

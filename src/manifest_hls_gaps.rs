@@ -37,6 +37,12 @@ mod tests {
 
     const BASE_URL: &str = "https://cdn.example.test/path/media.m3u8";
 
+    fn parse_local_playlist(bytes: &[u8]) -> MediaPlaylist {
+        let text = std::str::from_utf8(bytes).expect("local playlist is UTF-8");
+        MediaPlaylist::parse(text, &crate::manifest::BROADCAST_HLS_PARSE_LIMITS)
+            .expect("parse local playlist with broadcast-hls")
+    }
+
     #[test]
     fn complete_playlist_skips_gap_resources_without_fabricating_discontinuities() {
         let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4,\nfirst.ts\n#EXT-X-GAP\n#EXTINF:4,\nunavailable.ts\n#EXTINF:4,\nlast.ts\n#EXT-X-ENDLIST\n";
@@ -60,11 +66,10 @@ mod tests {
         let local_bytes = plan.local_playlist_bytes().expect("local playlist");
         let local_text = String::from_utf8(local_bytes).expect("local playlist is UTF-8");
         assert!(!local_text.contains("#EXT-X-GAP"));
-        let local =
-            m3u8_rs::parse_media_playlist_res(local_text.as_bytes()).expect("parse local playlist");
+        let local = parse_local_playlist(local_text.as_bytes());
         assert_eq!(local.segments.len(), 2);
         assert!(
-            local.segments.iter().all(|segment| !segment.discontinuity),
+            local.segments.iter().all(|segment| !segment.discontinuous),
             "a missing segment alone does not signal a timestamp discontinuity"
         );
     }
@@ -76,11 +81,11 @@ mod tests {
             .expect("discontinuity across a gap should be retained");
 
         let local_bytes = plan.local_playlist_bytes().expect("local playlist");
-        let local = m3u8_rs::parse_media_playlist_res(&local_bytes).expect("parse local playlist");
+        let local = parse_local_playlist(&local_bytes);
         assert_eq!(local.segments.len(), 2);
-        assert!(!local.segments[0].discontinuity);
+        assert!(!local.segments[0].discontinuous);
         assert!(
-            local.segments[1].discontinuity,
+            local.segments[1].discontinuous,
             "the discontinuity before the omitted segment still applies to the next retained segment"
         );
     }
@@ -121,15 +126,15 @@ mod tests {
         let local_text = String::from_utf8(local_bytes).expect("local playlist is UTF-8");
         assert_eq!(local_text.matches("#EXT-X-KEY:").count(), 2);
         assert!(local_text.contains("#EXT-X-KEY:METHOD=NONE"));
-        let local =
-            m3u8_rs::parse_media_playlist_res(local_text.as_bytes()).expect("parse local playlist");
+        let local = parse_local_playlist(local_text.as_bytes());
         assert_eq!(local.segments.len(), 2);
+        let keys = local.segment_keys().expect("resolve identity keys");
         assert_eq!(
-            local.segments[0].key.as_ref().map(|key| key.method.clone()),
-            Some(m3u8_rs::KeyMethod::AES128)
+            keys[0].as_ref().map(|key| key.method),
+            Some(broadcast_hls::EncryptionMethod::Aes128)
         );
         assert!(
-            local.segments[1].key.is_none(),
+            keys[1].is_none(),
             "METHOD=NONE is represented by an explicit key tag, then no active key"
         );
     }
@@ -179,19 +184,19 @@ last.ts
 
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("explicit IV does not depend on the compacted local segment position");
-        let local = m3u8_rs::parse_media_playlist_res(
+        let local = parse_local_playlist(
             &plan
                 .local_playlist_bytes()
                 .expect("serialize local playlist"),
-        )
-        .expect("parse local playlist");
+        );
         assert_eq!(local.segments.len(), 2);
+        let keys = local.segment_keys().expect("resolve identity keys");
+        let mut expected_iv = [0_u8; 16];
+        expected_iv[14] = 0x02;
+        expected_iv[15] = 0xbc;
         assert!(
-            local.segments.iter().all(|segment| {
-                segment.key.as_ref().is_some_and(|key| {
-                    key.iv.as_deref() == Some("0x000000000000000000000000000002bc")
-                })
-            }),
+            keys.iter()
+                .all(|key| key.as_ref().is_some_and(|key| key.iv == Some(expected_iv))),
             "the explicit source IV must be retained on each kept segment"
         );
     }

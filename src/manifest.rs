@@ -7246,6 +7246,66 @@ segment.ts
     }
 
     #[test]
+    fn restored_accumulator_rebases_implicit_aes_iv_and_tracks_following_overlap() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n",
+        )
+        .expect("initial encrypted live snapshot");
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial encrypted snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial encrypted snapshot");
+        let mut restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize encrypted capture"),
+        )
+        .expect("restore encrypted capture before resume");
+
+        let resumed = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:210\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n210.ts\n#EXTINF:4,\n211.ts\n",
+        )
+        .expect("resumed encrypted live snapshot");
+        let update = restored
+            .prepare_update(&resumed)
+            .expect("restored encrypted capture must rebase");
+        assert_eq!(update.new_segments.len(), 2);
+        assert_eq!(
+            update.new_segments[0]
+                .key
+                .as_ref()
+                .and_then(|key| key.iv.as_deref()),
+            Some("0x000000000000000000000000000000d2"),
+            "a resumed implicit IV must be pinned to the source media sequence"
+        );
+        restored
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit rebased encrypted snapshot");
+
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:210\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n210.ts\n#EXTINF:4,\n211.ts\n#EXTINF:4,\n212.ts\n",
+        )
+        .expect("next encrypted snapshot with an overlapping window");
+        let update = restored
+            .prepare_update(&next)
+            .expect("explicit local IVs must reconcile with the source implicit IVs");
+        assert_eq!(update.new_segments.len(), 1);
+        assert_eq!(
+            update.new_segments[0]
+                .key
+                .as_ref()
+                .and_then(|key| key.iv.as_deref()),
+            Some("0x000000000000000000000000000000d4")
+        );
+    }
+
+    #[test]
     fn live_accumulator_restores_identity_tracking_before_a_sequence_renumber() {
         let mut accumulator = HlsLiveAccumulator::new();
         let initial = plan_hls_media_playlist(

@@ -2705,10 +2705,18 @@ video.m3u8
         let mut bundle = init;
         bundle.extend_from_slice(&segment);
         let playlist = format!(
-            "#EXTM3U\n             #EXT-X-VERSION:7\n             #EXT-X-TARGETDURATION:2\n             #EXT-X-MAP:URI=\"bundle.mp4\",BYTERANGE=\"{init_length}@0\"\n             #EXTINF:2.0,\n             #EXT-X-BYTERANGE:{segment_length}@{segment_offset}\n             bundle.mp4\n             #EXT-X-ENDLIST\n",
+            concat!(
+                "#EXTM3U\n",
+                "#EXT-X-VERSION:7\n",
+                "#EXT-X-TARGETDURATION:2\n",
+                "#EXT-X-MAP:URI=\"bundle.mp4\",BYTERANGE=\"{init_length}@0\"\n",
+                "#EXTINF:2.0,\n",
+                "#EXT-X-BYTERANGE:{segment_length}@{segment_offset}\n",
+                "bundle.mp4\n",
+                "#EXT-X-ENDLIST\n",
+            ),
             segment_length = segment.len()
         );
-
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("bind byte-range fMP4 fixture");
@@ -2876,7 +2884,16 @@ video.m3u8
             .expect("encrypt complete HLS media segment");
 
         let playlist = format!(
-            "#EXTM3U\n             #EXT-X-VERSION:3\n             #EXT-X-TARGETDURATION:2\n             #EXT-X-MEDIA-SEQUENCE:{MEDIA_SEQUENCE}\n             #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n             #EXTINF:2.0,\n             segment.ts\n             #EXT-X-ENDLIST\n"
+            concat!(
+                "#EXTM3U\n",
+                "#EXT-X-VERSION:3\n",
+                "#EXT-X-TARGETDURATION:2\n",
+                "#EXT-X-MEDIA-SEQUENCE:{MEDIA_SEQUENCE}\n",
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n",
+                "#EXTINF:2.0,\n",
+                "segment.ts\n",
+                "#EXT-X-ENDLIST\n",
+            )
         );
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await

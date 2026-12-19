@@ -4169,12 +4169,11 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
     let normalized = normalize_hls_media_playlist_type(body)?;
     let text = std::str::from_utf8(&normalized)
         .map_err(|_| ManifestError::Parse("HLS playlist is not valid UTF-8".to_string()))?;
-    let parsed =
-        broadcast_hls::MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|_| {
-            ManifestError::Parse("broadcast-hls rejected the Media Playlist".to_string())
-        })?;
+    let playlist = MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| {
+        ManifestError::Parse(format!("could not parse HLS media playlist: {error}"))
+    })?;
 
-    if parsed.diagnostics.iter().any(|diagnostic| {
+    if playlist.diagnostics.iter().any(|diagnostic| {
         matches!(
             diagnostic.kind,
             broadcast_hls::ParseDiagnosticKind::InvalidProgramDateTime
@@ -4188,298 +4187,22 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
     }
 
     let source_gap_count = body
-        .split(|byte| *byte == b'\n')
+        .split(|byte| *byte == b'\\n')
         .map(|line| line.trim_ascii())
         .filter(|line| *line == b"#EXT-X-GAP")
         .count();
-    let parsed_gap_count = parsed.segments.iter().filter(|segment| segment.gap).count();
+    let parsed_gap_count = playlist.segments.iter().filter(|segment| segment.gap).count();
     if source_gap_count != parsed_gap_count {
         return Err(unsupported_hls_gap(
             "duplicate or unassociated EXT-X-GAP tag",
         ));
     }
 
-    let segment_keys = parsed
-        .segment_key_results()
-        .map_err(|_| ManifestError::UnsupportedEncryption)?;
-    let mut segments = Vec::with_capacity(parsed.segments.len());
-
-    for (segment, key_result) in parsed.segments.iter().zip(segment_keys) {
-        let key_tags = segment.key_tags().collect::<Vec<_>>();
-        let final_tag_is_none = key_tags
-            .iter()
-            .rev()
-            .find_map(|(_, parsed_key)| parsed_key.as_ref().ok())
-            .is_some_and(|key| key.method == broadcast_hls::EncryptionMethod::None);
-        let key = match key_result.map_err(|_| ManifestError::UnsupportedEncryption)? {
-            Some(key) => Some(legacy_hls_key(&key)),
-            None if final_tag_is_none => Some(m3u8_rs::Key {
-                method: KeyMethod::None,
-                uri: None,
-                iv: None,
-                keyformat: None,
-                keyformatversions: None,
-            }),
-            None => None,
-        };
-
-        let program_date_time = segment
-            .program_date_time
-            .as_ref()
-            .map(|value| chrono::DateTime::parse_from_rfc3339(&value.to_string()))
-            .transpose()
-            .map_err(|_| {
-                ManifestError::Parse("invalid EXT-X-PROGRAM-DATE-TIME value".to_string())
-            })?;
-        let mut unknown_tags = segment
-            .pre_tags
-            .iter()
-            .filter(|tag| {
-                !tag.starts_with("#EXT-X-KEY:") && !tag.starts_with("#EXT-X-PROGRAM-DATE-TIME:")
-            })
-            .filter_map(|tag| legacy_hls_ext_tag(tag))
-            .collect::<Vec<_>>();
-        if segment.gap {
-            unknown_tags.push(m3u8_rs::ExtTag {
-                tag: "X-GAP".to_string(),
-                rest: None,
-            });
-        }
-
-        let byte_range = segment.byte_range.as_ref().map(legacy_hls_byte_range);
-        let map = segment.map.as_ref().map(|map| m3u8_rs::Map {
-            uri: map.uri.clone(),
-            byte_range: map.byte_range.as_ref().map(legacy_hls_byte_range),
-            other_attributes: HashMap::new(),
-        });
-        let duration = segment.duration.get();
-        if duration > f64::from(f32::MAX) {
-            return Err(ManifestError::InvalidDuration);
-        }
-        let duration = duration as f32;
-        if !duration.is_finite() {
-            return Err(ManifestError::InvalidDuration);
-        }
-
-        segments.push(MediaSegment {
-            uri: segment.uri.clone(),
-            duration,
-            title: segment.title.clone(),
-            byte_range,
-            discontinuity: segment.discontinuous,
-            key,
-            map,
-            program_date_time,
-            daterange: None,
-            unknown_tags,
-        });
-    }
-
-    let start = parsed.start.as_ref().map(|start| m3u8_rs::Start {
-        time_offset: start.time_offset.get(),
-        precise: start.precise.then_some(true),
-        other_attributes: HashMap::new(),
-    });
-    let playlist_type = parsed
-        .playlist_type
-        .map(|playlist_type| match playlist_type {
-            broadcast_hls::PlaylistType::Vod => PlaylistType::Vod,
-            broadcast_hls::PlaylistType::Event => PlaylistType::Event,
-            other => PlaylistType::Other(other.name().to_string()),
-        });
-    let mut unknown_tags = parsed
-        .extra_tags
-        .iter()
-        .filter_map(|tag| legacy_hls_ext_tag(tag))
-        .collect::<Vec<_>>();
-    for raw_line in body.split(|byte| *byte == b'\n') {
-        let line = raw_line.trim_ascii();
-        if (line.starts_with(b"#EXT-X-PART:") || line.starts_with(b"#EXT-X-SKIP:"))
-            && let Ok(line) = std::str::from_utf8(line)
-            && let Some(tag) = legacy_hls_ext_tag(line)
-        {
-            unknown_tags.push(tag);
-        }
-    }
-
-    Ok(MediaPlaylist {
-        version: (parsed.version > 0).then_some(usize::from(parsed.version)),
-        target_duration: u64::from(parsed.target_duration),
-        media_sequence: parsed.msn.value(),
-        segments,
-        discontinuity_sequence: parsed.discontinuity_sequence,
-        end_list: parsed.endlist,
-        playlist_type,
-        i_frames_only: parsed.iframes_only,
-        start,
-        independent_segments: parsed.independent_segments,
-        unknown_tags,
-    })
-}
-
-/// Normalize the legacy case-insensitive PLAYLIST-TYPE compatibility forms
-/// before the strict broadcast-hls parser. LIVE is not an RFC 8216 playlist
-/// type; its legacy extension is removed and ENDLIST remains authoritative.
-fn normalize_hls_media_playlist_type(body: &[u8]) -> Result<Vec<u8>, ManifestError> {
-    let mut output = Vec::with_capacity(body.len());
-    for line in body.split_inclusive(|byte| *byte == b'\n') {
-        let ending_len = if line.ends_with(b"\r\n") {
-            2
-        } else if line.ends_with(b"\n") || line.ends_with(b"\r") {
-            1
-        } else {
-            0
-        };
-        let content = &line[..line.len() - ending_len];
-        let trimmed = content.trim_ascii();
-        let Some(value) = trimmed.strip_prefix(b"#EXT-X-PLAYLIST-TYPE:") else {
-            output.extend_from_slice(line);
-            continue;
-        };
-
-        let value = value.trim_ascii();
-        let normalized = if value.eq_ignore_ascii_case(b"VOD") {
-            Some(b"VOD".as_slice())
-        } else if value.eq_ignore_ascii_case(b"EVENT") {
-            Some(b"EVENT".as_slice())
-        } else if value.eq_ignore_ascii_case(b"LIVE") {
-            None
-        } else {
-            let value = std::str::from_utf8(value).unwrap_or("<invalid UTF-8>");
-            return Err(ManifestError::UnsupportedPlaylistFeature(format!(
-                "#EXT-X-PLAYLIST-TYPE:{}",
-                value.escape_default()
-            )));
-        };
-
-        if let Some(normalized) = normalized {
-            output.extend_from_slice(b"#EXT-X-PLAYLIST-TYPE:");
-            output.extend_from_slice(normalized);
-        }
-        output.extend_from_slice(&line[line.len() - ending_len..]);
-    }
-    Ok(output)
-}
-
-/// Preserve the legacy fallback when TARGETDURATION is absent.
-/// broadcast-hls requires the tag while the old planning model represented
-/// absence as zero and rejected it as an unsupported playlist.
-fn validate_hls_target_duration(body: &[u8]) -> Result<(), ManifestError> {
-    let present = body
-        .split(|byte| *byte == b'\n')
-        .map(|line| line.trim_ascii())
-        .any(|line| line.starts_with(b"#EXT-X-TARGETDURATION:"));
-    if present {
-        Ok(())
-    } else {
-        Err(ManifestError::UnsupportedPlaylist)
-    }
-}
-
-/// Reject non-finite START offsets before broadcast-hls converts them to its
-/// checked SignedDecimalSeconds type. In 0.11.1 that constructor asserts on
-/// infinities, so hostile input must be screened at Grab's byte boundary.
-fn validate_hls_start_offset(body: &[u8]) -> Result<(), ManifestError> {
-    for raw_line in body.split(|byte| *byte == b'\n') {
-        let line = raw_line.trim_ascii();
-        let Some(attributes) = line.strip_prefix(b"#EXT-X-START:") else {
-            continue;
-        };
-        if let Some(value) = hls_attribute_value(attributes, b"TIME-OFFSET") {
-            let offset = std::str::from_utf8(value)
-                .ok()
-                .and_then(|value| value.parse::<f64>().ok());
-            if offset.is_none_or(|offset| !offset.is_finite()) {
-                return Err(ManifestError::InvalidDuration);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Check cumulative duration before typed parsing. The established planner
-/// uses std::time::Duration and reports cumulative overflow separately from
-/// a single invalid or unrepresentable segment duration.
-fn validate_hls_cumulative_duration(body: &[u8]) -> Result<(), ManifestError> {
-    let mut total_duration = std::time::Duration::ZERO;
-    for raw_line in body.split(|byte| *byte == b'\n') {
-        let line = raw_line.trim_ascii();
-        let Some(attributes) = line.strip_prefix(b"#EXTINF:") else {
-            continue;
-        };
-        let Some(comma) = attributes.iter().position(|byte| *byte == b',') else {
-            return Err(ManifestError::InvalidDuration);
-        };
-        let seconds = std::str::from_utf8(&attributes[..comma])
-            .ok()
-            .and_then(|value| value.parse::<f32>().ok())
-            .filter(|value| value.is_finite() && !value.is_sign_negative())
-            .ok_or(ManifestError::InvalidDuration)?;
-        let duration = std::time::Duration::try_from_secs_f64(f64::from(seconds))
-            .map_err(|_| ManifestError::InvalidDuration)?;
-        total_duration = total_duration
-            .checked_add(duration)
-            .ok_or(ManifestError::DurationOverflow)?;
-    }
-    Ok(())
-}
-
-fn validate_hls_gap_markers(body: &[u8]) -> Result<(), ManifestError> {
-    for line in body.split(|byte| *byte == b'\n') {
-        let line = line.trim_ascii();
-        if line.starts_with(b"#EXT-X-GAP") && line != b"#EXT-X-GAP" {
-            return Err(unsupported_hls_gap("malformed EXT-X-GAP tag"));
-        }
-    }
-    Ok(())
+    Ok(playlist)
 }
 
 fn unsupported_hls_gap(reason: &str) -> ManifestError {
     ManifestError::UnsupportedPlaylistFeature(format!("#EXT-X-GAP: {reason}"))
-}
-
-fn legacy_hls_byte_range(range: &broadcast_hls::SubRange) -> m3u8_rs::ByteRange {
-    m3u8_rs::ByteRange {
-        length: range.length,
-        offset: range.offset,
-    }
-}
-
-fn legacy_hls_ext_tag(line: &str) -> Option<m3u8_rs::ExtTag> {
-    let value = line.strip_prefix("#EXT-")?;
-    let (tag, rest) = value
-        .split_once(':')
-        .map_or((value, None), |(tag, rest)| (tag, Some(rest.to_string())));
-    Some(m3u8_rs::ExtTag {
-        tag: tag.to_string(),
-        rest,
-    })
-}
-
-fn legacy_hls_key(key: &broadcast_hls::SharedKey) -> m3u8_rs::Key {
-    use std::fmt::Write as _;
-
-    let method = match key.method {
-        broadcast_hls::EncryptionMethod::None => KeyMethod::None,
-        broadcast_hls::EncryptionMethod::Aes128 => KeyMethod::AES128,
-        broadcast_hls::EncryptionMethod::SampleAes => KeyMethod::SampleAES,
-        other => KeyMethod::Other(other.name().to_string()),
-    };
-    let iv = key.iv.as_ref().map(|iv| {
-        let mut encoded = String::with_capacity(2 + iv.len() * 2);
-        encoded.push_str("0x");
-        for byte in iv {
-            let _ = write!(encoded, "{byte:02x}");
-        }
-        encoded
-    });
-    m3u8_rs::Key {
-        method,
-        uri: key.uri.clone(),
-        iv,
-        keyformat: key.keyformat.clone(),
-        keyformatversions: key.keyformatversions.clone(),
-    }
 }
 
 /// Parse an HLS media playlist and construct its deterministic fetch plan.

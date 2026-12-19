@@ -1279,6 +1279,12 @@ async fn probe_first_hls_segment(
         } else {
             filename
         };
+        #[cfg(test)]
+        eprintln!(
+            "staged {:?} HLS probe dependency ({} bytes)",
+            resource.kind,
+            bytes.len()
+        );
         tokio::fs::write(temp_dir.path().join(local_filename), &bytes)
             .await
             .ok()?;
@@ -1329,10 +1335,21 @@ async fn probe_first_hls_segment(
     .ok()?
     .ok()?;
     if !output.status.success() {
+        #[cfg(test)]
+        eprintln!(
+            "local HLS ffprobe failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
         return None;
     }
 
-    let mut info = parse_ffprobe_stream_info(&String::from_utf8_lossy(&output.stdout))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Some(mut info) = parse_ffprobe_stream_info(&stdout) else {
+        #[cfg(test)]
+        eprintln!("local HLS ffprobe returned no video stream: {stdout}");
+        return None;
+    };
     if segment_complete {
         info.bandwidth_bps = Some((segment_bytes as f64 * 8.0 / duration).round() as u64);
     }

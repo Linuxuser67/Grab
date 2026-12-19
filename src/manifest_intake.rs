@@ -2810,6 +2810,152 @@ video.m3u8
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn media_playlist_probe_fetches_and_uses_the_aes128_key() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use aws_lc_rs::cipher::{
+            AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
+        };
+        use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+
+        let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
+            eprintln!("skipping encrypted media probe test without an FFmpeg toolchain");
+            return;
+        };
+        let fixture = tempfile::tempdir().expect("create encrypted probe fixture directory");
+        let segment_path = fixture.path().join("generated.ts");
+        let generated = tokio::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=12",
+                "-t",
+                "2",
+                "-an",
+                "-c:v",
+                "mpeg2video",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&segment_path)
+            .output()
+            .await
+            .expect("generate encrypted probe media segment");
+        assert!(
+            generated.status.success(),
+            "FFmpeg TS fixture generation failed: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let plaintext = tokio::fs::read(&segment_path)
+            .await
+            .expect("read generated TS segment");
+
+        const KEY: [u8; 16] = [
+            0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed,
+            0xfe, 0x0f,
+        ];
+        const MEDIA_SEQUENCE: u8 = 42;
+        let mut iv = [0_u8; 16];
+        iv[15] = MEDIA_SEQUENCE;
+        let unbound = UnboundCipherKey::new(&AES_128, &KEY).expect("test AES-128 key");
+        let encrypting =
+            PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("test AES-128 encryptor");
+        let mut ciphertext = plaintext;
+        encrypting
+            .less_safe_encrypt(
+                &mut ciphertext,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(iv)),
+            )
+            .expect("encrypt complete HLS media segment");
+
+        let playlist = format!(
+            "#EXTM3U\n             #EXT-X-VERSION:3\n             #EXT-X-TARGETDURATION:2\n             #EXT-X-MEDIA-SEQUENCE:{MEDIA_SEQUENCE}\n             #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n             #EXTINF:2.0,\n             segment.ts\n             #EXT-X-ENDLIST\n"
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind encrypted media probe fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let accepted =
+                    tokio::time::timeout(Duration::from_secs(2), listener.accept()).await;
+                let Ok(Ok((mut socket, _))) = accepted else {
+                    break;
+                };
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let read =
+                        tokio::time::timeout(Duration::from_secs(2), socket.read(&mut chunk))
+                            .await
+                            .expect("encrypted probe fixture request timed out")
+                            .expect("read encrypted probe fixture request");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let path = String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("fixture request path")
+                    .to_string();
+                let (content_type, payload): (&str, Vec<u8>) = match path.as_str() {
+                    "/media.m3u8" => (
+                        "application/vnd.apple.mpegurl",
+                        playlist.as_bytes().to_vec(),
+                    ),
+                    "/key.bin" => ("application/octet-stream", KEY.to_vec()),
+                    "/segment.ts" => ("video/mp2t", ciphertext.clone()),
+                    _ => panic!("unexpected encrypted probe fixture resource: {path}"),
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                socket
+                    .write_all(header.as_bytes())
+                    .await
+                    .expect("write encrypted probe response header");
+                socket
+                    .write_all(&payload)
+                    .await
+                    .expect("write encrypted probe response body");
+            }
+        });
+
+        let url = format!("http://{address}/media.m3u8");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local encrypted manifest client");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("encrypted media playlist lookup")
+            .expect("encrypted media playlist should produce a lookup");
+        server.await.expect("encrypted media probe fixture task");
+
+        let choices = lookup.choices();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(
+            choices[0].height,
+            Some(64),
+            "the probe must fetch the AES-128 key and let ffprobe use the implicit source-MSN IV: {}",
+            choices[0].label
+        );
+    }
+
     #[test]
     fn manifest_body_sniffing_requires_a_manifest_signature() {
         assert_eq!(

@@ -1536,7 +1536,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
 }
 
 #[tokio::test]
-async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts() {
+async fn incompatible_live_hls_discontinuity_timelines_preserve_video_only() {
     let root = TempRoot::new("live-discontinuity-mismatch");
     let video_dir = root.path().join("video");
     let audio_dir = root.path().join("audio");
@@ -1655,20 +1655,26 @@ async fn incompatible_live_hls_discontinuity_timelines_remove_destination_parts(
     })
     .await;
     assert!(
-        matches!(result, Err(ManifestRunError::Unsupported(_))),
+        result.is_ok(),
         "incompatible live discontinuity timelines must be rejected"
     );
     assert!(
-        !tokio::fs::try_exists(&video_part)
+        tokio::fs::try_exists(&video_part)
             .await
             .expect("inspect video part"),
-        "the video destination part must not survive rejected finalization"
+        "the valid video destination part must survive an audio-only timeline mismatch"
     );
     assert!(
         !tokio::fs::try_exists(&audio_part)
             .await
             .expect("inspect audio part"),
-        "the surviving audio destination part must not survive rejected finalization"
+        "the incompatible audio destination part must not survive video-only finalization"
+    );
+    assert!(
+        !tokio::fs::try_exists(&audio_dir.join("local.m3u8"))
+            .await
+            .expect("inspect audio playlist"),
+        "the incompatible audio playlist must be retired before finalization"
     );
 }
 

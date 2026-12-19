@@ -2685,7 +2685,7 @@ pub(crate) fn parse_hls_master_playlist(
     // those enumerated values before the typed parse and the scan.
     let unquoted = unquote_hls_enumerated_yes_no(expanded);
     let expanded = unquoted.as_deref().unwrap_or(expanded);
-    let autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
+    let mut autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
     let playlist =
         m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
 
@@ -2706,22 +2706,67 @@ pub(crate) fn parse_hls_master_playlist(
     // interpreted. Grab implements none of them, so those variants are
     // skipped — draft Section 4.4.6.2 requires ignoring a variant whose
     // REQ-VIDEO-LAYOUT is unrecognized, tag and URI line alike — instead
-    // of failing the whole master. Rendition REQ-* attributes still
-    // reject the playlist for now.
+    // of failing the whole master. Rendition REQ-* attributes are
+    // handled the same way below.
     master.variants.retain(|variant| {
         !variant
             .other_attributes
             .as_ref()
             .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")))
     });
-    let has_unknown_required_rendition_attribute = master.alternatives.iter().any(|alternative| {
-        alternative
-            .other_attributes
-            .as_ref()
-            .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")))
-    });
-    if has_unknown_required_rendition_attribute {
-        return Err(ManifestError::UnsupportedPlaylist);
+    // Section 6.3.1 ignores a whole tag carrying an unrecognized REQ-*
+    // attribute, so a REQ-* rendition is dropped (keeping the parallel
+    // AUTSELECT scan in sync) and variants referencing its group are
+    // dropped with it. A length mismatch between the scan and the typed
+    // alternatives is left for `validate_hls_rendition_groups` to reject.
+    let mut removed_rendition_groups: HashSet<(&'static str, String)> = HashSet::new();
+    if master.alternatives.len() == autoselect_attribute_values.len() {
+        let mut kept_alternatives = Vec::with_capacity(master.alternatives.len());
+        let mut kept_autoselect = Vec::with_capacity(autoselect_attribute_values.len());
+        for (alternative, autoselect) in master
+            .alternatives
+            .drain(..)
+            .zip(autoselect_attribute_values.drain(..))
+        {
+            let has_required_attribute = alternative
+                .other_attributes
+                .as_ref()
+                .is_some_and(|attributes| {
+                    attributes.keys().any(|name| name.starts_with("REQ-"))
+                });
+            if has_required_attribute {
+                let kind = match &alternative.media_type {
+                    m3u8_rs::AlternativeMediaType::Audio => "AUDIO",
+                    m3u8_rs::AlternativeMediaType::Video => "VIDEO",
+                    m3u8_rs::AlternativeMediaType::Subtitles => "SUBTITLES",
+                    m3u8_rs::AlternativeMediaType::ClosedCaptions => "CLOSED-CAPTIONS",
+                    m3u8_rs::AlternativeMediaType::Other(_) => "OTHER",
+                };
+                removed_rendition_groups.insert((kind, alternative.group_id));
+                continue;
+            }
+            kept_alternatives.push(alternative);
+            kept_autoselect.push(autoselect);
+        }
+        master.alternatives = kept_alternatives;
+        autoselect_attribute_values = kept_autoselect;
+    }
+    if !removed_rendition_groups.is_empty() {
+        master.variants.retain(|variant| {
+            let group_removed = |kind: &'static str, group: &Option<String>| {
+                group.as_ref().is_some_and(|group_id| {
+                    removed_rendition_groups.contains(&(kind, group_id.clone()))
+                })
+            };
+            !group_removed("AUDIO", &variant.audio)
+                && !group_removed("VIDEO", &variant.video)
+                && !group_removed("SUBTITLES", &variant.subtitles)
+                && !matches!(
+                    &variant.closed_captions,
+                    Some(m3u8_rs::ClosedCaptionGroupId::GroupId(group))
+                        if removed_rendition_groups.contains(&("CLOSED-CAPTIONS", group.clone()))
+                )
+        });
     }
     validate_hls_rendition_groups(&master.alternatives, &autoselect_attribute_values)?;
     validate_hls_closed_caption_groups(&master.alternatives, &master.variants)?;

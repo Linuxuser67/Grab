@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use broadcast_hls::{
-    EncryptionMethod, MapTag, MediaKey, MediaPlaylist, MediaSegment, PlaylistType, ProgramDateTime,
+    EncryptionMethod, MapTag, MediaPlaylist, MediaSegment, PlaylistType, ProgramDateTime,
     SharedKey, SharedMap,
 };
 use m3u8_rs::{AlternativeMediaType, Playlist};
@@ -1251,7 +1251,9 @@ impl HlsLiveAccumulator {
             if segment.byte_range.is_some()
                 || segment.pre_tags.iter().any(|tag| {
                     let tag_name = hls_extension_tag_name(tag);
-                    tag_name != "X-KEY" && !is_inert_hls_ad_marker(tag_name)
+                    tag_name != "X-KEY"
+                        && tag_name != "X-MAP"
+                        && !is_inert_hls_ad_marker(tag_name)
                 })
                 || segment
                     .map

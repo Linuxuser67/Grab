@@ -2640,6 +2640,175 @@ video.m3u8
         assert!(choices[0].label.contains("720p"), "{}", choices[0].label);
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn media_playlist_probe_includes_fmp4_init_and_byte_range_resources() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
+            eprintln!("skipping media probe test without an FFmpeg toolchain");
+            return;
+        };
+        let fixture = tempfile::tempdir().expect("create fMP4 probe fixture directory");
+        let playlist_path = fixture.path().join("generated.m3u8");
+        let generated = tokio::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=12",
+                "-t",
+                "2",
+                "-c:v",
+                "mpeg4",
+                "-q:v",
+                "5",
+                "-f",
+                "hls",
+                "-hls_time",
+                "2",
+                "-hls_playlist_type",
+                "vod",
+                "-hls_segment_type",
+                "fmp4",
+                "-hls_fmp4_init_filename",
+                "generated-init.mp4",
+                "-hls_segment_filename",
+            ])
+            .arg(fixture.path().join("generated-%03d.m4s"))
+            .arg(&playlist_path)
+            .output()
+            .await
+            .expect("generate fMP4 media fixture");
+        assert!(
+            generated.status.success(),
+            "FFmpeg fMP4 fixture generation failed: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+
+        let init = tokio::fs::read(fixture.path().join("generated-init.mp4"))
+            .await
+            .expect("read generated fMP4 initialization section");
+        let segment = tokio::fs::read(fixture.path().join("generated-000.m4s"))
+            .await
+            .expect("read generated fMP4 media fragment");
+        assert!(!init.is_empty());
+        assert!(!segment.is_empty());
+
+        // Model a single-file byte-range presentation: both the initialization
+        // section and the media fragment are independent ranges of one object.
+        let init_length = init.len();
+        let segment_offset = init_length;
+        let mut bundle = init;
+        bundle.extend_from_slice(&segment);
+        let playlist = format!(
+            "#EXTM3U\n             #EXT-X-VERSION:7\n             #EXT-X-TARGETDURATION:2\n             #EXT-X-MAP:URI=\"bundle.mp4\",BYTERANGE=\"{init_length}@0\"\n             #EXTINF:2.0,\n             #EXT-X-BYTERANGE:{segment_length}@{segment_offset}\n             bundle.mp4\n             #EXT-X-ENDLIST\n",
+            segment_length = segment.len()
+        );
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind byte-range fMP4 fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let range_requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server_range_requests = range_requests.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let accepted =
+                    tokio::time::timeout(Duration::from_secs(10), listener.accept()).await;
+                let Ok(Ok((mut socket, _))) = accepted else {
+                    break;
+                };
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let read = tokio::time::timeout(Duration::from_secs(10), socket.read(&mut chunk))
+                        .await
+                        .expect("fixture request timed out")
+                        .expect("read fixture request");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("fixture request path");
+                let (status, extra_headers, payload) = if path == "/media.m3u8" {
+                    ("200 OK", String::new(), playlist.as_bytes().to_vec())
+                } else {
+                    let range = request
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("range").then_some(value.trim())
+                        })
+                        .and_then(|value| value.strip_prefix("bytes="))
+                        .expect("resource request must carry a byte range");
+                    let (start, end) = range.split_once('-').expect("valid byte range");
+                    let start = start.parse::<usize>().expect("range start");
+                    let end = end.parse::<usize>().expect("range end");
+                    let payload = bundle
+                        .get(start..=end)
+                        .expect("requested range is within the bundled media")
+                        .to_vec();
+                    server_range_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (
+                        "206 Partial Content",
+                        format!("Content-Range: bytes {start}-{end}/{}\r\n", bundle.len()),
+                        payload,
+                    )
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                socket
+                    .write_all(header.as_bytes())
+                    .await
+                    .expect("write fixture response header");
+                socket
+                    .write_all(&payload)
+                    .await
+                    .expect("write fixture response body");
+            }
+        });
+
+        let url = format!("http://{address}/media.m3u8");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local manifest client");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("media playlist lookup")
+            .expect("media playlist should produce a lookup");
+        server.abort();
+
+        let choices = lookup.choices();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(
+            choices[0].height,
+            Some(64),
+            "the probe must include the fMP4 init section and requested media range: {}",
+            choices[0].label
+        );
+        assert_eq!(
+            range_requests.load(std::sync::atomic::Ordering::Relaxed),
+            2,
+            "the initialization section and media fragment must both be fetched by range"
+        );
+    }
+
     #[test]
     fn manifest_body_sniffing_requires_a_manifest_signature() {
         assert_eq!(

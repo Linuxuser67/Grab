@@ -36,6 +36,9 @@ mod imp {
         pub referer: RefCell<String>,
         #[property(get, set)]
         pub filename: RefCell<String>,
+        /// Response MIME type for opaque direct resources without an extension.
+        #[property(get, set)]
+        pub media_mime_type: RefCell<String>,
         #[property(get, set)]
         pub dest_dir: RefCell<String>,
         #[property(get, set = Self::set_status, builder(DownloadStatus::Queued))]

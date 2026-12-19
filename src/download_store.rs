@@ -317,6 +317,9 @@ pub(crate) struct StoredItem {
     /// Supported older queue versions load; unsupported versions are quarantined.
     #[serde(default)]
     pub(crate) video_source: Option<crate::media_types::VideoSource>,
+    /// Response MIME type for direct resources whose URL has no useful extension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) media_mime_type: Option<String>,
     /// Whether the engine ever started this row (additive, no version bump):
     /// a restored row with bytes at dest resumes instead of refusing as foreign.
     /// `None` = queue file predates the field: keep the legacy resume behavior

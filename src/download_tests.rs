@@ -272,6 +272,7 @@ fn stored_row(url: &str, dest_dir: &str, filename: &str, status: DownloadStatus)
         segments: None,
         selected_files: None,
         output_dir: None,
+        media_mime_type: None,
         video_source: None,
         started: None,
         scheduled_at: None,
@@ -286,6 +287,31 @@ fn stored_row(url: &str, dest_dir: &str, filename: &str, status: DownloadStatus)
         seed_uploaded_bytes: 0,
         seed_uploaded_raw: 0,
     }
+}
+
+#[test]
+fn restored_opaque_mime_type_is_preserved_in_the_queue_snapshot() {
+    let _locks = test_locks();
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let mut stored = stored_row(
+        "https://example.test/api/playback",
+        "/tmp",
+        "playback",
+        DownloadStatus::Paused,
+    );
+    stored.media_mime_type = Some("video/mp4".to_string());
+
+    let item = manager
+        .restore_existing(&stored)
+        .expect("valid opaque media row should restore");
+    assert_eq!(item.media_mime_type(), "video/mp4");
+
+    let serialized = manager
+        .serialize_queue()
+        .expect("restored queue row should serialize");
+    let queue: StoredQueue =
+        serde_json::from_str(&serialized).expect("serialized queue should deserialize");
+    assert_eq!(queue.items[0].media_mime_type.as_deref(), Some("video/mp4"));
 }
 
 #[test]
@@ -1256,6 +1282,7 @@ fn overcap_queue_keeps_active_first() {
             segments: None,
             selected_files: None,
             output_dir: None,
+            media_mime_type: None,
             video_source: None,
             started: None,
             scheduled_at: None,
@@ -1281,6 +1308,7 @@ fn overcap_queue_keeps_active_first() {
             segments: None,
             selected_files: None,
             output_dir: None,
+            media_mime_type: None,
             video_source: None,
             started: None,
             scheduled_at: None,
@@ -1308,6 +1336,7 @@ fn overcap_queue_keeps_active_first() {
             segments: None,
             selected_files: None,
             output_dir: None,
+            media_mime_type: None,
             video_source: None,
             started: None,
             scheduled_at: None,
@@ -1982,6 +2011,7 @@ fn a_fresh_row_never_lands_on_a_dest_side_leftover_staging_dir() {
             segments: None,
             selected_files: None,
             output_dir: None,
+            media_mime_type: None,
             video_source: None,
             started: None,
             scheduled_at: None,
@@ -2007,6 +2037,7 @@ fn a_fresh_row_never_lands_on_a_dest_side_leftover_staging_dir() {
             segments: None,
             selected_files: None,
             output_dir: None,
+            media_mime_type: None,
             video_source: None,
             started: None,
             scheduled_at: None,
@@ -2406,6 +2437,7 @@ fn invalid_native_manifest_source_is_skipped_on_restore() {
         segments: None,
         selected_files: None,
         output_dir: None,
+        media_mime_type: None,
         video_source: Some(crate::media_types::VideoSource::Manifest {
             source: crate::media_types::ManifestSource {
                 url: "https://cdn.example.test/another.mpd".to_string(),
@@ -2467,6 +2499,7 @@ fn mismatched_video_source_dropped_on_restore() {
             segments: None,
             selected_files: None,
             output_dir: None,
+            media_mime_type: None,
             video_source: Some(crate::media_types::VideoSource::Page {
                 page_url: "https://vimeo.com/OTHER".into(),
                 media_url: None,
@@ -2528,6 +2561,7 @@ fn done_video_keeps_page_source_on_restore() {
             segments: None,
             selected_files: None,
             output_dir: None,
+            media_mime_type: None,
             video_source: Some(crate::media_types::VideoSource::Page {
                 page_url: "https://vimeo.com/123456".into(),
                 media_url: None,
@@ -4988,6 +5022,7 @@ fn queue_roundtrip_and_mapping() {
                 segments: None,
                 selected_files: None,
                 output_dir: None,
+                media_mime_type: None,
                 video_source: None,
                 started: None,
                 scheduled_at: None,
@@ -5013,6 +5048,7 @@ fn queue_roundtrip_and_mapping() {
                 segments: None,
                 selected_files: None,
                 output_dir: None,
+                media_mime_type: None,
                 video_source: None,
                 started: None,
                 scheduled_at: None,
@@ -5192,6 +5228,7 @@ fn batch_restore_hundred_done() {
             segments: None,
             selected_files: None,
             output_dir: None,
+            media_mime_type: None,
             video_source: None,
             started: None,
             scheduled_at: None,
@@ -5566,6 +5603,7 @@ fn restore_preserves_intent() {
         segments: None,
         selected_files: None,
         output_dir: None,
+        media_mime_type: None,
         video_source: None,
         // None: this round-trips a legacy queue file through restore.
         started: None,
@@ -6427,6 +6465,7 @@ fn killed_segmented_resume_starts_over() {
                 segments: None,
                 selected_files: None,
                 output_dir: None,
+                media_mime_type: None,
                 video_source: None,
                 started: None,
                 scheduled_at: None,
@@ -11494,6 +11533,7 @@ fn gallery_stored_item(status: DownloadStatus, job: Option<serde_json::Value>) -
         segments: None,
         selected_files: None,
         output_dir: None,
+        media_mime_type: None,
         video_source: None,
         started: None,
         scheduled_at: None,

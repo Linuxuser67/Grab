@@ -1005,32 +1005,26 @@ fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool 
     // within one uninterrupted epoch. A non-zero source DSEQ alone is safe
     // when capture starts in that epoch; only a boundary within the selected
     // window or a change from the committed tail makes raw appending unsafe.
+    let incoming_playlist = plan.local_playlist();
     if plan
-        .local_playlist()
-        .segments
+        .discontinuity_epochs
         .iter()
-        .any(|segment| segment.discontinuity)
+        .any(|epoch| *epoch > incoming_playlist.discontinuity_sequence)
     {
         return false;
     }
-    let Some(incoming_epoch) = crate::manifest::hls_discontinuity_epochs(plan.local_playlist())
-        .ok()
-        .and_then(|epochs| epochs.first().copied())
-    else {
+    let Some(incoming_epoch) = plan.discontinuity_epochs.first().copied() else {
         return false;
     };
     if let Some(captured) = track.accumulator.local_playlist() {
-        if captured
-            .segments
+        let captured_epochs = track.accumulator.discontinuity_epochs();
+        if captured_epochs
             .iter()
-            .any(|segment| segment.discontinuity)
+            .any(|epoch| *epoch > captured.discontinuity_sequence)
         {
             return false;
         }
-        let Some(captured_epoch) = crate::manifest::hls_discontinuity_epochs(captured)
-            .ok()
-            .and_then(|epochs| epochs.last().copied())
-        else {
+        let Some(captured_epoch) = captured_epochs.last().copied() else {
             return false;
         };
         if incoming_epoch != captured_epoch {

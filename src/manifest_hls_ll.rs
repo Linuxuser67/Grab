@@ -361,7 +361,6 @@ struct LlHlsTagFlags {
     delta_update: bool,
     has_ll_hls_tags: bool,
     duplicate_program_date_time: bool,
-    trailing_open_discontinuity: bool,
     raw_part_hold_back_bits: Option<u64>,
     duplicate_part_hold_back: bool,
     invalid_part_hold_back: bool,
@@ -371,8 +370,6 @@ struct LlHlsTagFlags {
 /// to route and construct an LL-HLS plan.
 fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
     const LF: u8 = b'\n';
-    const EXTINF: &[u8] = b"#EXTINF:";
-    const DISCONTINUITY: &[u8] = b"#EXT-X-DISCONTINUITY";
     const PROGRAM_DATE_TIME: &[u8] = b"#EXT-X-PROGRAM-DATE-TIME:";
     let mut flags = LlHlsTagFlags::default();
     let mut pending_program_date_time = false;
@@ -435,17 +432,6 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             }
         }
 
-        // Preserve the old "from the last EXTINF onward" rule, including the
-        // no-EXTINF case (where the whole body was inspected).
-        if raw_line
-            .windows(EXTINF.len())
-            .any(|window| window == EXTINF)
-        {
-            flags.trailing_open_discontinuity = false;
-        }
-        if line.trim_ascii_start() == DISCONTINUITY {
-            flags.trailing_open_discontinuity = true;
-        }
     }
 
     flags
@@ -529,7 +515,7 @@ mod ll_hls_tag_flag_tests {
         assert!(flags.encrypted_media_key);
         assert!(flags.delta_update);
         assert!(flags.has_ll_hls_tags);
-        assert!(flags.trailing_open_discontinuity);
+
     }
 
     #[test]
@@ -556,12 +542,12 @@ mod ll_hls_tag_flag_tests {
     }
 
     #[test]
-    fn latest_extinf_resets_trailing_discontinuity_state() {
-        let flags = scan_ll_hls_tag_flags(
-            b"#EXTM3U\n#EXTINF:1,\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\n#EXT-X-PART:URI=part.m4s,DURATION=0.2\n",
-        );
-
-        assert!(!flags.trailing_open_discontinuity);
+    fn discontinuity_counter_assigns_tags_to_the_next_media_uri() {
+        let body = b"#EXTM3U\n#EXTINF:1,\nfirst.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\nsecond.ts\n#EXT-X-DISCONTINUITY\n";
+        let (counts, trailing) = hls_discontinuity_tag_counts(body)
+            .expect("count all discontinuity tags");
+        assert_eq!(counts, [0, 2]);
+        assert_eq!(trailing, 1);
     }
 
     #[test]
@@ -633,7 +619,7 @@ mod ll_hls_tag_flag_tests {
             b"#EXTINF:1,\n#EXT-X-DISCONTINUITY   \n#EXT-X-PART:URI=part.m4s,DURATION=0.2\n",
         );
 
-        assert!(flags.trailing_open_discontinuity);
+
     }
 }
 
@@ -655,11 +641,20 @@ pub(crate) fn plan_hls_media_playlist(
     let text = std::str::from_utf8(body)
         .map_err(|error| ManifestError::Parse(format!("LL-HLS playlist is not UTF-8: {error}")))?;
     let (parse_text, omitted_report_last_msn) = normalize_missing_rendition_report_last_msn(text);
+    let (discontinuity_tag_counts, trailing_discontinuity_count) =
+        hls_discontinuity_tag_counts(body)?;
     let playlist = LlMediaPlaylist::parse(parse_text.as_ref(), &BROADCAST_HLS_PARSE_LIMITS)
         .map_err(|error| {
             ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
         })?;
-    build_plan(manifest_url, playlist, tag_flags, &omitted_report_last_msn).map(Some)
+    build_plan(
+        manifest_url,
+        playlist,
+        tag_flags,
+        &omitted_report_last_msn,
+        &discontinuity_tag_counts,
+        trailing_discontinuity_count,
+    ).map(Some)
 }
 
 /// Convert broadcast-hls's typed UTC timestamp to m3u8-rs's output date-time type.
@@ -855,11 +850,11 @@ struct LlHlsPlanBuilder {
     plan: PlanAcc,
     map_filenames: HashMap<(String, Option<ManifestByteRange>), String>,
     active_map: Option<broadcast_hls::SharedMap>,
-    pending_discontinuity: bool,
+    current_discontinuity_epoch: u64,
 }
 
 impl LlHlsPlanBuilder {
-    fn new(validated: &ValidatedLlHlsPlaylist) -> Self {
+    fn new(validated: &ValidatedLlHlsPlaylist, initial_epoch: u64) -> Self {
         Self {
             base_url: validated.base_url.clone(),
             source_target_duration: validated.source_target_duration,
@@ -869,12 +864,25 @@ impl LlHlsPlanBuilder {
             plan: PlanAcc::default(),
             map_filenames: HashMap::new(),
             active_map: None,
-            pending_discontinuity: false,
+            current_discontinuity_epoch: initial_epoch,
         }
     }
 
-    fn append_closed_segments(&mut self, playlist: &LlMediaPlaylist) -> Result<(), ManifestError> {
+    fn append_closed_segments(
+        &mut self,
+        playlist: &LlMediaPlaylist,
+        discontinuity_tag_counts: &[u64],
+    ) -> Result<(), ManifestError> {
+        if discontinuity_tag_counts.len() != playlist.segments.len() {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
         for (segment_index, segment) in playlist.segments.iter().enumerate() {
+            self.current_discontinuity_epoch = self.current_discontinuity_epoch
+                .checked_add(discontinuity_tag_counts[segment_index])
+                .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
+            let previous_epoch = self.plan.discontinuity_epochs.last().copied()
+                .unwrap_or(playlist.discontinuity_sequence);
+            let discontinuity = self.current_discontinuity_epoch > previous_epoch;
             let program_date_time = segment
                 .program_date_time
                 .map(output_program_date_time)
@@ -905,7 +913,6 @@ impl LlHlsPlanBuilder {
                 )?;
                 if self.end_list {
                     // Completed presentations omit the gap entirely.
-                    self.pending_discontinuity |= segment.discontinuous;
                     continue;
                 }
                 // Live snapshots retain the gap as a journal unit: a staged
@@ -921,8 +928,7 @@ impl LlHlsPlanBuilder {
                     &mut self.plan.resources,
                     &mut self.map_filenames,
                 )?;
-                let discontinuity = segment.discontinuous || self.pending_discontinuity;
-                self.pending_discontinuity = false;
+                let discontinuity = self.current_discontinuity_epoch > previous_epoch;
                 self.plan.local_segments.push(LocalSegment {
                     uri: filename,
                     duration: media_segment_duration(duration),
@@ -932,14 +938,14 @@ impl LlHlsPlanBuilder {
                     unknown_tags: vec![gap_journal_tag()],
                     ..Default::default()
                 });
+                self.plan.discontinuity_epochs.push(self.current_discontinuity_epoch);
                 self.plan
                     .unit_ids
                     .push(HlsLiveUnitId::Segment(media_sequence));
                 continue;
             }
 
-            let discontinuity = segment.discontinuous || self.pending_discontinuity;
-            self.pending_discontinuity = false;
+            let discontinuity = self.current_discontinuity_epoch > previous_epoch;
             let map = plan_map(
                 &self.base_url,
                 self.active_map.as_ref(),
@@ -971,6 +977,7 @@ impl LlHlsPlanBuilder {
                     program_date_time,
                     ..Default::default()
                 });
+                self.plan.discontinuity_epochs.push(self.current_discontinuity_epoch);
                 self.plan
                     .unit_ids
                     .push(HlsLiveUnitId::Segment(media_sequence));
@@ -999,17 +1006,13 @@ impl LlHlsPlanBuilder {
                     parent_complete: true,
                     map,
                     discontinuity,
+                    discontinuity_epoch: self.current_discontinuity_epoch,
                     independent_segments: playlist.independent_segments,
                     allow_gap: self.end_list,
                     retain_gap: !self.end_list,
                 },
                 &segment.parts,
             )?;
-            if self.plan.local_segments.len() == first_part_position {
-                // All-gap completed segment pushed nothing: carry its
-                // discontinuity forward like the whole-segment-gap branch.
-                self.pending_discontinuity |= discontinuity;
-            }
             if let Some(program_date_time) = program_date_time
                 && let Some(slot) = self.plan.local_segments.get_mut(first_part_position)
             {
@@ -1030,11 +1033,17 @@ impl LlHlsPlanBuilder {
     fn append_open_segment(
         &mut self,
         playlist: &LlMediaPlaylist,
-        open_segment_discontinuity: bool,
+        trailing_discontinuity_count: u64,
     ) -> Result<(), ManifestError> {
         let Some(open) = playlist.open_segment.as_ref() else {
             return Ok(());
         };
+        self.current_discontinuity_epoch = self.current_discontinuity_epoch
+            .checked_add(trailing_discontinuity_count)
+            .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
+        let previous_epoch = self.plan.discontinuity_epochs.last().copied()
+            .unwrap_or(playlist.discontinuity_sequence);
+        let discontinuity = self.current_discontinuity_epoch > previous_epoch;
         let offset =
             u64::try_from(playlist.segments.len()).map_err(|_| ManifestError::DurationOverflow)?;
         let media_sequence = self
@@ -1063,7 +1072,8 @@ impl LlHlsPlanBuilder {
                 part_target: self.part_target,
                 parent_complete: false,
                 map,
-                discontinuity: open_segment_discontinuity,
+                discontinuity,
+                discontinuity_epoch: self.current_discontinuity_epoch,
                 independent_segments: playlist.independent_segments,
                 allow_gap: false,
                 retain_gap: !self.end_list,
@@ -1126,6 +1136,7 @@ impl LlHlsPlanBuilder {
             local_segments,
             unit_ids,
             first_part_independent,
+            discontinuity_epochs,
             ..
         } = self.plan;
         let mut local_playlist = MediaPlaylist {
@@ -1139,6 +1150,14 @@ impl LlHlsPlanBuilder {
             playlist_type: Some(MediaPlaylistType::Vod),
             ..Default::default()
         };
+        if local_playlist.segments.len() != discontinuity_epochs.len() {
+            return Err(ManifestError::UnsupportedPlaylist);
+        }
+        let mut previous_epoch = playlist.discontinuity_sequence;
+        for (segment, epoch) in local_playlist.segments.iter_mut().zip(&discontinuity_epochs) {
+            segment.discontinuity = *epoch > previous_epoch;
+            previous_epoch = *epoch;
+        }
         local_playlist.version = Some(minimum_hls_playlist_version(&local_playlist));
 
         let rendition_reports = parse_rendition_reports(
@@ -1155,6 +1174,7 @@ impl LlHlsPlanBuilder {
             source_target_duration: validated.source_target_duration,
             playlist_received_at: None,
             local_playlist,
+            discontinuity_epochs: discontinuity_epochs.into_boxed_slice(),
             low_latency: Some(crate::manifest::HlsLowLatencyPlan {
                 unit_ids: unit_ids.into_boxed_slice(),
                 part_target: validated.part_target,
@@ -1176,11 +1196,16 @@ fn build_plan(
     playlist: LlMediaPlaylist,
     tag_flags: LlHlsTagFlags,
     omitted_report_last_msn: &[bool],
+    discontinuity_tag_counts: &[u64],
+    trailing_discontinuity_count: u64,
 ) -> Result<HlsPlan, ManifestError> {
+    if discontinuity_tag_counts.len() != playlist.segments.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
     let validated = validate_ll_hls_playlist(manifest_url, &playlist, &tag_flags)?;
-    let mut builder = LlHlsPlanBuilder::new(&validated);
-    builder.append_closed_segments(&playlist)?;
-    builder.append_open_segment(&playlist, tag_flags.trailing_open_discontinuity)?;
+    let mut builder = LlHlsPlanBuilder::new(&validated, playlist.discontinuity_sequence);
+    builder.append_closed_segments(&playlist, discontinuity_tag_counts)?;
+    builder.append_open_segment(&playlist, trailing_discontinuity_count)?;
     builder.finish(&playlist, validated, omitted_report_last_msn)
 }
 
@@ -1216,6 +1241,7 @@ struct PlanAcc {
     local_segments: Vec<LocalSegment>,
     unit_ids: Vec<HlsLiveUnitId>,
     first_part_independent: Option<bool>,
+    discontinuity_epochs: Vec<u64>,
     retained_url_bytes: usize,
 }
 
@@ -1227,6 +1253,7 @@ struct PartContext<'a> {
     parent_complete: bool,
     map: Option<LocalMap>,
     discontinuity: bool,
+    discontinuity_epoch: u64,
     independent_segments: bool,
     allow_gap: bool,
     retain_gap: bool,
@@ -1270,6 +1297,7 @@ impl PlanAcc {
                         unknown_tags: vec![gap_journal_tag()],
                         ..Default::default()
                     });
+                    self.discontinuity_epochs.push(context.discontinuity_epoch);
                     first_kept_part = false;
                     self.unit_ids.push(HlsLiveUnitId::Part {
                         media_sequence: context.media_sequence,
@@ -1342,6 +1370,7 @@ impl PlanAcc {
                 map: context.map.clone(),
                 ..Default::default()
             });
+            self.discontinuity_epochs.push(context.discontinuity_epoch);
             first_kept_part = false;
             self.unit_ids.push(HlsLiveUnitId::Part {
                 media_sequence: context.media_sequence,
@@ -1796,11 +1825,11 @@ pub(super) fn prepare_live_update(
         return Err(ManifestError::LiveUnitIdentityInvalid);
     }
 
-    let snapshot_epochs = crate::manifest::hls_discontinuity_epochs(&snapshot.local_playlist)?;
+    let snapshot_epochs = snapshot.discontinuity_epochs.as_ref();
     let resolved_segments =
         resolve_live_update_segments(existing_segments, &snapshot.local_playlist.segments);
     let classes =
-        classify_live_update_units(ids, &resolved_segments, &snapshot_epochs, existing_index);
+        classify_live_update_units(ids, &resolved_segments, snapshot_epochs, existing_index);
     let first_overlap = classes
         .iter()
         .position(|class| !matches!(class, LiveUnitClass::New));
@@ -1824,7 +1853,7 @@ pub(super) fn prepare_live_update(
         existing_ids,
         ids,
         &resolved_segments,
-        &snapshot_epochs,
+        snapshot_epochs,
         &classes,
         first_index,
     )?;
@@ -1877,6 +1906,41 @@ mod tests {
     use super::*;
 
     const BASE: &str = "https://cdn.example.test/live/index.m3u8";
+
+    #[test]
+    fn repeated_discontinuity_tags_are_preserved_for_ll_hls_parts() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:7
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-PART:DURATION=0.5,URI="10.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="10.1.m4s"
+#EXTINF:1.0,
+10.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-DISCONTINUITY
+#EXT-X-PART:DURATION=0.5,URI="11.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="11.1.m4s"
+#EXTINF:1.0,
+11.m4s
+"#;
+        let plan = plan_hls_media_playlist(BASE, body)
+            .expect("plan repeated-discontinuity LL-HLS playlist")
+            .expect("LL-HLS planner");
+        assert_eq!(plan.discontinuity_epochs.as_ref(), [7, 7, 9, 9]);
+
+        let serialized = plan
+            .local_playlist_bytes()
+            .expect("serialize LL-HLS segment parts");
+        let (counts, trailing) =
+            hls_discontinuity_tag_counts(&serialized).expect("count serialized LL-HLS tags");
+        assert_eq!(counts, [0, 0, 2, 0]);
+        assert_eq!(trailing, 0);
+    }
 
     #[test]
     fn live_part_identity_survives_a_sliding_discontinuity_tag() {

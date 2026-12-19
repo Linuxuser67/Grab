@@ -1892,11 +1892,13 @@ impl HlsLiveAccumulator {
             return None;
         }
 
+        let keys = resolved_hls_segment_keys(playlist).ok()?;
         let mut names = Vec::with_capacity(playlist.segments.len());
-        for segment in &playlist.segments {
+        for (segment, key) in playlist.segments.iter().zip(&keys) {
             if segment.map.is_some()
-                || segment.key.is_some()
+                || key.is_some()
                 || segment.byte_range.is_some()
+                || segment.gap
                 || !is_safe_staged_resource_name(&segment.uri)
             {
                 return None;
@@ -1955,34 +1957,25 @@ impl HlsLiveAccumulator {
             return None;
         }
 
+        let keys = resolved_hls_segment_keys(playlist).ok()?;
         let mut names = Vec::with_capacity(playlist.segments.len());
         let mut has_aes128 = false;
-        for segment in &playlist.segments {
-            if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
-                return None;
-            }
-            if segment.map.is_some()
+        for (segment, key) in playlist.segments.iter().zip(&keys) {
+            if segment.gap
+                || segment.map.is_some()
                 || segment.byte_range.is_some()
                 || !is_safe_staged_resource_name(&segment.uri)
             {
                 return None;
             }
-            match segment.key.as_ref() {
+            match key.as_ref() {
                 None => {}
-                Some(key) if key.method == KeyMethod::None => {}
-                Some(key) if key.method == KeyMethod::AES128 => {
+                Some(key) if key.method == EncryptionMethod::None => {}
+                Some(key) if key.method == EncryptionMethod::Aes128 => {
                     if key
-                        .keyformat
+                        .keyformatversions
                         .as_deref()
-                        .is_some_and(|format| format != "identity")
-                        || key
-                            .keyformatversions
-                            .as_deref()
-                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
-                        || key
-                            .iv
-                            .as_deref()
-                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
+                        .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
                     {
                         return None;
                     }

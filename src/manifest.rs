@@ -940,16 +940,6 @@ impl HlsPlan {
         playlist.segments.truncate(1);
         playlist.endlist = true;
         playlist.playlist_type = None;
-        // ffprobe needs only the completed media segment and its map/key
-        // resources. Do not carry live-edge parts, preload hints, reports or
-        // delta-update state into this finalized one-segment probe playlist.
-        playlist.low_latency = None;
-        playlist.open_segment = None;
-        playlist.rendition_reports.clear();
-        playlist.skip = None;
-        for segment in &mut playlist.segments {
-            segment.parts.clear();
-        }
         let first_segment = playlist
             .segments
             .first_mut()

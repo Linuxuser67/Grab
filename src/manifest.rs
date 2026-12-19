@@ -10024,7 +10024,7 @@ one.ts
     }
 
     #[test]
-    fn rejects_parallel_non_identity_key_tags_for_one_segment() {
+    fn rejects_non_identity_only_keys_but_accepts_identity_alternatives_in_either_order() {
         // A segment whose active key formats are all non-identity remains
         // unsupported by Grab's native fetch/decrypt path.
         let body = br#"#EXTM3U
@@ -10076,7 +10076,9 @@ a.ts
             "the second identity key (last wins) must be planned"
         );
 
-        // Reversed order must reject too, not silently keep the identity key.
+        // KEYFORMAT alternatives may appear in either order. The identity
+        // alternative remains independently usable when an unsupported
+        // vendor format is declared first (draft-22 Section 4.4.4.4).
         let reversed = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4
 #EXT-X-KEY:METHOD=AES-128,URI="vendor.key",KEYFORMAT="com.example.vendor"
@@ -10085,9 +10087,19 @@ a.ts
 a.ts
 #EXT-X-ENDLIST
 "#;
-        assert_eq!(
-            plan_hls_media_playlist(BASE_URL, reversed).err(),
-            Some(ManifestError::UnsupportedEncryption)
+        let plan = plan_hls_media_playlist(BASE_URL, reversed)
+            .expect("identity key remains usable when the vendor alternative comes first");
+        assert!(
+            plan.resources.iter().any(|resource| {
+                resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("identity.key")
+            }),
+            "the identity key must be fetched regardless of alternative declaration order"
+        );
+        assert!(
+            !plan.resources.iter().any(|resource| {
+                resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("vendor.key")
+            }),
+            "Grab must not fetch an unsupported vendor key"
         );
     }
 

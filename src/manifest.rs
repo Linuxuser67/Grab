@@ -1122,6 +1122,7 @@ pub(crate) struct HlsLiveUpdate {
     new_segment_epochs: Vec<u64>,
     referenced_resources: Vec<String>,
     new_resource_names: Vec<String>,
+    missed_source_segments: Option<u64>,
     media_sequence: u64,
     target_duration: u64,
     init_map_encrypted: bool,
@@ -1131,6 +1132,11 @@ pub(crate) struct HlsLiveUpdate {
 }
 
 impl HlsLiveUpdate {
+    /// Source media-sequence numbers omitted while a restored live capture was paused.
+    pub(crate) fn missed_source_segments(&self) -> Option<u64> {
+        self.missed_source_segments
+    }
+
     /// Every local resource name referenced or repaired by the current remote window.
     pub(crate) fn referenced_resource_names(&self) -> impl Iterator<Item = &str> {
         self.referenced_resources.iter().map(String::as_str)
@@ -1428,6 +1434,9 @@ impl HlsLiveAccumulator {
                 retained_segments,
                 &snapshot.local_playlist.segments,
             );
+        let missed_source_segments = expected_next_sequence
+            .filter(|_| can_rebase_restored_gap)
+            .and_then(|expected| snapshot.local_playlist.media_sequence.checked_sub(expected));
         let mut rebased_after_journal_gap = false;
         let (overlap_start, overlap_len) = match standard_live_overlap(
             &self.segment_identities,
@@ -1632,6 +1641,7 @@ impl HlsLiveAccumulator {
             new_segment_epochs,
             referenced_resources,
             new_resource_names,
+            missed_source_segments,
             media_sequence: snapshot.local_playlist.media_sequence,
             target_duration,
             init_map_encrypted,

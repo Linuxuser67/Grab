@@ -3024,7 +3024,7 @@ pub(crate) fn parse_hls_master_playlist(
     // those enumerated values before the typed parse and the scan.
     let unquoted = unquote_hls_enumerated_yes_no(expanded);
     let expanded = unquoted.as_deref().unwrap_or(expanded);
-    let mut autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
+    let autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
     let playlist =
         m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
 
@@ -3647,10 +3647,10 @@ fn strip_ignored_hls_required_tags(
             changed = true;
             if playlist_kind == HlsPlaylistKind::Master && tag == b"#EXT-X-MEDIA" {
                 let kind = match hls_attribute_value(attributes, b"TYPE") {
-                    Some(b"AUDIO") => Some("AUDIO"),
-                    Some(b"VIDEO") => Some("VIDEO"),
-                    Some(b"SUBTITLES") => Some("SUBTITLES"),
-                    Some(b"CLOSED-CAPTIONS") => Some("CLOSED-CAPTIONS"),
+                    Some(value) if value == b"AUDIO" => Some("AUDIO"),
+                    Some(value) if value == b"VIDEO" => Some("VIDEO"),
+                    Some(value) if value == b"SUBTITLES" => Some("SUBTITLES"),
+                    Some(value) if value == b"CLOSED-CAPTIONS" => Some("CLOSED-CAPTIONS"),
                     _ => None,
                 };
                 if let (Some(kind), Some(group)) =
@@ -5881,7 +5881,7 @@ video/1080.m3u8
             r#"REQ-UNSUPPORTED-FEATURE="value""#,
         ] {
             let body = format!(
-                "#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,{attribute}\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+                "#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,{attribute}\n{{$missing}}.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
             );
             let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes())
                 .unwrap_or_else(|_| panic!("sibling variant must survive {attribute}"));
@@ -5909,7 +5909,7 @@ video/1080.m3u8
             r#"REQ-UNSUPPORTED-FEATURE="value""#,
         ] {
             let body = format!(
-                "#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"audio/req.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
+                "#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"{{$missing}}.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
             );
             let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes()).unwrap_or_else(|_| {
                 panic!("sibling rendition and variant must survive {attribute}")

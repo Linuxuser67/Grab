@@ -1293,11 +1293,13 @@ async fn probe_first_hls_segment(
         remaining,
         tokio::process::Command::new(&ffprobe)
             .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .args([
                 "-v",
                 "error",
                 "-protocol_whitelist",
-                "file,crypto,data",
+                "file,crypto",
                 "-allowed_extensions",
                 "ALL",
                 "-select_streams",

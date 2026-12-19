@@ -2690,7 +2690,7 @@ fn write_hls_playlist_with_epochs(
 
     let mut previous_epoch = playlist.discontinuity_sequence;
     let mut segment_index = 0_usize;
-    for line in rendered.split_inclusive('\\n') {
+    for line in rendered.split_inclusive('\n') {
         let tag = line.trim();
         if tag == "#EXT-X-DISCONTINUITY" {
             continue;
@@ -2709,7 +2709,7 @@ fn write_hls_playlist_with_epochs(
                 )
             })?;
             for _ in 0..count {
-                output.write_all(b"#EXT-X-DISCONTINUITY\\n")?;
+                output.write_all(b"#EXT-X-DISCONTINUITY\n")?;
             }
             previous_epoch = epoch;
             segment_index += 1;

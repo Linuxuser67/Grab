@@ -7161,7 +7161,7 @@ segment.ts
         accumulator
             .commit_update_with_budget(update, 0, 0)
             .expect("commit initial snapshot");
-        let restored = HlsLiveAccumulator::from_local_playlist_bytes(
+        let mut restored = HlsLiveAccumulator::from_local_playlist_bytes(
             &accumulator
                 .local_playlist_bytes()
                 .expect("serialize committed capture"),
@@ -7183,7 +7183,6 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXTINF:4,\n211.ts\n#EXTINF:4,\n212.ts\n",
         )
         .expect("live snapshot after the window slid past the journal");
-        let mut restored = restored;
         let update = restored
             .prepare_update(&resumed)
             .expect("resumed capture must continue from the live edge after a forward gap");

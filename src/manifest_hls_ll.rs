@@ -881,6 +881,12 @@ impl LlHlsPlanBuilder {
                 .current_discontinuity_epoch
                 .checked_add(discontinuity_tag_counts[segment_index])
                 .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
+            let previous_epoch = self
+                .plan
+                .discontinuity_epochs
+                .last()
+                .copied()
+                .unwrap_or(playlist.discontinuity_sequence);
             let program_date_time = segment
                 .program_date_time
                 .map(output_program_date_time)

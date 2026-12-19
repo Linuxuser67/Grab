@@ -1413,7 +1413,7 @@ dependencies = [
  "libsecret",
  "m3u8-rs",
  "mp4box",
- "nom 7.1.3",
+ "nom 8.0.0",
  "percent-encoding",
  "pretty_assertions",
  "proptest",

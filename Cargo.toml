@@ -38,7 +38,7 @@ broadcast-core = "=0.1.2"
 # Parse ISO BMFF box trees for structural validation of native fMP4 resources.
 mp4box = { version = "=0.14.0", default-features = false }
 # Parse HLS diagnostics without exposing playlist contents. m3u8-rs exposes nom 7 parser errors.
-nom = "7"
+nom = "8"
 # DASH MPD parsing and serialization; pin the audited 0.1.1 API used by the planner.
 dash-mpd-core = "=0.1.1"
 # Read Representation-level DASH Role elements omitted by the typed MPD model.

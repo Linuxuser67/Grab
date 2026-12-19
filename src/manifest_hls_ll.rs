@@ -1915,8 +1915,7 @@ mod tests {
 
     fn parse_local_playlist(bytes: &[u8]) -> Result<LlMediaPlaylist, String> {
         let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-        LlMediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS)
-            .map_err(|error| error.to_string())
+        LlMediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| error.to_string())
     }
 
     #[test]

@@ -58,6 +58,18 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.6" type="development" date="2026-12-19">
+      <description>
+        <ul>
+          <li>Live captures paused and resumed now continue from the live edge even when the origin window has slid past the recorded journal instead of finalizing early; resumed captures also report skipped source segments and discontinuity-sequence overflow.</li>
+          <li>The quality picker shows friendly codec names (H.264, HEVC, AV1, VP9 and others) instead of raw codec strings, so labels no longer clip, and the video codec is identified independently of CODECS attribute order.</li>
+          <li>Media-playlist probing now handles initialization sections and byte-range resources with a bounded download, and playlist validation follows RFC 8216bis version and required-attribute rules: variants and renditions carrying unsupported REQ-* attributes are skipped instead of failing the whole playlist, and every EXT-X-DISCONTINUITY tag counts toward the discontinuity sequence.</li>
+          <li>Live captures keep the video track even when an audio rendition's discontinuity timeline diverges.</li>
+          <li>Fixed media icons for opaque direct-download rows.</li>
+          <li>Dependency updates (gettext-rs 0.9, psl); yt-dlp stays at 2.11.0 until the MSRV toolchain accepts typed-builder 0.24. Dependabot version updates are now configured.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.5" type="development" date="2026-12-19">
       <description>
         <ul>

@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "grab"
-version = "6.7.1-beta.5"
+version = "6.7.1-beta.6"
 dependencies = [
  "anyhow",
  "aws-lc-rs",

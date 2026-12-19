@@ -613,7 +613,8 @@ mod ll_hls_tag_flag_tests {
 
     #[test]
     fn trailing_whitespace_after_discontinuity_is_counted() {
-        let body = b"#EXTM3U\n#EXTINF:1,\nfirst.ts\n#EXT-X-DISCONTINUITY   \n#EXTINF:1,\nsecond.ts\n";
+        let body =
+            b"#EXTM3U\n#EXTINF:1,\nfirst.ts\n#EXT-X-DISCONTINUITY   \n#EXTINF:1,\nsecond.ts\n";
         let (counts, trailing) =
             hls_discontinuity_tag_counts(body).expect("count whitespace-padded tags");
         assert_eq!(counts, [0, 1]);

@@ -431,7 +431,6 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
                 None => {}
             }
         }
-
     }
 
     flags
@@ -515,7 +514,6 @@ mod ll_hls_tag_flag_tests {
         assert!(flags.encrypted_media_key);
         assert!(flags.delta_update);
         assert!(flags.has_ll_hls_tags);
-
     }
 
     #[test]
@@ -544,8 +542,8 @@ mod ll_hls_tag_flag_tests {
     #[test]
     fn discontinuity_counter_assigns_tags_to_the_next_media_uri() {
         let body = b"#EXTM3U\n#EXTINF:1,\nfirst.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\nsecond.ts\n#EXT-X-DISCONTINUITY\n";
-        let (counts, trailing) = hls_discontinuity_tag_counts(body)
-            .expect("count all discontinuity tags");
+        let (counts, trailing) =
+            hls_discontinuity_tag_counts(body).expect("count all discontinuity tags");
         assert_eq!(counts, [0, 2]);
         assert_eq!(trailing, 1);
     }
@@ -618,8 +616,6 @@ mod ll_hls_tag_flag_tests {
         let flags = scan_ll_hls_tag_flags(
             b"#EXTINF:1,\n#EXT-X-DISCONTINUITY   \n#EXT-X-PART:URI=part.m4s,DURATION=0.2\n",
         );
-
-
     }
 }
 
@@ -654,7 +650,8 @@ pub(crate) fn plan_hls_media_playlist(
         &omitted_report_last_msn,
         &discontinuity_tag_counts,
         trailing_discontinuity_count,
-    ).map(Some)
+    )
+    .map(Some)
 }
 
 /// Convert broadcast-hls's typed UTC timestamp to m3u8-rs's output date-time type.
@@ -877,10 +874,15 @@ impl LlHlsPlanBuilder {
             return Err(ManifestError::UnsupportedPlaylist);
         }
         for (segment_index, segment) in playlist.segments.iter().enumerate() {
-            self.current_discontinuity_epoch = self.current_discontinuity_epoch
+            self.current_discontinuity_epoch = self
+                .current_discontinuity_epoch
                 .checked_add(discontinuity_tag_counts[segment_index])
                 .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
-            let previous_epoch = self.plan.discontinuity_epochs.last().copied()
+            let previous_epoch = self
+                .plan
+                .discontinuity_epochs
+                .last()
+                .copied()
                 .unwrap_or(playlist.discontinuity_sequence);
             let discontinuity = self.current_discontinuity_epoch > previous_epoch;
             let program_date_time = segment
@@ -938,7 +940,9 @@ impl LlHlsPlanBuilder {
                     unknown_tags: vec![gap_journal_tag()],
                     ..Default::default()
                 });
-                self.plan.discontinuity_epochs.push(self.current_discontinuity_epoch);
+                self.plan
+                    .discontinuity_epochs
+                    .push(self.current_discontinuity_epoch);
                 self.plan
                     .unit_ids
                     .push(HlsLiveUnitId::Segment(media_sequence));
@@ -1038,10 +1042,15 @@ impl LlHlsPlanBuilder {
         let Some(open) = playlist.open_segment.as_ref() else {
             return Ok(());
         };
-        self.current_discontinuity_epoch = self.current_discontinuity_epoch
+        self.current_discontinuity_epoch = self
+            .current_discontinuity_epoch
             .checked_add(trailing_discontinuity_count)
             .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
-        let previous_epoch = self.plan.discontinuity_epochs.last().copied()
+        let previous_epoch = self
+            .plan
+            .discontinuity_epochs
+            .last()
+            .copied()
             .unwrap_or(playlist.discontinuity_sequence);
         let discontinuity = self.current_discontinuity_epoch > previous_epoch;
         let offset =
@@ -1154,7 +1163,11 @@ impl LlHlsPlanBuilder {
             return Err(ManifestError::UnsupportedPlaylist);
         }
         let mut previous_epoch = playlist.discontinuity_sequence;
-        for (segment, epoch) in local_playlist.segments.iter_mut().zip(&discontinuity_epochs) {
+        for (segment, epoch) in local_playlist
+            .segments
+            .iter_mut()
+            .zip(&discontinuity_epochs)
+        {
             segment.discontinuity = *epoch > previous_epoch;
             previous_epoch = *epoch;
         }

@@ -1770,13 +1770,15 @@ impl HlsLiveAccumulator {
 
         // Validate the bounded serialized result before mutating the accumulator.
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        write_hls_playlist_with_epochs(&playlist, &committed_epochs, &mut output).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidData {
-                ManifestError::LiveCaptureLimit
-            } else {
-                ManifestError::Serialize
-            }
-        })?;
+        write_hls_playlist_with_epochs(&playlist, &committed_epochs, &mut output).map_err(
+            |error| {
+                if error.kind() == std::io::ErrorKind::InvalidData {
+                    ManifestError::LiveCaptureLimit
+                } else {
+                    ManifestError::Serialize
+                }
+            },
+        )?;
 
         self.target_duration = Some(update.target_duration);
         self.local_playlist = Some(playlist);
@@ -2094,14 +2096,15 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::EmptyPlaylist);
         }
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        write_hls_playlist_with_epochs(playlist, &self.segment_epochs, &mut output)
-            .map_err(|error| {
+        write_hls_playlist_with_epochs(playlist, &self.segment_epochs, &mut output).map_err(
+            |error| {
                 if error.kind() == std::io::ErrorKind::InvalidData {
                     ManifestError::LiveCaptureLimit
                 } else {
                     ManifestError::Serialize
                 }
-            })?;
+            },
+        )?;
         Ok(output.into_inner())
     }
 
@@ -2575,9 +2578,7 @@ impl<'a> LiveHlsResourceCollector<'a> {
 /// RFC 8216bis §6.2.1 increments the discontinuity sequence for every tag,
 /// including consecutive tags before the same URI. The trailing count belongs
 /// to an open LL-HLS segment, when present.
-pub(crate) fn hls_discontinuity_tag_counts(
-    body: &[u8],
-) -> Result<(Vec<u64>, u64), ManifestError> {
+pub(crate) fn hls_discontinuity_tag_counts(body: &[u8]) -> Result<(Vec<u64>, u64), ManifestError> {
     let mut segment_counts = Vec::new();
     let mut pending_count = 0_u64;
 
@@ -2679,9 +2680,7 @@ fn write_hls_playlist_with_epochs(
 
 /// Compute epochs from the parser's boolean representation for tests of legacy playlists.
 #[cfg(test)]
-fn hls_discontinuity_epochs(
-    playlist: &MediaPlaylist,
-) -> Result<Vec<u64>, ManifestError> {
+fn hls_discontinuity_epochs(playlist: &MediaPlaylist) -> Result<Vec<u64>, ManifestError> {
     let mut epoch = playlist.discontinuity_sequence;
     let mut epochs = Vec::with_capacity(playlist.segments.len());
     for segment in &playlist.segments {
@@ -2777,9 +2776,13 @@ fn hls_discontinuity_timelines_match(
         return false;
     };
     let video_has_discontinuity_history = video.discontinuity_sequence != 0
-        || video_epochs.iter().any(|epoch| *epoch > video.discontinuity_sequence);
+        || video_epochs
+            .iter()
+            .any(|epoch| *epoch > video.discontinuity_sequence);
     let audio_has_discontinuity_history = audio.discontinuity_sequence != 0
-        || audio_epochs.iter().any(|epoch| *epoch > audio.discontinuity_sequence);
+        || audio_epochs
+            .iter()
+            .any(|epoch| *epoch > audio.discontinuity_sequence);
 
     if !video_has_discontinuity_history && !audio_has_discontinuity_history {
         return true;
@@ -7307,8 +7310,8 @@ segment.ts
         let serialized = plan
             .local_playlist_bytes()
             .expect("serialize the lossless discontinuity timeline");
-        let (serialized_counts, trailing_count) = hls_discontinuity_tag_counts(&serialized)
-            .expect("count serialized discontinuity tags");
+        let (serialized_counts, trailing_count) =
+            hls_discontinuity_tag_counts(&serialized).expect("count serialized discontinuity tags");
         assert_eq!(serialized_counts, [0, 2, 3]);
         assert_eq!(trailing_count, 0);
 
@@ -7322,7 +7325,6 @@ segment.ts
         assert_eq!(restored_counts, [0, 2, 3]);
         assert_eq!(trailing_count, 0);
     }
-
 
     #[test]
     fn repeated_discontinuity_tags_check_sequence_overflow_per_tag() {
@@ -7346,7 +7348,6 @@ segment.ts
             "DSN overflow must be detected while planning, not reported as a duration overflow"
         );
     }
-
 
     #[test]
     fn live_accumulator_resyncs_after_media_sequence_renumbering() {

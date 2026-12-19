@@ -1240,10 +1240,7 @@ mod tests {
             );
         }
         // Unknown codecs keep the sanitized raw label.
-        assert_eq!(
-            codec_label(Some("xyz1.2.3")).as_deref(),
-            Some("xyz1.2.3")
-        );
+        assert_eq!(codec_label(Some("xyz1.2.3")).as_deref(), Some("xyz1.2.3"));
         assert_eq!(codec_label(None), None);
         assert_eq!(codec_label(Some("")), None);
     }

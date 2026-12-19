@@ -4,6 +4,7 @@
 //! body into validated remote resources and a local playlist description.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 use m3u8_rs::{AlternativeMediaType, KeyMethod, MediaPlaylist, MediaPlaylistType, Playlist};
@@ -410,6 +411,8 @@ pub(crate) struct HlsPlan {
     /// multivariant playlist, when declared there.
     pub(crate) independent_segments: bool,
     local_playlist: MediaPlaylist,
+    /// Per-segment discontinuity sequence numbers, including repeated source tags.
+    pub(crate) discontinuity_epochs: Box<[u64]>,
     /// First-segment probe measured during intake lookup, when available.
     pub(crate) media_probe: Option<MediaProbeInfo>,
 }
@@ -464,19 +467,21 @@ impl HlsPlan {
             HlsLiveAccumulator::from_local_playlist_bytes_provenance(body, provenance)?;
         let playlist_url = parse_manifest_url(manifest_url)?;
         let mut local_playlist = parse_hls_media_playlist(body)?;
+        let source_epochs = hls_discontinuity_epochs_from_body(body, &local_playlist)?;
         // The accumulator journal retains EXT-X-GAP units, but the plan
         // handed to finalization must not point FFmpeg at phantom files:
         // strip gap segments here (the journal itself is untouched),
         // carrying their discontinuity and PDT (shifted past the gap)
         // onto the next kept segment, mirroring the completed-omit path.
         let mut retained_segments = Vec::with_capacity(local_playlist.segments.len());
-        let mut pending_discontinuity = false;
+        let mut retained_epochs = Vec::with_capacity(local_playlist.segments.len());
+        let mut previous_epoch = local_playlist.discontinuity_sequence;
         let mut pending_pdt: Option<chrono::DateTime<chrono::FixedOffset>> = None;
-        for mut segment in std::mem::take(&mut local_playlist.segments) {
+        for (mut segment, epoch) in std::mem::take(&mut local_playlist.segments)
+            .into_iter()
+            .zip(source_epochs)
+        {
             if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
-                if segment.discontinuity {
-                    pending_discontinuity = true;
-                }
                 if let Some(pdt) = segment.program_date_time.take() {
                     let shift = std::time::Duration::try_from_secs_f64(f64::from(
                         segment.duration.max(0.0),
@@ -505,10 +510,9 @@ impl HlsPlan {
                 }
                 continue;
             }
-            if pending_discontinuity {
-                segment.discontinuity = true;
-                pending_discontinuity = false;
-            }
+            segment.discontinuity = epoch > previous_epoch;
+            previous_epoch = epoch;
+            retained_epochs.push(epoch);
             if segment.program_date_time.is_none() {
                 segment.program_date_time = pending_pdt.take();
             } else {
@@ -535,6 +539,7 @@ impl HlsPlan {
             inherited_variables: Vec::new().into_boxed_slice(),
             independent_segments: false,
             local_playlist,
+            discontinuity_epochs: retained_epochs.into_boxed_slice(),
             media_probe: None,
         })
     }
@@ -922,15 +927,24 @@ impl HlsPlan {
     pub(crate) fn has_compatible_discontinuity_epochs(&self, other: &Self) -> bool {
         hls_discontinuity_timelines_match(
             &self.local_playlist,
+            &self.discontinuity_epochs,
             self.is_live,
             &other.local_playlist,
+            &other.discontinuity_epochs,
             other.is_live,
         )
     }
 
     /// Apply stricter synchronization rules to a pair restored from a live capture.
     pub(crate) fn has_compatible_live_discontinuity_epochs(&self, other: &Self) -> bool {
-        hls_discontinuity_timelines_match(&self.local_playlist, true, &other.local_playlist, true)
+        hls_discontinuity_timelines_match(
+            &self.local_playlist,
+            &self.discontinuity_epochs,
+            true,
+            &other.local_playlist,
+            &other.discontinuity_epochs,
+            true,
+        )
     }
 
     /// Local media playlist with source discontinuities retained on their segments.
@@ -944,9 +958,12 @@ impl HlsPlan {
 
     pub(crate) fn local_playlist_bytes(&self) -> Result<Vec<u8>, ManifestError> {
         let mut output = Vec::new();
-        self.local_playlist
-            .write_to(&mut output)
-            .map_err(|_| ManifestError::Serialize)?;
+        write_hls_playlist_with_epochs(
+            &self.local_playlist,
+            &self.discontinuity_epochs,
+            &mut output,
+        )
+        .map_err(|_| ManifestError::Serialize)?;
         Ok(output)
     }
 
@@ -982,9 +999,12 @@ impl HlsPlan {
         }
 
         let mut output = Vec::new();
-        playlist
-            .write_to(&mut output)
-            .map_err(|_| ManifestError::Serialize)?;
+        write_hls_playlist_with_epochs(
+            &playlist,
+            &self.discontinuity_epochs[..segment_count],
+            &mut output,
+        )
+        .map_err(|_| ManifestError::Serialize)?;
         Ok(output)
     }
 }
@@ -1222,7 +1242,7 @@ impl HlsLiveAccumulator {
         }
         let mut seen_resources = HashSet::new();
         let mut seen_key_resources = HashSet::new();
-        let segment_epochs = hls_discontinuity_epochs(&playlist)?;
+        let segment_epochs = hls_discontinuity_epochs_from_body(body, &playlist)?;
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
         for (segment, epoch) in playlist.segments.iter().zip(&segment_epochs) {
             // Gap journal units are inert markers only: a KEY or attributed
@@ -1396,7 +1416,7 @@ impl HlsLiveAccumulator {
         if snapshot.local_playlist.segments.len() > MAX_HLS_LIVE_SEGMENTS {
             return Err(ManifestError::LiveCaptureLimit);
         }
-        let snapshot_epochs = hls_discontinuity_epochs(&snapshot.local_playlist)?;
+        let snapshot_epochs = snapshot.discontinuity_epochs.as_ref();
         let target_duration = snapshot.source_target_duration;
         if target_duration == 0
             || self
@@ -1446,7 +1466,7 @@ impl HlsLiveAccumulator {
             rebased_boundary_index,
             snapshot.local_playlist.media_sequence,
             &snapshot.local_playlist.segments,
-            &snapshot_epochs,
+            snapshot_epochs,
         ) {
             Ok(overlap) => overlap,
             Err(ManifestError::LiveSequenceGap) if can_rebase_restored_gap => {
@@ -1716,9 +1736,7 @@ impl HlsLiveAccumulator {
         let mut previous_epoch = self.segment_epochs.last().copied();
         for (segment, epoch) in new_segments.iter_mut().zip(&update.new_segment_epochs) {
             if let Some(previous) = previous_epoch {
-                if *epoch < previous
-                    || (*epoch > previous && previous.checked_add(1) != Some(*epoch))
-                {
+                if *epoch < previous {
                     return Err(ManifestError::LiveUnitIdentityChanged);
                 }
                 if *epoch > previous {
@@ -1742,6 +1760,8 @@ impl HlsLiveAccumulator {
                 })
             });
         playlist.segments.extend(new_segments.iter().cloned());
+        let mut committed_epochs = self.segment_epochs.clone();
+        committed_epochs.extend(update.new_segment_epochs.iter().copied());
         // Only the new segments can raise the required version: the
         // existing playlist version already carries the max over every
         // previously committed segment.
@@ -1750,7 +1770,7 @@ impl HlsLiveAccumulator {
 
         // Validate the bounded serialized result before mutating the accumulator.
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        playlist.write_to(&mut output).map_err(|error| {
+        write_hls_playlist_with_epochs(&playlist, &committed_epochs, &mut output).map_err(|error| {
             if error.kind() == std::io::ErrorKind::InvalidData {
                 ManifestError::LiveCaptureLimit
             } else {
@@ -1896,6 +1916,11 @@ impl HlsLiveAccumulator {
     /// the live AES-128 transform's per-segment key/IV lookup.
     pub(crate) fn local_playlist(&self) -> Option<&MediaPlaylist> {
         self.local_playlist.as_ref()
+    }
+
+    /// Exact source discontinuity sequence numbers retained for each captured segment.
+    pub(crate) fn discontinuity_epochs(&self) -> &[u64] {
+        &self.segment_epochs
     }
 
     /// Return captured segment names in playlist order when the recording
@@ -2069,13 +2094,14 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::EmptyPlaylist);
         }
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        playlist.write_to(&mut output).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidData {
-                ManifestError::LiveCaptureLimit
-            } else {
-                ManifestError::Serialize
-            }
-        })?;
+        write_hls_playlist_with_epochs(playlist, &self.segment_epochs, &mut output)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::InvalidData {
+                    ManifestError::LiveCaptureLimit
+                } else {
+                    ManifestError::Serialize
+                }
+            })?;
         Ok(output.into_inner())
     }
 
@@ -2544,8 +2570,113 @@ impl<'a> LiveHlsResourceCollector<'a> {
     }
 }
 
-/// Compute each segment's RFC 8216bis Discontinuity Sequence Number.
-pub(crate) fn hls_discontinuity_epochs(
+/// Count raw EXT-X-DISCONTINUITY tags before each media-segment URI.
+/// The trailing count belongs to an open LL-HLS segment, when present.
+pub(crate) fn hls_discontinuity_tag_counts(
+    body: &[u8],
+) -> Result<(Vec<u64>, u64), ManifestError> {
+    let mut segment_counts = Vec::new();
+    let mut pending_count = 0_u64;
+
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        if line == b"#EXT-X-DISCONTINUITY" {
+            pending_count = pending_count
+                .checked_add(1)
+                .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
+        } else if !line.is_empty() && !line.starts_with(b"#") {
+            segment_counts.push(pending_count);
+            pending_count = 0;
+        }
+    }
+
+    Ok((segment_counts, pending_count))
+}
+
+fn hls_discontinuity_epochs_from_counts(
+    initial_epoch: u64,
+    tag_counts: &[u64],
+) -> Result<Vec<u64>, ManifestError> {
+    let mut epoch = initial_epoch;
+    tag_counts
+        .iter()
+        .map(|count| {
+            epoch = epoch
+                .checked_add(*count)
+                .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
+            Ok(epoch)
+        })
+        .collect()
+}
+
+fn hls_discontinuity_epochs_from_body(
+    body: &[u8],
+    playlist: &MediaPlaylist,
+) -> Result<Vec<u64>, ManifestError> {
+    let (tag_counts, _) = hls_discontinuity_tag_counts(body)?;
+    if tag_counts.len() != playlist.segments.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+    hls_discontinuity_epochs_from_counts(playlist.discontinuity_sequence, &tag_counts)
+}
+
+/// Serialize while restoring repeated discontinuity tags lost by m3u8-rs.
+fn write_hls_playlist_with_epochs(
+    playlist: &MediaPlaylist,
+    epochs: &[u64],
+    output: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    if playlist.segments.len() != epochs.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "playlist discontinuity epochs do not match its segments",
+        ));
+    }
+
+    let mut serialized = Vec::new();
+    playlist.write_to(&mut serialized)?;
+    let mut previous_epoch = playlist.discontinuity_sequence;
+    let mut segment_index = 0_usize;
+
+    for line in serialized.split_inclusive(|byte| *byte == b'\n') {
+        let tag = line.trim_ascii();
+        if tag == b"#EXT-X-DISCONTINUITY" {
+            continue;
+        }
+        if tag.starts_with(b"#EXTINF:") {
+            let Some(epoch) = epochs.get(segment_index).copied() else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "serialized playlist has more segments than its epoch vector",
+                ));
+            };
+            let count = epoch.checked_sub(previous_epoch).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "playlist discontinuity epochs move backwards",
+                )
+            })?;
+            for _ in 0..count {
+                output.write_all(b"#EXT-X-DISCONTINUITY\n")?;
+            }
+            previous_epoch = epoch;
+            segment_index += 1;
+        }
+        output.write_all(line)?;
+    }
+
+    if segment_index != epochs.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "serialized playlist has fewer segments than its epoch vector",
+        ));
+    }
+    Ok(())
+}
+
+/// Compute epochs from the parser's boolean representation for tests of legacy playlists.
+#[cfg(test)]
+fn hls_discontinuity_epochs(
     playlist: &MediaPlaylist,
 ) -> Result<Vec<u64>, ManifestError> {
     let mut epoch = playlist.discontinuity_sequence;
@@ -2576,8 +2707,13 @@ struct HlsDiscontinuityTimeline {
 /// Return media-timeline intervals annotated with their discontinuity epochs.
 /// When the first segment has PROGRAM-DATE-TIME, use that absolute clock and
 /// carry it forward through segments without individual date-time tags.
-fn hls_discontinuity_timeline(playlist: &MediaPlaylist) -> Option<HlsDiscontinuityTimeline> {
-    let epochs = hls_discontinuity_epochs(playlist).ok()?;
+fn hls_discontinuity_timeline(
+    playlist: &MediaPlaylist,
+    epochs: &[u64],
+) -> Option<HlsDiscontinuityTimeline> {
+    if playlist.segments.len() != epochs.len() {
+        return None;
+    }
     let first = playlist.segments.first()?;
     let uses_absolute_clock = first.program_date_time.is_some();
     let mut elapsed_micros = 0_i64;
@@ -2587,7 +2723,7 @@ fn hls_discontinuity_timeline(playlist: &MediaPlaylist) -> Option<HlsDiscontinui
         .map(|program_date_time| program_date_time.timestamp_micros());
     let mut intervals = Vec::with_capacity(playlist.segments.len());
 
-    for (segment, epoch) in playlist.segments.iter().zip(epochs) {
+    for (segment, epoch) in playlist.segments.iter().zip(epochs.iter().copied()) {
         let start_micros = if uses_absolute_clock {
             if let Some(program_date_time) = segment.program_date_time.as_ref() {
                 program_date_time.timestamp_micros()
@@ -2621,24 +2757,26 @@ fn hls_discontinuity_timeline(playlist: &MediaPlaylist) -> Option<HlsDiscontinui
 /// common absolute clock cannot be aligned safely and are rejected.
 fn hls_discontinuity_timelines_match(
     video: &MediaPlaylist,
+    video_epochs: &[u64],
     video_is_live: bool,
     audio: &MediaPlaylist,
+    audio_epochs: &[u64],
     audio_is_live: bool,
 ) -> bool {
     if video.segments.is_empty() || audio.segments.is_empty() {
         return false;
     }
 
-    let Some(video_timeline) = hls_discontinuity_timeline(video) else {
+    let Some(video_timeline) = hls_discontinuity_timeline(video, video_epochs) else {
         return false;
     };
-    let Some(audio_timeline) = hls_discontinuity_timeline(audio) else {
+    let Some(audio_timeline) = hls_discontinuity_timeline(audio, audio_epochs) else {
         return false;
     };
     let video_has_discontinuity_history = video.discontinuity_sequence != 0
-        || video.segments.iter().any(|segment| segment.discontinuity);
+        || video_epochs.iter().any(|epoch| *epoch > video.discontinuity_sequence);
     let audio_has_discontinuity_history = audio.discontinuity_sequence != 0
-        || audio.segments.iter().any(|segment| segment.discontinuity);
+        || audio_epochs.iter().any(|epoch| *epoch > audio.discontinuity_sequence);
 
     if !video_has_discontinuity_history && !audio_has_discontinuity_history {
         return true;
@@ -4152,13 +4290,18 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         return Ok(plan);
     }
     let playlist = parse_hls_media_playlist(body)?;
-    let mut plan = build_hls_plan(base_url, playlist)?;
+    let (discontinuity_tag_counts, _) = hls_discontinuity_tag_counts(body)?;
+    let mut plan = build_hls_plan(base_url, playlist, discontinuity_tag_counts)?;
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     plan.independent_segments = master_independent_segments;
     Ok(plan)
 }
 
-fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan, ManifestError> {
+fn build_hls_plan(
+    base_url: Url,
+    mut playlist: MediaPlaylist,
+    discontinuity_tag_counts: Vec<u64>,
+) -> Result<HlsPlan, ManifestError> {
     if let Some(start) = playlist.start.as_ref()
         && !start.time_offset.is_finite()
     {
@@ -4193,6 +4336,13 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
             "playlist exceeds its supported segment limit".to_string(),
         ));
     }
+    if discontinuity_tag_counts.len() != playlist.segments.len() {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+    let source_discontinuity_epochs = hls_discontinuity_epochs_from_counts(
+        playlist.discontinuity_sequence,
+        &discontinuity_tag_counts,
+    )?;
 
     // X-PART and X-SKIP are handled by the LL-HLS planner before reaching this
     // path. If an incomplete or malformed LL-HLS declaration reaches the
@@ -4508,10 +4658,17 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
     }
 
     let mut retained_segments = Vec::with_capacity(playlist.segments.len());
+    let mut retained_epochs = Vec::with_capacity(playlist.segments.len());
     for (index, segment) in playlist.segments.into_iter().enumerate() {
         if !gap_removal.segments[index] {
             retained_segments.push(segment);
+            retained_epochs.push(source_discontinuity_epochs[index]);
         }
+    }
+    let mut previous_epoch = playlist.discontinuity_sequence;
+    for (segment, epoch) in retained_segments.iter_mut().zip(&retained_epochs) {
+        segment.discontinuity = *epoch > previous_epoch;
+        previous_epoch = *epoch;
     }
     playlist.segments = retained_segments;
     if playlist.segments.is_empty() {
@@ -4556,6 +4713,7 @@ fn build_hls_plan(base_url: Url, mut playlist: MediaPlaylist) -> Result<HlsPlan,
         inherited_variables: Vec::new().into_boxed_slice(),
         independent_segments: false,
         local_playlist: playlist,
+        discontinuity_epochs: retained_epochs.into_boxed_slice(),
         media_probe: None,
     })
 }
@@ -7133,18 +7291,59 @@ segment.ts
     }
 
     #[test]
-    fn discontinuity_sequence_overflow_is_not_a_duration_overflow() {
-        let plan = plan_hls_media_playlist(
-            BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:18446744073709551615\n#EXTINF:4,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n",
-        )
-        .expect("maximal discontinuity sequence playlist should plan");
+    fn every_discontinuity_tag_contributes_to_the_following_segment_epoch() {
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:7\n#EXTINF:4,\nfirst.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nsecond.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nthird.ts\n";
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("consecutive discontinuity tags precede the segment they apply to");
         assert_eq!(
-            hls_discontinuity_epochs(&plan.local_playlist).err(),
+            plan.discontinuity_epochs.as_ref(),
+            [7, 9, 12],
+            "DSEQ is the declared base plus every discontinuity tag before each URI"
+        );
+
+        let serialized = plan
+            .local_playlist_bytes()
+            .expect("serialize the lossless discontinuity timeline");
+        let (serialized_counts, trailing_count) = hls_discontinuity_tag_counts(&serialized)
+            .expect("count serialized discontinuity tags");
+        assert_eq!(serialized_counts, [0, 2, 3]);
+        assert_eq!(trailing_count, 0);
+
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(&serialized)
+            .expect("restore the serialized local capture");
+        let restored_bytes = restored
+            .local_playlist_bytes()
+            .expect("serialize the restored local capture");
+        let (restored_counts, trailing_count) = hls_discontinuity_tag_counts(&restored_bytes)
+            .expect("count restored discontinuity tags");
+        assert_eq!(restored_counts, [0, 2, 3]);
+        assert_eq!(trailing_count, 0);
+    }
+
+
+    #[test]
+    fn repeated_discontinuity_tags_check_sequence_overflow_per_tag() {
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:18446744073709551614\n#EXTINF:4,\nfirst.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nsecond.ts\n";
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
             Some(ManifestError::DiscontinuitySequenceOverflow),
-            "DSN overflow must not be reported as a duration overflow"
+            "the second tag overflows DSEQ even though the parser represents only one bool"
         );
     }
+
+    #[test]
+    fn discontinuity_sequence_overflow_is_not_a_duration_overflow() {
+        let result = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:18446744073709551615\n#EXTINF:4,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n",
+        );
+        assert_eq!(
+            result.err(),
+            Some(ManifestError::DiscontinuitySequenceOverflow),
+            "DSN overflow must be detected while planning, not reported as a duration overflow"
+        );
+    }
+
 
     #[test]
     fn live_accumulator_resyncs_after_media_sequence_renumbering() {

@@ -7168,6 +7168,16 @@ segment.ts
         )
         .expect("restore committed capture before resume");
 
+        // A successful poll without new media must not consume the
+        // one-time recovery allowance while the stream is paused.
+        let unchanged = restored
+            .prepare_update(&initial)
+            .expect("unchanged restored snapshot");
+        assert!(unchanged.new_segments.is_empty());
+        restored
+            .commit_update_with_budget(unchanged, 0, 0)
+            .expect("commit unchanged restored snapshot");
+
         let resumed = plan_hls_media_playlist(
             BASE_URL,
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXTINF:4,\n211.ts\n#EXTINF:4,\n212.ts\n",
@@ -7194,6 +7204,17 @@ segment.ts
         assert_eq!(
             hls_discontinuity_epochs(captured).expect("captured segment epochs"),
             [0, 0, 1, 1, 1]
+        );
+
+        let later_gap = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:220\n#EXTINF:4,\n220.ts\n",
+        )
+        .expect("later forward gap after resumed media was committed");
+        assert_eq!(
+            restored.prepare_update(&later_gap).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a committed resumed segment consumes the one-time journal recovery"
         );
     }
 

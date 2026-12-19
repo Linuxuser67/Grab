@@ -6852,6 +6852,28 @@ segment.ts
     }
 
     #[test]
+    fn every_discontinuity_tag_contributes_to_the_following_segment_epoch() {
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:7\n#EXTINF:4,\nfirst.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nsecond.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nthird.ts\n";
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("consecutive discontinuity tags precede the segment they apply to");
+        assert_eq!(
+            plan.discontinuity_epochs.as_ref(),
+            [7, 9, 12],
+            "DSEQ is the declared base plus every discontinuity tag before each URI"
+        );
+    }
+
+    #[test]
+    fn repeated_discontinuity_tags_check_sequence_overflow_per_tag() {
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:18446744073709551614\n#EXTINF:4,\nfirst.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nsecond.ts\n";
+        assert_eq!(
+            plan_hls_media_playlist(BASE_URL, body).err(),
+            Some(ManifestError::DiscontinuitySequenceOverflow),
+            "the second tag overflows DSEQ even though the parser represents only one bool"
+        );
+    }
+
+    #[test]
     fn discontinuity_sequence_overflow_is_not_a_duration_overflow() {
         let plan = plan_hls_media_playlist(
             BASE_URL,

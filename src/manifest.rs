@@ -4362,37 +4362,141 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     Ok(plan)
 }
 
+fn is_identity_hls_key_pre_tag(tag: &str) -> bool {
+    let Some(attributes) = tag.as_bytes().strip_prefix(b"#EXT-X-KEY:") else {
+        return false;
+    };
+    hls_attribute_value(attributes, b"KEYFORMAT")
+        .is_none_or(|value| value.eq_ignore_ascii_case(b"identity"))
+}
+
+fn install_hls_key_pre_tag(
+    segment: &mut MediaSegment,
+    key_tag: Option<String>,
+    clear_transition: bool,
+) {
+    let key_position = segment
+        .pre_tags
+        .iter()
+        .position(|tag| is_identity_hls_key_pre_tag(tag));
+    let map_position = segment
+        .pre_tags
+        .iter()
+        .position(|tag| tag.starts_with("#EXT-X-MAP:"));
+    let insert_before_map = match (key_position, map_position) {
+        (Some(key), Some(map)) => key < map,
+        (Some(_), None) => false,
+        (None, Some(_)) => clear_transition,
+        (None, None) => false,
+    };
+
+    segment
+        .pre_tags
+        .retain(|tag| !tag.starts_with("#EXT-X-KEY:"));
+    let Some(key_tag) = key_tag else {
+        return;
+    };
+    let map_position = segment
+        .pre_tags
+        .iter()
+        .position(|tag| tag.starts_with("#EXT-X-MAP:"));
+    let insert_at = match map_position {
+        Some(position) if insert_before_map => position,
+        Some(position) => position + 1,
+        None => key_position.unwrap_or(segment.pre_tags.len()).min(segment.pre_tags.len()),
+    };
+    segment.pre_tags.insert(insert_at, key_tag);
+}
+
+fn insert_pending_hls_map_pre_tag(
+    segment: &mut MediaSegment,
+    map_tag: String,
+    key_before_map: bool,
+) {
+    if segment
+        .pre_tags
+        .iter()
+        .any(|tag| tag.starts_with("#EXT-X-MAP:"))
+    {
+        return;
+    }
+    let key_position = segment
+        .pre_tags
+        .iter()
+        .position(|tag| is_identity_hls_key_pre_tag(tag));
+    let insert_at = match key_position {
+        Some(position) if key_before_map => position + 1,
+        Some(position) => position,
+        None if key_before_map => 0,
+        None => segment.pre_tags.len(),
+    };
+    segment.pre_tags.insert(insert_at, map_tag);
+}
+
+fn replace_local_hls_map_tag(
+    segment: &mut MediaSegment,
+    filename: &str,
+) -> Result<(), ManifestError> {
+    let Some(tag) = segment
+        .pre_tags
+        .iter_mut()
+        .rev()
+        .find(|tag| tag.starts_with("#EXT-X-MAP:"))
+    else {
+        return Ok(());
+    };
+    let Some(uri_start) = tag.find("URI=") else {
+        return Err(ManifestError::UnsupportedPlaylist);
+    };
+    let value_start = uri_start + "URI=".len();
+    if !tag[value_start..].starts_with('"') {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
+    let value_start = value_start + 1;
+    let Some(value_end_relative) = tag[value_start..].find('"') else {
+        return Err(ManifestError::UnsupportedPlaylist);
+    };
+    let value_end = value_start + value_end_relative;
+    tag.replace_range(value_start..value_end, filename);
+    Ok(())
+}
+
+fn localized_hls_map(
+    source: &SharedMap,
+    filename: String,
+) -> SharedMap {
+    SharedMap::new(MapTag {
+        uri: filename,
+        byte_range: None,
+        extra_attrs: source.extra_attrs.clone(),
+    })
+}
+
 fn build_hls_plan(
     base_url: Url,
     mut playlist: MediaPlaylist,
     discontinuity_tag_counts: Vec<u64>,
 ) -> Result<HlsPlan, ManifestError> {
     if let Some(start) = playlist.start.as_ref()
-        && !start.time_offset.is_finite()
+        && !start.time_offset.get().is_finite()
     {
         return Err(ManifestError::InvalidDuration);
     }
-    // A VOD playlist is immutable by definition. Some servers omit the
-    // redundant ENDLIST marker, but clients must not reload such playlists as
-    // live sources (RFC 8216, Sections 4.3.3.5 and 6.2.1).
+
+    // VOD is immutable by definition, even when the origin omits ENDLIST.
     let declared_vod = playlist.playlist_type == Some(PlaylistType::Vod);
-    let end_list = playlist.end_list || declared_vod;
+    let end_list = playlist.endlist || declared_vod;
     let is_live = !end_list;
-    let source_target_duration = playlist.target_duration;
-    if playlist.i_frames_only || source_target_duration == 0 {
+    let source_target_duration = u64::from(playlist.target_duration);
+    if playlist.iframes_only || source_target_duration == 0 {
         return Err(ManifestError::UnsupportedPlaylist);
     }
-
-    match playlist.playlist_type.as_ref() {
-        Some(PlaylistType::Other(value)) => {
-            return Err(ManifestError::UnsupportedPlaylistFeature(format!(
-                "#EXT-X-PLAYLIST-TYPE:{}",
-                value.escape_default()
-            )));
-        }
-        Some(PlaylistType::Vod) | Some(PlaylistType::Event) | None => {}
+    if !matches!(
+        playlist.playlist_type,
+        Some(PlaylistType::Vod | PlaylistType::Event) | None
+    ) {
+        return Err(ManifestError::UnsupportedPlaylist);
     }
-
     if playlist.segments.is_empty() {
         return Err(ManifestError::EmptyPlaylist);
     }
@@ -4404,61 +4508,41 @@ fn build_hls_plan(
     if discontinuity_tag_counts.len() != playlist.segments.len() {
         return Err(ManifestError::UnsupportedPlaylist);
     }
+
     let source_discontinuity_epochs = hls_discontinuity_epochs_from_counts(
         playlist.discontinuity_sequence,
         &discontinuity_tag_counts,
     )?;
-
-    // X-PART and X-SKIP are handled by the LL-HLS planner before reaching this
-    // path. If an incomplete or malformed LL-HLS declaration reaches the
-    // standard planner, never discard its partial-media or delta semantics.
-    // EXT-X-DATERANGE is inert metadata here: it never affects which media
-    // is fetched, so (like CUE markers) it is ignored rather than preserved.
+    let segment_keys = resolved_hls_segment_keys(&playlist)?;
     reject_unsupported_hls_semantic_tags(
         playlist
-            .unknown_tags
+            .extra_tags
             .iter()
-            .chain(
-                playlist
-                    .segments
-                    .iter()
-                    .flat_map(|segment| segment.unknown_tags.iter()),
-            )
-            .map(|tag| tag.tag.as_str()),
+            .chain(playlist.segments.iter().flat_map(|segment| segment.pre_tags.iter()))
+            .map(|tag| hls_extension_tag_name(tag)),
     )?;
-
-    // RFC 8216, Section 6.3.1: clients ignore genuinely unrecognized tags.
-    // The recognized semantic tags above are handled or rejected explicitly.
     playlist.extra_tags.clear();
 
     let mut resources = Vec::with_capacity(playlist.segments.len());
     let mut retained_url_bytes = 0usize;
     let mut map_filenames: HashMap<(String, Option<ManifestByteRange>), String> = HashMap::new();
     let mut key_filenames: HashMap<String, String> = HashMap::new();
-    // An implicit segment offset is defined only by the immediately preceding
-    // media segment, and only when it was a sub-range of the same resource.
     let mut previous_segment_range: Option<(String, u64)> = None;
-    // m3u8-rs resets these fields after each segment URI. HLS keeps each tag
-    // active until the next tag, so retain the source values separately from
-    // the rewritten per-segment copies below.
-    let mut active_key = None;
-    let mut method_none_active = false;
-    let mut active_map = None;
+    let mut active_map: Option<SharedMap> = None;
+    let mut pending_map_tag: Option<(String, bool)> = None;
+    let mut last_output_key: Option<SharedKey> = None;
     let mut total_duration = Duration::ZERO;
     let mut maximum_segment_duration = 0.0_f64;
-    let mut pending_method_none_reset = false;
     let mut omitted_gap_before = false;
 
     let gap_removal = hls_gaps::plan_gap_removal(&playlist)?;
 
     for (index, segment) in playlist.segments.iter_mut().enumerate() {
-        let sequence_index = u64::try_from(index).map_err(|_| ManifestError::DurationOverflow)?;
         let media_sequence = playlist
-            .media_sequence
-            .checked_add(sequence_index)
+            .msn
+            .value()
+            .checked_add(u64::try_from(index).map_err(|_| ManifestError::DurationOverflow)?)
             .ok_or(ManifestError::DurationOverflow)?;
-        // Use source positions for durable staging names. Omitted gap segments must not
-        // renumber the surviving resources in an EVENT/sequence-based playlist.
         let stable_live_identity = is_live
             || (playlist.playlist_type != Some(PlaylistType::Vod)
                 && playlist.msn.value() > 0);
@@ -4468,93 +4552,46 @@ fn build_hls_plan(
             index
         };
         let skip_gap_segment = gap_removal.segments[index];
-        if segment.unknown_tags.iter().any(|tag| tag.tag == "X-KEY") {
-            return Err(ManifestError::UnsupportedEncryption);
-        }
-        // The active key is cloned per segment below: reject oversized
-        // key URIs here, before any cloning/resolution multiplies them.
-        if segment
-            .key
-            .as_ref()
-            .and_then(|key| key.uri.as_deref())
-            .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
-        {
-            return Err(ManifestError::UnsupportedEncryption);
-        }
-        if skip_gap_segment {
-            segment.unknown_tags.retain(|tag| tag.tag != "X-GAP");
-        } else if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
-            // EXT-X-GAP has media-omission semantics; never treat it as an
-            // ignorable vendor tag when the native gap path did not consume it.
-            return Err(ManifestError::UnsupportedPlaylistFeature(
-                "#EXT-X-GAP".to_string(),
-            ));
-        }
-        // RFC 8216, Section 6.3.1: ignore unrecognized segment tags.
-        // Retain only the known ad markers as inert metadata; they never remove media.
-        segment
-            .unknown_tags
-            .retain(|tag| is_inert_hls_ad_marker(&tag.tag));
+        let source_key = segment_keys[index].as_ref();
+        let source_map_tag = segment
+            .pre_tags
+            .iter()
+            .find(|tag| tag.starts_with("#EXT-X-MAP:"))
+            .cloned();
+        let source_key_position = segment
+            .pre_tags
+            .iter()
+            .position(|tag| is_identity_hls_key_pre_tag(tag));
+        let source_map_position = segment
+            .pre_tags
+            .iter()
+            .position(|tag| tag.starts_with("#EXT-X-MAP:"));
+        let key_before_map = matches!(
+            (source_key_position, source_map_position),
+            (Some(key), Some(map)) if key < map
+        );
 
-        // Preserve the first METHOD=NONE reset on the next kept program
-        // segment if its original boundary was inside an omitted gap.
-        if let Some(key) = segment.key.take() {
-            if key.method == KeyMethod::None {
-                if !method_none_active {
-                    if skip_gap_segment {
-                        pending_method_none_reset = true;
-                    } else {
-                        segment.key = Some(key);
-                        pending_method_none_reset = false;
-                    }
-                } else if pending_method_none_reset && !skip_gap_segment {
-                    segment.key = Some(key);
-                    pending_method_none_reset = false;
-                }
-                active_key = None;
-                method_none_active = true;
-            } else {
-                active_key = Some(key.clone());
-                segment.key = Some(key);
-                method_none_active = false;
-                pending_method_none_reset = false;
-            }
-        } else {
-            segment.key = active_key.clone();
-            if !skip_gap_segment && pending_method_none_reset {
-                segment.key = Some(m3u8_rs::Key {
-                    method: KeyMethod::None,
-                    uri: None,
-                    iv: None,
-                    keyformat: None,
-                    keyformatversions: None,
-                });
-                pending_method_none_reset = false;
-            }
-        }
         if let Some(map) = segment.map.as_ref() {
             active_map = Some(map.clone());
         }
-        segment.map = active_map.clone();
-
-        let segment_duration = segment.duration.get();
-        if !segment_duration.is_finite() || segment_duration.is_sign_negative() {
-            return Err(ManifestError::InvalidDuration);
-        }
-        let duration = Duration::try_from_secs_f64(segment_duration)
-            .map_err(|_| ManifestError::InvalidDuration)?;
-        total_duration = total_duration
-            .checked_add(duration)
-            .ok_or(ManifestError::DurationOverflow)?;
-        if segment_duration.round() > source_target_duration as f64 {
-            return Err(ManifestError::InvalidDuration);
-        }
-
         if skip_gap_segment {
-            // Exact source epochs below carry discontinuities across omitted gaps.
-            // Gap resources are not fetched, so do not apply the native
-            // same-origin guard to their URLs. Preserve byte-range continuation
-            // only when the source URL and range can be parsed safely.
+            if let Some(map_tag) = source_map_tag {
+                pending_map_tag = Some((map_tag, key_before_map));
+            }
+            let segment_duration = segment.duration.get();
+            if !segment_duration.is_finite() || segment_duration.is_sign_negative() {
+                return Err(ManifestError::InvalidDuration);
+            }
+            let duration = Duration::try_from_secs_f64(segment_duration)
+                .map_err(|_| ManifestError::InvalidDuration)?;
+            total_duration = total_duration
+                .checked_add(duration)
+                .ok_or(ManifestError::DurationOverflow)?;
+            if segment_duration.round() > source_target_duration as f64 {
+                return Err(ManifestError::InvalidDuration);
+            }
+            // Preserve implicit byte-range continuation across omitted gaps,
+            // but never fetch or validate the unavailable resource itself.
             previous_segment_range = match segment.byte_range.as_ref() {
                 Some(byte_range) if byte_range.length > 0 => {
                     let resource_url = resolve_hls_media_resource_url(&base_url, &segment.uri)
@@ -4578,16 +4615,34 @@ fn build_hls_plan(
             continue;
         }
 
-        // Removing an earlier segment compacts the local playlist without
-        // changing MEDIA-SEQUENCE. FFmpeg derives an implicit AES-128 IV from
-        // that local sequence plus segment position, so the source IV would
-        // shift for every retained segment after the gap. Keep this combination
-        // on the fallback path unless the origin supplied an explicit IV.
+        if let Some((map_tag, key_before_map)) = pending_map_tag.take() {
+            insert_pending_hls_map_pre_tag(segment, map_tag, key_before_map);
+        }
+        // Keep only inert vendor markers and the ordered MAP marker. KEY tags
+        // are regenerated below from the crate's effective identity-key state.
+        segment.pre_tags.retain(|tag| {
+            tag.starts_with("#EXT-X-MAP:")
+                || is_inert_hls_ad_marker(hls_extension_tag_name(tag))
+        });
+
+        let segment_duration = segment.duration.get();
+        if !segment_duration.is_finite() || segment_duration.is_sign_negative() {
+            return Err(ManifestError::InvalidDuration);
+        }
+        let duration = Duration::try_from_secs_f64(segment_duration)
+            .map_err(|_| ManifestError::InvalidDuration)?;
+        total_duration = total_duration
+            .checked_add(duration)
+            .ok_or(ManifestError::DurationOverflow)?;
+        if segment_duration.round() > source_target_duration as f64 {
+            return Err(ManifestError::InvalidDuration);
+        }
+        maximum_segment_duration = maximum_segment_duration.max(segment_duration);
+
         if omitted_gap_before
-            && segment
-                .key
-                .as_ref()
-                .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+            && source_key.is_some_and(|key| {
+                key.method == EncryptionMethod::Aes128 && key.iv.is_none()
+            })
         {
             return Err(ManifestError::UnsupportedEncryption);
         }
@@ -4618,9 +4673,10 @@ fn build_hls_plan(
             }
         };
 
-        maximum_segment_duration = maximum_segment_duration.max(segment_duration);
-
-        if let Some(map) = segment.map.as_mut() {
+        if let Some(map) = active_map.as_ref() {
+            if has_required_unknown_attributes(&map.extra_attrs) {
+                return Err(ManifestError::UnsupportedPlaylist);
+            }
             let map_url = resolve_hls_media_resource_url(&base_url, &map.uri)?;
             let map_range = map
                 .byte_range
@@ -4646,41 +4702,45 @@ fn build_hls_plan(
                     filename
                 }
             };
-            map.uri = filename;
-            map.byte_range = None;
+            let localized = localized_hls_map(active_map.as_ref().expect("active map"), filename.clone());
+            segment.map = Some(localized);
+            replace_local_hls_map_tag(segment, &filename)?;
+        } else {
+            segment.map = None;
         }
 
-        if let Some(key) = segment.key.as_mut() {
-            if key.method == KeyMethod::None {
+        let mut current_output_key = None;
+        let mut emitted_key_tag = None;
+        let mut clear_transition = false;
+        if let Some(key) = source_key {
+            if key.method == EncryptionMethod::None {
                 if key.uri.is_some()
                     || key.iv.is_some()
                     || key.keyformat.is_some()
                     || key.keyformatversions.is_some()
+                    || has_required_unknown_attributes(&key.extra_attrs)
                 {
                     return Err(ManifestError::UnsupportedEncryption);
                 }
+                clear_transition = last_output_key.is_some();
             } else {
-                if key.method != KeyMethod::AES128 {
-                    return Err(ManifestError::UnsupportedEncryption);
-                }
-                if key
-                    .keyformat
-                    .as_deref()
-                    .is_some_and(|format| format != "identity")
+                if key.method != EncryptionMethod::Aes128
+                    || key
+                        .keyformat
+                        .as_deref()
+                        .is_some_and(|format| format != "identity")
                     || key
                         .keyformatversions
                         .as_deref()
                         .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
-                    || key
-                        .iv
-                        .as_deref()
-                        .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
+                    || has_required_unknown_attributes(&key.extra_attrs)
                 {
                     return Err(ManifestError::UnsupportedEncryption);
                 }
                 let key_uri = key
                     .uri
                     .as_deref()
+                    .filter(|uri| uri.len() <= MAX_KEY_URI_BYTES)
                     .ok_or(ManifestError::UnsupportedEncryption)?;
                 let key_url = resolve_hls_media_resource_url(&base_url, key_uri)?;
                 let key_url_string = key_url.as_str().to_string();
@@ -4699,9 +4759,44 @@ fn build_hls_plan(
                         filename
                     }
                 };
-                key.uri = Some(filename);
+                let same_as_previous = last_output_key.as_ref().is_some_and(|previous| {
+                    previous.method == key.method
+                        && previous.uri.as_deref() == Some(filename.as_str())
+                        && previous.iv == key.iv
+                        && previous.keyformat == key.keyformat
+                        && previous.keyformatversions == key.keyformatversions
+                });
+                if !same_as_previous {
+                    let mut localized_key = (**key).clone();
+                    localized_key.uri = Some(filename);
+                    emitted_key_tag = Some(
+                        localized_key
+                            .to_tag_line()
+                            .map_err(|_| ManifestError::UnsupportedEncryption)?,
+                    );
+                }
+                let mut localized_key = (**key).clone();
+                localized_key.uri = Some(
+                    key_filenames
+                        .get(&key_url_string)
+                        .cloned()
+                        .ok_or(ManifestError::UnsupportedEncryption)?,
+                );
+                current_output_key = Some(SharedKey::new(localized_key));
             }
+        } else {
+            clear_transition = last_output_key.is_some();
         }
+        if emitted_key_tag.is_some() || clear_transition {
+            install_hls_key_pre_tag(
+                segment,
+                emitted_key_tag.or_else(|| clear_transition.then(|| "#EXT-X-KEY:METHOD=NONE".to_string())),
+                clear_transition,
+            );
+        } else {
+            install_hls_key_pre_tag(segment, None, false);
+        }
+        last_output_key = current_output_key;
 
         let filename = resource_filename("segment", Some(resource_index), &segment_url, range);
         resources.push(HlsResource {
@@ -4732,29 +4827,24 @@ fn build_hls_plan(
         return Err(ManifestError::EmptyPlaylist);
     }
 
-    // Preserve checked cumulative-duration validation without storing an
-    // aggregate that the fetch plan and UI no longer consume.
     let _ = total_duration;
-
     let rounded_target_duration = maximum_segment_duration.ceil();
-    if rounded_target_duration > u64::MAX as f64 {
+    if rounded_target_duration > u32::MAX as f64 {
         return Err(ManifestError::DurationOverflow);
     }
-    // RFC 8216 requires the rounded EXTINF duration of every segment to be
-    // no greater than TARGETDURATION for both VOD and live playlists.
     if maximum_segment_duration.round() > source_target_duration as f64 {
         return Err(ManifestError::InvalidDuration);
     }
     if is_live {
-        // Keep the source target unchanged across live playlist reloads.
-        playlist.target_duration = source_target_duration;
+        playlist.target_duration = u32::try_from(source_target_duration)
+            .map_err(|_| ManifestError::DurationOverflow)?;
     } else {
-        playlist.target_duration = rounded_target_duration as u64;
+        playlist.target_duration = rounded_target_duration as u32;
     }
-    // EXT-X-START controls the player's initial playback position. Grab
-    // records the complete playlist, so do not pass this hint to FFmpeg.
     playlist.start = None;
-    playlist.version = Some(minimum_hls_playlist_version(&playlist));
+    playlist.version = playlist
+        .version
+        .max(playlist.computed_version().unwrap_or_default());
     playlist.playlist_type = Some(PlaylistType::Vod);
     playlist.endlist = true;
 

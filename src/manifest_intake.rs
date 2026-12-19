@@ -1315,6 +1315,12 @@ async fn probe_first_hls_segment(
                 "file,crypto",
                 "-allowed_extensions",
                 "ALL",
+                "-probesize",
+                "4194304",
+                "-analyzeduration",
+                "5000000",
+                "-max_alloc",
+                "16777216",
                 "-select_streams",
                 "v:0",
                 "-show_entries",
@@ -1356,7 +1362,7 @@ async fn fetch_hls_probe_resource(
     let range_header = match range_header {
         Some(Some(header)) => Some(header),
         Some(None) => return None,
-        None => None,
+        None => Some(format!("bytes=0-{}", max_bytes.saturating_sub(1))),
     };
     if resource.range.is_some_and(|range| {
         usize::try_from(range.length).map_or(true, |length| length > max_bytes)
@@ -1384,12 +1390,32 @@ async fn fetch_hls_probe_resource(
         return (complete && bytes.len() == expected_length).then_some((bytes, true));
     }
 
-    if !response.status().is_success() {
+    if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        let (start, end, total) = hls_probe_content_range(&response)?;
+        if start != 0 || end < start || end >= u64::try_from(max_bytes).ok()? {
+            return None;
+        }
+        if total.is_some_and(|total| end >= total) {
+            return None;
+        }
+        let expected_length = usize::try_from(end.checked_sub(start)?.checked_add(1)?).ok()?;
+        let (bytes, complete) =
+            read_hls_probe_response(response, max_bytes, Some(expected_length), deadline).await?;
+        if !complete || bytes.len() != expected_length {
+            return None;
+        }
+        let resource_is_complete = total.is_some_and(|total| end.checked_add(1) == Some(total));
+        return Some((bytes, resource_is_complete));
+    }
+
+    if response.status() != reqwest::StatusCode::OK {
         return None;
     }
-    let response_is_complete = response.status() == reqwest::StatusCode::OK;
+    // Some origins ignore Range and return 200. The streaming reader still
+    // stops at max_bytes and drops the response rather than buffering the
+    // remainder. Such a response is complete only when it ends within the cap.
     let (bytes, complete) = read_hls_probe_response(response, max_bytes, None, deadline).await?;
-    Some((bytes, complete && response_is_complete))
+    Some((bytes, complete))
 }
 
 async fn send_hls_probe_request(
@@ -1411,33 +1437,33 @@ async fn send_hls_probe_request(
         .ok()
 }
 
+fn hls_probe_content_range(response: &reqwest::Response) -> Option<(u64, u64, Option<u64>)> {
+    let value = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)?
+        .to_str()
+        .ok()?;
+    let range = value.strip_prefix("bytes ")?;
+    let (actual_range, total) = range.split_once('/')?;
+    let (start, end) = actual_range.split_once('-')?;
+    let start = start.parse::<u64>().ok()?;
+    let end = end.parse::<u64>().ok()?;
+    let total = (total != "*").then(|| total.parse::<u64>().ok()).flatten();
+    if total.is_none() && !range.ends_with("/*") {
+        return None;
+    }
+    Some((start, end, total))
+}
+
 fn hls_probe_content_range_matches(
     response: &reqwest::Response,
     expected: crate::manifest::ManifestByteRange,
 ) -> bool {
-    let Some(value) = response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return false;
-    };
-    let Some(range) = value.strip_prefix("bytes ") else {
-        return false;
-    };
-    let Some((actual_range, _total)) = range.split_once('/') else {
-        return false;
-    };
-    let Some((start, end)) = actual_range.split_once('-') else {
-        return false;
-    };
-    let Some(actual_start) = start.parse::<u64>().ok() else {
-        return false;
-    };
-    let Some(actual_end) = end.parse::<u64>().ok() else {
-        return false;
-    };
-    actual_start == expected.offset && expected.inclusive_end() == Some(actual_end)
+    hls_probe_content_range(response).is_some_and(|(start, end, total)| {
+        start == expected.offset
+            && expected.inclusive_end() == Some(end)
+            && total.is_none_or(|total| end < total)
+    })
 }
 
 async fn read_hls_probe_response(
@@ -2790,20 +2816,37 @@ video.m3u8
                     }
                 }
                 let request = String::from_utf8_lossy(&request);
-                let (content_type, payload): (&str, Vec<u8>) = if request
+                let is_segment = request
                     .lines()
                     .next()
-                    .is_some_and(|line| line.contains("seg0.ts"))
-                {
-                    ("video/mp2t", segment.clone())
-                } else {
-                    (
-                        "application/vnd.apple.mpegurl",
-                        playlist.as_bytes().to_vec(),
-                    )
-                };
+                    .is_some_and(|line| line.contains("seg0.ts"));
+                if is_segment {
+                    assert!(
+                        request
+                            .lines()
+                            .any(|line| { line.eq_ignore_ascii_case("range: bytes=0-4194303") }),
+                        "un-ranged probe resources must use a bounded Range request: {request}"
+                    );
+                }
+                let (status, content_type, payload, content_range): (&str, &str, Vec<u8>, String) =
+                    if is_segment {
+                        let end = segment.len() - 1;
+                        (
+                            "206 Partial Content",
+                            "video/mp2t",
+                            segment.clone(),
+                            format!("Content-Range: bytes 0-{end}/{}\r\n", segment.len()),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            "application/vnd.apple.mpegurl",
+                            playlist.as_bytes().to_vec(),
+                            String::new(),
+                        )
+                    };
                 let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{content_range}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     payload.len()
                 );
                 socket

@@ -3972,8 +3972,8 @@ fn validate_rfc8216_playlist_structure(
             if method == b"NONE" {
                 active_key_methods.clear();
             } else {
-                let keyformat = hls_attribute_value(attributes, b"KEYFORMAT")
-                    .unwrap_or(b"identity");
+                let keyformat =
+                    hls_attribute_value(attributes, b"KEYFORMAT").unwrap_or(b"identity");
                 active_key_methods.insert(keyformat, method);
             }
         }

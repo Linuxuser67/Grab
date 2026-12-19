@@ -576,30 +576,22 @@ impl HlsPlan {
             return false;
         }
 
+        let Ok(keys) = resolved_hls_segment_keys(&self.local_playlist) else {
+            return false;
+        };
         let mut has_aes128 = false;
-        for segment in &self.local_playlist.segments {
-            if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
+        for (segment, key) in self.local_playlist.segments.iter().zip(&keys) {
+            if segment.gap {
                 return false;
             }
-            match segment.key.as_ref() {
-                Some(key) if key.method == KeyMethod::None => {}
-                Some(key) if key.method == KeyMethod::AES128 => {
+            match key.as_ref() {
+                Some(key) if key.method == EncryptionMethod::None => {}
+                Some(key) if key.method == EncryptionMethod::Aes128 => {
                     if key
-                        .keyformat
+                        .keyformatversions
                         .as_deref()
-                        .is_some_and(|format| format != "identity")
-                        || key
-                            .keyformatversions
-                            .as_deref()
-                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
-                        || key
-                            .iv
-                            .as_deref()
-                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
-                        || key
-                            .uri
-                            .as_deref()
-                            .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
+                        .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                        || key.uri.as_deref().is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
                     {
                         return false;
                     }
@@ -665,27 +657,19 @@ impl HlsPlan {
             return false;
         }
 
+        let Ok(keys) = resolved_hls_segment_keys(&self.local_playlist) else {
+            return false;
+        };
         let mut has_aes128 = false;
-        for segment in &self.local_playlist.segments {
-            match segment.key.as_ref() {
-                Some(key) if key.method == KeyMethod::None => {}
-                Some(key) if key.method == KeyMethod::AES128 => {
+        for key in &keys {
+            match key.as_ref() {
+                Some(key) if key.method == EncryptionMethod::None => {}
+                Some(key) if key.method == EncryptionMethod::Aes128 => {
                     if key
-                        .keyformat
+                        .keyformatversions
                         .as_deref()
-                        .is_some_and(|format| format != "identity")
-                        || key
-                            .keyformatversions
-                            .as_deref()
-                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
-                        || key
-                            .iv
-                            .as_deref()
-                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
-                        || key
-                            .uri
-                            .as_deref()
-                            .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
+                        .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                        || key.uri.as_deref().is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
                     {
                         return false;
                     }
@@ -743,12 +727,14 @@ impl HlsPlan {
             return false;
         }
 
-        if self.local_playlist.segments.iter().any(|segment| {
-            segment
-                .key
-                .as_ref()
-                .is_some_and(|key| key.method != KeyMethod::None)
-        }) {
+        let Ok(keys) = resolved_hls_segment_keys(&self.local_playlist) else {
+            return false;
+        };
+        if keys
+            .iter()
+            .flatten()
+            .any(|key| key.method != EncryptionMethod::None)
+        {
             return false;
         }
 
@@ -811,9 +797,10 @@ impl HlsPlan {
     /// byte concatenation is a playable fMP4 stream.
     #[must_use]
     pub(crate) fn single_staged_init_filename(&self) -> Option<&str> {
+        let keys = resolved_hls_segment_keys(&self.local_playlist).ok()?;
         let mut init: Option<&str> = None;
-        for segment in &self.local_playlist.segments {
-            let map_uri = fmp4_segment_init_uri(segment)?;
+        for (segment, key) in self.local_playlist.segments.iter().zip(&keys) {
+            let map_uri = fmp4_segment_init_uri(segment, key.as_ref())?;
             match init {
                 None => init = Some(map_uri),
                 Some(existing) if existing != map_uri => return None,
@@ -2036,13 +2023,14 @@ impl HlsLiveAccumulator {
         if playlist.segments.is_empty() || !self.seen_key_resources.is_empty() {
             return None;
         }
+        let keys = resolved_hls_segment_keys(playlist).ok()?;
         let mut init: Option<&str> = None;
         let mut names = Vec::with_capacity(playlist.segments.len());
-        for segment in &playlist.segments {
+        for (segment, key) in playlist.segments.iter().zip(&keys) {
             if !is_safe_staged_resource_name(&segment.uri) {
                 return None;
             }
-            let map_uri = fmp4_segment_init_uri(segment)?;
+            let map_uri = fmp4_segment_init_uri(segment, key.as_ref())?;
             match init {
                 None => init = Some(map_uri),
                 Some(existing) if existing != map_uri => return None,

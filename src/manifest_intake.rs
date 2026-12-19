@@ -1292,20 +1292,9 @@ async fn probe_first_hls_segment(
     local_playlist.end_list = true;
     local_playlist.playlist_type = None;
     let first_segment = local_playlist.segments.first_mut()?;
-    if let Some(map) = first_segment.map.as_mut()
-        && let Some(byte_range) = map.byte_range.as_mut()
-    {
-        byte_range.offset = Some(0);
-    }
-    if let Some(byte_range) = first_segment.byte_range.as_mut() {
-        byte_range.offset = Some(0);
-    }
+    first_segment.uri.clone_from(&segment_local_filename);
     let mut playlist_bytes = Vec::new();
     local_playlist.write_to(&mut playlist_bytes).ok()?;
-    let playlist_text = std::str::from_utf8(&playlist_bytes).ok()?;
-    let playlist_bytes = playlist_text
-        .replace(segment.uri.as_str(), &segment_local_filename)
-        .into_bytes();
     let playlist_path = temp_dir.path().join("probe.m3u8");
     tokio::fs::write(&playlist_path, playlist_bytes)
         .await

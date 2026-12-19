@@ -9822,8 +9822,7 @@ segment.ts
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("METHOD=NONE clears every active key format before re-keying");
         assert!(plan.resources.iter().any(|resource| {
-            resource.kind == HlsResourceKind::Key
-                && resource.url.path().ends_with("identity.key")
+            resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("identity.key")
         }));
     }
 

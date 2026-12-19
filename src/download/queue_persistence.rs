@@ -307,6 +307,10 @@ impl DownloadManager {
                     selected_files,
                     output_dir,
                     video_source,
+                    media_mime_type: {
+                        let value = it.media_mime_type();
+                        (!value.is_empty()).then_some(value)
+                    },
                     started: Some(self.started.borrow().contains(&it.id())),
                     scheduled_at: {
                         let ts = it.scheduled_at();

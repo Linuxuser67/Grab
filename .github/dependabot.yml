@@ -1,0 +1,25 @@
+# Dependabot version updates.
+# Exact-pinned parser dependencies (broadcast-hls, broadcast-core, mp4box,
+# dash-mpd-core, yt-dlp) are deliberately held: bump them only through a
+# reviewed PR, never here.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns:
+          - "*"

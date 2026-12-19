@@ -9505,11 +9505,36 @@ clear-2.ts
     }
 
     #[test]
-    fn identity_key_remains_effective_alongside_non_identity_keyformats() {
-        // RFC 8216 permits multiple simultaneous EXT-X-KEY tags with distinct
-        // KEYFORMAT values when they represent the same key and METHOD. A later
-        // unsupported format must not shadow the identity AES-128 key.
+    fn media_parser_selects_identity_key_when_multiple_keyformats_apply() {
         let body = br#"#EXTM3U
+#EXT-X-VERSION:5
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-KEY:METHOD=AES-128,URI="keys/identity.key"
+#EXT-X-KEY:METHOD=AES-128,URI="keys/vendor.key",KEYFORMAT="com.example.test"
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
+        let playlist = parse_hls_media_playlist(body)
+            .expect("the media parser should resolve the identity key independently");
+
+        assert_eq!(playlist.segments.len(), 1);
+        let key = playlist.segments[0]
+            .key
+            .as_ref()
+            .expect("identity key applies to the media segment");
+        assert_eq!(key.method, KeyMethod::AES128);
+        assert_eq!(key.uri.as_deref(), Some("keys/identity.key"));
+        assert!(key.keyformat.is_none());
+    }
+
+    #[test]
+    fn media_planner_accepts_parallel_identity_and_non_identity_keyformats() {
+        // RFC 8216 permits multiple KEYFORMATs for one key and one encryption
+        // METHOD; clients ignore formats they do not support.
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:5
 #EXT-X-TARGETDURATION:4
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-KEY:METHOD=AES-128,URI="keys/identity.key"
@@ -9519,7 +9544,7 @@ segment.ts
 #EXT-X-ENDLIST
 "#;
         let plan = plan_hls_media_playlist(BASE_URL, body)
-            .expect("the identity AES-128 key remains effective beside a DRM keyformat");
+            .expect("the supported identity format should remain usable");
 
         let key_urls = plan
             .resources

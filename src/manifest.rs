@@ -3901,7 +3901,10 @@ fn validate_rfc8216_playlist_structure(
     let mut seen_singletons = HashSet::<&[u8]>::new();
     let mut saw_media_segment = false;
     let mut saw_discontinuity = false;
-    let mut key_method_since_uri: Option<Vec<u8>> = None;
+    // Keep one active METHOD per KEYFORMAT. A new tag replaces only that
+    // format; METHOD=NONE clears every active format (RFC 8216bis §4.4.4.4).
+    // The values borrow the bounded source body and never escape this scan.
+    let mut active_key_methods: HashMap<&[u8], &[u8]> = HashMap::new();
     let mut active_key_is_encrypted = false;
     let mut declared_version = None;
     let mut required_version = 1_usize;
@@ -3909,8 +3912,17 @@ fn validate_rfc8216_playlist_structure(
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
         if !line.is_empty() && !line.starts_with(b"#") {
-            // URI line: the next segment starts a fresh key-tag group.
-            key_method_since_uri = None;
+            // Every active KEYFORMAT applies to this segment until replaced
+            // by another tag for that format or cleared by METHOD=NONE.
+            // A single segment cannot be described by two encryption methods.
+            if playlist_kind == HlsPlaylistKind::Media {
+                let mut methods = active_key_methods.values();
+                if let Some(first_method) = methods.next()
+                    && methods.any(|method| method != first_method)
+                {
+                    return Err(ManifestError::UnsupportedEncryption);
+                }
+            }
         }
         if !line.starts_with(b"#EXT") {
             continue;
@@ -3952,18 +3964,17 @@ fn validate_rfc8216_playlist_structure(
             active_key_is_encrypted =
                 hls_attribute_value(attributes, b"METHOD") != Some(&b"NONE"[..]);
 
-            // RFC 8216 permits multiple KEYFORMATs to identify the same key.
-            // They must use one METHOD within this segment; broadcast-hls
-            // resolves the identity KEYFORMAT for Grab's native fetch path.
-            let method = hls_attribute_value(attributes, b"METHOD")
-                .unwrap_or_default()
-                .to_vec();
-            match &key_method_since_uri {
-                None => key_method_since_uri = Some(method),
-                Some(existing) if *existing != method => {
-                    return Err(ManifestError::UnsupportedEncryption);
-                }
-                Some(_) => {}
+            // KEYFORMAT scopes overlap across segment boundaries. Keep the
+            // latest key for each format; the URI check above validates the
+            // methods that are simultaneously active for the next segment.
+            // METHOD=NONE is global and terminates every active format.
+            let method = hls_attribute_value(attributes, b"METHOD").unwrap_or_default();
+            if method == b"NONE" {
+                active_key_methods.clear();
+            } else {
+                let keyformat = hls_attribute_value(attributes, b"KEYFORMAT")
+                    .unwrap_or(b"identity");
+                active_key_methods.insert(keyformat, method);
             }
         }
         if playlist_kind == HlsPlaylistKind::Media

@@ -2738,6 +2738,11 @@ pub(crate) fn enqueue_and_close_async<F>(
     });
 }
 
+struct PlainQueueMetadata<'a> {
+    captions: Vec<crate::extension_server::Caption>,
+    media_mime_type: Option<&'a str>,
+}
+
 /// Queue a probed link as a plain file and collapse the card: the fallback when
 /// extraction finds no playable media on an unlisted page. `Err` when plain intake rejects the URL.
 async fn queue_plain(
@@ -2746,8 +2751,7 @@ async fn queue_plain(
     close_card: &Rc<dyn Fn()>,
     url: &str,
     referer: Option<String>,
-    captions: Vec<crate::extension_server::Caption>,
-    media_mime_type: Option<&str>,
+    metadata: PlainQueueMetadata<'_>,
     scheduled_at: Option<i64>,
 ) -> Result<(), String> {
     let destination = Some(dest.borrow().clone());
@@ -2758,10 +2762,10 @@ async fn queue_plain(
             destination.as_deref(),
             None,
             referer.as_deref(),
-            media_mime_type,
+            metadata.media_mime_type,
         )
         .await?;
-    item.set_handoff_captions(captions);
+    item.set_handoff_captions(metadata.captions);
     apply_scheduled_at(&item, scheduled_at);
     close_card();
     drop(guard);
@@ -4776,8 +4780,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &url,
                                 source_referer.clone(),
-                                handoff_captions_for_url(&step_b, &url),
-                                Some(&media_mime_type),
+                                PlainQueueMetadata {
+                                    captions: handoff_captions_for_url(&step_b, &url),
+                                    media_mime_type: Some(&media_mime_type),
+                                },
                                 scheduled_at_b.get(),
                             )
                             .await
@@ -4909,8 +4915,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &direct,
                                 source_referer.clone(),
-                                handoff_captions_for_url(&step_b, &direct),
-                                None,
+                                PlainQueueMetadata {
+                                    captions: handoff_captions_for_url(&step_b, &direct),
+                                    media_mime_type: None,
+                                },
                                 scheduled_at_b.get(),
                             )
                             .await
@@ -4943,8 +4951,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &url,
                                 source_referer.clone(),
-                                handoff_captions_for_url(&step_b, &url),
-                                None,
+                                PlainQueueMetadata {
+                                    captions: handoff_captions_for_url(&step_b, &url),
+                                    media_mime_type: None,
+                                },
                                 scheduled_at_b.get(),
                             )
                             .await
@@ -5023,8 +5033,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &close_b,
                                 &url,
                                 source_referer.clone(),
-                                handoff_captions_for_url(&step_b, &url),
-                                None,
+                                PlainQueueMetadata {
+                                    captions: handoff_captions_for_url(&step_b, &url),
+                                    media_mime_type: None,
+                                },
                                 scheduled_at_b.get(),
                             )
                             .await

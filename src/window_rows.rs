@@ -532,7 +532,8 @@ pub(crate) fn row_media_with_mime_type(
     }
 }
 
-/// Extension-only wrapper retained for callers that do not have response metadata.
+/// Extension-only wrapper used by tests that exercise filename classification.
+#[cfg(test)]
 pub(crate) fn row_media(
     live: bool,
     audio_only: bool,

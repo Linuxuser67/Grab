@@ -5279,16 +5279,46 @@ video/1080.m3u8
     }
 
     #[test]
-    fn unknown_required_rendition_attributes_fall_back_instead_of_being_ignored() {
-        let body = br#"#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",URI="audio/en.m3u8",REQ-UNSUPPORTED-FEATURE="value"
-#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+    fn required_rendition_attributes_skip_rendition_and_dependent_variants() {
+        // Section 6.3.1 forward-compatibility: a tag carrying an
+        // unrecognized REQ-* attribute must be ignored. For EXT-X-MEDIA
+        // that drops the rendition, and variants referencing its group
+        // can no longer be selected either.
+        for attribute in [
+            r#"REQ-VIDEO-LAYOUT="CH-STEREO""#,
+            r#"REQ-UNSUPPORTED-FEATURE="value""#,
+        ] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"audio/req.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
+            );
+            let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes())
+                .unwrap_or_else(|_| panic!("sibling rendition and variant must survive {attribute}"));
+            assert_eq!(plan.variants.len(), 1, "only the dependent variant is skipped");
+            assert!(plan.variants[0].url.path().ends_with("video.m3u8"));
+            assert_eq!(plan.audio_renditions.len(), 1);
+            assert_eq!(plan.audio_renditions[0].group_id, "audio");
+
+            let only_required = format!(
+                "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\",{attribute}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
+            );
+            assert_eq!(
+                parse_hls_master_playlist(BASE_URL, only_required.as_bytes()).err(),
+                Some(ManifestError::NoVideoVariants),
+                "filtering the only rendition leaves no playable variant for {attribute}"
+            );
+        }
+
+        // An unreferenced REQ-* rendition is simply absent; the variant
+        // does not depend on it.
+        let unreferenced = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs-req",NAME="Req subs",URI="subs/req.m3u8",REQ-UNSUPPORTED-FEATURE="value"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
 video.m3u8
 "#;
-        assert_eq!(
-            parse_hls_master_playlist(BASE_URL, body).err(),
-            Some(ManifestError::UnsupportedPlaylist)
-        );
+        let plan = parse_hls_master_playlist(BASE_URL, unreferenced)
+            .expect("unreferenced REQ rendition must not fail the master");
+        assert_eq!(plan.variants.len(), 1);
+        assert!(plan.subtitle_renditions.is_empty());
     }
 
     #[test]

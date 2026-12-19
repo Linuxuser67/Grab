@@ -4,6 +4,7 @@
 //! body into validated remote resources and a local playlist description.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 use m3u8_rs::{AlternativeMediaType, KeyMethod, MediaPlaylist, MediaPlaylistType, Playlist};
@@ -2082,13 +2083,14 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::EmptyPlaylist);
         }
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
-        write_hls_playlist_with_epochs(playlist, &self.segment_epochs, &mut output).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidData {
-                ManifestError::LiveCaptureLimit
-            } else {
-                ManifestError::Serialize
-            }
-        })?;
+        write_hls_playlist_with_epochs(playlist, &self.segment_epochs, &mut output)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::InvalidData {
+                    ManifestError::LiveCaptureLimit
+                } else {
+                    ManifestError::Serialize
+                }
+            })?;
         Ok(output.into_inner())
     }
 

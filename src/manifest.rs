@@ -82,6 +82,8 @@ pub(crate) enum ManifestError {
     InvalidDuration,
     #[error("HLS presentation duration is too large")]
     DurationOverflow,
+    #[error("HLS discontinuity sequence number overflow")]
+    DiscontinuitySequenceOverflow,
     #[error("could not serialize the local HLS playlist")]
     Serialize,
     #[error("the requested HLS playlist prefix is invalid")]
@@ -2263,7 +2265,7 @@ pub(crate) fn hls_discontinuity_epochs(
         if segment.discontinuity {
             epoch = epoch
                 .checked_add(1)
-                .ok_or(ManifestError::DurationOverflow)?;
+                .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
         }
         epochs.push(epoch);
     }
@@ -2365,31 +2367,73 @@ fn hls_discontinuity_timelines_match(
         return false;
     }
 
-    let mut video_index = 0;
-    let mut audio_index = 0;
-    let mut found_overlap = false;
-    while let (Some(video_interval), Some(audio_interval)) = (
-        video_timeline.intervals.get(video_index),
-        audio_timeline.intervals.get(audio_index),
-    ) {
-        let overlap_start = video_interval.start_micros.max(audio_interval.start_micros);
-        let overlap_end = video_interval.end_micros.min(audio_interval.end_micros);
-        if overlap_start < overlap_end {
-            found_overlap = true;
-            if video_interval.epoch != audio_interval.epoch {
-                return false;
-            }
-        }
-
-        if video_interval.end_micros <= audio_interval.end_micros {
-            video_index += 1;
-        }
-        if audio_interval.end_micros <= video_interval.end_micros {
-            audio_index += 1;
-        }
+    // Pair discontinuity boundaries in order instead of requiring equal
+    // epochs at every overlapped instant: independently segmented
+    // renditions place the same transition on nearby but rarely identical
+    // segment boundaries, so strict overlap rejects matching epochs over
+    // a drift sliver. Epochs must agree at the common-range start, and
+    // boundaries inside the range must pair up (same epoch after, within
+    // one target duration) with equal counts — a missing or extra
+    // transition still rejects at any playlist length.
+    let (Some(first_video), Some(first_audio)) = (
+        video_timeline.intervals.first(),
+        audio_timeline.intervals.first(),
+    ) else {
+        return false;
+    };
+    let (Some(last_video), Some(last_audio)) = (
+        video_timeline.intervals.last(),
+        audio_timeline.intervals.last(),
+    ) else {
+        return false;
+    };
+    let common_start = first_video.start_micros.max(first_audio.start_micros);
+    let common_end = last_video.end_micros.min(last_audio.end_micros);
+    if common_start >= common_end {
+        return false;
     }
-
-    found_overlap
+    let epoch_at = |intervals: &[HlsDiscontinuityInterval], at_micros: i64| -> u64 {
+        intervals
+            .iter()
+            .rev()
+            .find(|interval| interval.start_micros <= at_micros)
+            .or_else(|| intervals.first())
+            .map_or(0, |interval| interval.epoch)
+    };
+    if epoch_at(&video_timeline.intervals, common_start)
+        != epoch_at(&audio_timeline.intervals, common_start)
+    {
+        return false;
+    }
+    let tolerance_micros = [video.target_duration, audio.target_duration]
+        .into_iter()
+        .map(|target_seconds| {
+            i64::try_from(target_seconds)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1_000_000)
+        })
+        .max()
+        .unwrap_or(0);
+    let boundaries_in_range = |intervals: &[HlsDiscontinuityInterval]| -> Vec<(i64, u64)> {
+        intervals
+            .windows(2)
+            .filter_map(|pair| {
+                (pair[1].epoch != pair[0].epoch)
+                    .then_some((pair[1].start_micros, pair[1].epoch))
+            })
+            .filter(|(at_micros, _)| *at_micros > common_start && *at_micros < common_end)
+            .collect()
+    };
+    let video_boundaries = boundaries_in_range(&video_timeline.intervals);
+    let audio_boundaries = boundaries_in_range(&audio_timeline.intervals);
+    video_boundaries.len() == audio_boundaries.len()
+        && video_boundaries
+            .iter()
+            .zip(&audio_boundaries)
+            .all(|((video_at, video_epoch), (audio_at, audio_epoch))| {
+                video_epoch == audio_epoch
+                    && video_at.saturating_sub(*audio_at).abs() <= tolerance_micros
+            })
 }
 
 fn hls_segment_identity(segment: &m3u8_rs::MediaSegment, discontinuity_epoch: u64) -> String {
@@ -3300,9 +3344,10 @@ fn validate_rfc8216_playlist_structure(
             || tag == b"#EXT-X-ENDLIST"
             || tag == b"#EXT-X-PLAYLIST-TYPE"
             || tag == b"#EXT-X-I-FRAMES-ONLY"
-            // RFC 8216bis classifies every LL-HLS delivery tag and BITRATE
-            // as Media Playlist tags. They must not leak into a multivariant
-            // playlist even when the typed parser retains them as extensions.
+            // LL-HLS delivery tags (PART-INF, SERVER-CONTROL), BITRATE,
+            // and media-metadata tags (SKIP, PRELOAD-HINT,
+            // RENDITION-REPORT) must not leak into a multivariant playlist
+            // even when the typed parser retains them as extensions.
             || tag == b"#EXT-X-PART-INF"
             || tag == b"#EXT-X-SERVER-CONTROL"
             || tag == b"#EXT-X-PART"
@@ -6434,6 +6479,20 @@ segment.ts
                 .map
                 .as_ref()
                 .is_some_and(|map| map.uri.starts_with("init-"))
+        );
+    }
+
+    #[test]
+    fn discontinuity_sequence_overflow_is_not_a_duration_overflow() {
+        let plan = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:18446744073709551615\n#EXTINF:4,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n",
+        )
+        .expect("maximal discontinuity sequence playlist should plan");
+        assert_eq!(
+            hls_discontinuity_epochs(&plan.local_playlist).err(),
+            Some(ManifestError::DiscontinuitySequenceOverflow),
+            "DSN overflow must not be reported as a duration overflow"
         );
     }
 

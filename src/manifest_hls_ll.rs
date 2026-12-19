@@ -612,10 +612,12 @@ mod ll_hls_tag_flag_tests {
     }
 
     #[test]
-    fn trailing_whitespace_after_discontinuity_is_accepted() {
-        let flags = scan_ll_hls_tag_flags(
-            b"#EXTINF:1,\n#EXT-X-DISCONTINUITY   \n#EXT-X-PART:URI=part.m4s,DURATION=0.2\n",
-        );
+    fn trailing_whitespace_after_discontinuity_is_counted() {
+        let body = b"#EXTM3U\n#EXTINF:1,\nfirst.ts\n#EXT-X-DISCONTINUITY   \n#EXTINF:1,\nsecond.ts\n";
+        let (counts, trailing) =
+            hls_discontinuity_tag_counts(body).expect("count whitespace-padded tags");
+        assert_eq!(counts, [0, 1]);
+        assert_eq!(trailing, 0);
     }
 }
 
@@ -878,13 +880,6 @@ impl LlHlsPlanBuilder {
                 .current_discontinuity_epoch
                 .checked_add(discontinuity_tag_counts[segment_index])
                 .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
-            let previous_epoch = self
-                .plan
-                .discontinuity_epochs
-                .last()
-                .copied()
-                .unwrap_or(playlist.discontinuity_sequence);
-            let discontinuity = self.current_discontinuity_epoch > previous_epoch;
             let program_date_time = segment
                 .program_date_time
                 .map(output_program_date_time)

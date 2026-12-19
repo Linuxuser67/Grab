@@ -9832,9 +9832,7 @@ segment.ts
         let tags = [
             format!("#EXT-X-PART:DURATION={oversized},URI=\"part.m4s\""),
             format!("#EXT-X-PART-INF:PART-TARGET={oversized}"),
-            format!(
-                "#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"
-            ),
+            format!("#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"),
             format!("#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL={oversized},CAN-BLOCK-RELOAD=YES"),
             format!("#EXT-X-SERVER-CONTROL:HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"),
         ];

@@ -434,7 +434,11 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             flags.non_finite_duration |=
                 hls_attribute_decimal_overflows_f64(attributes, b"PART-TARGET");
         } else if let Some(attributes) = line.strip_prefix(b"#EXT-X-SERVER-CONTROL:") {
-            for name in [b"PART-HOLD-BACK".as_slice(), b"CAN-SKIP-UNTIL", b"HOLD-BACK"] {
+            for name in [
+                b"PART-HOLD-BACK".as_slice(),
+                b"CAN-SKIP-UNTIL",
+                b"HOLD-BACK",
+            ] {
                 flags.non_finite_duration |= hls_attribute_decimal_overflows_f64(attributes, name);
             }
         }

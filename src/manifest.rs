@@ -4187,7 +4187,7 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
     }
 
     let source_gap_count = body
-        .split(|byte| *byte == b'\\n')
+        .split(|byte| *byte == b'\n')
         .map(|line| line.trim_ascii())
         .filter(|line| *line == b"#EXT-X-GAP")
         .count();

@@ -26,10 +26,6 @@ pub(super) fn plan_gap_removal(playlist: &MediaPlaylist) -> Result<GapRemovalPla
     Ok(GapRemovalPlan { segments })
 }
 
-fn unsupported_gap(reason: &str) -> ManifestError {
-    ManifestError::UnsupportedPlaylistFeature(format!("#EXT-X-GAP: {reason}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

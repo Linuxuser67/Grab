@@ -2573,7 +2573,7 @@ impl<'a> LiveHlsResourceCollector<'a> {
     }
 }
 
-/// Count raw EXT-X-DISCONTINUITY tags before each media-segment URI.
+/// Count raw EXT-X-DISCONTINUITY tags before each media-segment URI, before parsing collapses them.
 ///
 /// RFC 8216bis §6.2.1 increments the discontinuity sequence for every tag,
 /// including consecutive tags before the same URI. The trailing count belongs

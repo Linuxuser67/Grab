@@ -883,7 +883,7 @@ impl LlHlsPlanBuilder {
                 .discontinuity_epochs
                 .last()
                 .copied()
-                .unwrap_or(playlist.discontinuous_sequence);
+                .unwrap_or(playlist.discontinuity_sequence);
             let program_date_time = segment
                 .program_date_time
                 .map(output_program_date_time)
@@ -1050,7 +1050,7 @@ impl LlHlsPlanBuilder {
             .discontinuity_epochs
             .last()
             .copied()
-            .unwrap_or(playlist.discontinuous_sequence);
+            .unwrap_or(playlist.discontinuity_sequence);
         let discontinuity = self.current_discontinuity_epoch > previous_epoch;
         let offset =
             u64::try_from(playlist.segments.len()).map_err(|_| ManifestError::DurationOverflow)?;
@@ -1150,7 +1150,7 @@ impl LlHlsPlanBuilder {
             target_duration: u32::try_from(self.source_target_duration)
                 .map_err(|_| ManifestError::DurationOverflow)?,
             msn: broadcast_hls::MediaSequence::ZERO,
-            discontinuity_sequence: playlist.discontinuous_sequence,
+            discontinuity_sequence: playlist.discontinuity_sequence,
             independent_segments: false,
             segments: local_segments,
             endlist: true,
@@ -1160,7 +1160,7 @@ impl LlHlsPlanBuilder {
         if local_playlist.segments.len() != discontinuity_epochs.len() {
             return Err(ManifestError::UnsupportedPlaylist);
         }
-        let mut previous_epoch = playlist.discontinuous_sequence;
+        let mut previous_epoch = playlist.discontinuity_sequence;
         for (segment, epoch) in local_playlist
             .segments
             .iter_mut()
@@ -1215,7 +1215,7 @@ fn build_plan(
         return Err(ManifestError::UnsupportedPlaylist);
     }
     let validated = validate_ll_hls_playlist(manifest_url, &playlist, &tag_flags)?;
-    let mut builder = LlHlsPlanBuilder::new(&validated, playlist.discontinuous_sequence);
+    let mut builder = LlHlsPlanBuilder::new(&validated, playlist.discontinuity_sequence);
     builder.append_closed_segments(&playlist, discontinuity_tag_counts)?;
     builder.append_open_segment(&playlist, trailing_discontinuity_count)?;
     builder.finish(&playlist, validated, omitted_report_last_msn)
@@ -1309,7 +1309,7 @@ impl PlanAcc {
                         unknown_tags: vec![gap_journal_tag()],
                         ..Default::default()
                     });
-                    self.discontinuity_epochs.push(context.discontinuous_epoch);
+                    self.discontinuity_epochs.push(context.discontinuity_epoch);
                     first_kept_part = false;
                     self.unit_ids.push(HlsLiveUnitId::Part {
                         media_sequence: context.media_sequence,
@@ -1382,7 +1382,7 @@ impl PlanAcc {
                 map: context.map.clone(),
                 ..Default::default()
             });
-            self.discontinuity_epochs.push(context.discontinuous_epoch);
+            self.discontinuity_epochs.push(context.discontinuity_epoch);
             first_kept_part = false;
             self.unit_ids.push(HlsLiveUnitId::Part {
                 media_sequence: context.media_sequence,

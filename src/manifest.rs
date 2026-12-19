@@ -1047,24 +1047,6 @@ struct HlsLiveAccumulatorLowLatency {
     index: hls_ll::HlsLiveIndex,
 }
 
-/// Whether the serialized (localized) playlist declares a MAP while an
-/// AES-128 key is active. Localized text preserves KEY/MAP ordering
-/// from the source, unlike parsed segment structs.
-fn serialized_init_map_encrypted(serialized: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(serialized) else {
-        return false;
-    };
-    let mut aes128_active = false;
-    for line in text.lines() {
-        if line.starts_with("#EXT-X-KEY:") {
-            aes128_active = line.contains("METHOD=AES-128");
-        } else if line.starts_with("#EXT-X-MAP:") && aes128_active {
-            return true;
-        }
-    }
-    false
-}
-
 /// Provenance of a restored live journal, recorded at intake/write time
 /// in the stamp sidecar (see `write_live_playlist`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1072,11 +1054,11 @@ pub(crate) enum JournalProvenance {
     /// Written by an older build: MAP/key scope cannot be proven from
     /// the journal shape alone, so the strict #1625 guard applies.
     Legacy,
-    /// Stamped by a current build whose intake scan found no MAP under
-    /// an active AES-128 key.
+    /// Stamped by a current build. Intake rejects every MAP declared
+    /// under an encrypting key, so committed maps are always clear.
     StampedClearMap,
-    /// Stamped by a current build whose intake scan found a MAP under
-    /// an active AES-128 key: the init section is encrypted.
+    /// Stamped by an intermediate build whose serialized-text scan could
+    /// misread clear maps as encrypted (it remains fail-closed here).
     StampedEncryptedMap,
 }
 
@@ -1087,10 +1069,13 @@ pub(crate) struct HlsLiveAccumulator {
     target_duration: Option<u64>,
     segment_identities: Vec<String>,
     has_retained_gap: bool,
-    /// Intake verdict: some committed MAP was declared under an active
-    /// AES-128 key. Recorded at prepare time (where localized playlist
-    /// text still preserves KEY/MAP ordering), never re-derived from
-    /// the serialized journal at restore.
+    /// Whether a committed MAP was declared under an encrypting key.
+    /// Intake validation rejects those playlists outright, so current
+    /// builds never set this; only a journal stamped
+    /// `StampedEncryptedMap` by an older build restores with it set.
+    /// The verdict cannot be re-derived from the serialized journal:
+    /// `m3u8_rs` writes MAP before KEY on every segment, so localized
+    /// text does not preserve source KEY/MAP ordering.
     init_map_encrypted: bool,
     low_latency: Option<HlsLiveAccumulatorLowLatency>,
     seen_resources: HashSet<String>,
@@ -1480,13 +1465,12 @@ impl HlsLiveAccumulator {
             .collect();
         let changed = !new_segments.is_empty() || !resources.is_empty();
 
-        // Record the init-map encryption verdict from the localized
-        // playlist text, where KEY/MAP ordering is still faithful.
-        // Per-segment key state alone cannot prove it after rewrites.
-        let init_map_encrypted = snapshot
-            .local_playlist_bytes()
-            .map(|bytes| serialized_init_map_encrypted(&bytes))
-            .unwrap_or(false);
+        // Intake validation rejects any MAP declared under an encrypting
+        // key (and the LL-HLS planner rejects non-NONE keys), so a
+        // committed init map is always clear. The verdict cannot be
+        // re-derived from localized text: m3u8-rs serializes MAP before
+        // KEY on every segment, which misreads clear maps as encrypted.
+        let init_map_encrypted = false;
         Ok(HlsLiveUpdate {
             resources,
             changed,
@@ -8099,6 +8083,44 @@ segment.m4s
             JournalProvenance::StampedClearMap,
         )
         .expect("stamped mixed journal must restore: the MAP itself is clear");
+        assert_eq!(restored.segment_count(), 2);
+    }
+
+    #[test]
+    fn clear_map_before_key_stamp_round_trips_through_writer_provenance() {
+        // The MAP precedes the AES-128 key in the source, so the init
+        // section is clear. Deriving provenance from the accumulator the
+        // way `write_live_playlist` does must yield a restorable journal
+        // even with two segments (per-segment serialization writes MAP
+        // before KEY on every segment, which must not flip the verdict).
+        let mut accumulator = HlsLiveAccumulator::new();
+        let snapshot = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.m4s\n#EXTINF:4,\n201.m4s\n",
+        )
+        .expect("mixed clear-MAP then AES live snapshot");
+        let update = accumulator
+            .prepare_update(&snapshot)
+            .expect("prepare mixed snapshot");
+        assert!(
+            !update.init_map_encrypted,
+            "a MAP declared before the key is clear and must not stamp as encrypted"
+        );
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit mixed snapshot");
+        assert!(!accumulator.init_map_encrypted());
+        let staged = accumulator
+            .local_playlist_bytes()
+            .expect("serialize mixed capture");
+        let provenance = if accumulator.init_map_encrypted() {
+            JournalProvenance::StampedEncryptedMap
+        } else {
+            JournalProvenance::StampedClearMap
+        };
+        let restored =
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(&staged, provenance)
+                .expect("journal stamped by the writer must restore");
         assert_eq!(restored.segment_count(), 2);
     }
 

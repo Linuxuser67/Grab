@@ -1545,7 +1545,7 @@ impl HlsLiveAccumulator {
             // window relative to its first retained segment.
             let resumed_epoch = previous_epoch
                 .checked_add(1)
-                .ok_or(ManifestError::DurationOverflow)?;
+                .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
             resume_epoch_mapping = Some(HlsLiveEpochMapping {
                 source_base: incoming_epoch,
                 local_base: resumed_epoch,
@@ -1556,7 +1556,7 @@ impl HlsLiveAccumulator {
                     .ok_or(ManifestError::LiveSequenceGap)?;
                 *epoch = resumed_epoch
                     .checked_add(offset)
-                    .ok_or(ManifestError::DurationOverflow)?;
+                    .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
             }
             new_segments
                 .first_mut()
@@ -1587,7 +1587,7 @@ impl HlsLiveAccumulator {
                     .ok_or(ManifestError::LiveSequenceGap)?;
                 *epoch = local_base
                     .checked_add(offset)
-                    .ok_or(ManifestError::DurationOverflow)?;
+                    .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
             }
         } else if overlap_len == 0
             && rebased_boundary_index.is_some()
@@ -1604,7 +1604,7 @@ impl HlsLiveAccumulator {
                 *epoch = mapping
                     .local_base
                     .checked_add(offset)
-                    .ok_or(ManifestError::DurationOverflow)?;
+                    .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
             }
         }
         let (resources, referenced_resources) = resource_collector.into_parts();

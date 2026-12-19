@@ -138,6 +138,21 @@ fn hls_parse_error(input: &[u8], error: nom::Err<nom::error::Error<&[u8]>>) -> M
     ManifestError::Parse(details)
 }
 
+fn shift_program_date_time(
+    timestamp: ProgramDateTime,
+    shift: Duration,
+) -> Result<ProgramDateTime, ManifestError> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(&timestamp.render())
+        .map_err(|_| ManifestError::UnsupportedPlaylist)?;
+    let delta = chrono::TimeDelta::from_std(shift)
+        .map_err(|_| ManifestError::DurationOverflow)?;
+    let shifted = parsed
+        .checked_add_signed(delta)
+        .ok_or(ManifestError::DurationOverflow)?;
+    ProgramDateTime::parse(&shifted.to_rfc3339())
+        .map_err(|_| ManifestError::UnsupportedPlaylist)
+}
+
 /// A checked byte range in a remote HLS resource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ManifestByteRange {
@@ -465,41 +480,24 @@ impl HlsPlan {
         let mut retained_segments = Vec::with_capacity(local_playlist.segments.len());
         let mut retained_epochs = Vec::with_capacity(local_playlist.segments.len());
         let mut previous_epoch = local_playlist.discontinuity_sequence;
-        let mut pending_pdt: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+        let mut pending_pdt: Option<ProgramDateTime> = None;
         for (mut segment, epoch) in std::mem::take(&mut local_playlist.segments)
             .into_iter()
             .zip(source_epochs)
         {
-            if segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP") {
-                if let Some(pdt) = segment.program_date_time.take() {
-                    let shift = std::time::Duration::try_from_secs_f64(f64::from(
-                        segment.duration.max(0.0),
-                    ))
+            if segment.gap {
+                let shift = Duration::try_from_secs_f64(segment.duration.get().max(0.0))
                     .unwrap_or_default();
+                if let Some(pdt) = segment.program_date_time {
                     // A newer gap's own PDT supersedes an older pending
                     // one: it marks that gap's actual start.
-                    pending_pdt = Some(
-                        pdt.checked_add_signed(
-                            chrono::TimeDelta::from_std(shift).unwrap_or_default(),
-                        )
-                        .unwrap_or(pdt),
-                    );
+                    pending_pdt = Some(shift_program_date_time(pdt, shift)?);
                 } else if let Some(existing) = pending_pdt {
-                    let shift = std::time::Duration::try_from_secs_f64(f64::from(
-                        segment.duration.max(0.0),
-                    ))
-                    .unwrap_or_default();
-                    pending_pdt = Some(
-                        existing
-                            .checked_add_signed(
-                                chrono::TimeDelta::from_std(shift).unwrap_or_default(),
-                            )
-                            .unwrap_or(existing),
-                    );
+                    pending_pdt = Some(shift_program_date_time(existing, shift)?);
                 }
                 continue;
             }
-            segment.discontinuity = epoch > previous_epoch;
+            segment.discontinuous = epoch > previous_epoch;
             previous_epoch = epoch;
             retained_epochs.push(epoch);
             if segment.program_date_time.is_none() {
@@ -513,7 +511,7 @@ impl HlsPlan {
         if local_playlist.segments.is_empty() {
             return Err(ManifestError::EmptyPlaylist);
         }
-        local_playlist.end_list = true;
+        local_playlist.endlist = true;
         local_playlist.playlist_type = Some(PlaylistType::Vod);
 
         Ok(Self {
@@ -522,7 +520,7 @@ impl HlsPlan {
             playlist_url,
             is_live: false,
             end_list: true,
-            source_target_duration: local_playlist.target_duration,
+            source_target_duration: u64::from(local_playlist.target_duration),
             playlist_received_at: None,
             low_latency: None,
             inherited_variables: Vec::new().into_boxed_slice(),

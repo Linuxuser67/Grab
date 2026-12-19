@@ -2288,11 +2288,7 @@ async fn inspect_hls_master_children_with_client(
     let max_variant_height = master
         .variants
         .iter()
-        .filter_map(|variant| {
-            variant
-                .resolution
-                .map(|(_, height)| u64::from(height))
-        })
+        .filter_map(|variant| variant.resolution.map(|(_, height)| u64::from(height)))
         .filter(|height| (1..=MAX_HLS_VARIANT_HEIGHT).contains(height))
         .max();
     let base = url::Url::parse(raw_url).ok()?;

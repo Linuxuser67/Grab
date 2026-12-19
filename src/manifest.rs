@@ -2994,10 +2994,16 @@ pub(crate) fn parse_hls_master_playlist(
     // Classify first so a media playlist probed as a master retains the
     // expected fallback signal; validate raw tags before the final typed parse.
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Master)?;
-    let (ignored_required_tags, skipped_stream_inf) =
-        strip_ignored_hls_required_tags(body, HlsPlaylistKind::Master)
-            .map_or((None, false), |(body, skipped)| (Some(body), skipped));
-    let body = ignored_required_tags.as_deref().unwrap_or(body);
+    let ignored_required_tags = strip_ignored_hls_required_tags(body, HlsPlaylistKind::Master);
+    let skipped_stream_inf = ignored_required_tags
+        .as_ref()
+        .is_some_and(|filtered| filtered.skipped_stream_inf);
+    let mut removed_rendition_groups = ignored_required_tags
+        .as_ref()
+        .map_or_else(HashSet::new, |filtered| filtered.removed_rendition_groups.clone());
+    let body = ignored_required_tags
+        .as_ref()
+        .map_or(body, |filtered| filtered.body.as_slice());
     if skipped_stream_inf
         && !body
             .split(|byte| *byte == b'\n')
@@ -3033,56 +3039,8 @@ pub(crate) fn parse_hls_master_playlist(
     // playlist's EXT-X-KEY remains authoritative, and unsupported media
     // encryption still falls back at media planning where it applies.
 
-    // m3u8-rs stores extension attributes on typed playlist entries in
-    // `other_attributes`; they are not reported through `unknown_tags`.
-    // A REQ-* variant attribute changes how the variant must be
-    // interpreted. Grab implements none of them, so those variants are
-    // skipped — draft Section 4.4.6.2 requires ignoring a variant whose
-    // REQ-VIDEO-LAYOUT is unrecognized, tag and URI line alike — instead
-    // of failing the whole master. Rendition REQ-* attributes are
-    // handled the same way below.
-    master.variants.retain(|variant| {
-        !variant
-            .other_attributes
-            .as_ref()
-            .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")))
-    });
-    // Section 6.3.1 ignores a whole tag carrying an unrecognized REQ-*
-    // attribute, so a REQ-* rendition is removed (keeping the parallel
-    // AUTOSELECT scan in sync). A group remains usable when another
-    // supported rendition of the same type and GROUP-ID survives. A length
-    // mismatch between the scan and typed alternatives is left for
-    // `validate_hls_rendition_groups` to reject.
-    let mut removed_rendition_groups: HashSet<(&'static str, String)> = HashSet::new();
-    if master.alternatives.len() == autoselect_attribute_values.len() {
-        let mut kept_alternatives = Vec::with_capacity(master.alternatives.len());
-        let mut kept_autoselect = Vec::with_capacity(autoselect_attribute_values.len());
-        for (alternative, autoselect) in master
-            .alternatives
-            .drain(..)
-            .zip(autoselect_attribute_values.drain(..))
-        {
-            let has_required_attribute = alternative
-                .other_attributes
-                .as_ref()
-                .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")));
-            if has_required_attribute {
-                let kind = match &alternative.media_type {
-                    m3u8_rs::AlternativeMediaType::Audio => "AUDIO",
-                    m3u8_rs::AlternativeMediaType::Video => "VIDEO",
-                    m3u8_rs::AlternativeMediaType::Subtitles => "SUBTITLES",
-                    m3u8_rs::AlternativeMediaType::ClosedCaptions => "CLOSED-CAPTIONS",
-                    m3u8_rs::AlternativeMediaType::Other(_) => "OTHER",
-                };
-                removed_rendition_groups.insert((kind, alternative.group_id));
-                continue;
-            }
-            kept_alternatives.push(alternative);
-            kept_autoselect.push(autoselect);
-        }
-        master.alternatives = kept_alternatives;
-        autoselect_attribute_values = kept_autoselect;
-    }
+    // Groups from ignored EXT-X-MEDIA tags are kept usable when a supported
+    // sibling of the same TYPE and GROUP-ID remains in the parsed playlist.
     removed_rendition_groups.retain(|(removed_kind, removed_group)| {
         !master.alternatives.iter().any(|alternative| {
             let kind = match &alternative.media_type {
@@ -3645,17 +3603,24 @@ fn hls_attribute_list_without_attribute(
 /// and typed parsing. The raw-structure validator runs first, so the source
 /// playlist's version requirement is checked before any ignored tag disappears.
 ///
-/// MEDIA tags in a multivariant playlist are retained for the typed parser's
-/// rendition-group filtering. STREAM-INF tags and their following URI lines are
-/// removed here, before any URL-variable expansion. All other REQ-* tags are
-/// ignored here, including media tags such as MAP and START.
+#[derive(Debug)]
+struct IgnoredHlsRequiredTags {
+    body: Vec<u8>,
+    skipped_stream_inf: bool,
+    removed_rendition_groups: HashSet<(&'static str, String)>,
+}
+
+/// Remove tags carrying an unknown REQ-* attribute before variable expansion
+/// and typed parsing. The raw-structure validator runs first, so the source
+/// playlist's version requirement is checked before any ignored tag disappears.
 fn strip_ignored_hls_required_tags(
     body: &[u8],
     playlist_kind: HlsPlaylistKind,
-) -> Option<(Vec<u8>, bool)> {
+) -> Option<IgnoredHlsRequiredTags> {
     let mut output = Vec::with_capacity(body.len());
     let mut changed = false;
     let mut skipped_stream_inf = false;
+    let mut removed_rendition_groups = HashSet::new();
     let mut skip_stream_uri = false;
 
     for line in body.split_inclusive(|byte| *byte == b'\n') {
@@ -3675,14 +3640,26 @@ fn strip_ignored_hls_required_tags(
         let tag = &trimmed[..tag_end];
         let attributes = trimmed.get(tag_end + 1..).unwrap_or_default();
         let is_stream_inf = tag == b"#EXT-X-STREAM-INF";
-        let typed_master_tag =
-            playlist_kind == HlsPlaylistKind::Master && tag == b"#EXT-X-MEDIA";
         if tag.starts_with(b"#EXT")
             && tag != b"#EXTINF"
-            && !typed_master_tag
             && hls_attribute_list_has_required_attribute(attributes)
         {
             changed = true;
+            if playlist_kind == HlsPlaylistKind::Master && tag == b"#EXT-X-MEDIA" {
+                let kind = match hls_attribute_value(attributes, b"TYPE") {
+                    Some(b"AUDIO") => Some("AUDIO"),
+                    Some(b"VIDEO") => Some("VIDEO"),
+                    Some(b"SUBTITLES") => Some("SUBTITLES"),
+                    Some(b"CLOSED-CAPTIONS") => Some("CLOSED-CAPTIONS"),
+                    _ => None,
+                };
+                if let (Some(kind), Some(group)) =
+                    (kind, hls_attribute_value(attributes, b"GROUP-ID"))
+                    && let Ok(group) = std::str::from_utf8(group)
+                {
+                    removed_rendition_groups.insert((kind, group.to_string()));
+                }
+            }
             if is_stream_inf {
                 skipped_stream_inf = true;
                 skip_stream_uri = true;
@@ -3693,7 +3670,11 @@ fn strip_ignored_hls_required_tags(
         output.extend_from_slice(line);
     }
 
-    changed.then_some((output, skipped_stream_inf))
+    changed.then_some(IgnoredHlsRequiredTags {
+        body: output,
+        skipped_stream_inf,
+        removed_rendition_groups,
+    })
 }
 
 /// Return true when an attribute list contains the same attribute name twice.
@@ -4129,9 +4110,10 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         ));
     }
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
-    let ignored_required_tags =
-        strip_ignored_hls_required_tags(body, HlsPlaylistKind::Media).map(|(body, _)| body);
-    let body = ignored_required_tags.as_deref().unwrap_or(body);
+    let ignored_required_tags = strip_ignored_hls_required_tags(body, HlsPlaylistKind::Media);
+    let body = ignored_required_tags
+        .as_ref()
+        .map_or(body, |filtered| filtered.body.as_slice());
     let expanded_body =
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);

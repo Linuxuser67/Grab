@@ -3000,7 +3000,9 @@ pub(crate) fn parse_hls_master_playlist(
         .is_some_and(|filtered| filtered.skipped_stream_inf);
     let mut removed_rendition_groups = ignored_required_tags
         .as_ref()
-        .map_or_else(HashSet::new, |filtered| filtered.removed_rendition_groups.clone());
+        .map_or_else(HashSet::new, |filtered| {
+            filtered.removed_rendition_groups.clone()
+        });
     let body = ignored_required_tags
         .as_ref()
         .map_or(body, |filtered| filtered.body.as_slice());
@@ -3532,8 +3534,7 @@ fn strip_unused_hls_non_caption_instream_ids(body: &[u8]) -> Option<Vec<u8>> {
         if let Some(attributes) = core.strip_prefix(b"#EXT-X-MEDIA:")
             && hls_attribute_value(attributes, b"TYPE") != Some(&b"CLOSED-CAPTIONS"[..])
             && hls_attribute_value(attributes, b"INSTREAM-ID").is_some()
-            && let Some(stripped) =
-                hls_attribute_list_without_attribute(attributes, b"INSTREAM-ID")
+            && let Some(stripped) = hls_attribute_list_without_attribute(attributes, b"INSTREAM-ID")
         {
             output.extend_from_slice(&line[..leading_len]);
             output.extend_from_slice(b"#EXT-X-MEDIA:");
@@ -3550,10 +3551,7 @@ fn strip_unused_hls_non_caption_instream_ids(body: &[u8]) -> Option<Vec<u8>> {
 
 /// Return an HLS attribute list without the named attribute. Attribute values
 /// are quote-aware because quoted strings may contain commas.
-fn hls_attribute_list_without_attribute(
-    attributes: &[u8],
-    removed_name: &[u8],
-) -> Option<Vec<u8>> {
+fn hls_attribute_list_without_attribute(attributes: &[u8], removed_name: &[u8]) -> Option<Vec<u8>> {
     let mut output = Vec::with_capacity(attributes.len());
     let mut start = 0;
     let mut quoted = false;

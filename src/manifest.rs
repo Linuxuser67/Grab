@@ -2589,6 +2589,9 @@ impl<'a> LiveHlsResourceCollector<'a> {
 /// RFC 8216bis §6.2.1 increments the discontinuity sequence for every tag,
 /// including consecutive tags before the same URI. The trailing count belongs
 /// to an open LL-HLS segment, when present.
+///
+/// # Errors
+/// Returns [`ManifestError::DiscontinuitySequenceOverflow`] if a pending tag count overflows.
 pub(crate) fn hls_discontinuity_tag_counts(body: &[u8]) -> Result<(Vec<u64>, u64), ManifestError> {
     let mut segment_counts = Vec::new();
     let mut pending_count = 0_u64;

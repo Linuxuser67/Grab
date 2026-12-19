@@ -1864,6 +1864,8 @@ pub(super) fn prepare_live_update(
         media_sequence: 0,
         target_duration: snapshot.source_target_duration,
         init_map_encrypted: false,
+        rebased_after_journal_gap: false,
+        resume_epoch_mapping: accumulator.resume_epoch_mapping,
         kind: HlsLiveUpdateKind::LowLatency {
             new_unit_ids: delta.new_ids,
         },

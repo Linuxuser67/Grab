@@ -1043,6 +1043,12 @@ impl std::io::Write for BoundedPlaylistWriter {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct HlsLiveEpochMapping {
+    source_base: u64,
+    local_base: u64,
+}
+
 #[derive(Debug, Default)]
 struct HlsLiveAccumulatorLowLatency {
     unit_ids: Vec<hls_ll::HlsLiveUnitId>,
@@ -1079,6 +1085,17 @@ pub(crate) struct HlsLiveAccumulator {
     /// `m3u8_rs` writes MAP before KEY on every segment, so localized
     /// text does not preserve source KEY/MAP ordering.
     init_map_encrypted: bool,
+    /// A restored journal may recover once from a strictly forward live-window gap.
+    /// The first commit containing new segments consumes this allowance.
+    restored_from_journal: bool,
+    /// Local discontinuity epochs aligned with the segment identities.
+    segment_epochs: Vec<u64>,
+    /// Whether local segment indexes have diverged from their source media sequence.
+    has_source_sequence_gap: bool,
+    /// First discontinuity after a source-MSN gap, indexed into the retained playlist.
+    rebased_boundary_index: Option<usize>,
+    /// Source-to-local DSEQ mapping retained during this active resumed session.
+    resume_epoch_mapping: Option<HlsLiveEpochMapping>,
     low_latency: Option<HlsLiveAccumulatorLowLatency>,
     seen_resources: HashSet<String>,
     seen_key_resources: HashSet<String>,
@@ -1108,6 +1125,8 @@ pub(crate) struct HlsLiveUpdate {
     media_sequence: u64,
     target_duration: u64,
     init_map_encrypted: bool,
+    rebased_after_journal_gap: bool,
+    resume_epoch_mapping: Option<HlsLiveEpochMapping>,
     kind: HlsLiveUpdateKind,
 }
 
@@ -1276,7 +1295,7 @@ impl HlsLiveAccumulator {
             segment_identities.push(if contains_ll_units {
                 hls_segment_identity(segment, *epoch)
             } else {
-                hls_standard_live_segment_identity(segment, *epoch)
+                hls_standard_live_segment_identity(segment)
             });
         }
 
@@ -1328,12 +1347,19 @@ impl HlsLiveAccumulator {
             .segments
             .iter()
             .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"));
+        let has_source_sequence_gap = standard_live_playlist_has_sequence_gap(&playlist);
+        let rebased_boundary_index = standard_live_playlist_rebased_boundary_index(&playlist);
         Ok(Self {
             local_playlist: Some(playlist),
             target_duration: Some(target_duration),
             segment_identities,
             has_retained_gap,
             init_map_encrypted: matches!(provenance, JournalProvenance::StampedEncryptedMap),
+            restored_from_journal: true,
+            segment_epochs,
+            has_source_sequence_gap,
+            rebased_boundary_index,
+            resume_epoch_mapping: None,
             low_latency,
             seen_resources,
             seen_key_resources,
@@ -1378,7 +1404,9 @@ impl HlsLiveAccumulator {
             .local_playlist
             .as_ref()
             .map_or(&[][..], |playlist| playlist.segments.as_slice());
-        if retained_segments.len() != self.segment_identities.len() {
+        if retained_segments.len() != self.segment_identities.len()
+            || retained_segments.len() != self.segment_epochs.len()
+        {
             return Err(ManifestError::UnsupportedPlaylist);
         }
 
@@ -1390,14 +1418,31 @@ impl HlsLiveAccumulator {
             .last()
             .and_then(|segment| standard_live_resource_sequence(&segment.uri))
             .and_then(|sequence| sequence.checked_add(1));
+        let retained_sequence_gap = self.has_source_sequence_gap;
+        let rebased_boundary_index = self.rebased_boundary_index;
+        let retained_epochs = self.segment_epochs.as_slice();
+        let can_rebase_restored_gap = self.restored_from_journal
+            && expected_next_sequence
+                .is_some_and(|expected| snapshot.local_playlist.media_sequence > expected)
+            && !standard_live_has_resource_overlap(
+                retained_segments,
+                &snapshot.local_playlist.segments,
+            );
+        let mut rebased_after_journal_gap = false;
         let (overlap_start, overlap_len) = match standard_live_overlap(
             &self.segment_identities,
             retained_segments,
+            retained_epochs,
+            rebased_boundary_index,
             snapshot.local_playlist.media_sequence,
             &snapshot.local_playlist.segments,
             &snapshot_epochs,
         ) {
             Ok(overlap) => overlap,
+            Err(ManifestError::LiveSequenceGap) if can_rebase_restored_gap => {
+                rebased_after_journal_gap = true;
+                (self.segment_identities.len(), 0)
+            }
             Err(ManifestError::LiveSequenceGap)
                 if expected_next_sequence == Some(snapshot.local_playlist.media_sequence) =>
             {
@@ -1427,8 +1472,24 @@ impl HlsLiveAccumulator {
             }
         }
 
+        let materialize_implicit_ivs = rebased_after_journal_gap || retained_sequence_gap;
         for segment in snapshot.local_playlist.segments.iter().skip(overlap_len) {
-            new_segments.push(segment.clone());
+            let mut new_segment = segment.clone();
+            if materialize_implicit_ivs
+                && let Some(key) = new_segment.key.as_mut()
+                && key.method == KeyMethod::AES128
+                && key.iv.is_none()
+            {
+                // The local playlist keeps its original MEDIA-SEQUENCE.
+                // Once a forward gap is spliced into it, FFmpeg's implicit
+                // IV formula no longer maps to the source MSN. Pin the
+                // source value explicitly for every subsequently appended
+                // encrypted segment as well.
+                let source_sequence = standard_live_resource_sequence(&new_segment.uri)
+                    .ok_or(ManifestError::LiveSequenceGap)?;
+                key.iv = Some(format!("0x{source_sequence:032x}"));
+            }
+            new_segments.push(new_segment);
             for filename in segment_resource_filenames(segment) {
                 resource_collector.collect(filename, filename)?;
             }
@@ -1459,7 +1520,94 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::LiveCaptureLimit);
         }
 
-        let new_segment_epochs = snapshot_epochs.iter().copied().skip(overlap_len).collect();
+        let mut new_segment_epochs = snapshot_epochs
+            .iter()
+            .copied()
+            .skip(overlap_len)
+            .collect::<Vec<_>>();
+        let mut resume_epoch_mapping = self.resume_epoch_mapping;
+        if rebased_after_journal_gap {
+            let previous_epoch = self
+                .segment_epochs
+                .last()
+                .copied()
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+            let incoming_epoch = new_segment_epochs
+                .first()
+                .copied()
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+            if incoming_epoch < previous_epoch {
+                return Err(ManifestError::LiveSequenceGap);
+            }
+            // The number of source discontinuities that elapsed while the
+            // capture was paused is unknowable. Materialize one boundary at
+            // the resume junction, preserving transitions inside the new
+            // window relative to its first retained segment.
+            let resumed_epoch = previous_epoch
+                .checked_add(1)
+                .ok_or(ManifestError::DurationOverflow)?;
+            resume_epoch_mapping = Some(HlsLiveEpochMapping {
+                source_base: incoming_epoch,
+                local_base: resumed_epoch,
+            });
+            for epoch in &mut new_segment_epochs {
+                let offset = epoch
+                    .checked_sub(incoming_epoch)
+                    .ok_or(ManifestError::LiveSequenceGap)?;
+                *epoch = resumed_epoch
+                    .checked_add(offset)
+                    .ok_or(ManifestError::DurationOverflow)?;
+            }
+            new_segments
+                .first_mut()
+                .ok_or(ManifestError::UnsupportedPlaylist)?
+                .discontinuity = true;
+        } else if overlap_len > 0
+            && rebased_boundary_index.is_some_and(|boundary| overlap_start >= boundary)
+        {
+            // Later reloads advertise the source DSEQ, while the staged
+            // playlist carries the local epoch assigned at the resume
+            // junction. Translate only newly appended epochs back onto
+            // that local timeline, preserving source-relative transitions.
+            let local_base = retained_epochs
+                .get(overlap_start)
+                .copied()
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+            let source_base = snapshot_epochs
+                .first()
+                .copied()
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+            resume_epoch_mapping = Some(HlsLiveEpochMapping {
+                source_base,
+                local_base,
+            });
+            for epoch in &mut new_segment_epochs {
+                let offset = epoch
+                    .checked_sub(source_base)
+                    .ok_or(ManifestError::LiveSequenceGap)?;
+                *epoch = local_base
+                    .checked_add(offset)
+                    .ok_or(ManifestError::DurationOverflow)?;
+            }
+        } else if overlap_len == 0
+            && rebased_boundary_index.is_some()
+            && expected_next_sequence == Some(snapshot.local_playlist.media_sequence)
+        {
+            // A short sliding window may leave no overlap even on the exact
+            // next MSN. Translate source DSEQ with the mapping retained from
+            // the earlier resumed snapshot, rather than reusing origin epochs.
+            let mapping =
+                resume_epoch_mapping.ok_or(ManifestError::LiveSequenceGap)?;
+            for epoch in &mut new_segment_epochs {
+                let offset = epoch
+                    .checked_sub(mapping.source_base)
+                    .ok_or(ManifestError::LiveSequenceGap)?;
+                *epoch = mapping
+                    .local_base
+                    .checked_add(offset)
+                    .ok_or(ManifestError::DurationOverflow)?;
+            }
+        }
         let (resources, referenced_resources) = resource_collector.into_parts();
         let new_resource_names = resources
             .iter()
@@ -1488,6 +1636,8 @@ impl HlsLiveAccumulator {
             media_sequence: snapshot.local_playlist.media_sequence,
             target_duration,
             init_map_encrypted,
+            rebased_after_journal_gap,
+            resume_epoch_mapping,
             kind: HlsLiveUpdateKind::Standard,
         })
     }
@@ -1508,6 +1658,9 @@ impl HlsLiveAccumulator {
         added_resource_bytes: u64,
         other_rendition_bytes: u64,
     ) -> Result<(), ManifestError> {
+        let consumes_restore_recovery = !update.new_segments.is_empty();
+        let rebased_after_journal_gap = update.rebased_after_journal_gap;
+        let resume_epoch_mapping = update.resume_epoch_mapping;
         let next_resource_bytes = self
             .total_resource_bytes
             .checked_add(added_resource_bytes)
@@ -1547,8 +1700,10 @@ impl HlsLiveAccumulator {
             return Err(ManifestError::LiveUnitIdentityInvalid);
         }
         let low_latency_update = matches!(&update.kind, HlsLiveUpdateKind::LowLatency { .. });
+        let new_rebased_boundary_index =
+            rebased_after_journal_gap.then_some(playlist.segments.len());
         let mut new_segments = update.new_segments;
-        let mut previous_epoch = hls_discontinuity_epochs(&playlist)?.last().copied();
+        let mut previous_epoch = self.segment_epochs.last().copied();
         for (segment, epoch) in new_segments.iter_mut().zip(&update.new_segment_epochs) {
             if let Some(previous) = previous_epoch {
                 if *epoch < previous
@@ -1562,6 +1717,20 @@ impl HlsLiveAccumulator {
             }
             previous_epoch = Some(*epoch);
         }
+        let adds_source_sequence_gap = !low_latency_update
+            && !self.has_source_sequence_gap
+            && new_segments.iter().enumerate().any(|(offset, segment)| {
+                let expected_sequence = playlist
+                    .segments
+                    .len()
+                    .checked_add(offset)
+                    .and_then(|index| u64::try_from(index).ok())
+                    .and_then(|index| playlist.media_sequence.checked_add(index));
+                expected_sequence.is_some_and(|expected| {
+                    standard_live_resource_sequence(&segment.uri)
+                        .is_some_and(|source| source != expected)
+                })
+            });
         playlist.segments.extend(new_segments.iter().cloned());
         // Only the new segments can raise the required version: the
         // existing playlist version already carries the max over every
@@ -1581,6 +1750,13 @@ impl HlsLiveAccumulator {
 
         self.target_duration = Some(update.target_duration);
         self.local_playlist = Some(playlist);
+        self.segment_epochs
+            .extend(update.new_segment_epochs.iter().copied());
+        self.has_source_sequence_gap |= adds_source_sequence_gap;
+        if self.rebased_boundary_index.is_none() {
+            self.rebased_boundary_index = new_rebased_boundary_index;
+        }
+        self.resume_epoch_mapping = resume_epoch_mapping;
         if low_latency_update {
             self.segment_identities.extend(
                 new_segments
@@ -1592,8 +1768,7 @@ impl HlsLiveAccumulator {
             self.segment_identities.extend(
                 new_segments
                     .iter()
-                    .zip(&update.new_segment_epochs)
-                    .map(|(segment, epoch)| hls_standard_live_segment_identity(segment, *epoch)),
+                    .map(hls_standard_live_segment_identity),
             );
         }
         self.init_map_encrypted |= update.init_map_encrypted;
@@ -1643,6 +1818,9 @@ impl HlsLiveAccumulator {
         );
         self.seen_key_resources = key_resources;
         self.total_resource_bytes = next_resource_bytes - other_rendition_bytes;
+        if consumes_restore_recovery {
+            self.restored_from_journal = false;
+        }
         Ok(())
     }
 
@@ -2006,34 +2184,99 @@ fn standard_live_resource_sequence(filename: &str) -> Option<u64> {
     standard_live_resource_parts(filename)?.0.parse().ok()
 }
 
+/// Whether the committed local playlist's segment positions still correspond
+/// to their source media-sequence numbers. A forward-window rebase makes this
+/// false, and the local playlist must then preserve source-derived AES IVs.
+fn standard_live_playlist_has_sequence_gap(playlist: &MediaPlaylist) -> bool {
+    playlist
+        .segments
+        .iter()
+        .enumerate()
+        .any(|(index, segment)| {
+            let Some(source_sequence) = standard_live_resource_sequence(&segment.uri) else {
+                return false;
+            };
+            u64::try_from(index)
+                .ok()
+                .and_then(|index| playlist.media_sequence.checked_add(index))
+                .is_some_and(|expected_sequence| source_sequence != expected_sequence)
+        })
+}
+
+/// Return the first discontinuity boundary following a source-MSN gap.
+/// This anchor permits local DSEQ offsets only for overlaps beginning at or
+/// after the gap; their relative discontinuity pattern must still match.
+fn standard_live_playlist_rebased_boundary_index(playlist: &MediaPlaylist) -> Option<usize> {
+    let mut previous_sequence = None;
+    let mut rebased_boundary = None;
+    for (index, segment) in playlist.segments.iter().enumerate() {
+        let source_sequence = standard_live_resource_sequence(&segment.uri);
+        if segment.discontinuity
+            && source_sequence.is_some_and(|sequence| {
+                previous_sequence.is_some_and(|previous| {
+                    previous
+                        .checked_add(1)
+                        .is_some_and(|expected| sequence > expected)
+                })
+            })
+        {
+            rebased_boundary.get_or_insert(index);
+        }
+        previous_sequence = source_sequence;
+    }
+    rebased_boundary
+}
+
+/// Refuse a no-overlap rebase when an incoming media resource is already
+/// present in retained history. Shared resource identity with changed segment
+/// metadata is an unverifiable overlap, not proof that the window slid past it.
+fn standard_live_has_resource_overlap(
+    retained_segments: &[m3u8_rs::MediaSegment],
+    snapshot_segments: &[m3u8_rs::MediaSegment],
+) -> bool {
+    let retained_resources = retained_segments
+        .iter()
+        .filter_map(|segment| standard_live_resource_identity(&segment.uri))
+        .collect::<HashSet<_>>();
+    snapshot_segments
+        .iter()
+        .filter_map(|segment| standard_live_resource_identity(&segment.uri))
+        .any(|identity| retained_resources.contains(identity))
+}
+
 /// The staged MAP filename hashes the stable URL identity plus the byte
 /// range (see `resource_filename`), so comparing MAP filenames compares
 /// both; the range never survives into the local playlist as a field.
-fn hls_standard_live_segment_identity(
-    segment: &m3u8_rs::MediaSegment,
-    discontinuity_epoch: u64,
-) -> String {
+fn hls_standard_live_segment_identity(segment: &m3u8_rs::MediaSegment) -> String {
     let media_identity = standard_live_resource_identity(&segment.uri).unwrap_or(&segment.uri);
     let key_identity = segment
         .key
         .as_ref()
         .map(|key| {
+            // An implicit AES-128 IV is the source MSN. Treat the equivalent
+            // explicit IV (materialized for local staging) as the same key
+            // identity on subsequent exact-MSN reloads.
+            let iv = key.iv.clone().or_else(|| {
+                (key.method == KeyMethod::AES128)
+                    .then(|| standard_live_resource_sequence(&segment.uri))
+                    .flatten()
+                    .map(|sequence| format!("0x{sequence:032x}"))
+            });
             format!(
                 "{:?}|{}|{:?}|{:?}|{:?}",
                 key.method,
                 key.uri.as_deref().unwrap_or_default(),
-                key.iv,
+                iv,
                 key.keyformat,
                 key.keyformatversions
             )
         })
         .unwrap_or_default();
     format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}",
         media_identity,
         segment.duration.to_bits(),
         segment.title.as_deref().unwrap_or_default(),
-        discontinuity_epoch,
         segment.map.as_ref().map_or("", |map| map.uri.as_str()),
         key_identity
     )
@@ -2043,6 +2286,35 @@ fn hls_standard_live_segment_identity(
 /// identity is indistinguishable from a looping/slate playlist wrapping around.
 const MIN_CONTAINED_LIVE_OVERLAP: usize = 2;
 
+/// Compare discontinuity history relative to a candidate overlap start.
+/// Absolute DSEQ offsets are valid only for overlap at or after the synthetic
+/// resume boundary; the pattern within the overlapping window must still match.
+fn standard_live_epoch_pattern_matches(
+    retained_epochs: &[u64],
+    retained_start: usize,
+    snapshot_epochs: &[u64],
+    overlap_len: usize,
+    allow_epoch_offset: bool,
+) -> bool {
+    let Some(retained_base) = retained_epochs.get(retained_start).copied() else {
+        return false;
+    };
+    let Some(snapshot_base) = snapshot_epochs.first().copied() else {
+        return false;
+    };
+    if !allow_epoch_offset && retained_base != snapshot_base {
+        return false;
+    }
+    (0..overlap_len).all(|offset| {
+        retained_epochs
+            .get(retained_start + offset)
+            .and_then(|epoch| epoch.checked_sub(retained_base))
+            == snapshot_epochs
+                .get(offset)
+                .and_then(|epoch| epoch.checked_sub(snapshot_base))
+    })
+}
+
 /// Match a snapshot against committed standard-HLS segment history.
 ///
 /// Prefer the exact retained MSN alignment while it is still available. Once
@@ -2051,6 +2323,8 @@ const MIN_CONTAINED_LIVE_OVERLAP: usize = 2;
 fn standard_live_overlap(
     retained: &[String],
     retained_segments: &[m3u8_rs::MediaSegment],
+    retained_epochs: &[u64],
+    rebased_boundary_index: Option<usize>,
     snapshot_media_sequence: u64,
     snapshot: &[m3u8_rs::MediaSegment],
     snapshot_epochs: &[u64],
@@ -2062,13 +2336,12 @@ fn standard_live_overlap(
         return Ok((0, 0));
     }
 
-    if snapshot.len() != snapshot_epochs.len() {
+    if snapshot.len() != snapshot_epochs.len() || retained.len() != retained_epochs.len() {
         return Err(ManifestError::UnsupportedPlaylist);
     }
     let identities = snapshot
         .iter()
-        .zip(snapshot_epochs)
-        .map(|(segment, epoch)| hls_standard_live_segment_identity(segment, *epoch))
+        .map(hls_standard_live_segment_identity)
         .collect::<Vec<_>>();
 
     // Segment identities can repeat (looping/slate content). While the
@@ -2089,6 +2362,13 @@ fn standard_live_overlap(
             .iter()
             .zip(identities.iter())
             .all(|(retained_identity, incoming_identity)| retained_identity == incoming_identity)
+            && standard_live_epoch_pattern_matches(
+                retained_epochs,
+                overlap_start,
+                snapshot_epochs,
+                overlap_len,
+                rebased_boundary_index.is_some_and(|boundary| overlap_start >= boundary),
+            )
         {
             return Ok((overlap_start, overlap_len));
         }
@@ -2136,7 +2416,16 @@ fn standard_live_overlap(
             matched += 1;
         }
         if matched == identities.len() {
-            contained_starts.push(index + 1 - identities.len());
+            let start = index + 1 - identities.len();
+            if standard_live_epoch_pattern_matches(
+                retained_epochs,
+                start,
+                snapshot_epochs,
+                identities.len(),
+                rebased_boundary_index.is_some_and(|boundary| start >= boundary),
+            ) {
+                contained_starts.push(start);
+            }
             matched = prefix[matched - 1];
         }
     }
@@ -2145,11 +2434,20 @@ fn standard_live_overlap(
     // a fully contained window can both explain the snapshot. Splicing either
     // guess can duplicate or skip media, so only unambiguous evidence aligns.
     if matched > 0 {
-        return if contained_starts.is_empty() {
-            Ok((retained.len() - matched, matched))
-        } else {
-            Err(ManifestError::LiveSequenceGap)
-        };
+        let start = retained.len() - matched;
+        if standard_live_epoch_pattern_matches(
+            retained_epochs,
+            start,
+            snapshot_epochs,
+            matched,
+            rebased_boundary_index.is_some_and(|boundary| start >= boundary),
+        ) {
+            return if contained_starts.is_empty() {
+                Ok((start, matched))
+            } else {
+                Err(ManifestError::LiveSequenceGap)
+            };
+        }
     }
     let [start] = contained_starts.as_slice() else {
         return Err(ManifestError::LiveSequenceGap);
@@ -6591,19 +6889,9 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n#EXTINF:4,\n203.ts\n",
         )
         .expect("renumbered live snapshot");
-        let initial_epochs =
-            hls_discontinuity_epochs(&initial.local_playlist).expect("initial segment epochs");
-        let renumbered_epochs = hls_discontinuity_epochs(&renumbered.local_playlist)
-            .expect("renumbered segment epochs");
         assert_eq!(
-            hls_standard_live_segment_identity(
-                &initial.local_playlist.segments[1],
-                initial_epochs[1],
-            ),
-            hls_standard_live_segment_identity(
-                &renumbered.local_playlist.segments[0],
-                renumbered_epochs[0],
-            ),
+            hls_standard_live_segment_identity(&initial.local_playlist.segments[1]),
+            hls_standard_live_segment_identity(&renumbered.local_playlist.segments[0]),
             "standard live resource identity must ignore the staged filename's MSN prefix"
         );
         let update = accumulator
@@ -7898,8 +8186,8 @@ segment.ts
         )
         .expect("same resource URL with distinct byte ranges");
         assert_ne!(
-            hls_standard_live_segment_identity(&plan.local_playlist.segments[0], 0),
-            hls_standard_live_segment_identity(&plan.local_playlist.segments[1], 0),
+            hls_standard_live_segment_identity(&plan.local_playlist.segments[0]),
+            hls_standard_live_segment_identity(&plan.local_playlist.segments[1]),
             "range offset and length remain part of the resource digest"
         );
     }

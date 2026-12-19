@@ -1130,7 +1130,41 @@ fn bitrate_label(bandwidth: Option<u64>) -> Option<String> {
 }
 
 fn codec_label(codecs: Option<&str>) -> Option<String> {
-    codecs.filter(|codecs| !codecs.is_empty()).map(short_label)
+    let codecs = codecs.filter(|codecs| !codecs.is_empty())?;
+    // Raw codec strings (`avc1.640028,mp4a.40.2`) ellipsize in closed
+    // picker rows, losing the codec first; show a short friendly name
+    // for known codecs and keep the sanitized raw label otherwise.
+    let first_token = codecs.split(',').next().unwrap_or(codecs);
+    let prefix = first_token.split('.').next().unwrap_or(first_token);
+    let lowered = prefix.to_ascii_lowercase();
+    let friendly = match lowered.as_str() {
+        "avc1" | "avc3" | "avc" | "h264" => "H.264",
+        "hev1" | "hvc1" | "hev" | "hevc" => "HEVC",
+        "av01" | "av1" => "AV1",
+        "vp09" | "vp9" => "VP9",
+        "vp08" | "vp8" => "VP8",
+        "vp07" | "vp7" => "VP7",
+        "h263" => "H.263",
+        "mp4v" | "mp4s" | "mpeg4" | "mpeg4video" => "MPEG-4",
+        "mpeg2video" | "mpeg2" => "MPEG-2",
+        "mpeg1video" | "mpeg1" => "MPEG-1",
+        "theora" => "Theora",
+        "wmv3" => "WMV3",
+        "prores" => "ProRes",
+        "dnxhd" => "DNxHD",
+        "ffv1" => "FFV1",
+        "dirac" => "Dirac",
+        "mjpeg" | "mjpg" => "MJPEG",
+        "mp4a" => "AAC",
+        "opus" => "Opus",
+        "ec-3" | "ec3" => "E-AC-3",
+        "ac-3" | "ac3" => "AC-3",
+        "alac" => "ALAC",
+        "flac" => "FLAC",
+        "vorbis" => "Vorbis",
+        _ => return Some(short_label(codecs)),
+    };
+    Some(friendly.to_string())
 }
 
 fn short_label(value: &str) -> String {

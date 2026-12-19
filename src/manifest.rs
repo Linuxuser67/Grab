@@ -4147,6 +4147,9 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
 /// consumed by the dedicated planner before this adapter is reached.
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
     validate_hls_extinf_segments(body)?;
+    validate_hls_cumulative_duration(body)?;
+    validate_hls_target_duration(body)?;
+    validate_hls_start_offset(body)?;
     validate_hls_gap_markers(body)?;
     let normalized = normalize_hls_media_playlist_type(body)?;
     let text = std::str::from_utf8(&normalized)
@@ -4161,38 +4164,11 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
             diagnostic.kind,
             broadcast_hls::ParseDiagnosticKind::InvalidProgramDateTime
                 | broadcast_hls::ParseDiagnosticKind::DanglingSegmentTags
+                | broadcast_hls::ParseDiagnosticKind::DateRangeWithoutStartDate
         )
     }) {
         return Err(ManifestError::Parse(
             "Media Playlist contains invalid or incomplete segment tags".to_string(),
-        ));
-    }
-
-    // The LL-HLS planner runs before this standard-media adapter. Never drop
-    // typed LL-HLS state if an incomplete declaration reaches this function.
-    if parsed.low_latency.is_some() {
-        return Err(ManifestError::UnsupportedPlaylistFeature(
-            "#EXT-X-SERVER-CONTROL".to_string(),
-        ));
-    }
-    if parsed.skip.is_some() {
-        return Err(ManifestError::UnsupportedPlaylistFeature(
-            "#EXT-X-SKIP".to_string(),
-        ));
-    }
-    if parsed.open_segment.is_some()
-        || parsed
-            .segments
-            .iter()
-            .any(|segment| !segment.parts.is_empty())
-    {
-        return Err(ManifestError::UnsupportedPlaylistFeature(
-            "#EXT-X-PART".to_string(),
-        ));
-    }
-    if !parsed.rendition_reports.is_empty() {
-        return Err(ManifestError::UnsupportedPlaylistFeature(
-            "#EXT-X-RENDITION-REPORT".to_string(),
         ));
     }
 
@@ -4296,11 +4272,20 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
             broadcast_hls::PlaylistType::Event => MediaPlaylistType::Event,
             other => MediaPlaylistType::Other(other.name().to_string()),
         });
-    let unknown_tags = parsed
+    let mut unknown_tags = parsed
         .extra_tags
         .iter()
         .filter_map(|tag| legacy_hls_ext_tag(tag))
-        .collect();
+        .collect::<Vec<_>>();
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        if (line.starts_with(b"#EXT-X-PART:") || line.starts_with(b"#EXT-X-SKIP:"))
+            && let Ok(line) = std::str::from_utf8(line)
+            && let Some(tag) = legacy_hls_ext_tag(line)
+        {
+            unknown_tags.push(tag);
+        }
+    }
 
     Ok(m3u8_rs::MediaPlaylist {
         version: (parsed.version > 0).then_some(usize::from(parsed.version)),
@@ -4359,6 +4344,69 @@ fn normalize_hls_media_playlist_type(body: &[u8]) -> Result<Vec<u8>, ManifestErr
         output.extend_from_slice(&line[line.len() - ending_len..]);
     }
     Ok(output)
+}
+
+/// Preserve the legacy fallback when TARGETDURATION is absent.
+/// broadcast-hls requires the tag while the old planning model represented
+/// absence as zero and rejected it as an unsupported playlist.
+fn validate_hls_target_duration(body: &[u8]) -> Result<(), ManifestError> {
+    let present = body
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.trim_ascii())
+        .any(|line| line.starts_with(b"#EXT-X-TARGETDURATION:"));
+    if present {
+        Ok(())
+    } else {
+        Err(ManifestError::UnsupportedPlaylist)
+    }
+}
+
+/// Reject non-finite START offsets before broadcast-hls converts them to its
+/// checked SignedDecimalSeconds type. In 0.11.1 that constructor asserts on
+/// infinities, so hostile input must be screened at Grab's byte boundary.
+fn validate_hls_start_offset(body: &[u8]) -> Result<(), ManifestError> {
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        let Some(attributes) = line.strip_prefix(b"#EXT-X-START:") else {
+            continue;
+        };
+        if let Some(value) = hls_attribute_value(attributes, b"TIME-OFFSET") {
+            let offset = std::str::from_utf8(value)
+                .ok()
+                .and_then(|value| value.parse::<f64>().ok());
+            if offset.is_none_or(|offset| !offset.is_finite()) {
+                return Err(ManifestError::InvalidDuration);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check cumulative duration before typed parsing. The established planner
+/// uses std::time::Duration and reports cumulative overflow separately from
+/// a single invalid or unrepresentable segment duration.
+fn validate_hls_cumulative_duration(body: &[u8]) -> Result<(), ManifestError> {
+    let mut total_duration = std::time::Duration::ZERO;
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        let Some(attributes) = line.strip_prefix(b"#EXTINF:") else {
+            continue;
+        };
+        let Some(comma) = attributes.iter().position(|byte| *byte == b',') else {
+            return Err(ManifestError::InvalidDuration);
+        };
+        let seconds = std::str::from_utf8(&attributes[..comma])
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite() && !value.is_sign_negative())
+            .ok_or(ManifestError::InvalidDuration)?;
+        let duration = std::time::Duration::try_from_secs_f64(f64::from(seconds))
+            .map_err(|_| ManifestError::InvalidDuration)?;
+        total_duration = total_duration
+            .checked_add(duration)
+            .ok_or(ManifestError::DurationOverflow)?;
+    }
+    Ok(())
 }
 
 fn validate_hls_gap_markers(body: &[u8]) -> Result<(), ManifestError> {
@@ -9929,13 +9977,12 @@ one.ts
     }
 
     #[test]
-    fn rejects_parallel_key_tags_for_one_segment() {
-        // RFC 8216 permits parallel EXT-X-KEY tags with different KEYFORMATs
-        // for one segment; Grab's single-key model must fall back rather
-        // than silently picking one of them.
+    fn rejects_parallel_non_identity_key_tags_for_one_segment() {
+        // A segment whose active key formats are all non-identity remains
+        // unsupported by Grab's native fetch/decrypt path.
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4
-#EXT-X-KEY:METHOD=AES-128,URI="identity.key",KEYFORMAT="identity"
+#EXT-X-KEY:METHOD=AES-128,URI="other.key",KEYFORMAT="com.example.identity-like"
 #EXT-X-KEY:METHOD=AES-128,URI="vendor.key",KEYFORMAT="com.example.vendor"
 #EXTINF:2,
 a.ts

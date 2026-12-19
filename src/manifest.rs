@@ -4,7 +4,6 @@
 //! body into validated remote resources and a local playlist description.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::time::{Duration, Instant};
 
 use m3u8_rs::{AlternativeMediaType, KeyMethod, MediaPlaylist, MediaPlaylistType, Playlist};
@@ -9879,7 +9878,10 @@ one.ts
                 matches!(
                     build_hls_plan(
                         parse_manifest_url(BASE_URL).expect("base URL parses"),
-                        parsed
+                        parsed,
+                        hls_discontinuity_tag_counts(body.as_bytes())
+                            .expect("count source discontinuity tags")
+                            .0,
                     ),
                     Err(ManifestError::UnsupportedPlaylistFeature(_))
                 ),

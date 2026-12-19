@@ -2725,10 +2725,11 @@ video.m3u8
                 let mut request = Vec::new();
                 let mut chunk = [0_u8; 1024];
                 loop {
-                    let read = tokio::time::timeout(Duration::from_secs(10), socket.read(&mut chunk))
-                        .await
-                        .expect("fixture request timed out")
-                        .expect("read fixture request");
+                    let read =
+                        tokio::time::timeout(Duration::from_secs(10), socket.read(&mut chunk))
+                            .await
+                            .expect("fixture request timed out")
+                            .expect("read fixture request");
                     if read == 0 {
                         break;
                     }

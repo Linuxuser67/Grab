@@ -2711,11 +2711,11 @@ pub(crate) fn parse_hls_master_playlist(
     // those enumerated values before the typed parse and the scan.
     let unquoted = unquote_hls_enumerated_yes_no(expanded);
     let expanded = unquoted.as_deref().unwrap_or(expanded);
-    let autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
+    let mut autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
     let playlist =
         m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
 
-    let Playlist::MasterPlaylist(master) = playlist else {
+    let Playlist::MasterPlaylist(mut master) = playlist else {
         return Err(ManifestError::ExpectedMasterPlaylist);
     };
 
@@ -2728,23 +2728,69 @@ pub(crate) fn parse_hls_master_playlist(
 
     // m3u8-rs stores extension attributes on typed playlist entries in
     // `other_attributes`; they are not reported through `unknown_tags`.
-    // A REQ-* attribute changes how the entry must be interpreted. Reject it
-    // until Grab implements that requirement instead of silently dropping it
-    // (for example, REQ-VIDEO-LAYOUT on spatial-video variants).
-    let has_unknown_required_variant_attribute = master.variants.iter().any(|variant| {
-        variant
+    // A REQ-* variant attribute changes how the variant must be
+    // interpreted. Grab implements none of them, so those variants are
+    // skipped — draft Section 4.4.6.2 requires ignoring a variant whose
+    // REQ-VIDEO-LAYOUT is unrecognized, tag and URI line alike — instead
+    // of failing the whole master. Rendition REQ-* attributes are
+    // handled the same way below.
+    master.variants.retain(|variant| {
+        !variant
             .other_attributes
             .as_ref()
             .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")))
     });
-    let has_unknown_required_rendition_attribute = master.alternatives.iter().any(|alternative| {
-        alternative
-            .other_attributes
-            .as_ref()
-            .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")))
-    });
-    if has_unknown_required_variant_attribute || has_unknown_required_rendition_attribute {
-        return Err(ManifestError::UnsupportedPlaylist);
+    // Section 6.3.1 ignores a whole tag carrying an unrecognized REQ-*
+    // attribute, so a REQ-* rendition is dropped (keeping the parallel
+    // AUTSELECT scan in sync) and variants referencing its group are
+    // dropped with it. A length mismatch between the scan and the typed
+    // alternatives is left for `validate_hls_rendition_groups` to reject.
+    let mut removed_rendition_groups: HashSet<(&'static str, String)> = HashSet::new();
+    if master.alternatives.len() == autoselect_attribute_values.len() {
+        let mut kept_alternatives = Vec::with_capacity(master.alternatives.len());
+        let mut kept_autoselect = Vec::with_capacity(autoselect_attribute_values.len());
+        for (alternative, autoselect) in master
+            .alternatives
+            .drain(..)
+            .zip(autoselect_attribute_values.drain(..))
+        {
+            let has_required_attribute = alternative
+                .other_attributes
+                .as_ref()
+                .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")));
+            if has_required_attribute {
+                let kind = match &alternative.media_type {
+                    m3u8_rs::AlternativeMediaType::Audio => "AUDIO",
+                    m3u8_rs::AlternativeMediaType::Video => "VIDEO",
+                    m3u8_rs::AlternativeMediaType::Subtitles => "SUBTITLES",
+                    m3u8_rs::AlternativeMediaType::ClosedCaptions => "CLOSED-CAPTIONS",
+                    m3u8_rs::AlternativeMediaType::Other(_) => "OTHER",
+                };
+                removed_rendition_groups.insert((kind, alternative.group_id));
+                continue;
+            }
+            kept_alternatives.push(alternative);
+            kept_autoselect.push(autoselect);
+        }
+        master.alternatives = kept_alternatives;
+        autoselect_attribute_values = kept_autoselect;
+    }
+    if !removed_rendition_groups.is_empty() {
+        master.variants.retain(|variant| {
+            let group_removed = |kind: &'static str, group: &Option<String>| {
+                group.as_ref().is_some_and(|group_id| {
+                    removed_rendition_groups.contains(&(kind, group_id.clone()))
+                })
+            };
+            !group_removed("AUDIO", &variant.audio)
+                && !group_removed("VIDEO", &variant.video)
+                && !group_removed("SUBTITLES", &variant.subtitles)
+                && !matches!(
+                    &variant.closed_captions,
+                    Some(m3u8_rs::ClosedCaptionGroupId::GroupId(group))
+                        if removed_rendition_groups.contains(&("CLOSED-CAPTIONS", group.clone()))
+                )
+        });
     }
     validate_hls_rendition_groups(&master.alternatives, &autoselect_attribute_values)?;
     validate_hls_closed_caption_groups(&master.alternatives, &master.variants)?;
@@ -5275,32 +5321,79 @@ video/1080.m3u8
     }
 
     #[test]
-    fn unknown_required_variant_attributes_fall_back_instead_of_being_ignored() {
+    fn required_variant_attributes_skip_only_the_affected_variant() {
+        // Draft Section 4.4.6.2: an unrecognized REQ-VIDEO-LAYOUT makes the
+        // client ignore that variant (and its URI line), not the playlist.
+        // The same per-variant rule applies to any REQ-* attribute Grab
+        // does not implement; sibling variants stay selectable.
         for attribute in [
             r#"REQ-VIDEO-LAYOUT="CH-STEREO""#,
             r#"REQ-UNSUPPORTED-FEATURE="value""#,
         ] {
-            let body =
+            let body = format!(
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,{attribute}\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
+            );
+            let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes())
+                .unwrap_or_else(|_| panic!("sibling variant must survive {attribute}"));
+            assert_eq!(plan.variants.len(), 1, "only the REQ variant is skipped");
+            assert!(plan.variants[0].url.path().ends_with("video.m3u8"));
+
+            let only_required =
                 format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,{attribute}\nvideo.m3u8\n");
             assert_eq!(
-                parse_hls_master_playlist(BASE_URL, body.as_bytes()).err(),
-                Some(ManifestError::UnsupportedPlaylist),
-                "required variant attribute {attribute} must not be discarded"
+                parse_hls_master_playlist(BASE_URL, only_required.as_bytes()).err(),
+                Some(ManifestError::NoVideoVariants),
+                "a master whose only variant carries {attribute} has no playable variant"
             );
         }
     }
 
     #[test]
-    fn unknown_required_rendition_attributes_fall_back_instead_of_being_ignored() {
-        let body = br#"#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",URI="audio/en.m3u8",REQ-UNSUPPORTED-FEATURE="value"
-#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"
+    fn required_rendition_attributes_skip_rendition_and_dependent_variants() {
+        // Section 6.3.1 forward-compatibility: a tag carrying an
+        // unrecognized REQ-* attribute must be ignored. For EXT-X-MEDIA
+        // that drops the rendition, and variants referencing its group
+        // can no longer be selected either.
+        for attribute in [
+            r#"REQ-VIDEO-LAYOUT="CH-STEREO""#,
+            r#"REQ-UNSUPPORTED-FEATURE="value""#,
+        ] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"audio/req.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
+            );
+            let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes()).unwrap_or_else(|_| {
+                panic!("sibling rendition and variant must survive {attribute}")
+            });
+            assert_eq!(
+                plan.variants.len(),
+                1,
+                "only the dependent variant is skipped"
+            );
+            assert!(plan.variants[0].url.path().ends_with("video.m3u8"));
+            assert_eq!(plan.audio_renditions.len(), 1);
+            assert_eq!(plan.audio_renditions[0].group_id, "audio");
+
+            let only_required = format!(
+                "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\",{attribute}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
+            );
+            assert_eq!(
+                parse_hls_master_playlist(BASE_URL, only_required.as_bytes()).err(),
+                Some(ManifestError::NoVideoVariants),
+                "filtering the only rendition leaves no playable variant for {attribute}"
+            );
+        }
+
+        // An unreferenced REQ-* rendition is simply absent; the variant
+        // does not depend on it.
+        let unreferenced = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs-req",NAME="Req subs",URI="subs/req.m3u8",REQ-UNSUPPORTED-FEATURE="value"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
 video.m3u8
 "#;
-        assert_eq!(
-            parse_hls_master_playlist(BASE_URL, body).err(),
-            Some(ManifestError::UnsupportedPlaylist)
-        );
+        let plan = parse_hls_master_playlist(BASE_URL, unreferenced)
+            .expect("unreferenced REQ rendition must not fail the master");
+        assert_eq!(plan.variants.len(), 1);
+        assert!(plan.subtitle_renditions.is_empty());
     }
 
     #[test]

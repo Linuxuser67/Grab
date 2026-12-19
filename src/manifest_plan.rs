@@ -1173,6 +1173,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn codec_label_uses_friendly_names_for_known_codecs() {
+        // Picker rows ellipsize long raw codec strings (the closed
+        // ComboRow clips the codec first), so known codecs display as
+        // short friendly names derived from the first codec token.
+        for (codecs, friendly) in [
+            ("avc1.640028,mp4a.40.2", "H.264"),
+            ("avc3.640028", "H.264"),
+            ("h264", "H.264"),
+            ("hvc1.1.6.L93.B0", "HEVC"),
+            ("hev1.1.6.L93.B0", "HEVC"),
+            ("hevc", "HEVC"),
+            ("av01.0.08M.08", "AV1"),
+            ("av1", "AV1"),
+            ("vp09.00.10.08", "VP9"),
+            ("vp08.00.10.08", "VP8"),
+            ("h263", "H.263"),
+            ("mp4v.20.8", "MPEG-4"),
+            ("mpeg2video", "MPEG-2"),
+            ("mpeg4", "MPEG-4"),
+            ("theora", "Theora"),
+            ("mp4a.40.2", "AAC"),
+            ("opus", "Opus"),
+            ("ec-3", "E-AC-3"),
+            ("ac-3", "AC-3"),
+            ("flac", "FLAC"),
+        ] {
+            assert_eq!(
+                codec_label(Some(codecs)).as_deref(),
+                Some(friendly),
+                "{codecs} should display as {friendly}"
+            );
+        }
+        // Unknown codecs keep the sanitized raw label.
+        assert_eq!(
+            codec_label(Some("xyz1.2.3")).as_deref(),
+            Some("xyz1.2.3")
+        );
+        assert_eq!(codec_label(None), None);
+        assert_eq!(codec_label(Some("")), None);
+    }
+
+    #[test]
     fn short_label_strips_bidi_and_control_characters() {
         assert_eq!(short_label("a\u{202e}b\u{200e}c"), "abc");
         assert_eq!(short_label("x\u{0007}y"), "xy");
@@ -1452,7 +1494,7 @@ video/1080p.m3u8
         };
         let choices = lookup.choices();
         assert_eq!(choices.len(), 1);
-        assert_eq!(choices[0].label, "720p · 4.2 Mb/s · h264");
+        assert_eq!(choices[0].label, "720p · 4.2 Mb/s · H.264");
         assert_eq!(choices[0].height, Some(720));
         assert_eq!(choices[0].bandwidth, Some(4_200_000));
     }

@@ -5794,6 +5794,7 @@ video/1080.m3u8
         // An unreferenced REQ-* rendition is simply absent; the variant
         // does not depend on it.
         let unreferenced = br#"#EXTM3U
+#EXT-X-VERSION:12
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs-req",NAME="Req subs",URI="subs/req.m3u8",REQ-UNSUPPORTED-FEATURE="value"
 #EXT-X-STREAM-INF:BANDWIDTH=1000000
 video.m3u8

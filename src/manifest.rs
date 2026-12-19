@@ -2994,8 +2994,17 @@ pub(crate) fn parse_hls_master_playlist(
     // Classify first so a media playlist probed as a master retains the
     // expected fallback signal; validate raw tags before the final typed parse.
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Master)?;
-    let ignored_required_tags = strip_ignored_hls_required_tags(body, HlsPlaylistKind::Master);
+    let (ignored_required_tags, skipped_stream_inf) =
+        strip_ignored_hls_required_tags(body, HlsPlaylistKind::Master)
+            .map_or((None, false), |(body, skipped)| (Some(body), skipped));
     let body = ignored_required_tags.as_deref().unwrap_or(body);
+    if skipped_stream_inf
+        && !body
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.trim_ascii().starts_with(b"#EXT-X-STREAM-INF:"))
+    {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
     let normalized_media = strip_unused_hls_non_caption_instream_ids(body);
     let body = normalized_media.as_deref().unwrap_or(body);
 
@@ -3561,7 +3570,7 @@ fn strip_unused_hls_non_caption_instream_ids(body: &[u8]) -> Option<Vec<u8>> {
         let leading_len = line.len() - line.trim_ascii_start().len();
         let trailing_len = line.len() - line.trim_ascii_end().len();
         let core_end = line.len().saturating_sub(trailing_len);
-        let core = &line[leading_len..core_end];
+        let core = line.get(leading_len..core_end).unwrap_or_default();
         if let Some(attributes) = core.strip_prefix(b"#EXT-X-MEDIA:")
             && hls_attribute_value(attributes, b"TYPE") != Some(&b"CLOSED-CAPTIONS"[..])
             && hls_attribute_value(attributes, b"INSTREAM-ID").is_some()
@@ -3636,15 +3645,17 @@ fn hls_attribute_list_without_attribute(
 /// and typed parsing. The raw-structure validator runs first, so the source
 /// playlist's version requirement is checked before any ignored tag disappears.
 ///
-/// STREAM-INF and MEDIA tags in a multivariant playlist are retained for the
-/// typed parser's existing variant/rendition filtering. Other REQ-* tags are
+/// MEDIA tags in a multivariant playlist are retained for the typed parser's
+/// rendition-group filtering. STREAM-INF tags and their following URI lines are
+/// removed here, before any URL-variable expansion. All other REQ-* tags are
 /// ignored here, including media tags such as MAP and START.
 fn strip_ignored_hls_required_tags(
     body: &[u8],
     playlist_kind: HlsPlaylistKind,
-) -> Option<Vec<u8>> {
+) -> Option<(Vec<u8>, bool)> {
     let mut output = Vec::with_capacity(body.len());
     let mut changed = false;
+    let mut skipped_stream_inf = false;
     let mut skip_stream_uri = false;
 
     for line in body.split_inclusive(|byte| *byte == b'\n') {
@@ -3664,22 +3675,25 @@ fn strip_ignored_hls_required_tags(
         let tag = &trimmed[..tag_end];
         let attributes = trimmed.get(tag_end + 1..).unwrap_or_default();
         let is_stream_inf = tag == b"#EXT-X-STREAM-INF";
-        let typed_master_tag = playlist_kind == HlsPlaylistKind::Master
-            && (is_stream_inf || tag == b"#EXT-X-MEDIA");
+        let typed_master_tag =
+            playlist_kind == HlsPlaylistKind::Master && tag == b"#EXT-X-MEDIA";
         if tag.starts_with(b"#EXT")
             && tag != b"#EXTINF"
             && !typed_master_tag
             && hls_attribute_list_has_required_attribute(attributes)
         {
             changed = true;
-            skip_stream_uri = is_stream_inf;
+            if is_stream_inf {
+                skipped_stream_inf = true;
+                skip_stream_uri = true;
+            }
             continue;
         }
 
         output.extend_from_slice(line);
     }
 
-    changed.then_some(output)
+    changed.then_some((output, skipped_stream_inf))
 }
 
 /// Return true when an attribute list contains the same attribute name twice.
@@ -4115,7 +4129,8 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         ));
     }
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
-    let ignored_required_tags = strip_ignored_hls_required_tags(body, HlsPlaylistKind::Media);
+    let ignored_required_tags =
+        strip_ignored_hls_required_tags(body, HlsPlaylistKind::Media).map(|(body, _)| body);
     let body = ignored_required_tags.as_deref().unwrap_or(body);
     let expanded_body =
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;

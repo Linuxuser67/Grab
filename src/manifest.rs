@@ -2689,7 +2689,7 @@ pub(crate) fn parse_hls_master_playlist(
     let playlist =
         m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
 
-    let Playlist::MasterPlaylist(master) = playlist else {
+    let Playlist::MasterPlaylist(mut master) = playlist else {
         return Err(ManifestError::ExpectedMasterPlaylist);
     };
 
@@ -2702,14 +2702,16 @@ pub(crate) fn parse_hls_master_playlist(
 
     // m3u8-rs stores extension attributes on typed playlist entries in
     // `other_attributes`; they are not reported through `unknown_tags`.
-    // A REQ-* attribute changes how the entry must be interpreted. Reject it
-    // until Grab implements that requirement instead of silently dropping it
-    // (for example, REQ-VIDEO-LAYOUT on spatial-video variants).
-    let has_unknown_required_variant_attribute = master.variants.iter().any(|variant| {
-        variant
-            .other_attributes
-            .as_ref()
-            .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")))
+    // A REQ-* variant attribute changes how the variant must be
+    // interpreted. Grab implements none of them, so those variants are
+    // skipped — draft Section 4.4.6.2 requires ignoring a variant whose
+    // REQ-VIDEO-LAYOUT is unrecognized, tag and URI line alike — instead
+    // of failing the whole master. Rendition REQ-* attributes still
+    // reject the playlist for now.
+    master.variants.retain(|variant| {
+        !variant.other_attributes.as_ref().is_some_and(|attributes| {
+            attributes.keys().any(|name| name.starts_with("REQ-"))
+        })
     });
     let has_unknown_required_rendition_attribute = master.alternatives.iter().any(|alternative| {
         alternative
@@ -2717,7 +2719,7 @@ pub(crate) fn parse_hls_master_playlist(
             .as_ref()
             .is_some_and(|attributes| attributes.keys().any(|name| name.starts_with("REQ-")))
     });
-    if has_unknown_required_variant_attribute || has_unknown_required_rendition_attribute {
+    if has_unknown_required_rendition_attribute {
         return Err(ManifestError::UnsupportedPlaylist);
     }
     validate_hls_rendition_groups(&master.alternatives, &autoselect_attribute_values)?;

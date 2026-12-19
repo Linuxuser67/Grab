@@ -1306,7 +1306,7 @@ impl PlanAcc {
                         duration: media_segment_duration(gap_duration),
                         discontinuous: context.discontinuous && first_kept_part,
                         map: context.map.clone(),
-                        unknown_tags: vec![gap_journal_tag()],
+                        gap: true,
                         ..Default::default()
                     });
                     self.discontinuity_epochs.push(context.discontinuity_epoch);

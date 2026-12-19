@@ -880,7 +880,7 @@ impl LlHlsPlanBuilder {
                 .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
             let previous_epoch = self
                 .plan
-                .discontinuous_epochs
+                .discontinuity_epochs
                 .last()
                 .copied()
                 .unwrap_or(playlist.discontinuous_sequence);
@@ -940,7 +940,7 @@ impl LlHlsPlanBuilder {
                     ..Default::default()
                 });
                 self.plan
-                    .discontinuous_epochs
+                    .discontinuity_epochs
                     .push(self.current_discontinuity_epoch);
                 self.plan
                     .unit_ids
@@ -981,7 +981,7 @@ impl LlHlsPlanBuilder {
                     ..Default::default()
                 });
                 self.plan
-                    .discontinuous_epochs
+                    .discontinuity_epochs
                     .push(self.current_discontinuity_epoch);
                 self.plan
                     .unit_ids
@@ -1047,7 +1047,7 @@ impl LlHlsPlanBuilder {
             .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
         let previous_epoch = self
             .plan
-            .discontinuous_epochs
+            .discontinuity_epochs
             .last()
             .copied()
             .unwrap_or(playlist.discontinuous_sequence);
@@ -1309,7 +1309,7 @@ impl PlanAcc {
                         unknown_tags: vec![gap_journal_tag()],
                         ..Default::default()
                     });
-                    self.discontinuous_epochs.push(context.discontinuous_epoch);
+                    self.discontinuity_epochs.push(context.discontinuous_epoch);
                     first_kept_part = false;
                     self.unit_ids.push(HlsLiveUnitId::Part {
                         media_sequence: context.media_sequence,
@@ -1382,7 +1382,7 @@ impl PlanAcc {
                 map: context.map.clone(),
                 ..Default::default()
             });
-            self.discontinuous_epochs.push(context.discontinuous_epoch);
+            self.discontinuity_epochs.push(context.discontinuous_epoch);
             first_kept_part = false;
             self.unit_ids.push(HlsLiveUnitId::Part {
                 media_sequence: context.media_sequence,
@@ -1830,7 +1830,7 @@ pub(super) fn prepare_live_update(
         return Err(ManifestError::LiveUnitIdentityInvalid);
     }
 
-    let snapshot_epochs = snapshot.discontinuous_epochs.as_ref();
+    let snapshot_epochs = snapshot.discontinuity_epochs.as_ref();
     let resolved_segments =
         resolve_live_update_segments(existing_segments, &snapshot.local_playlist.segments);
     let classes =
@@ -1943,7 +1943,7 @@ mod tests {
         let plan = plan_hls_media_playlist(BASE, body)
             .expect("plan repeated-discontinuity LL-HLS playlist")
             .expect("LL-HLS planner");
-        assert_eq!(plan.discontinuous_epochs.as_ref(), [7, 7, 9, 9]);
+        assert_eq!(plan.discontinuity_epochs.as_ref(), [7, 7, 9, 9]);
 
         let serialized = plan
             .local_playlist_bytes()

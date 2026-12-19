@@ -930,6 +930,38 @@ impl HlsPlan {
         &self.local_playlist
     }
 
+    /// Render a one-segment, finalized local playlist for the bounded ffprobe
+    /// intake probe. It uses the canonical renderer and discontinuity epochs.
+    pub(crate) fn first_segment_probe_playlist_bytes(
+        &self,
+        segment_uri: &str,
+    ) -> Result<Vec<u8>, ManifestError> {
+        let mut playlist = self.local_playlist.clone();
+        playlist.segments.truncate(1);
+        playlist.endlist = true;
+        playlist.playlist_type = None;
+        let first_segment = playlist
+            .segments
+            .first_mut()
+            .ok_or(ManifestError::EmptyPlaylist)?;
+        first_segment.uri = segment_uri.to_string();
+
+        let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
+        write_hls_playlist_with_epochs(
+            &playlist,
+            &self.discontinuity_epochs[..1],
+            &mut output,
+        )
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                ManifestError::LiveCaptureLimit
+            } else {
+                ManifestError::Serialize
+            }
+        })?;
+        Ok(output.into_inner())
+    }
+
     pub(crate) fn segment_count(&self) -> usize {
         self.local_playlist.segments.len()
     }
@@ -2144,7 +2176,7 @@ impl HlsLiveAccumulator {
 /// `single_staged_init_filename` and `fmp4_destination_resource_names`:
 /// the segment's staged init URI when the segment is clear, contiguous,
 /// positively timed, and mapped by a whole-file EXT-X-MAP.
-fn resolved_hls_segment_keys(
+pub(crate) fn resolved_hls_segment_keys(
     playlist: &MediaPlaylist,
 ) -> Result<Vec<Option<SharedKey>>, ManifestError> {
     playlist
@@ -2155,7 +2187,7 @@ fn resolved_hls_segment_keys(
         .collect()
 }
 
-fn fmp4_segment_init_uri(segment: &MediaSegment, key: Option<&SharedKey>) -> Option<&str> {
+fn fmp4_segment_init_uri<'a>(segment: &'a MediaSegment, key: Option<&SharedKey>) -> Option<&'a str> {
     if segment.gap
         || segment.discontinuous
         || segment.byte_range.is_some()
@@ -2657,65 +2689,69 @@ fn write_hls_playlist_with_epochs(
         ));
     }
 
-    // MAP is also retained in the ordered pre-tag list when its source
-    // position relative to KEY matters. Suppress only the duplicate typed
-    // MAP field in those segments; ordinary LL-HLS maps remain typed and are
-    // emitted by the crate renderer as usual.
+    // Source MAP tags are retained as ordered pre-tags because the typed
+    // parser does not preserve their position relative to KEY. Suppress the
+    // duplicate carried MAP field after its raw declaration is retained.
     let mut render_playlist = playlist.clone();
+    let mut source_map_seen = false;
     for segment in &mut render_playlist.segments {
-        if segment
+        source_map_seen |= segment
             .pre_tags
             .iter()
-            .any(|tag| tag.starts_with("#EXT-X-MAP:"))
-        {
+            .any(|tag| tag.starts_with("#EXT-X-MAP:"));
+        if source_map_seen {
             segment.map = None;
         }
+        // Repeated discontinuities are carried by the epoch vector.
+        segment.discontinuous = false;
     }
-    let rendered = render_playlist
-        .to_m3u8()
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
-    if rendered.len() > MAX_HLS_LOCAL_PLAYLIST_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "serialized live HLS playlist exceeds its size limit",
-        ));
-    }
+
+    let header = render_playlist.render_header().map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+    })?;
+    output.write_all(header.as_bytes())?;
 
     let mut previous_epoch = playlist.discontinuity_sequence;
-    let mut segment_index = 0_usize;
-    for line in rendered.split_inclusive('\n') {
-        let tag = line.trim();
-        if tag == "#EXT-X-DISCONTINUITY" {
-            continue;
-        }
-        if tag.starts_with("#EXTINF:") {
-            let Some(epoch) = epochs.get(segment_index).copied() else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "serialized playlist has more segments than its epoch vector",
-                ));
-            };
-            let count = epoch.checked_sub(previous_epoch).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "playlist discontinuity epochs move backwards",
-                )
-            })?;
-            for _ in 0..count {
-                output.write_all(b"#EXT-X-DISCONTINUITY\n")?;
+    for index in 0..render_playlist.segments.len() {
+        let epoch = *epochs.get(index).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "playlist discontinuity epoch is missing",
+            )
+        })?;
+        let discontinuities = epoch.checked_sub(previous_epoch).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "playlist discontinuity epochs move backwards",
+            )
+        })?;
+        previous_epoch = epoch;
+
+        let rendered_segment = render_playlist.render_segment(index).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+        })?;
+        let mut inserted_discontinuities = false;
+        for line in rendered_segment.split_inclusive('\n') {
+            if !inserted_discontinuities && line.starts_with("#EXTINF:") {
+                for _ in 0..discontinuities {
+                    output.write_all(b"#EXT-X-DISCONTINUITY\n")?;
+                }
+                inserted_discontinuities = true;
             }
-            previous_epoch = epoch;
-            segment_index += 1;
+            output.write_all(line.as_bytes())?;
         }
-        output.write_all(line.as_bytes())?;
+        if !inserted_discontinuities {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "rendered segment has no EXTINF line",
+            ));
+        }
     }
 
-    if segment_index != epochs.len() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "serialized playlist has fewer segments than its epoch vector",
-        ));
-    }
+    let trailer = render_playlist.render_endlist().map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+    })?;
+    output.write_all(trailer.as_bytes())?;
     Ok(())
 }
 
@@ -2763,13 +2799,19 @@ fn hls_discontinuity_timeline(
     let mut expected_program_micros = first
         .program_date_time
         .as_ref()
-        .map(|program_date_time| program_date_time.timestamp_micros());
+        .and_then(|program_date_time| {
+            chrono::DateTime::parse_from_rfc3339(&program_date_time.render())
+                .ok()
+                .map(|timestamp| timestamp.timestamp_micros())
+        });
     let mut intervals = Vec::with_capacity(playlist.segments.len());
 
     for (segment, epoch) in playlist.segments.iter().zip(epochs.iter().copied()) {
         let start_micros = if uses_absolute_clock {
             if let Some(program_date_time) = segment.program_date_time.as_ref() {
-                program_date_time.timestamp_micros()
+                chrono::DateTime::parse_from_rfc3339(&program_date_time.render())
+                    .ok()?
+                    .timestamp_micros()
             } else {
                 expected_program_micros?
             }
@@ -4163,7 +4205,7 @@ fn validate_hls_extinf_segments(body: &[u8]) -> Result<(), ManifestError> {
             }
             let parsed_duration = std::str::from_utf8(duration)
                 .ok()
-                .and_then(|value| value.parse::<f32>().ok());
+                .and_then(|value| value.parse::<f64>().ok());
             if parsed_duration.is_none_or(|value| !value.is_finite() || value.is_sign_negative()) {
                 return Err(ManifestError::InvalidDuration);
             }
@@ -4253,15 +4295,123 @@ fn preserve_hls_map_tag_order(
     Ok(())
 }
 
-fn replace_local_hls_map_tag(segment: &mut MediaSegment, filename: &str) {
-    if let Some(tag) = segment
-        .pre_tags
-        .iter_mut()
-        .rev()
-        .find(|tag| tag.starts_with("#EXT-X-MAP:"))
-    {
-        *tag = format!("#EXT-X-MAP:URI=\"{filename}\"");
+fn normalize_hls_media_playlist_type(body: &[u8]) -> Result<Vec<u8>, ManifestError> {
+    let mut output = Vec::with_capacity(body.len());
+    for line in body.split_inclusive(|byte| *byte == b'\n') {
+        let ending_len = if line.ends_with(b"\r\n") {
+            2
+        } else if line.ends_with(b"\n") || line.ends_with(b"\r") {
+            1
+        } else {
+            0
+        };
+        let content = &line[..line.len() - ending_len];
+        let trimmed = content.trim_ascii();
+        let Some(value) = trimmed.strip_prefix(b"#EXT-X-PLAYLIST-TYPE:") else {
+            output.extend_from_slice(line);
+            continue;
+        };
+
+        let value = value.trim_ascii();
+        let normalized = if value.eq_ignore_ascii_case(b"VOD") {
+            Some(b"VOD".as_slice())
+        } else if value.eq_ignore_ascii_case(b"EVENT") {
+            Some(b"EVENT".as_slice())
+        } else if value.eq_ignore_ascii_case(b"LIVE") {
+            None
+        } else {
+            let value = std::str::from_utf8(value).unwrap_or("<invalid UTF-8>");
+            return Err(ManifestError::UnsupportedPlaylistFeature(format!(
+                "#EXT-X-PLAYLIST-TYPE:{}",
+                value.escape_default()
+            )));
+        };
+
+        if let Some(normalized) = normalized {
+            output.extend_from_slice(b"#EXT-X-PLAYLIST-TYPE:");
+            output.extend_from_slice(normalized);
+        }
+        output.extend_from_slice(&line[line.len() - ending_len..]);
     }
+    Ok(output)
+}
+
+/// Preserve the legacy fallback when TARGETDURATION is absent.
+/// broadcast-hls requires the tag while the old planning model represented
+/// absence as zero and rejected it as an unsupported playlist.
+fn validate_hls_target_duration(body: &[u8]) -> Result<(), ManifestError> {
+    let present = body
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.trim_ascii())
+        .any(|line| line.starts_with(b"#EXT-X-TARGETDURATION:"));
+    if present {
+        Ok(())
+    } else {
+        Err(ManifestError::UnsupportedPlaylist)
+    }
+}
+
+/// Reject non-finite START offsets before broadcast-hls converts them to its
+/// checked SignedDecimalSeconds type. In 0.11.1 that constructor asserts on
+/// infinities, so hostile input must be screened at Grab's byte boundary.
+fn validate_hls_start_offset(body: &[u8]) -> Result<(), ManifestError> {
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        let Some(attributes) = line.strip_prefix(b"#EXT-X-START:") else {
+            continue;
+        };
+        if let Some(value) = hls_attribute_value(attributes, b"TIME-OFFSET") {
+            let offset = std::str::from_utf8(value)
+                .ok()
+                .and_then(|value| value.parse::<f64>().ok());
+            if offset.is_none_or(|offset| !offset.is_finite()) {
+                return Err(ManifestError::InvalidDuration);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check cumulative duration before typed parsing. The established planner
+/// uses std::time::Duration and reports cumulative overflow separately from
+/// a single invalid or unrepresentable segment duration.
+fn validate_hls_cumulative_duration(body: &[u8]) -> Result<(), ManifestError> {
+    let mut total_duration = std::time::Duration::ZERO;
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii();
+        let Some(attributes) = line.strip_prefix(b"#EXTINF:") else {
+            continue;
+        };
+        let Some(comma) = attributes.iter().position(|byte| *byte == b',') else {
+            return Err(ManifestError::InvalidDuration);
+        };
+        let seconds = std::str::from_utf8(&attributes[..comma])
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && !value.is_sign_negative())
+            .ok_or(ManifestError::InvalidDuration)?;
+        let duration = std::time::Duration::try_from_secs_f64(seconds)
+            .map_err(|_| ManifestError::InvalidDuration)?;
+        total_duration = total_duration
+            .checked_add(duration)
+            .ok_or(ManifestError::DurationOverflow)?;
+    }
+    Ok(())
+}
+
+fn validate_hls_gap_markers(body: &[u8]) -> Result<(), ManifestError> {
+    for line in body.split(|byte| *byte == b'\n') {
+        let line = line.trim_ascii();
+        if line.starts_with(b"#EXT-X-GAP") && line != b"#EXT-X-GAP" {
+            return Err(unsupported_hls_gap("malformed EXT-X-GAP tag"));
+        }
+    }
+    Ok(())
+}
+
+
+fn has_required_unknown_attributes<T>(attributes: &[(String, T)]) -> bool {
+    attributes.iter().any(|(name, _)| name.starts_with("REQ-"))
 }
 
 fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError> {
@@ -5695,8 +5845,8 @@ regular.ts
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("zero-duration EXTINF is a valid non-negative decimal duration");
         assert_eq!(plan.local_playlist.segments.len(), 2);
-        assert_eq!(plan.local_playlist.segments[0].duration, 0.0);
-        assert_eq!(plan.local_playlist.segments[1].duration, 4.0);
+        assert_eq!(plan.local_playlist.segments[0].duration.get(), 0.0);
+        assert_eq!(plan.local_playlist.segments[1].duration.get(), 4.0);
     }
 
     #[test]
@@ -6981,17 +7131,17 @@ media.mp4
             .expect("local playlist should serialize");
         let parsed = parse_local_hls_media_playlist(&bytes)
             .expect("serialized local playlist should parse");
-        assert_eq!(parsed.media_sequence, 338_559);
+        assert_eq!(parsed.msn.value(), 338_559);
         assert_eq!(parsed.target_duration, 4);
-        assert_eq!(parsed.version, Some(6));
+        assert_eq!(parsed.version, 6);
         assert_eq!(parsed.playlist_type, Some(PlaylistType::Vod));
-        assert!(parsed.end_list);
+        assert!(parsed.endlist);
         assert_eq!(parsed.segments.len(), 2);
         assert!(
-            (f64::from(parsed.segments[0].duration) - 3.2).abs() < 0.000_001,
+            (parsed.segments[0].duration.get() - 3.2).abs() < 0.000_001,
             "the serialized first segment retains its source duration"
         );
-        assert_eq!(parsed.segments[1].duration, 4.0);
+        assert_eq!(parsed.segments[1].duration.get(), 4.0);
         assert!(
             parsed.segments[0].uri.starts_with("segment-000000-"),
             "local segment names include their remote resource identity"
@@ -7049,7 +7199,7 @@ media.mp4
         assert_eq!(local.segments.len(), 1);
         assert_eq!(local.segments[0].uri, source.resources[0].filename);
         assert_eq!(local.playlist_type, Some(PlaylistType::Vod));
-        assert!(local.end_list);
+        assert!(local.endlist);
     }
 
     #[test]
@@ -7168,9 +7318,10 @@ segment.ts
                 .expect("serialize local playlist"),
         )
         .expect("parse local playlist");
+        let keys = resolved_hls_segment_keys(&local).expect("resolve local identity keys");
         assert_eq!(
-            local.segments[0].key.as_ref().map(|key| key.method.clone()),
-            Some(KeyMethod::AES128)
+            keys[0].as_ref().map(|key| key.method),
+            Some(EncryptionMethod::Aes128)
         );
     }
 
@@ -7233,7 +7384,7 @@ segment.ts
                 .expect("serialize local VOD snapshot"),
         )
         .expect("local snapshot parses");
-        assert_eq!(local.media_sequence, 100);
+        assert_eq!(local.msn.value(), 100);
         assert_eq!(local.target_duration, 4);
         assert_eq!(local.playlist_type, Some(PlaylistType::Vod));
         assert!(
@@ -7429,7 +7580,7 @@ segment.ts
                 .expect("serialize initial local playlist"),
         )
         .expect("parse initial local playlist");
-        assert_eq!(first.version, Some(3));
+        assert_eq!(first.version, 3);
 
         let later = plan_hls_media_playlist(
             BASE_URL,
@@ -7448,7 +7599,7 @@ segment.ts
                 .expect("serialize upgraded local playlist"),
         )
         .expect("parse upgraded local playlist");
-        assert_eq!(accumulated.version, Some(6));
+        assert_eq!(accumulated.version, 6);
         assert!(
             accumulated.segments[1]
                 .map
@@ -7531,8 +7682,8 @@ segment.ts
         )
         .expect("renumbered live snapshot");
         assert_eq!(
-            hls_standard_live_segment_identity(&initial.local_playlist.segments[1]),
-            hls_standard_live_segment_identity(&renumbered.local_playlist.segments[0]),
+            hls_standard_live_segment_identity(&initial.local_playlist.segments[1], None),
+            hls_standard_live_segment_identity(&renumbered.local_playlist.segments[0], None),
             "standard live resource identity must ignore the staged filename's MSN prefix"
         );
         let update = accumulator
@@ -7675,12 +7826,13 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n#EXTINF:4,\n201.ts\n#EXTINF:4,\n202.ts\n",
         )
         .expect("initial encrypted live snapshot");
+        let initial_keys = resolved_hls_segment_keys(&initial.local_playlist)
+            .expect("resolve initial live identity keys");
         assert!(
-            initial.local_playlist.segments.iter().all(|segment| {
-                segment
-                    .key
-                    .as_ref()
-                    .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+            initial_keys.iter().all(|key| {
+                key.as_ref().is_some_and(|key| {
+                    key.method == EncryptionMethod::Aes128 && key.iv.is_none()
+                })
             }),
             "the fixture must use source-derived implicit IVs"
         );
@@ -8306,12 +8458,23 @@ segment.ts
             .prepare_update(&resumed)
             .expect("restored encrypted capture must rebase");
         assert_eq!(update.new_segments.len(), 2);
+        let mut key_state_playlist = restored
+            .local_playlist
+            .as_ref()
+            .expect("retained encrypted playlist")
+            .clone();
+        let first_new_index = key_state_playlist.segments.len();
+        key_state_playlist.segments.extend(update.new_segments.iter().cloned());
+        let key_states = resolved_hls_segment_keys(&key_state_playlist)
+            .expect("resolve rebased new-segment key state");
+        let expected_iv = {
+            let mut iv = [0_u8; 16];
+            iv[15] = 0xd2;
+            iv
+        };
         assert_eq!(
-            update.new_segments[0]
-                .key
-                .as_ref()
-                .and_then(|key| key.iv.as_deref()),
-            Some("0x000000000000000000000000000000d2"),
+            key_states[first_new_index].as_ref().and_then(|key| key.iv),
+            Some(expected_iv),
             "a resumed implicit IV must be pinned to the source media sequence"
         );
         restored
@@ -8327,12 +8490,23 @@ segment.ts
             .prepare_update(&next)
             .expect("explicit local IVs must reconcile with the source implicit IVs");
         assert_eq!(update.new_segments.len(), 1);
+        let mut key_state_playlist = restored
+            .local_playlist
+            .as_ref()
+            .expect("retained rebased encrypted playlist")
+            .clone();
+        let next_new_index = key_state_playlist.segments.len();
+        key_state_playlist.segments.extend(update.new_segments.iter().cloned());
+        let key_states = resolved_hls_segment_keys(&key_state_playlist)
+            .expect("resolve following key state");
+        let expected_iv = {
+            let mut iv = [0_u8; 16];
+            iv[15] = 0xd4;
+            iv
+        };
         assert_eq!(
-            update.new_segments[0]
-                .key
-                .as_ref()
-                .and_then(|key| key.iv.as_deref()),
-            Some("0x000000000000000000000000000000d4")
+            key_states[next_new_index].as_ref().and_then(|key| key.iv),
+            Some(expected_iv)
         );
     }
 
@@ -8491,7 +8665,7 @@ segment.ts
                 .as_ref()
                 .expect("local playlist")
                 .version,
-            Some(6)
+            6
         );
     }
 
@@ -8866,8 +9040,8 @@ segment.ts
         )
         .expect("same resource URL with distinct byte ranges");
         assert_ne!(
-            hls_standard_live_segment_identity(&plan.local_playlist.segments[0]),
-            hls_standard_live_segment_identity(&plan.local_playlist.segments[1]),
+            hls_standard_live_segment_identity(&plan.local_playlist.segments[0], None),
+            hls_standard_live_segment_identity(&plan.local_playlist.segments[1], None),
             "range offset and length remain part of the resource digest"
         );
     }
@@ -9059,7 +9233,7 @@ two.ts
             .expect("playlist should serialize");
         let parsed =
             parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
-        assert_eq!(parsed.version, Some(3));
+        assert_eq!(parsed.version, 3);
         assert_eq!(parsed.target_duration, 3);
     }
 
@@ -9116,9 +9290,9 @@ one.ts
             .expect("playlist should serialize");
         let parsed =
             parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
+        let parsed_keys = resolved_hls_segment_keys(&parsed).expect("resolve staged keys");
         assert!(
-            parsed.segments[0]
-                .key
+            parsed_keys[0]
                 .as_ref()
                 .and_then(|key| key.uri.as_deref())
                 .is_some_and(|uri| uri.starts_with("key-"))
@@ -9130,7 +9304,7 @@ one.ts
                 .map(|resource| resource.url.as_str()),
             Some("https://cdn.example.test/keys/media.key")
         );
-        assert_eq!(parsed.version, Some(5));
+        assert_eq!(parsed.version, 5);
     }
 
     #[test]
@@ -9153,12 +9327,16 @@ two.ts
             .expect("first committed segment should serialize as a growing playlist");
         let parsed = parse_local_hls_media_playlist(&growing)
             .expect("growing local playlist should parse");
-        assert_eq!(parsed.media_sequence, 17);
+        assert_eq!(parsed.msn.value(), 17);
         assert_eq!(parsed.segments.len(), 1);
         assert!(parsed.segments[0].uri.starts_with("segment-"));
-        assert!(parsed.segments[0].key.is_some());
+        assert!(
+            resolved_hls_segment_keys(&parsed)
+                .expect("resolve staged identity keys")[0]
+                .is_some()
+        );
         assert!(parsed.playlist_type.is_none());
-        assert!(!parsed.end_list);
+        assert!(!parsed.endlist);
 
         let complete = plan
             .local_playlist_prefix_bytes(2, HlsPlaylistFinality::Complete)
@@ -9166,7 +9344,7 @@ two.ts
         let parsed = parse_local_hls_media_playlist(&complete)
             .expect("complete local playlist should parse");
         assert_eq!(parsed.segments.len(), 2);
-        assert!(parsed.end_list);
+        assert!(parsed.endlist);
 
         assert_eq!(
             plan.local_playlist_prefix_bytes(0, HlsPlaylistFinality::Growing),
@@ -9201,7 +9379,7 @@ one.ts
         let parsed = parse_local_hls_media_playlist(&bytes)
             .expect("finalized local playlist should parse");
         assert_eq!(parsed.segments.len(), 1);
-        assert!(parsed.end_list);
+        assert!(parsed.endlist);
     }
 
     #[test]
@@ -9228,11 +9406,11 @@ third.m4s
         let parsed =
             parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
         assert_eq!(parsed.segments.len(), 3);
-        assert!(parsed.segments.iter().all(|segment| {
-            segment
-                .key
-                .as_ref()
-                .is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none())
+        let parsed_keys = resolved_hls_segment_keys(&parsed).expect("resolve local identity keys");
+        assert!(parsed_keys.iter().all(|key| {
+            key.as_ref().is_some_and(|key| {
+                key.method == EncryptionMethod::Aes128 && key.iv.is_none()
+            })
         }));
         let first_map = parsed.segments[0].map.as_ref().map(|map| map.uri.as_str());
         let second_map = parsed.segments[1].map.as_ref().map(|map| map.uri.as_str());
@@ -9638,17 +9816,14 @@ clear-2.ts
         )
         .expect("parse local playlist");
         assert_eq!(local.segments.len(), 3);
+        let local_keys = resolved_hls_segment_keys(&local).expect("resolve local identity keys");
         assert_eq!(
-            local.segments[0].key.as_ref().map(|key| key.method.clone()),
-            Some(KeyMethod::AES128)
-        );
-        assert_eq!(
-            local.segments[1].key.as_ref().map(|key| key.method.clone()),
-            Some(KeyMethod::None)
+            local_keys[0].as_ref().map(|key| key.method),
+            Some(EncryptionMethod::Aes128)
         );
         assert!(
-            local.segments[2].key.is_none(),
-            "the clear state should remain active without repeating METHOD=NONE"
+            local_keys[1].is_none() && local_keys[2].is_none(),
+            "METHOD=NONE clears the active key format and remains effective"
         );
 
         let staged = plan
@@ -9674,11 +9849,11 @@ segment.ts
             .expect("the media parser should resolve the identity key independently");
 
         assert_eq!(playlist.segments.len(), 1);
-        let key = playlist.segments[0]
-            .key
+        let keys = resolved_hls_segment_keys(&playlist).expect("resolve identity key");
+        let key = keys[0]
             .as_ref()
             .expect("identity key applies to the media segment");
-        assert_eq!(key.method, KeyMethod::AES128);
+        assert_eq!(key.method, EncryptionMethod::Aes128);
         assert_eq!(key.uri.as_deref(), Some("keys/identity.key"));
         assert!(key.keyformat.is_none());
     }
@@ -10188,7 +10363,7 @@ one.ts
                 .expect("serialize local VOD playlist"),
         )
         .expect("local VOD playlist should parse");
-        assert!(local.end_list);
+        assert!(local.endlist);
         assert_eq!(local.playlist_type, Some(PlaylistType::Vod));
     }
 
@@ -10495,9 +10670,9 @@ mod broadcast_hls_canonical_media_model_tests {
     #[test]
     fn standard_hls_plan_preserves_decimal_seconds_precision() {
         const EXPECTED: f64 = 1.123_456_789;
-        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-PLAYLIST-TYPE:VOD\\n#EXTINF:1.123456789,\\nsegment.ts\\n#EXT-X-ENDLIST\\n";
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:1.123456789,\nsegment.ts\n#EXT-X-ENDLIST\n";
         let playlist = parse_hls_media_playlist(body).expect("valid high-precision media playlist");
-        let actual = f64::from(playlist.segments[0].duration);
+        let actual = playlist.segments[0].duration.get();
 
         assert!(
             (actual - EXPECTED).abs() < 1e-9,

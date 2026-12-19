@@ -981,7 +981,9 @@ impl LlHlsPlanBuilder {
                     program_date_time,
                     ..Default::default()
                 });
-                self.plan.discontinuity_epochs.push(self.current_discontinuity_epoch);
+                self.plan
+                    .discontinuity_epochs
+                    .push(self.current_discontinuity_epoch);
                 self.plan
                     .unit_ids
                     .push(HlsLiveUnitId::Segment(media_sequence));

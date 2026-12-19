@@ -999,6 +999,15 @@ impl HlsPlan {
 pub(crate) const MAX_HLS_LIVE_SEGMENTS: usize = crate::manifest_types::MAX_MANIFEST_SEGMENTS;
 
 /// Ad-insertion markers that never remove or retime media in native planning.
+fn hls_extension_tag_name(tag_line: &str) -> &str {
+    tag_line
+        .strip_prefix("#EXT-")
+        .unwrap_or(tag_line)
+        .split([':', '='])
+        .next()
+        .unwrap_or_default()
+}
+
 fn is_inert_hls_ad_marker(tag: &str) -> bool {
     matches!(
         tag,
@@ -1188,11 +1197,11 @@ impl HlsLiveAccumulator {
             ));
         }
         let mut playlist = parse_hls_media_playlist(body)?;
-        if !playlist.end_list
+        if !playlist.endlist
             || playlist.playlist_type != Some(PlaylistType::Vod)
             || playlist.segments.is_empty()
             || playlist.target_duration == 0
-            || !playlist.unknown_tags.is_empty()
+            || !playlist.extra_tags.is_empty()
         {
             return Err(ManifestError::UnsupportedPlaylist);
         }
@@ -1204,17 +1213,13 @@ impl HlsLiveAccumulator {
         // Unstamped journals cannot prove whether MAP preceded KEY in the
         // source (METHOD=NONE can also be the only retained trace of a key
         // that protected an earlier MAP), so they keep the strict shape
-        // guard. Stamped journals carry the intake verdict instead: a
-        // clear verdict restores even when later segments are encrypted,
-        // and an encrypted-MAP verdict never resumes.
+        // guard. Stamped journals carry the intake verdict instead.
         let has_initialization_map = playlist
             .segments
             .iter()
             .any(|segment| segment.map.is_some());
-        let has_key_state = playlist
-            .segments
-            .iter()
-            .any(|segment| segment.key.is_some());
+        let segment_keys = resolved_hls_segment_keys(&playlist)?;
+        let has_key_state = segment_keys.iter().any(Option::is_some);
         let reject = match provenance {
             JournalProvenance::Legacy => has_initialization_map && has_key_state,
             JournalProvenance::StampedClearMap => false,
@@ -1226,40 +1231,37 @@ impl HlsLiveAccumulator {
         let mut seen_resources = HashSet::new();
         let mut seen_key_resources = HashSet::new();
         let segment_epochs = hls_discontinuity_epochs_from_body(body, &playlist)?;
+        let target_duration = u64::from(playlist.target_duration);
         let mut segment_identities = Vec::with_capacity(playlist.segments.len());
-        for (segment, epoch) in playlist.segments.iter().zip(&segment_epochs) {
-            // Gap journal units are inert markers only: a KEY or attributed
-            // EXT-X-GAP on a retained gap segment is malformed journal data.
-            let is_gap_segment = segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP");
-            if is_gap_segment
-                && (!is_safe_staged_resource_name(&segment.uri)
-                    || segment.key.is_some()
-                    || segment.unknown_tags.iter().any(|tag| {
-                        tag.tag == "X-GAP"
-                            && tag
-                                .rest
-                                .as_deref()
-                                .is_some_and(|rest| !rest.trim().is_empty())
-                    }))
+        for ((segment, key), epoch) in playlist
+            .segments
+            .iter()
+            .zip(&segment_keys)
+            .zip(&segment_epochs)
+        {
+            // Gap journal units are inert markers only: they never own fetched
+            // resources or encryption state.
+            if segment.gap
+                && (!is_safe_staged_resource_name(&segment.uri) || key.is_some())
             {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
             if segment.byte_range.is_some()
-                || segment
-                    .unknown_tags
-                    .iter()
-                    .any(|tag| !is_inert_hls_ad_marker(&tag.tag) && tag.tag != "X-GAP")
+                || segment.pre_tags.iter().any(|tag| {
+                    let tag_name = hls_extension_tag_name(tag);
+                    tag_name != "KEY" && !is_inert_hls_ad_marker(tag_name)
+                })
                 || segment
                     .map
                     .as_ref()
                     .is_some_and(|map| map.byte_range.is_some())
-                || !segment.duration.is_finite()
-                || segment.duration <= 0.0
+                || !segment.duration.get().is_finite()
+                || segment.duration.get() <= 0.0
             {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
-            if let Some(key) = segment.key.as_ref() {
-                if key.method == KeyMethod::None {
+            if let Some(key) = key.as_ref() {
+                if key.method == EncryptionMethod::None {
                     if key.uri.is_some()
                         || key.iv.is_some()
                         || key.keyformat.is_some()
@@ -1268,21 +1270,11 @@ impl HlsLiveAccumulator {
                         return Err(ManifestError::UnsupportedEncryption);
                     }
                 } else {
-                    if key.method != KeyMethod::AES128
-                        || key
-                            .keyformat
-                            .as_deref()
-                            .is_some_and(|format| format != "identity")
-                        || key
-                            .keyformatversions
+                    if key.method != EncryptionMethod::Aes128
+                        || key.keyformatversions
                             .as_deref()
                             .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
-                        || key
-                            .iv
-                            .as_deref()
-                            .is_some_and(|iv| iv.len() > MAX_KEY_IV_BYTES)
-                        || key
-                            .uri
+                        || key.uri
                             .as_deref()
                             .is_some_and(|uri| uri.len() > MAX_KEY_URI_BYTES)
                     {
@@ -1295,24 +1287,23 @@ impl HlsLiveAccumulator {
                     seen_key_resources.insert(key_uri.to_string());
                 }
             }
-            for filename in segment_resource_filenames(segment) {
+            for filename in segment_resource_filenames(segment, key.as_ref()) {
                 if !is_safe_staged_resource_name(filename) {
                     return Err(ManifestError::UnsupportedResourceUrl);
                 }
                 seen_resources.insert(filename.to_string());
             }
             segment_identities.push(if contains_ll_units {
-                hls_segment_identity(segment, *epoch)
+                hls_segment_identity(segment, key.as_ref(), *epoch)
             } else {
-                hls_standard_live_segment_identity(segment)
+                hls_standard_live_segment_identity(segment, key.as_ref())
             });
         }
 
-        let target_duration = playlist.target_duration;
         // A staged local playlist is always rewritten as a complete VOD
         // presentation. The next remote snapshot determines whether capture
         // should continue.
-        playlist.end_list = true;
+        playlist.endlist = true;
 
         let low_latency = if contains_ll_units {
             let unit_ids = playlist
@@ -1343,19 +1334,13 @@ impl HlsLiveAccumulator {
         if playlist.segments.len() > segment_limit {
             return Err(ManifestError::LiveCaptureLimit);
         }
-        // Normalize the declared version against the actual segments so
-        // later incremental commits can trust it as the running maximum.
-        playlist.version = Some(
-            playlist
-                .version
-                .unwrap_or_default()
-                .max(minimum_hls_playlist_version(&playlist)),
-        );
+        // Preserve an explicit version as a floor while ensuring the typed
+        // renderer can emit every feature present in the retained journal.
+        playlist.version = playlist
+            .version
+            .max(playlist.computed_version().unwrap_or_default());
 
-        let has_retained_gap = playlist
-            .segments
-            .iter()
-            .any(|segment| segment.unknown_tags.iter().any(|tag| tag.tag == "X-GAP"));
+        let has_retained_gap = playlist.segments.iter().any(|segment| segment.gap);
         let has_source_sequence_gap = standard_live_playlist_has_sequence_gap(&playlist);
         let rebased_boundary_index = standard_live_playlist_rebased_boundary_index(&playlist);
         Ok(Self {

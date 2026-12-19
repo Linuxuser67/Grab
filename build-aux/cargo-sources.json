@@ -1627,14 +1627,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/gettext-rs/gettext-rs-0.8.0.crate",
-        "sha256": "9df5e3fa8c077b15fdfa8ce130e2bc73d663b8aaa6d51b71421b8659980b1d80",
-        "dest": "cargo/gettext-rs-0.8.0"
+        "url": "https://static.crates.io/crates/gettext-rs/gettext-rs-0.9.0.crate",
+        "sha256": "e2e3f1878b8f6a5e40c08523d0450e9fa158fec184775363b4da84bfe5366075",
+        "dest": "cargo/gettext-rs-0.9.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"9df5e3fa8c077b15fdfa8ce130e2bc73d663b8aaa6d51b71421b8659980b1d80\", \"files\": {}}",
-        "dest": "cargo/gettext-rs-0.8.0",
+        "contents": "{\"package\": \"e2e3f1878b8f6a5e40c08523d0450e9fa158fec184775363b4da84bfe5366075\", \"files\": {}}",
+        "dest": "cargo/gettext-rs-0.9.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {

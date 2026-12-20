@@ -321,9 +321,7 @@ pub fn build_window(
     // Ctrl+F activation, as well as when Escape dismisses search mode.
     {
         let toggle = search_toggle.clone();
-        let clamp = search_clamp.clone();
         search_bar.connect_search_mode_enabled_notify(move |bar| {
-            clamp.set_margin_top(if bar.is_search_mode() { 12 } else { 0 });
             toggle.set_active(bar.is_search_mode());
         });
     }
@@ -594,12 +592,9 @@ fn build_header(manager: &Rc<DownloadManager>, window: &adw::ApplicationWindow) 
     let search_clamp = adw::Clamp::builder().maximum_size(350).build();
     search_clamp.set_widget_name("download-search-clamp");
     search_clamp.set_hexpand(true);
-    // A hidden GtkSearchBar collapses its own content, but the wrapper's
-    // top margin would still reserve space in ToolbarView. Add it only while
-    // search is revealed so the add card stays flush below the header when
-    // search is closed. The bar already reserves the HIG gap below its entry,
-    // so the wrapper needs no bottom margin (that would double the gap).
-    search_clamp.set_margin_top(0);
+    // The bar supplies its own padding around the entry, so the wrapper adds
+    // only the horizontal HIG margin: a top margin would double the gap above
+    // the search field and make it look heavier than the inline add card.
     search_clamp.set_margin_bottom(0);
     search_clamp.set_margin_start(12);
     search_clamp.set_margin_end(12);

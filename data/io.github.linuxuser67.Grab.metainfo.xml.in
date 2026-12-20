@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.8" type="development" date="2026-12-20">
+      <description>
+        <ul>
+          <li>Encrypted HLS initialization sections are now supported for complete presentations when the AES-128 key carries an explicit IV; live captures stay fail-closed.</li>
+          <li>DASH parsing continues on the broadcast-dash model, and the quality picker shows the source's codec identifier again (the friendly codec names were reverted).</li>
+          <li>Download folders are created lazily by the download backends: a collection or torrent that produces nothing no longer leaves an empty folder behind.</li>
+          <li>Search bar spacing matches the inline add card (no extra top margin).</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.7" type="development" date="2026-12-20">
       <description>
         <ul>

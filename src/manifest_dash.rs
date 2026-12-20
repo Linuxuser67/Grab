@@ -587,9 +587,9 @@ pub(crate) fn parse_dash_manifest_at(
             .iter()
             .zip(&role_metadata.periods)
             .any(|(period, metadata)| {
-                metadata.len() != period.adaptations.len()
+                metadata.len() != period.adaptation_sets.len()
                     || period
-                        .adaptations
+                        .adaptation_sets
                         .iter()
                         .zip(metadata)
                         .any(|(adaptation, metadata)| {
@@ -603,7 +603,7 @@ pub(crate) fn parse_dash_manifest_at(
         return Err(DashError::Parse);
     }
 
-    let mpd_base = resolve_base_url(manifest_url.clone(), &mpd.base_url)?;
+    let mpd_base = resolve_base_url(manifest_url.clone(), &mpd.base_urls)?;
     let mut video_representations = Vec::new();
     let mut audio_representations = Vec::new();
     let mut subtitle_representations = Vec::new();
@@ -618,7 +618,7 @@ pub(crate) fn parse_dash_manifest_at(
         if period.href.is_some()
             || !period.ContentProtection.is_empty()
             || !period.subsets.is_empty()
-            || !period.pre_selections.is_empty()
+            || !period.preselections.is_empty()
             || (mpd.periods.len() > 1 && !period.empty_adaptations.is_empty())
         {
             return Err(DashError::UnsupportedPresentation);
@@ -651,7 +651,7 @@ pub(crate) fn parse_dash_manifest_at(
                 next_period_start.and_then(|next_start| next_start.checked_sub(period_start))
             })
             .or_else(|| {
-                mpd.mediaPresentationDuration
+                mpd.media_presentation_duration
                     .and_then(|whole| whole.checked_sub(period_start))
             })
             .filter(|duration| !duration.is_zero())
@@ -664,7 +664,7 @@ pub(crate) fn parse_dash_manifest_at(
             .ok_or(DashError::UnsupportedPresentation)?;
         if period_index + 1 == mpd.periods.len()
             && mpd
-                .mediaPresentationDuration
+                .media_presentation_duration
                 .is_some_and(|whole| whole != period_end)
         {
             return Err(DashError::UnsupportedPresentation);
@@ -688,13 +688,13 @@ pub(crate) fn parse_dash_manifest_at(
             dynamic.period_start = period_start;
         }
         let addressing_duration = if is_dynamic { Duration::MAX } else { duration };
-        let period_base = resolve_base_url(mpd_base.clone(), &period.BaseURL)?;
+        let period_base = resolve_base_url(mpd_base.clone(), &period.base_urls)?;
 
         let mut period_video = Vec::new();
         let mut period_audio = Vec::new();
         let mut period_subtitles = Vec::new();
 
-        for (adaptation_index, adaptation) in period.adaptations.iter().enumerate() {
+        for (adaptation_index, adaptation) in period.adaptation_sets.iter().enumerate() {
             let adaptation_metadata = &period_metadata[adaptation_index];
             if adaptation.href.is_some() || !adaptation.ContentProtection.is_empty() {
                 return Err(DashError::UnsupportedPresentation);
@@ -803,8 +803,8 @@ pub(crate) fn parse_dash_manifest_at(
                 )?;
                 let base_url_offset = effective_base_url_availability_offset(
                     [
-                        mpd.base_url.as_slice(),
-                        period.BaseURL.as_slice(),
+                        mpd.base_urls.as_slice(),
+                        period.base_urls.as_slice(),
                         adaptation.BaseURL.as_slice(),
                         representation.BaseURL.as_slice(),
                     ],
@@ -1013,7 +1013,7 @@ fn validate_period_continuity(
     current: &broadcast_dash::Period,
     previous_period_id: &str,
 ) -> Result<(), DashError> {
-    if previous.adaptations.len() != current.adaptations.len()
+    if previous.adaptation_sets.len() != current.adaptation_sets.len()
         || previous.asset_identifier.is_none()
         || previous.asset_identifier != current.asset_identifier
     {
@@ -1021,8 +1021,8 @@ fn validate_period_continuity(
     }
 
     let mut previous_adaptations =
-        std::collections::HashMap::with_capacity(previous.adaptations.len());
-    for adaptation in &previous.adaptations {
+        std::collections::HashMap::with_capacity(previous.adaptation_sets.len());
+    for adaptation in &previous.adaptation_sets {
         let id = adaptation
             .id
             .as_deref()
@@ -1034,8 +1034,8 @@ fn validate_period_continuity(
     }
 
     let mut current_adaptation_ids =
-        std::collections::HashSet::with_capacity(current.adaptations.len());
-    for adaptation in &current.adaptations {
+        std::collections::HashSet::with_capacity(current.adaptation_sets.len());
+    for adaptation in &current.adaptation_sets {
         let adaptation_id = adaptation
             .id
             .as_deref()
@@ -1636,7 +1636,7 @@ fn resolve_base_url(
         if candidates.iter().any(|candidate| {
             candidate.byte_range.is_some()
                 || candidate.availability_time_complete == Some(false)
-                || candidate.timeShiftBufferDepth.is_some()
+                || candidate.time_shift_buffer_depth.is_some()
         }) {
             return Err(DashError::UnsupportedAddressing);
         }
@@ -1647,7 +1647,7 @@ fn resolve_base_url(
         || candidates.iter().any(|candidate| {
             candidate.byte_range.is_some()
                 || candidate.availability_time_complete == Some(false)
-                || candidate.timeShiftBufferDepth.is_some()
+                || candidate.time_shift_buffer_depth.is_some()
         })
     {
         return Err(DashError::UnsupportedAddressing);
@@ -1686,10 +1686,10 @@ fn has_trick_mode_properties(
 ) -> bool {
     essential_properties
         .iter()
-        .any(|property| is_trick_mode_scheme(&property.schemeIdUri))
+        .any(|property| is_trick_mode_scheme(&property.scheme_id_uri))
         || supplemental_properties
             .iter()
-            .any(|property| is_trick_mode_scheme(&property.schemeIdUri))
+            .any(|property| is_trick_mode_scheme(&property.scheme_id_uri))
 }
 
 fn is_trick_mode_scheme(scheme_id_uri: &str) -> bool {
@@ -1787,19 +1787,19 @@ fn effective_addressing(
     }
 
     let templates = [
-        period.SegmentTemplate.as_ref(),
-        adaptation.SegmentTemplate.as_ref(),
-        representation.SegmentTemplate.as_ref(),
+        period.segment.template.as_ref(),
+        adaptation.segment.template.as_ref(),
+        representation.segment.template.as_ref(),
     ];
     let lists = [
-        period.SegmentList.as_ref(),
-        adaptation.SegmentList.as_ref(),
-        representation.SegmentList.as_ref(),
+        period.segment.list.as_ref(),
+        adaptation.segment.list.as_ref(),
+        representation.segment.list.as_ref(),
     ];
     let bases = [
-        period.SegmentBase.as_ref(),
-        adaptation.SegmentBase.as_ref(),
-        representation.SegmentBase.as_ref(),
+        period.segment.base.as_ref(),
+        adaptation.segment.base.as_ref(),
+        representation.segment.base.as_ref(),
     ];
 
     let has_template = templates.iter().any(Option::is_some);
@@ -1852,9 +1852,9 @@ fn effective_addressing(
         }
         (false, true) => {
             let mime_type = representation
-                .mimeType
+                .common.mime_type
                 .as_deref()
-                .or(adaptation.mimeType.as_deref());
+                .or(adaptation.common.mime_type.as_deref());
             if is_dynamic
                 && !mime_type.is_some_and(|mime| {
                     mime.eq_ignore_ascii_case("video/mp4") || mime.eq_ignore_ascii_case("audio/mp4")
@@ -1902,8 +1902,8 @@ fn effective_template(
 
     for template in levels.iter().flatten() {
         if template.index.is_some()
-            || template.indexRange.is_some()
-            || template.indexRangeExact == Some(true)
+            || template.multi.base.index_range.is_some()
+            || template.multi.base.index_range_exact == Some(true)
             || template.representation_index.is_some()
             || template.bitstreamSwitching.is_some()
             || template.failover_content.is_some()
@@ -1916,11 +1916,11 @@ fn effective_template(
 
         media = template.media.clone().or(media);
         initialization_template = template.initialization.clone().or(initialization_template);
-        start_number = template.startNumber.or(start_number);
+        start_number = template.multi.start_number.or(start_number);
         end_number = template.endNumber.or(end_number);
-        timescale = template.timescale.or(timescale);
+        timescale = template.multi.base.timescale.or(timescale);
         // Child SegmentTemplate attributes override inherited attributes.
-        presentation_time_offset = template.presentationTimeOffset.or(presentation_time_offset);
+        presentation_time_offset = template.multi.base.presentation_time_offset.or(presentation_time_offset);
         availability_time_offset = template.availabilityTimeOffset.or(availability_time_offset);
         availability_time_complete = template
             .availabilityTimeComplete
@@ -1937,10 +1937,10 @@ fn effective_template(
             duration_ticks = Some(duration as u64);
         }
 
-        if let Some(initialization) = &template.Initialization {
+        if let Some(initialization) = &template.multi.base.initialization {
             initialization_element = Some(initialization.clone());
         }
-        if let Some(segment_timeline) = &template.SegmentTimeline {
+        if let Some(segment_timeline) = &template.multi.timeline {
             timeline = Some(segment_timeline.segments.as_slice());
         }
     }
@@ -2065,12 +2065,12 @@ fn effective_list(
 
     for list in levels.iter().flatten() {
         segment_list_seen = true;
-        timescale = list.timescale.unwrap_or(timescale);
-        if let Some(segment_timeline) = &list.SegmentTimeline {
+        timescale = list.multi.base.timescale.unwrap_or(timescale);
+        if let Some(segment_timeline) = &list.multi.timeline {
             timeline = Some(segment_timeline.segments.as_slice());
         }
-        if list.indexRange.is_some()
-            || list.indexRangeExact == Some(true)
+        if list.multi.base.index_range.is_some()
+            || list.multi.base.index_range_exact == Some(true)
             || list.href.is_some()
             || list.sltype.is_some()
             || list.show.is_some()
@@ -2079,18 +2079,18 @@ fn effective_list(
             return Err(DashError::UnsupportedAddressing);
         }
 
-        if let Some(element) = &list.Initialization {
+        if let Some(element) = &list.multi.base.initialization {
             initialization = Some(DashInitialization::Resource {
                 url: element.sourceURL.clone(),
                 range: element.range.as_deref().map(parse_byte_range).transpose()?,
             });
         }
 
-        if !list.segment_urls.is_empty() {
+        if !list.urls.is_empty() {
             if segment_urls.is_some() {
                 return Err(DashError::UnsupportedAddressing);
             }
-            segment_urls = Some(list.segment_urls.as_slice());
+            segment_urls = Some(list.urls.as_slice());
         }
     }
 

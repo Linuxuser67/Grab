@@ -118,11 +118,8 @@ fn hls_keyformatversions_include_1(versions: &str) -> bool {
     versions.len() <= 64 && versions.split('/').any(|version| version == "1")
 }
 
-/// An IV is 16 bytes; anything far past that is not a real IV and must not
-/// be retained in every segment's cloned key.
-const MAX_KEY_IV_BYTES: usize = 128;
 /// Key/MAP URIs are cloned per segment during expansion; bound them
-/// like the IV so one huge URI cannot amplify across segments.
+/// so one huge URI cannot amplify across segments.
 const MAX_KEY_URI_BYTES: usize = 4096;
 
 /// Convert a nom diagnostic into a safe parser kind and byte offset without
@@ -1471,17 +1468,17 @@ impl HlsLiveAccumulator {
             .filter(|_| can_rebase_restored_gap)
             .and_then(|expected| snapshot.local_playlist.msn.value().checked_sub(expected));
         let mut rebased_after_journal_gap = false;
-        let (overlap_start, overlap_len) = match standard_live_overlap(
-            &self.segment_identities,
+        let (overlap_start, overlap_len) = match standard_live_overlap(StandardLiveOverlapInput {
+            retained: &self.segment_identities,
             retained_segments,
-            &retained_keys,
+            retained_keys: &retained_keys,
             retained_epochs,
             rebased_boundary_index,
-            snapshot.local_playlist.msn.value(),
-            &snapshot.local_playlist.segments,
-            &snapshot_keys,
+            snapshot_media_sequence: snapshot.local_playlist.msn.value(),
+            snapshot: &snapshot.local_playlist.segments,
+            snapshot_keys: &snapshot_keys,
             snapshot_epochs,
-        ) {
+        }) {
             Ok(overlap) => overlap,
             Err(ManifestError::LiveSequenceGap) if can_rebase_restored_gap => {
                 rebased_after_journal_gap = true;
@@ -2398,22 +2395,38 @@ fn standard_live_epoch_pattern_matches(
     })
 }
 
+/// All source and retained evidence needed to reconcile one standard-HLS window.
+struct StandardLiveOverlapInput<'a> {
+    retained: &'a [String],
+    retained_segments: &'a [MediaSegment],
+    retained_keys: &'a [Option<SharedKey>],
+    retained_epochs: &'a [u64],
+    rebased_boundary_index: Option<usize>,
+    snapshot_media_sequence: u64,
+    snapshot: &'a [MediaSegment],
+    snapshot_keys: &'a [Option<SharedKey>],
+    snapshot_epochs: &'a [u64],
+}
+
 /// Match a snapshot against committed standard-HLS segment history.
 ///
 /// Prefer the exact retained MSN alignment while it is still available. Once
 /// the origin renumbers the playlist, fall back to the bounded identity search,
 /// which accepts an alignment only when the evidence is unambiguous.
 fn standard_live_overlap(
-    retained: &[String],
-    retained_segments: &[MediaSegment],
-    retained_keys: &[Option<SharedKey>],
-    retained_epochs: &[u64],
-    rebased_boundary_index: Option<usize>,
-    snapshot_media_sequence: u64,
-    snapshot: &[MediaSegment],
-    snapshot_keys: &[Option<SharedKey>],
-    snapshot_epochs: &[u64],
+    input: StandardLiveOverlapInput<'_>,
 ) -> Result<(usize, usize), ManifestError> {
+    let StandardLiveOverlapInput {
+        retained,
+        retained_segments,
+        retained_keys,
+        retained_epochs,
+        rebased_boundary_index,
+        snapshot_media_sequence,
+        snapshot,
+        snapshot_keys,
+        snapshot_epochs,
+    } = input;
     if snapshot.is_empty() {
         return Ok((retained.len(), 0));
     }
@@ -2929,9 +2942,7 @@ fn hls_discontinuity_timelines_match(
     let tolerance_micros = [video.target_duration, audio.target_duration]
         .into_iter()
         .map(|target_seconds| {
-            i64::try_from(target_seconds)
-                .unwrap_or(i64::MAX)
-                .saturating_mul(1_000_000)
+            i64::from(target_seconds).saturating_mul(1_000_000)
         })
         .max()
         .unwrap_or(0);

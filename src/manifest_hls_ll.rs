@@ -317,13 +317,14 @@ fn normalize_missing_rendition_report_last_msn<'a>(text: &'a str) -> (Cow<'a, st
     (Cow::Owned(normalized), omitted_last_msn)
 }
 
-/// Parse the RFC HLS non-negative decimal form without accepting Rust's
-/// additional float syntax (signs, exponents, NaN, or infinity).
-fn parse_hls_decimal_seconds(value: &[u8]) -> Option<f64> {
+/// Whether a byte string has the RFC 8216bis unsigned decimal-floating-point
+/// grammar. Keep this lexical check separate from conversion: a syntactically
+/// valid token can still overflow f64 when it contains enough digits.
+fn is_hls_decimal_seconds_token(value: &[u8]) -> bool {
     if !value.first().is_some_and(|byte| byte.is_ascii_digit())
         || !value.last().is_some_and(|byte| byte.is_ascii_digit())
     {
-        return None;
+        return false;
     }
 
     let mut decimal_point_seen = false;
@@ -335,11 +336,37 @@ fn parse_hls_decimal_seconds(value: &[u8]) -> Option<f64> {
             decimal_point_seen = true;
             continue;
         }
+        return false;
+    }
+    true
+}
+
+/// Parse the RFC HLS non-negative decimal form without accepting Rust's
+/// additional float syntax (signs, exponents, NaN, or infinity).
+fn parse_hls_decimal_seconds(value: &[u8]) -> Option<f64> {
+    if !is_hls_decimal_seconds_token(value) {
         return None;
     }
 
     let seconds = std::str::from_utf8(value).ok()?.parse::<f64>().ok()?;
     seconds.is_finite().then_some(seconds)
+}
+
+/// Detect only syntactically valid HLS decimal values that overflow f64.
+/// Ordinary malformed tokens remain the typed parser's responsibility.
+fn hls_decimal_seconds_overflows_f64(value: &[u8]) -> bool {
+    is_hls_decimal_seconds_token(value)
+        && std::str::from_utf8(value)
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .is_some_and(|seconds| !seconds.is_finite())
+}
+
+fn hls_attribute_decimal_overflows_f64(attributes: &[u8], name: &[u8]) -> bool {
+    matches!(
+        hls_attribute(attributes, name),
+        Some(HlsAttribute::Value(value)) if hls_decimal_seconds_overflows_f64(value)
+    )
 }
 
 fn is_hls_method_none_key_tag(tag: &str) -> bool {
@@ -364,6 +391,7 @@ struct LlHlsTagFlags {
     raw_part_hold_back_bits: Option<u64>,
     duplicate_part_hold_back: bool,
     invalid_part_hold_back: bool,
+    non_finite_duration: bool,
 }
 
 /// Read the untrusted playlist body once and collect the raw-tag facts used
@@ -398,6 +426,22 @@ fn scan_ll_hls_tag_flags(body: &[u8]) -> LlHlsTagFlags {
             || line.starts_with(b"#EXT-X-PRELOAD-HINT:")
             || line.starts_with(b"#EXT-X-RENDITION-REPORT:")
             || line.starts_with(b"#EXT-X-SKIP:");
+
+        if let Some(attributes) = line.strip_prefix(b"#EXT-X-PART:") {
+            flags.non_finite_duration |=
+                hls_attribute_decimal_overflows_f64(attributes, b"DURATION");
+        } else if let Some(attributes) = line.strip_prefix(b"#EXT-X-PART-INF:") {
+            flags.non_finite_duration |=
+                hls_attribute_decimal_overflows_f64(attributes, b"PART-TARGET");
+        } else if let Some(attributes) = line.strip_prefix(b"#EXT-X-SERVER-CONTROL:") {
+            for name in [
+                b"PART-HOLD-BACK".as_slice(),
+                b"CAN-SKIP-UNTIL",
+                b"HOLD-BACK",
+            ] {
+                flags.non_finite_duration |= hls_attribute_decimal_overflows_f64(attributes, name);
+            }
+        }
 
         if let Some(attributes) = line.strip_prefix(b"#EXT-X-KEY:") {
             // Missing or malformed METHOD values fail closed. METHOD=NONE
@@ -453,6 +497,33 @@ mod ll_hls_tag_flag_tests {
         let (normalized, omitted) = normalize_missing_rendition_report_last_msn(malformed);
         assert_eq!(omitted.as_slice(), &[false]);
         assert_eq!(normalized.as_ref(), malformed);
+    }
+
+    #[test]
+    fn rejects_non_finite_ll_hls_duration_attributes_before_broadcast_parse() {
+        let oversized = "9".repeat(400);
+        let tags = [
+            format!("#EXT-X-PART:DURATION={oversized},URI=\"part.m4s\""),
+            format!("#EXT-X-PART-INF:PART-TARGET={oversized}"),
+            format!("#EXT-X-SERVER-CONTROL:PART-HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"),
+            format!("#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL={oversized},CAN-BLOCK-RELOAD=YES"),
+            format!("#EXT-X-SERVER-CONTROL:HOLD-BACK={oversized},CAN-BLOCK-RELOAD=YES"),
+        ];
+
+        for tag in tags {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n{tag}\n#EXT-X-PART:DURATION=0.5,URI=\"part.m4s\"\n"
+            );
+            assert_eq!(
+                plan_hls_media_playlist(
+                    "https://cdn.example.test/live/index.m3u8",
+                    body.as_bytes()
+                )
+                .err(),
+                Some(ManifestError::InvalidDuration),
+                "{tag}"
+            );
+        }
     }
 
     #[test]
@@ -627,6 +698,9 @@ pub(crate) fn plan_hls_media_playlist(
     body: &[u8],
 ) -> Result<Option<HlsPlan>, ManifestError> {
     let tag_flags = scan_ll_hls_tag_flags(body);
+    if tag_flags.non_finite_duration {
+        return Err(ManifestError::InvalidDuration);
+    }
     let use_standard_encryption_planner =
         !tag_flags.partial_segments && tag_flags.encrypted_media_key && !tag_flags.delta_update;
     if !tag_flags.has_ll_hls_tags || use_standard_encryption_planner {

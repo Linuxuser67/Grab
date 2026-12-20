@@ -2731,9 +2731,9 @@ pub(crate) fn chapter_metadata(chapters: &[HlsChapter]) -> String {
 ///
 /// SCTE-35 `OUT`/`IN` pairs become advertisement chapters; every other
 /// bounded range (interstitials, class-tagged markers) becomes a chapter
-/// titled by its `CLASS`, then `ID`. Positions are seconds relative to the
-/// earliest date-range start.
-pub(crate) fn hls_chapters(body: &[u8]) -> Vec<HlsChapter> {
+/// titled by its `CLASS`, then `ID`. Positions are seconds relative to the first
+/// media segment's PROGRAM-DATE-TIME. Ranges are omitted when that origin is absent.
+pub(crate) fn hls_chapters(body: &[u8], playlist: &MediaPlaylist) -> Vec<HlsChapter> {
     let Ok(text) = std::str::from_utf8(body) else {
         return Vec::new();
     };

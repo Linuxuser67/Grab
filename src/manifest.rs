@@ -9631,9 +9631,21 @@ one.ts
     #[test]
     fn chapter_metadata_bounds_each_ad_break() {
         let breaks = [
-            HlsChapter { start: 4.0, duration: Some(8.0), title: "Ad".to_string() },
-            HlsChapter { start: 30.5, duration: None, title: "Open".to_string() },
-            HlsChapter { start: 40.0, duration: Some(0.0), title: "Empty".to_string() },
+            HlsChapter {
+                start: 4.0,
+                duration: Some(8.0),
+                title: "Ad".to_string(),
+            },
+            HlsChapter {
+                start: 30.5,
+                duration: None,
+                title: "Open".to_string(),
+            },
+            HlsChapter {
+                start: 40.0,
+                duration: Some(0.0),
+                title: "Empty".to_string(),
+            },
         ];
         let metadata = chapter_metadata(&breaks);
         assert!(metadata.starts_with(";FFMETADATA1\n"));

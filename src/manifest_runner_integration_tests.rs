@@ -1661,27 +1661,30 @@ async fn incompatible_live_hls_discontinuity_timelines_preserve_video_only() {
         audio_dir: &audio_dir,
     })
     .await;
+    let error = result.expect_err(
+        "an audio/video discontinuity mismatch must not silently finalize video only"
+    );
     assert!(
-        result.is_ok(),
-        "incompatible audio epochs must fall back to video-only finalization"
+        matches!(error, ManifestRunError::Unsupported(_)),
+        "the mismatch should be surfaced as an unsupported finalization: {error:?}"
     );
     assert!(
         tokio::fs::try_exists(&video_part)
             .await
             .expect("inspect video part"),
-        "the valid video destination part must survive an audio-only timeline mismatch"
+        "the valid video destination part must survive for retry"
     );
     assert!(
-        !tokio::fs::try_exists(&audio_part)
+        tokio::fs::try_exists(&audio_part)
             .await
             .expect("inspect audio part"),
-        "the incompatible audio destination part must not survive video-only finalization"
+        "the incompatible audio destination part must be preserved rather than deleted"
     );
     assert!(
-        !tokio::fs::try_exists(&audio_dir.join("local.m3u8"))
+        tokio::fs::try_exists(&audio_dir.join("local.m3u8"))
             .await
             .expect("inspect audio playlist"),
-        "the incompatible audio playlist must be retired before finalization"
+        "the incompatible audio playlist must be preserved for diagnosis or retry"
     );
 }
 

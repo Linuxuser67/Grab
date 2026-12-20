@@ -4613,6 +4613,8 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let playlist = parse_hls_media_playlist(body)?;
     let (discontinuity_tag_counts, _) = hls_discontinuity_tag_counts(body)?;
     let mut plan = build_hls_plan(base_url, playlist, discontinuity_tag_counts)?;
+    // Ad markers come from the source text: the localized playlist drops them.
+    plan.ad_breaks = hls_ad_breaks(body).into_boxed_slice();
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     plan.independent_segments = master_independent_segments;
     Ok(plan)
@@ -5238,7 +5240,7 @@ fn build_hls_plan(
         discontinuity_epochs: retained_epochs.into_boxed_slice(),
         media_probe: None,
         encrypted_init_maps: encrypted_init_maps.into_boxed_slice(),
-        ad_breaks: hls_ad_breaks(body).into_boxed_slice(),
+        ad_breaks: Vec::new().into_boxed_slice(),
     })
 }
 

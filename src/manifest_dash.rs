@@ -696,7 +696,7 @@ pub(crate) fn parse_dash_manifest_at(
 
         for (adaptation_index, adaptation) in period.adaptation_sets.iter().enumerate() {
             let adaptation_metadata = &period_metadata[adaptation_index];
-            if adaptation.href.is_some() || !adaptation.content_protections.is_empty() {
+            if adaptation.xlink.is_some() || !adaptation.content_protections.is_empty() {
                 return Err(DashError::UnsupportedPresentation);
             }
             if has_trick_mode_properties(
@@ -742,7 +742,7 @@ pub(crate) fn parse_dash_manifest_at(
                 let representation_is_main = representation_role_metadata.is_main;
                 let representation_is_forced_subtitle =
                     representation_role_metadata.is_forced_subtitle;
-                if representation.href.is_some() || !representation.content_protections.is_empty() {
+                if representation.xlink.is_some() || !representation.content_protections.is_empty() {
                     return Err(DashError::UnsupportedPresentation);
                 }
                 if has_trick_mode_properties(
@@ -778,7 +778,7 @@ pub(crate) fn parse_dash_manifest_at(
                 };
                 let is_main = representation_is_main
                     || adaptation.roles.iter().any(|role| {
-                        role.schemeIdUri == DASH_ROLE_SCHEME
+                        role.scheme_id_uri == DASH_ROLE_SCHEME
                             && role.value.as_deref() == Some("main")
                     });
                 let is_default_audio = kind == DashTrackKind::Audio && is_main;
@@ -858,8 +858,8 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = representation.common.width.or(adaptation.width);
-                let height = representation.common.height.or(adaptation.height);
+                let width = representation.common.common.width.or(adaptation.width);
+                let height = representation.common.common.height.or(adaptation.height);
                 let codecs = representation
                     .common.codecs
                     .clone()
@@ -887,7 +887,7 @@ pub(crate) fn parse_dash_manifest_at(
                         })
                         .map(|label| label.content.clone())
                 };
-                let label = label_for_language(&representation.Label)
+                let label = label_for_language(&representation.labels)
                     .or_else(|| label_for_language(&adaptation.labels));
                 let identity = RepresentationIdentity {
                     id: Some(representation_id.as_str()),
@@ -929,7 +929,7 @@ pub(crate) fn parse_dash_manifest_at(
                     is_forced_subtitle: kind == DashTrackKind::Subtitle
                         && (representation_is_forced_subtitle
                             || adaptation.roles.iter().any(|role| {
-                                role.schemeIdUri == DASH_ROLE_SCHEME
+                                role.scheme_id_uri == DASH_ROLE_SCHEME
                                     && role.value.as_deref() == Some("forced-subtitle")
                             })),
                     adaptation_id: adaptation.id.map(|id| id.to_string()),
@@ -1050,13 +1050,13 @@ fn validate_period_continuity(
             .copied()
             .ok_or(DashError::UnsupportedPresentation)?;
         let continuity_signaled = adaptation.supplemental_properties.iter().any(|property| {
-            property.schemeIdUri == DASH_PERIOD_CONTINUITY_SCHEME
+            property.scheme_id_uri == DASH_PERIOD_CONTINUITY_SCHEME
                 && property.value.as_deref() == Some(previous_period_id)
         });
         let connectivity_also_signaled = adaptation
             .supplemental_properties
             .iter()
-            .any(|property| property.schemeIdUri == DASH_PERIOD_CONNECTIVITY_SCHEME);
+            .any(|property| property.scheme_id_uri == DASH_PERIOD_CONNECTIVITY_SCHEME);
         if !continuity_signaled
             || connectivity_also_signaled
             || previous_adaptation.representations.len() != adaptation.representations.len()
@@ -1630,7 +1630,7 @@ fn resolve_base_url(
 ) -> Result<Url, DashError> {
     let mut values = candidates
         .iter()
-        .map(|candidate| candidate.base.trim())
+        .map(|candidate| candidate.url.trim())
         .filter(|value| !value.is_empty());
     let Some(value) = values.next() else {
         if candidates.iter().any(|candidate| {
@@ -1781,7 +1781,7 @@ fn effective_addressing(
     segment_list_presentation_time_offset: u64,
     retained_total: &mut usize,
 ) -> Result<DashAddressing, DashError> {
-    if representation.representation_index.is_some() {
+    if representation.segment.base.info.representation_index.is_some() {
         // Indexed addressing is not part of the native profile.
         return Err(DashError::UnsupportedAddressing);
     }
@@ -1815,23 +1815,23 @@ fn effective_addressing(
             // single-file representation into an indexed one: fall back to
             // yt-dlp instead of fetching ranges natively.
             if base.info.timescale == Some(0)
-                || base.indexRange.is_some()
-                || base.indexRangeExact.is_some()
-                || base.representation_index.is_some()
-                || base.Initialization.is_some()
+                || base.info.index_range.is_some()
+                || base.info.index_range_exact.is_some()
+                || base.info.representation_index.is_some()
+                || base.info.initialization.is_some()
                 || base
-                    .availabilityTimeOffset
+                    .info.availability_time_offset
                     .is_some_and(|offset| offset != 0.0)
-                || base.availabilityTimeComplete == Some(false)
-                || base.eptDelta.is_some_and(|delta| delta != 0)
-                || base.pbDelta.is_some_and(|delta| delta != 0)
+                || base.info.availability_time_complete == Some(false)
+                || base.info.ept_delta.is_some_and(|delta| delta != 0)
+                || base.info.pd_delta.is_some_and(|delta| delta != 0)
                 || base.failover_content.is_some()
             {
                 return Err(DashError::UnsupportedAddressing);
             }
 
             timescale = base.info.timescale.or(timescale);
-            presentation_time_offset = base.presentationTimeOffset.or(presentation_time_offset);
+            presentation_time_offset = base.info.presentation_time_offset.or(presentation_time_offset);
         }
         return Ok(DashAddressing::Base(DashBase {
             timescale: timescale.unwrap_or(1),
@@ -1904,7 +1904,7 @@ fn effective_template(
         if template.index.is_some()
             || template.multi.base.index_range.is_some()
             || template.multi.base.index_range_exact == Some(true)
-            || template.representation_index.is_some()
+            || template.multi.base.representation_index.is_some()
             || template.bitstreamSwitching.is_some()
             || template.failover_content.is_some()
             || template.eptDelta.is_some_and(|delta| delta != 0)

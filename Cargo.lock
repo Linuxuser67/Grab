@@ -357,6 +357,7 @@ dependencies = [
  "erased-serde",
  "hex",
  "jiff 1.1.1",
+ "quick-xml 0.42.0",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -368,6 +369,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93598d05db5bcc2eb6d436d1655d86a3b908c2c04273d4d1b29739812587440e"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "broadcast-dash"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b55f58bb534d98dcaa229fe3477fc9bfa67f8dcc31c07825767f63b49747c73"
+dependencies = [
+ "broadcast-common",
+ "broadcast-core",
+ "jiff 1.1.1",
+ "quick-xml 0.42.0",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -744,26 +758,6 @@ dependencies = [
  "darling_core",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "dash-mpd-core"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3d831ef2ba0beb71607b7a422f8a8df313110a23f3d10dc4e8c236f57a42cbf"
-dependencies = [
- "chrono",
- "iso8601",
- "num-traits",
- "quick-xml 0.42.0",
- "regex",
- "serde",
- "serde_ignored",
- "serde_path_to_error",
- "serde_with",
- "thiserror 2.0.21",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -1394,9 +1388,9 @@ dependencies = [
  "axum",
  "base64",
  "broadcast-core",
+ "broadcast-dash",
  "broadcast-hls",
  "chrono",
- "dash-mpd-core",
  "futures-util",
  "getrandom 0.4.4",
  "gettext-rs",
@@ -1408,6 +1402,7 @@ dependencies = [
  "httpdate",
  "hyper",
  "hyper-util",
+ "jiff 1.1.1",
  "libadwaita",
  "libc",
  "librqbit",
@@ -1912,15 +1907,6 @@ name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
-
-[[package]]
-name = "iso8601"
-version = "0.6.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ffd3254cf2b0fc53e38414bdba99719f3e269db8a6519731b68a3a90040c41b"
-dependencies = [
- "nom",
-]
 
 [[package]]
 name = "itertools"
@@ -2765,15 +2751,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nom"
-version = "8.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "nonzero_ext"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3171,7 +3148,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
- "serde",
 ]
 
 [[package]]
@@ -3765,16 +3741,6 @@ dependencies = [
  "indexmap 2.15.0",
  "itoa",
  "ryu",
- "serde_core",
-]
-
-[[package]]
-name = "serde_ignored"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
-dependencies = [
- "serde",
  "serde_core",
 ]
 

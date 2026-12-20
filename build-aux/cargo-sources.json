@@ -457,6 +457,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/broadcast-dash/broadcast-dash-0.5.1.crate",
+        "sha256": "6b55f58bb534d98dcaa229fe3477fc9bfa67f8dcc31c07825767f63b49747c73",
+        "dest": "cargo/broadcast-dash-0.5.1"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"6b55f58bb534d98dcaa229fe3477fc9bfa67f8dcc31c07825767f63b49747c73\", \"files\": {}}",
+        "dest": "cargo/broadcast-dash-0.5.1",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/broadcast-hls/broadcast-hls-0.11.1.crate",
         "sha256": "dbbb7eb6b9fa790044d173b1de014bc894815596b37b6afd872ef0157d10454e",
         "dest": "cargo/broadcast-hls-0.11.1"
@@ -972,19 +985,6 @@
         "type": "inline",
         "contents": "{\"package\": \"2ac7135c3ef02b2f7833bbeb1be5ba7f966dcde8a87c6b87f65a778d71a02785\", \"files\": {}}",
         "dest": "cargo/darling_macro-0.24.1",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/dash-mpd-core/dash-mpd-core-0.1.1.crate",
-        "sha256": "b3d831ef2ba0beb71607b7a422f8a8df313110a23f3d10dc4e8c236f57a42cbf",
-        "dest": "cargo/dash-mpd-core-0.1.1"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"b3d831ef2ba0beb71607b7a422f8a8df313110a23f3d10dc4e8c236f57a42cbf\", \"files\": {}}",
-        "dest": "cargo/dash-mpd-core-0.1.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -2303,19 +2303,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/iso8601/iso8601-0.6.6.crate",
-        "sha256": "4ffd3254cf2b0fc53e38414bdba99719f3e269db8a6519731b68a3a90040c41b",
-        "dest": "cargo/iso8601-0.6.6"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"4ffd3254cf2b0fc53e38414bdba99719f3e269db8a6519731b68a3a90040c41b\", \"files\": {}}",
-        "dest": "cargo/iso8601-0.6.6",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/itertools/itertools-0.15.0.crate",
         "sha256": "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc",
         "dest": "cargo/itertools-0.15.0"
@@ -3182,19 +3169,6 @@
         "type": "inline",
         "contents": "{\"package\": \"74523f3a35e05aba87a1d978330aef40f67b0304ac79c1c00b294c9830543db6\", \"files\": {}}",
         "dest": "cargo/nix-0.30.1",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/nom/nom-8.0.0.crate",
-        "sha256": "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405",
-        "dest": "cargo/nom-8.0.0"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405\", \"files\": {}}",
-        "dest": "cargo/nom-8.0.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -4482,19 +4456,6 @@
         "type": "inline",
         "contents": "{\"package\": \"b2f2d7ff8a2140333718bb329f5c40fc5f0865b84c426183ce14c97d2ab8154f\", \"files\": {}}",
         "dest": "cargo/serde_html_form-0.2.8",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/serde_ignored/serde_ignored-0.1.14.crate",
-        "sha256": "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798",
-        "dest": "cargo/serde_ignored-0.1.14"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798\", \"files\": {}}",
-        "dest": "cargo/serde_ignored-0.1.14",
         "dest-filename": ".cargo-checksum.json"
     },
     {

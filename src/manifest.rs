@@ -377,6 +377,16 @@ pub(crate) struct MediaProbeInfo {
 
 /// Validated HLS media playlist, ordered resources, and local FFmpeg input.
 #[derive(Clone, Debug)]
+/// An init section the source declared under an active AES-128 key.
+#[derive(Clone, Debug)]
+pub(crate) struct EncryptedInitMap {
+    /// Staged filename of the (still encrypted) init section.
+    pub(crate) filename: String,
+    /// Staged filename of the key that encrypts it.
+    pub(crate) key_filename: String,
+    pub(crate) iv: [u8; 16],
+}
+
 pub(crate) struct HlsPlan {
     pub(crate) resources: Box<[HlsResource]>,
     /// URL requested from the master or caller before HTTP redirects.
@@ -395,6 +405,9 @@ pub(crate) struct HlsPlan {
     /// Master-level EXT-X-INDEPENDENT-SEGMENTS inherited from the parent
     /// multivariant playlist, when declared there.
     pub(crate) independent_segments: bool,
+    /// Init sections encrypted by the key active at their MAP; decrypted
+    /// once fetched, before the local playlist is consumed.
+    pub(crate) encrypted_init_maps: Box<[EncryptedInitMap]>,
     local_playlist: MediaPlaylist,
     /// Per-segment discontinuity sequence numbers, including repeated source tags.
     pub(crate) discontinuity_epochs: Box<[u64]>,
@@ -4727,6 +4740,7 @@ fn build_hls_plan(
     let mut total_duration = Duration::ZERO;
     let mut maximum_segment_duration = 0.0_f64;
     let mut omitted_gap_before = false;
+    let mut encrypted_init_maps: Vec<EncryptedInitMap> = Vec::new();
 
     let gap_removal = hls_gaps::plan_gap_removal(&playlist)?;
 
@@ -5016,6 +5030,23 @@ fn build_hls_plan(
         } else {
             install_hls_key_pre_tag(segment, None, false, source_key_pre_tag_index);
         }
+        // Init sections inherited from a key declared before their MAP are
+        // decrypted after fetch; record each one once.
+        if let Some(map) = segment.map.as_ref()
+            && let Some(key) = current_output_key.as_ref().or(last_output_key.as_ref())
+            && key.method == EncryptionMethod::Aes128
+            && let Some(iv) = key.iv
+            && let Some(key_filename) = key.uri.as_deref()
+            && !encrypted_init_maps
+                .iter()
+                .any(|init| init.filename == map.uri)
+        {
+            encrypted_init_maps.push(EncryptedInitMap {
+                filename: map.uri.clone(),
+                key_filename: key_filename.to_string(),
+                iv,
+            });
+        }
         last_output_key = current_output_key;
 
         let filename = resource_filename("segment", Some(resource_index), &segment_url, range);
@@ -5083,6 +5114,7 @@ fn build_hls_plan(
         local_playlist: playlist,
         discontinuity_epochs: retained_epochs.into_boxed_slice(),
         media_probe: None,
+        encrypted_init_maps: encrypted_init_maps.into_boxed_slice(),
     })
 }
 

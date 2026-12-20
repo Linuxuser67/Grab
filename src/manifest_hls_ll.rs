@@ -1274,7 +1274,7 @@ impl LlHlsPlanBuilder {
             inherited_variables: Vec::new().into_boxed_slice(),
             independent_segments: false,
             media_probe: None,
-            ad_breaks: Vec::new().into_boxed_slice(),
+            chapters: Vec::new().into_boxed_slice(),
         })
     }
 }

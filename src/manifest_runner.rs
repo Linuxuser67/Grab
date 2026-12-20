@@ -5282,8 +5282,8 @@ async fn fetch_hls_resources_incrementally(
     let resource_count = resources.len();
     let mut completed = vec![false; resource_count];
     tracing::debug!(
-        ad_breaks = plan.ad_breaks.len(),
-        "HLS ad markers on the capture"
+        chapters = plan.chapters.len(),
+        "HLS chapter markers on the capture"
     );
     let key_indices: Vec<_> = plan
         .resources

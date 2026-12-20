@@ -9550,6 +9550,42 @@ segment-b.m4s
     }
 
     #[test]
+    fn encrypted_map_with_explicit_iv_is_supported() {
+        // RFC 8216bis §4.4.4.5 permits an encrypted Media Initialization
+        // Section: the MAP inherits the AES-128 key active where it appears,
+        // and the IV attribute is required. The staged init is decrypted with
+        // that key, so the local journal must declare it before the media key.
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+segment.m4s
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("an encrypted init section with an explicit IV is supported");
+        let local = plan
+            .local_playlist_bytes()
+            .expect("serialize the localized playlist");
+        let local = String::from_utf8(local).expect("localized playlist is UTF-8");
+        let map_line = local
+            .lines()
+            .position(|line| line.starts_with("#EXT-X-MAP:"))
+            .expect("the local playlist keeps the MAP");
+        let key_line = local
+            .lines()
+            .position(|line| line.starts_with("#EXT-X-KEY:"))
+            .expect("the local playlist keeps the media key");
+        assert!(
+            map_line < key_line,
+            "the decrypted init must be declared before the media key:\n{local}"
+        );
+    }
+
+    #[test]
     fn encrypted_map_remains_unsupported_when_key_is_reset_before_media() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:6

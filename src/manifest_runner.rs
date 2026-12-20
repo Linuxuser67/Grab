@@ -5444,7 +5444,7 @@ async fn fetch_hls_resources_incrementally(
     )
     .await
     .map_err(ManifestRunError::Failed)?;
-    let chapters = crate::manifest::chapter_metadata(&plan.ad_breaks);
+    let chapters = crate::manifest::chapter_metadata(&plan.chapters);
     if chapters.lines().count() > 1 {
         crate::staged_file::write_staged_file_atomic(
             directory,

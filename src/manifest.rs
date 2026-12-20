@@ -2753,7 +2753,7 @@ pub(crate) fn hls_chapters(body: &[u8]) -> Vec<HlsChapter> {
         let delta = nanos(timestamp).saturating_sub(nanos(origin));
         delta as f64 / 1_000_000_000.0
     };
-    let advertisement = gettext("Advertisement");
+    let advertisement = gettextrs::gettext("Advertisement");
     let mut chapters: Vec<HlsChapter> = Vec::new();
     let mut open: Option<HlsChapter> = None;
     for range in &ranges {

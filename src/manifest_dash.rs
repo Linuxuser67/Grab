@@ -904,7 +904,7 @@ pub(crate) fn parse_dash_manifest_at(
                         })
                         .map(|label| label.text.clone())
                 };
-                let label = label_for_language(&representation.labels)
+                let label = label_for_language(&adaptation.labels)
                     .or_else(|| label_for_language(&adaptation.labels));
                 let identity = RepresentationIdentity {
                     id: Some(representation_id.as_str()),
@@ -3810,9 +3810,9 @@ mod tests {
       <Representation id="video-alt" bandwidth="1000000"/>
     </AdaptationSet>
     <AdaptationSet contentType="text" mimeType="application/mp4" lang="en">
+      <Label lang="en">Forced English</Label>
       <SegmentTemplate duration="5" initialization="sub-init.mp4" media="sub-$Number$.m4s"/>
       <Representation id="forced-en" bandwidth="1000" codecs="wvtt">
-        <Label lang="en">Forced English</Label>
         <Role schemeIdUri="urn:mpeg:dash:role:2011" value="forced-subtitle"/>
       </Representation>
     </AdaptationSet>

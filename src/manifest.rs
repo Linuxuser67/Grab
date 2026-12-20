@@ -3037,6 +3037,7 @@ fn validate_hls_rendition_groups(
             MediaType::Video => ("VIDEO", ManifestError::InvalidVideoGroup),
             MediaType::Subtitles => ("SUBTITLES", ManifestError::InvalidSubtitleGroup),
             MediaType::ClosedCaptions => ("CLOSED-CAPTIONS", ManifestError::UnsupportedPlaylist),
+            _ => return Err(ManifestError::UnsupportedPlaylist),
         };
         let group = alternative.group_id.clone();
 
@@ -3265,6 +3266,7 @@ pub(crate) fn parse_hls_master_playlist(
                 MediaType::Video => "VIDEO",
                 MediaType::Subtitles => "SUBTITLES",
                 MediaType::ClosedCaptions => "CLOSED-CAPTIONS",
+                _ => "OTHER",
             };
             kind == *removed_kind && rendition.group_id.as_str() == removed_group.as_str()
         })

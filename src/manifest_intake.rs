@@ -1203,7 +1203,8 @@ async fn probe_first_hls_segment(
 
     let deadline = Instant::now().checked_add(PROBE_BUDGET)?;
     let segment = plan.local_playlist().segments.first()?;
-    let duration = f64::from(segment.duration);
+    let segment_keys = crate::manifest::resolved_hls_segment_keys(plan.local_playlist()).ok()?;
+    let duration = segment.duration.get();
     if !duration.is_finite() || duration <= 0.0 {
         return None;
     }
@@ -1218,7 +1219,11 @@ async fn probe_first_hls_segment(
     if let Some(map) = segment.map.as_ref() {
         filenames.push(map.uri.as_str());
     }
-    if let Some(key_uri) = segment.key.as_ref().and_then(|key| key.uri.as_deref()) {
+    if let Some(key_uri) = segment_keys
+        .first()
+        .and_then(Option::as_ref)
+        .and_then(|key| key.uri.as_deref())
+    {
         filenames.push(key_uri);
     }
     filenames.push(segment.uri.as_str());
@@ -1287,14 +1292,9 @@ async fn probe_first_hls_segment(
         return None;
     }
 
-    let mut local_playlist = plan.local_playlist().clone();
-    local_playlist.segments.truncate(1);
-    local_playlist.end_list = true;
-    local_playlist.playlist_type = None;
-    let first_segment = local_playlist.segments.first_mut()?;
-    first_segment.uri.clone_from(&segment_local_filename);
-    let mut playlist_bytes = Vec::new();
-    local_playlist.write_to(&mut playlist_bytes).ok()?;
+    let playlist_bytes = plan
+        .first_segment_probe_playlist_bytes(&segment_local_filename)
+        .ok()?;
     let playlist_path = temp_dir.path().join("probe.m3u8");
     tokio::fs::write(&playlist_path, playlist_bytes)
         .await

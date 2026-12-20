@@ -42,34 +42,6 @@ pub(crate) fn decrypt_aes128_segment(
     Ok(buffer)
 }
 
-/// Parse an explicit `IV` attribute (hex, optional `0x` prefix) into
-/// exactly 16 bytes.
-pub(crate) fn parse_iv_hex(iv: &str) -> Result<[u8; 16], String> {
-    let hex = iv
-        .strip_prefix("0x")
-        .or_else(|| iv.strip_prefix("0X"))
-        .unwrap_or(iv);
-    if hex.len() != 32 {
-        return Err(format!(
-            "AES-128 IV hex must encode 16 bytes, got {} bytes of hex",
-            hex.len()
-        ));
-    }
-    let mut out = [0u8; 16];
-    for (index, pair) in hex.as_bytes().chunks(2).enumerate() {
-        let mut byte = 0u8;
-        for &digit in pair {
-            let value = (digit as char)
-                .to_digit(16)
-                .ok_or_else(|| "AES-128 IV hex contains a non-hex digit".to_string())?
-                as u8;
-            byte = (byte << 4) | value;
-        }
-        out[index] = byte;
-    }
-    Ok(out)
-}
-
 /// Derive the implicit IV for a segment without an explicit `IV`
 /// attribute: the segment's media sequence number as a 128-bit
 /// big-endian integer (RFC 8216 §5.2).
@@ -134,25 +106,6 @@ mod tests {
         assert!(decrypt_aes128_segment(&KEY, &IV[..15], CIPHERTEXT.to_vec()).is_err());
         assert!(decrypt_aes128_segment(&KEY, &IV, CIPHERTEXT[..47].to_vec()).is_err());
         assert!(decrypt_aes128_segment(&KEY, &IV, Vec::new()).is_err());
-    }
-
-    #[test]
-    fn parse_iv_hex_accepts_prefixed_and_bare_hex() {
-        let expected: [u8; 16] = [
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x01,
-        ];
-        assert_eq!(
-            parse_iv_hex("0x00000000000000000000000000000001").expect("prefixed iv"),
-            expected
-        );
-        assert_eq!(
-            parse_iv_hex("00000000000000000000000000000001").expect("bare iv"),
-            expected
-        );
-        assert!(parse_iv_hex("0xzz").is_err());
-        assert!(parse_iv_hex("0x0011").is_err());
-        assert!(parse_iv_hex("").is_err());
     }
 
     #[test]

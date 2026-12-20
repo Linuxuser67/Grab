@@ -191,8 +191,7 @@ impl ManifestLookup {
                     .iter()
                     .filter_map(|segment| segment.bitrate)
                     .max()
-                    .and_then(|kbps| kbps.checked_mul(1000))
-                    .map(u64::from);
+                    .and_then(|kbps| kbps.checked_mul(1000));
                 vec![ManifestChoice {
                     key: "hls-media".into(),
                     label: match &plan.media_probe {

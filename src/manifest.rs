@@ -4693,16 +4693,18 @@ fn build_hls_plan(
         Some("#EXT-X-PART")
     } else if playlist.open_segment.is_some() {
         Some("LL-HLS open segment")
-    } else if !playlist.rendition_reports.is_empty() {
-        Some("#EXT-X-RENDITION-REPORT")
-    } else if playlist.low_latency.is_some() {
-        Some("#EXT-X-SERVER-CONTROL/#EXT-X-PART-INF")
     } else {
         None
     };
     if let Some(tag) = unhandled_ll_tag {
         return Err(ManifestError::UnsupportedPlaylistFeature(tag.to_string()));
     }
+    // Complete encrypted-segment LL-HLS is deliberately delegated here by
+    // the LL-HLS dispatcher. Control-plane hints and peer rendition reports
+    // do not describe the captured media resources, so do not copy them into
+    // the staged VOD presentation.
+    playlist.low_latency = None;
+    playlist.rendition_reports.clear();
 
     if let Some(start) = playlist.start.as_ref()
         && !start.time_offset.get().is_finite()

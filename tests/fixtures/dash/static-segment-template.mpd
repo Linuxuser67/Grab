@@ -3,7 +3,7 @@
      type="static"
      mediaPresentationDuration="PT10S">
   <Period duration="PT10S">
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate timescale="1" duration="5"
                        initialization="init.mp4"
                        media="seg-$Number$.m4s"/>

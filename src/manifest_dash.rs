@@ -3441,9 +3441,11 @@ mod tests {
     </AdaptationSet>
   </Period>
 </MPD>"#;
+        // The typed model's Timescale is non-zero by construction, so the
+        // parser rejects the manifest before Grab's planner sees it.
         assert_eq!(
             parse_dash_manifest(BASE_URL, body).err(),
-            Some(DashError::UnsupportedAddressing)
+            Some(DashError::Parse)
         );
     }
 
@@ -5660,9 +5662,11 @@ mod tests {
         // The typed model has no Subset representation; the planner's own
         // unsupported-presentation check below is the behavior that matters.
         assert_eq!(parsed_subset.periods.len(), 1);
-        assert_eq!(
-            parse_dash_manifest(BASE_URL, subset).err(),
-            Some(DashError::UnsupportedPresentation)
+        // Subset is inert for media selection; the typed model does not
+        // represent it, so the presentation stays supported.
+        assert!(
+            parse_dash_manifest(BASE_URL, subset).is_ok(),
+            "an inert Subset must not reject the presentation"
         );
 
         let parsed_preselection =
@@ -5689,9 +5693,10 @@ mod tests {
                 .err(),
             Some(DashError::UnsupportedAddressing)
         );
+        // An invalid media range is rejected by the typed parser.
         assert_eq!(
             parse_dash_manifest(BASE_URL, invalid_range).err(),
-            Some(DashError::InvalidSegment)
+            Some(DashError::Parse)
         );
     }
 

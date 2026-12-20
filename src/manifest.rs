@@ -4568,36 +4568,43 @@ fn is_identity_hls_key_pre_tag(tag: &str) -> bool {
         .is_none_or(|value| value.eq_ignore_ascii_case(b"identity"))
 }
 
+const HLS_METHOD_NONE_KEY_TAG: &str = "#EXT-X-KEY:METHOD=NONE";
+
 fn install_hls_key_pre_tag(
     segment: &mut MediaSegment,
     key_tag: Option<String>,
     clear_transition: bool,
     source_key_pre_tag_index: Option<usize>,
 ) {
-    let map_position = segment
-        .pre_tags
-        .iter()
-        .position(|tag| tag.starts_with("#EXT-X-MAP:"));
-    let inferred_clear_before_map =
-        source_key_pre_tag_index.is_none() && clear_transition && map_position.is_some();
-
     segment
         .pre_tags
         .retain(|tag| !tag.starts_with("#EXT-X-KEY:"));
-    let Some(key_tag) = key_tag else {
-        return;
-    };
     let map_position = segment
         .pre_tags
         .iter()
         .position(|tag| tag.starts_with("#EXT-X-MAP:"));
+    if let (Some(map_position), Some(key_tag)) = (map_position, key_tag) {
+        if clear_transition {
+            // A key reset precedes this MAP, so the init section is clear.
+            // The media key must be declared again after the MAP: write the
+            // reset before it and the effective key after it.
+            segment
+                .pre_tags
+                .insert(map_position, HLS_METHOD_NONE_KEY_TAG.to_string());
+            if key_tag != HLS_METHOD_NONE_KEY_TAG {
+                segment.pre_tags.insert(map_position + 2, key_tag);
+            }
+            return;
+        }
+        segment.pre_tags.insert(map_position + 1, key_tag);
+        return;
+    }
+    let Some(key_tag) = key_tag else {
+        return;
+    };
     let insert_at = match source_key_pre_tag_index {
         Some(position) => position.min(segment.pre_tags.len()),
-        None => match map_position {
-            Some(position) if inferred_clear_before_map => position,
-            Some(position) => position + 1,
-            None => segment.pre_tags.len(),
-        },
+        None => segment.pre_tags.len(),
     };
     segment.pre_tags.insert(insert_at, key_tag);
 }
@@ -5011,7 +5018,16 @@ fn build_hls_plan(
                         && previous.keyformat == key.keyformat
                         && previous.keyformatversions == key.keyformatversions
                 });
-                if !same_as_previous {
+                // A METHOD=NONE reset declared before this segment's MAP
+                // leaves the init section clear, so the media key must be
+                // re-declared after the MAP even when it equals the
+                // previous one.
+                let reset_before_map = source_key_reset
+                    && segment
+                        .pre_tags
+                        .iter()
+                        .any(|tag| tag.starts_with("#EXT-X-MAP:"));
+                if !same_as_previous || reset_before_map {
                     let mut localized_key = (**key).clone();
                     localized_key.uri = Some(filename);
                     emitted_key_tag = Some(
@@ -5019,6 +5035,9 @@ fn build_hls_plan(
                             .to_tag_line()
                             .map_err(|_| ManifestError::UnsupportedEncryption)?,
                     );
+                }
+                if reset_before_map {
+                    clear_transition = true;
                 }
                 let mut localized_key = (**key).clone();
                 localized_key.uri = Some(

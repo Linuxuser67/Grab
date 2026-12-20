@@ -858,8 +858,8 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = representation.common.common.width.or(adaptation.width);
-                let height = representation.common.common.height.or(adaptation.height);
+                let width = representation.common.width.or(adaptation.width);
+                let height = representation.common.height.or(adaptation.height);
                 let codecs = representation
                     .common.codecs
                     .clone()
@@ -893,8 +893,8 @@ pub(crate) fn parse_dash_manifest_at(
                     id: Some(representation_id.as_str()),
                     kind,
                     bandwidth: Some(bandwidth),
-                    width,
-                    height,
+                    width: width.map(u64::from),
+                    height: height.map(u64::from),
                     mime_type: mime_type.as_deref(),
                     codecs: codecs.as_deref(),
                     language: language.as_deref(),
@@ -917,8 +917,8 @@ pub(crate) fn parse_dash_manifest_at(
                     legacy_live_key,
                     representation_id: Some(representation_id),
                     bandwidth: Some(bandwidth),
-                    width,
-                    height,
+                    width: width.map(u64::from),
+                    height: height.map(u64::from),
                     mime_type,
                     codecs,
                     language,
@@ -1047,7 +1047,7 @@ fn validate_period_continuity(
 
         let previous_adaptation = previous_adaptations
             .get(adaptation_id)
-            .copied()
+            .cloned()
             .ok_or(DashError::UnsupportedPresentation)?;
         let continuity_signaled = adaptation.supplemental_properties.iter().any(|property| {
             property.scheme_id_uri == DASH_PERIOD_CONTINUITY_SCHEME
@@ -2076,8 +2076,6 @@ fn effective_list(
         if list.multi.base.index_range.is_some()
             || list.multi.base.index_range_exact == Some(true)
             || list.xlink.href.is_some()
-            || list.sltype.is_some()
-            || list.show.is_some()
             || list.multi.bitstream_switching.is_some()
         {
             return Err(DashError::UnsupportedAddressing);

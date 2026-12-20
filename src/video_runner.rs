@@ -315,22 +315,28 @@ async fn run_video_playlist_download_inner(
         .parent()
         .ok_or_else(|| VideoError::staging("playlist destination has no parent"))?
         .to_path_buf();
-    tokio::fs::create_dir_all(&dest_dir)
-        .await
-        .map_err(VideoError::staging)?;
+    // The backends create the collection folder when they write their first
+    // file, so a collection that yields nothing leaves no folder behind.
+    // Containment is enforced per produced file against this root instead of
+    // against an eagerly created directory.
     let canonical_parent = tokio::fs::canonicalize(&parent_dir)
         .await
         .map_err(VideoError::staging)?;
-    let canonical_dest = tokio::fs::canonicalize(&dest_dir)
-        .await
-        .map_err(VideoError::staging)?;
-    if canonical_dest.parent() != Some(canonical_parent.as_path())
-        || canonical_dest.file_name() != dest_dir.file_name()
+    let destination_name = dest_dir
+        .file_name()
+        .ok_or_else(|| VideoError::staging("playlist destination has no file name"))?;
+    if dest_dir.parent() != Some(parent_dir.as_path())
+        || Path::new(destination_name).components().count() != 1
+        || !matches!(
+            Path::new(destination_name).components().next(),
+            Some(std::path::Component::Normal(_))
+        )
     {
         return Err(VideoError::staging(
             "playlist destination is not a direct directory under its queued parent",
         ));
     }
+    let canonical_dest = canonical_parent.join(destination_name);
 
     phase_playlist(&tx, gettext("Resolving playlist…"));
     let playlist_json = match await_video_operation_or_stop(

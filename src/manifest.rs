@@ -4583,7 +4583,7 @@ fn install_hls_key_pre_tag(
         .pre_tags
         .iter()
         .position(|tag| tag.starts_with("#EXT-X-MAP:"));
-    if let (Some(map_position), Some(key_tag)) = (map_position, key_tag) {
+    if let (Some(map_position), Some(key_tag)) = (map_position, key_tag.as_deref()) {
         if clear_transition {
             // A key reset precedes this MAP, so the init section is clear.
             // The media key must be declared again after the MAP: write the
@@ -4592,11 +4592,11 @@ fn install_hls_key_pre_tag(
                 .pre_tags
                 .insert(map_position, HLS_METHOD_NONE_KEY_TAG.to_string());
             if key_tag != HLS_METHOD_NONE_KEY_TAG {
-                segment.pre_tags.insert(map_position + 2, key_tag);
+                segment.pre_tags.insert(map_position + 2, key_tag.to_string());
             }
             return;
         }
-        segment.pre_tags.insert(map_position + 1, key_tag);
+        segment.pre_tags.insert(map_position + 1, key_tag.to_string());
         return;
     }
     let Some(key_tag) = key_tag else {

@@ -1627,6 +1627,22 @@ fn guard_output_folder_reuses_real_dir() {
 }
 
 #[test]
+fn guard_output_folder_defers_creation_to_the_backend() {
+    let base = std::env::temp_dir().join(format!("grab-torrent-lazy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let guarded = guard_output_folder(&base, base.join("Big Torrent")).expect("guarded folder");
+    assert_eq!(guarded, base.join("Big Torrent"));
+    assert!(
+        !guarded.exists(),
+        "librqbit creates the output tree on its first write; a failed or empty torrent must leave no folder"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn guard_output_folder_leaves_flat_dest_alone() {
     let base = std::env::temp_dir().join(format!("grab-torrent-flat-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);

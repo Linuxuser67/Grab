@@ -484,7 +484,7 @@ pub(crate) fn parse_dash_manifest_at(
     // does not restrict native download planning. ContentProtection remains
     // explicitly rejected below because it signals protected media.
     let mpd = broadcast_dash::Mpd::parse_with(
-        body,
+        body.as_bytes(),
         &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
     )
     .map_err(|_| DashError::Parse)?;
@@ -535,7 +535,7 @@ pub(crate) fn parse_dash_manifest_at(
         || mpd.periods.len() > dash_roles::MAX_PERIODS
         // The typed MPD model has no MPD-level ContentProtection field, so
         // any such element anywhere fails closed at the byte level.
-        || has_content_protection_tag(body)
+        || has_content_protection_tag(body.as_bytes())
         || (is_dynamic && mpd.periods.len() != 1)
     {
         return Err(DashError::UnsupportedPresentation);
@@ -615,11 +615,11 @@ pub(crate) fn parse_dash_manifest_at(
     for (period_index, (period, period_metadata)) in
         mpd.periods.iter().zip(&role_metadata.periods).enumerate()
     {
-        if period.href.is_some()
-            || !period.ContentProtection.is_empty()
-            || !period.subsets.is_empty()
+        if period.xlink.is_some()
+            || false
+
             || !period.preselections.is_empty()
-            || (mpd.periods.len() > 1 && !period.empty_adaptations.is_empty())
+            || (mpd.periods.len() > 1 && !period.adaptation_sets.is_empty())
         {
             return Err(DashError::UnsupportedPresentation);
         }
@@ -696,25 +696,25 @@ pub(crate) fn parse_dash_manifest_at(
 
         for (adaptation_index, adaptation) in period.adaptation_sets.iter().enumerate() {
             let adaptation_metadata = &period_metadata[adaptation_index];
-            if adaptation.href.is_some() || !adaptation.ContentProtection.is_empty() {
+            if adaptation.href.is_some() || !adaptation.content_protections.is_empty() {
                 return Err(DashError::UnsupportedPresentation);
             }
             if has_trick_mode_properties(
-                &adaptation.essential_property,
-                &adaptation.supplemental_property,
+                &adaptation.essential_properties,
+                &adaptation.supplemental_properties,
             ) {
                 continue;
             }
 
-            let adaptation_base = resolve_base_url(period_base.clone(), &adaptation.BaseURL)?;
+            let adaptation_base = resolve_base_url(period_base.clone(), &adaptation.base_urls)?;
             // Adaptation-level strings and the resolved base are cloned into
             // every representation: skip adaptations carrying oversized ones.
             if adaptation
-                .mimeType
+                .common.mime_type
                 .as_deref()
                 .is_some_and(|value| value.len() > MAX_ADAPTATION_MIME_BYTES)
                 || adaptation
-                    .codecs
+                    .common.codecs
                     .as_deref()
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_CODECS_BYTES)
                 || adaptation
@@ -726,7 +726,7 @@ pub(crate) fn parse_dash_manifest_at(
                     .as_deref()
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_ID_BYTES)
                 || adaptation
-                    .Label
+                    .labels
                     .iter()
                     .any(|label| label.content.len() > MAX_ADAPTATION_LABEL_BYTES)
                 || adaptation_base.as_str().len() > MAX_BASE_URL_BYTES
@@ -742,20 +742,20 @@ pub(crate) fn parse_dash_manifest_at(
                 let representation_is_main = representation_role_metadata.is_main;
                 let representation_is_forced_subtitle =
                     representation_role_metadata.is_forced_subtitle;
-                if representation.href.is_some() || !representation.ContentProtection.is_empty() {
+                if representation.href.is_some() || !representation.content_protections.is_empty() {
                     return Err(DashError::UnsupportedPresentation);
                 }
                 if has_trick_mode_properties(
-                    &representation.essential_property,
-                    &representation.supplemental_property,
+                    &representation.essential_properties,
+                    &representation.supplemental_properties,
                 ) {
                     continue;
                 }
 
                 let mime_type = representation
-                    .mimeType
+                    .common.mime_type
                     .clone()
-                    .or_else(|| adaptation.mimeType.clone());
+                    .or_else(|| adaptation.common.mime_type.clone());
                 if mime_type
                     .as_deref()
                     .is_some_and(|mime| mime.to_ascii_lowercase().contains("webm"))
@@ -764,27 +764,27 @@ pub(crate) fn parse_dash_manifest_at(
                 }
 
                 let kind = track_kind(
-                    representation.contentType.as_deref(),
+                    representation.common.mime_type.as_deref(),
                     mime_type.as_deref(),
-                    adaptation.contentType.as_deref(),
-                    adaptation.mimeType.as_deref(),
+                    adaptation.content_type.as_deref(),
+                    adaptation.common.mime_type.as_deref(),
                     representation
-                        .codecs
+                        .common.codecs
                         .as_deref()
-                        .or(adaptation.codecs.as_deref()),
+                        .or(adaptation.common.codecs.as_deref()),
                 );
                 let Some(kind) = kind else {
                     continue;
                 };
                 let is_main = representation_is_main
-                    || adaptation.Role.iter().any(|role| {
+                    || adaptation.roles.iter().any(|role| {
                         role.schemeIdUri == DASH_ROLE_SCHEME
                             && role.value.as_deref() == Some("main")
                     });
                 let is_default_audio = kind == DashTrackKind::Audio && is_main;
 
                 let representation_base =
-                    resolve_base_url(adaptation_base.clone(), &representation.BaseURL)?;
+                    resolve_base_url(adaptation_base.clone(), &representation.base_urls)?;
                 if representation_base.as_str().len() > MAX_BASE_URL_BYTES {
                     continue;
                 }
@@ -805,8 +805,8 @@ pub(crate) fn parse_dash_manifest_at(
                     [
                         mpd.base_urls.as_slice(),
                         period.base_urls.as_slice(),
-                        adaptation.BaseURL.as_slice(),
-                        representation.BaseURL.as_slice(),
+                        adaptation.base_urls.as_slice(),
+                        representation.base_urls.as_slice(),
                     ],
                     is_dynamic,
                 )?;
@@ -858,12 +858,12 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = representation.width.or(adaptation.width);
-                let height = representation.height.or(adaptation.height);
+                let width = representation.common.common.width.or(adaptation.width);
+                let height = representation.common.common.height.or(adaptation.height);
                 let codecs = representation
-                    .codecs
+                    .common.codecs
                     .clone()
-                    .or_else(|| adaptation.codecs.clone());
+                    .or_else(|| adaptation.common.codecs.clone());
                 let language = representation
                     .lang
                     .clone()
@@ -888,11 +888,11 @@ pub(crate) fn parse_dash_manifest_at(
                         .map(|label| label.content.clone())
                 };
                 let label = label_for_language(&representation.Label)
-                    .or_else(|| label_for_language(&adaptation.Label));
+                    .or_else(|| label_for_language(&adaptation.labels));
                 let identity = RepresentationIdentity {
                     id: representation_id.as_deref(),
                     kind,
-                    bandwidth,
+                    bandwidth: Some(bandwidth),
                     width,
                     height,
                     mime_type: mime_type.as_deref(),
@@ -915,8 +915,8 @@ pub(crate) fn parse_dash_manifest_at(
                     key,
                     live_key,
                     legacy_live_key,
-                    representation_id,
-                    bandwidth,
+                    representation_id: Some(representation_id),
+                    bandwidth: Some(bandwidth),
                     width,
                     height,
                     mime_type,
@@ -928,11 +928,11 @@ pub(crate) fn parse_dash_manifest_at(
                     is_default_subtitle: kind == DashTrackKind::Subtitle && is_main,
                     is_forced_subtitle: kind == DashTrackKind::Subtitle
                         && (representation_is_forced_subtitle
-                            || adaptation.Role.iter().any(|role| {
+                            || adaptation.roles.iter().any(|role| {
                                 role.schemeIdUri == DASH_ROLE_SCHEME
                                     && role.value.as_deref() == Some("forced-subtitle")
                             })),
-                    adaptation_id: adaptation.id.clone(),
+                    adaptation_id: adaptation.id.map(|id| id.to_string()),
                     source: DashRepresentationSource {
                         base_url: representation_base,
                         addressing,
@@ -1049,12 +1049,12 @@ fn validate_period_continuity(
             .get(adaptation_id)
             .copied()
             .ok_or(DashError::UnsupportedPresentation)?;
-        let continuity_signaled = adaptation.supplemental_property.iter().any(|property| {
+        let continuity_signaled = adaptation.supplemental_properties.iter().any(|property| {
             property.schemeIdUri == DASH_PERIOD_CONTINUITY_SCHEME
                 && property.value.as_deref() == Some(previous_period_id)
         });
         let connectivity_also_signaled = adaptation
-            .supplemental_property
+            .supplemental_properties
             .iter()
             .any(|property| property.schemeIdUri == DASH_PERIOD_CONNECTIVITY_SCHEME);
         if !continuity_signaled
@@ -1814,7 +1814,7 @@ fn effective_addressing(
             // An index (SIDX) or a separate Initialization resource turns the
             // single-file representation into an indexed one: fall back to
             // yt-dlp instead of fetching ranges natively.
-            if base.timescale == Some(0)
+            if base.info.timescale == Some(0)
                 || base.indexRange.is_some()
                 || base.indexRangeExact.is_some()
                 || base.representation_index.is_some()
@@ -1830,7 +1830,7 @@ fn effective_addressing(
                 return Err(DashError::UnsupportedAddressing);
             }
 
-            timescale = base.timescale.or(timescale);
+            timescale = base.info.timescale.or(timescale);
             presentation_time_offset = base.presentationTimeOffset.or(presentation_time_offset);
         }
         return Ok(DashAddressing::Base(DashBase {
@@ -1941,7 +1941,7 @@ fn effective_template(
             initialization_element = Some(initialization.clone());
         }
         if let Some(segment_timeline) = &template.multi.timeline {
-            timeline = Some(segment_timeline.segments.as_slice());
+            timeline = Some(segment_timeline.entries.as_slice());
         }
     }
 
@@ -1956,7 +1956,7 @@ fn effective_template(
         .is_some_and(str::is_empty)
         || initialization_element
             .as_ref()
-            .and_then(|element| element.sourceURL.as_deref())
+            .and_then(|element| element.source_url.as_deref())
             .is_some_and(str::is_empty)
     {
         return Err(DashError::InvalidSegment);
@@ -1969,7 +1969,7 @@ fn effective_template(
             .is_some_and(|template| template.len() > MAX_TEMPLATE_STRING_BYTES)
         || initialization_element
             .as_ref()
-            .and_then(|element| element.sourceURL.as_deref())
+            .and_then(|element| element.source_url.as_deref())
             .is_some_and(|url| url.len() > MAX_TEMPLATE_STRING_BYTES)
         || timeline.is_some_and(|entries| entries.len() > MAX_SEGMENTS)
     {
@@ -1981,7 +1981,7 @@ fn effective_template(
     } else if let Some(element) = initialization_element {
         let range = element.range.as_deref().map(parse_byte_range).transpose()?;
         Some(DashInitialization::Resource {
-            url: element.sourceURL,
+            url: element.source_url,
             range,
         })
     } else {
@@ -1991,7 +1991,7 @@ fn effective_template(
         return Err(DashError::UnsupportedAddressing);
     }
 
-    let timescale = timescale.unwrap_or(1);
+    let timescale = timescale.map_or(1, |timescale| u64::from(timescale.get()));
     if timescale == 0 {
         return Err(DashError::InvalidSegment);
     }
@@ -2065,9 +2065,13 @@ fn effective_list(
 
     for list in levels.iter().flatten() {
         segment_list_seen = true;
-        timescale = list.multi.base.timescale.unwrap_or(timescale);
+        timescale = list
+            .multi
+            .base
+            .timescale
+            .map_or(timescale, |timescale| u64::from(timescale.get()));
         if let Some(segment_timeline) = &list.multi.timeline {
-            timeline = Some(segment_timeline.segments.as_slice());
+            timeline = Some(segment_timeline.entries.as_slice());
         }
         if list.multi.base.index_range.is_some()
             || list.multi.base.index_range_exact == Some(true)
@@ -2081,7 +2085,7 @@ fn effective_list(
 
         if let Some(element) = &list.multi.base.initialization {
             initialization = Some(DashInitialization::Resource {
-                url: element.sourceURL.clone(),
+                url: element.source_url.clone(),
                 range: element.range.as_deref().map(parse_byte_range).transpose()?,
             });
         }

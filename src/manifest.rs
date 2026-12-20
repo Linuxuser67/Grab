@@ -7,10 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use broadcast_hls::{
-    EncryptionMethod, MapTag, MediaPlaylist, MediaSegment, PlaylistType, ProgramDateTime,
-    SharedKey, SharedMap,
+    EncryptionMethod, MapTag, MediaPlaylist, MediaSegment, MediaType, PlaylistType,
+    ProgramDateTime, SharedKey, SharedMap,
 };
-use m3u8_rs::{AlternativeMediaType, Playlist};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
@@ -121,19 +120,6 @@ fn hls_keyformatversions_include_1(versions: &str) -> bool {
 /// Key/MAP URIs are cloned per segment during expansion; bound them
 /// so one huge URI cannot amplify across segments.
 const MAX_KEY_URI_BYTES: usize = 4096;
-
-/// Convert a nom diagnostic into a safe parser kind and byte offset without
-/// retaining playlist bytes.
-fn hls_parse_error(input: &[u8], error: nom::Err<nom::error::Error<&[u8]>>) -> ManifestError {
-    let details = match error {
-        nom::Err::Error(error) | nom::Err::Failure(error) => {
-            let offset = input.len().saturating_sub(error.input.len());
-            format!("{:?} at byte {offset}", error.code)
-        }
-        nom::Err::Incomplete(_) => format!("incomplete input at byte {}", input.len()),
-    };
-    ManifestError::Parse(details)
-}
 
 fn shift_program_date_time(
     timestamp: ProgramDateTime,
@@ -1127,7 +1113,8 @@ pub(crate) struct HlsLiveAccumulator {
     /// builds never set this; only a journal stamped
     /// `StampedEncryptedMap` by an older build restores with it set.
     /// The verdict cannot be re-derived from the serialized journal:
-    /// `m3u8_rs` writes MAP before KEY on every segment, so localized
+    /// Playlist serialization does not preserve the source KEY/MAP order
+    /// (each segment's MAP is written ahead of its KEY), so the journal
     /// text does not preserve source KEY/MAP ordering.
     init_map_encrypted: bool,
     /// A restored journal may recover once from a strictly forward live-window gap.
@@ -3001,74 +2988,36 @@ fn hls_segment_identity(
 }
 
 /// Return the optional YES/NO value of an attribute in a quote-aware list.
-fn hls_attribute_list_optional_yes_no(
-    attributes: &[u8],
-    expected_name: &[u8],
-) -> Result<Option<bool>, ManifestError> {
-    fn record_value<'a>(
-        entry: &'a [u8],
-        expected_name: &[u8],
-        raw_value: &mut Option<&'a [u8]>,
-    ) -> Result<(), ManifestError> {
-        let entry = entry.trim_ascii();
-        let Some(equals) = entry.iter().position(|byte| *byte == b'=') else {
-            return if entry == expected_name {
-                Err(ManifestError::UnsupportedPlaylist)
-            } else {
-                Ok(())
-            };
-        };
-        if entry[..equals].trim_ascii() != expected_name {
-            return Ok(());
-        }
-        if raw_value.is_some() {
-            return Err(ManifestError::UnsupportedPlaylist);
-        }
-        *raw_value = Some(entry[equals + 1..].trim_ascii());
-        Ok(())
-    }
-
-    let mut raw_value = None;
-    let mut quoted = false;
-    let mut start = 0;
-    for (index, byte) in attributes.iter().enumerate() {
-        match *byte {
-            b'"' => quoted = !quoted,
-            b',' if !quoted => {
-                record_value(&attributes[start..index], expected_name, &mut raw_value)?;
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    record_value(&attributes[start..], expected_name, &mut raw_value)?;
-
-    match raw_value {
-        None => Ok(None),
-        Some(value) if value == b"YES" => Ok(Some(true)),
-        Some(value) if value == b"NO" => Ok(Some(false)),
-        Some(_) => Err(ManifestError::UnsupportedPlaylist),
-    }
-}
-
 /// Preserve whether AUTOSELECT was absent and validate every explicit enum value.
-fn hls_media_autoselect_attribute_values(body: &[u8]) -> Result<Vec<Option<bool>>, ManifestError> {
-    let mut values = Vec::new();
-    for raw_line in body.split(|byte| *byte == b'\n') {
-        let line = raw_line.trim_ascii();
-        if let Some(attributes) = line.strip_prefix(b"#EXT-X-MEDIA:") {
-            values.push(hls_attribute_list_optional_yes_no(
-                attributes,
-                b"AUTOSELECT",
-            )?);
-        }
-    }
-    Ok(values)
+///
+/// The typed rendition only keeps the effective bool (absence means NO), so
+/// the decision reads the original wire attributes from [`SourceMeta`].
+fn hls_media_autoselect_attribute_values(
+    master: &broadcast_hls::TolerantMasterPlaylist,
+) -> Result<Vec<Option<bool>>, ManifestError> {
+    (0..master.media.len())
+        .map(|index| {
+            let source = master
+                .media_source(index)
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+            let raw = source
+                .attrs()
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("AUTOSELECT"))
+                .map(|(_, value)| value.as_str());
+            match raw {
+                None => Ok(None),
+                Some(value) if value.eq_ignore_ascii_case("YES") => Ok(Some(true)),
+                Some(value) if value.eq_ignore_ascii_case("NO") => Ok(Some(false)),
+                Some(_) => Err(ManifestError::UnsupportedPlaylist),
+            }
+        })
+        .collect()
 }
 
 /// Validate rendition-group rules needed for deterministic language and track selection.
 fn validate_hls_rendition_groups(
-    alternatives: &[m3u8_rs::AlternativeMedia],
+    alternatives: &[broadcast_hls::MediaRendition],
     autoselect_attribute_values: &[Option<bool>],
 ) -> Result<(), ManifestError> {
     if alternatives.len() != autoselect_attribute_values.len() {
@@ -3083,22 +3032,18 @@ fn validate_hls_rendition_groups(
 
     for (index, alternative) in alternatives.iter().enumerate() {
         let autoselect_attribute = autoselect_attribute_values[index];
-        let (group_kind, group_error) = match &alternative.media_type {
-            AlternativeMediaType::Audio => ("AUDIO", ManifestError::InvalidAudioGroup),
-            AlternativeMediaType::Video => ("VIDEO", ManifestError::InvalidVideoGroup),
-            AlternativeMediaType::Subtitles => ("SUBTITLES", ManifestError::InvalidSubtitleGroup),
-            AlternativeMediaType::ClosedCaptions => {
-                ("CLOSED-CAPTIONS", ManifestError::UnsupportedPlaylist)
-            }
-            // Unknown rendition types must not be silently discarded.
-            AlternativeMediaType::Other(_) => return Err(ManifestError::UnsupportedPlaylist),
+        let (group_kind, group_error) = match alternative.media_type {
+            MediaType::Audio => ("AUDIO", ManifestError::InvalidAudioGroup),
+            MediaType::Video => ("VIDEO", ManifestError::InvalidVideoGroup),
+            MediaType::Subtitles => ("SUBTITLES", ManifestError::InvalidSubtitleGroup),
+            MediaType::ClosedCaptions => ("CLOSED-CAPTIONS", ManifestError::UnsupportedPlaylist),
         };
         let group = alternative.group_id.clone();
 
         if group.trim().is_empty() || alternative.name.trim().is_empty() {
             return Err(group_error);
         }
-        if alternative.forced && alternative.media_type != AlternativeMediaType::Subtitles {
+        if alternative.forced && alternative.media_type != MediaType::Subtitles {
             return Err(group_error);
         }
         if !names.insert((group_kind, group.clone(), alternative.name.clone())) {
@@ -3112,10 +3057,8 @@ fn validate_hls_rendition_groups(
         // Apple multivariant examples may mark VIDEO angles DEFAULT=YES
         // without AUTOSELECT=YES.
         if matches!(
-            &alternative.media_type,
-            AlternativeMediaType::Audio
-                | AlternativeMediaType::Subtitles
-                | AlternativeMediaType::ClosedCaptions
+            alternative.media_type,
+            MediaType::Audio | MediaType::Subtitles | MediaType::ClosedCaptions
         ) && alternative.default
             && autoselect_attribute == Some(false)
         {
@@ -3128,12 +3071,12 @@ fn validate_hls_rendition_groups(
 
 /// Validate in-band CEA-608/708 declarations against the variant groups that use them.
 fn validate_hls_closed_caption_groups(
-    alternatives: &[m3u8_rs::AlternativeMedia],
-    variants: &[m3u8_rs::VariantStream],
+    renditions: &[broadcast_hls::MediaRendition],
+    variants: &[broadcast_hls::Variant],
 ) -> Result<(), ManifestError> {
     let mut declared_groups = HashSet::new();
-    for alternative in alternatives {
-        if alternative.media_type != AlternativeMediaType::ClosedCaptions {
+    for rendition in renditions {
+        if rendition.media_type != MediaType::ClosedCaptions {
             // RFC 8216bis version 13 permits INSTREAM-ID on other rendition
             // types. Grab does not use that selector, so retain the rendition
             // while leaving the attribute semantically unused.
@@ -3142,15 +3085,15 @@ fn validate_hls_closed_caption_groups(
 
         // Closed captions are carried in the video segments, so they cannot
         // have a separate media playlist URI.
-        if alternative.uri.is_some()
+        if rendition.uri.is_some()
             || !matches!(
-                alternative.instream_id.as_ref(),
-                Some(m3u8_rs::InstreamId::CC(1..=4) | m3u8_rs::InstreamId::Service(1..=63))
+                rendition.instream_id.as_ref(),
+                Some(broadcast_hls::InstreamId::Cc(1..=4) | broadcast_hls::InstreamId::Service(1..=63))
             )
         {
             return Err(ManifestError::UnsupportedPlaylist);
         }
-        declared_groups.insert(alternative.group_id.as_str());
+        declared_groups.insert(rendition.group_id.as_str());
     }
 
     let mut referenced_groups = HashSet::new();
@@ -3158,8 +3101,8 @@ fn validate_hls_closed_caption_groups(
     for variant in variants {
         match variant.closed_captions.as_ref() {
             None => {}
-            Some(m3u8_rs::ClosedCaptionGroupId::None) => saw_none = true,
-            Some(m3u8_rs::ClosedCaptionGroupId::GroupId(group))
+            Some(broadcast_hls::ClosedCaptionsRef::None) => saw_none = true,
+            Some(broadcast_hls::ClosedCaptionsRef::Group(group))
                 if declared_groups.contains(&group.as_str()) =>
             {
                 referenced_groups.insert(group.as_str());
@@ -3181,6 +3124,22 @@ fn validate_hls_closed_caption_groups(
     }
 
     Ok(())
+}
+
+/// Original wire value of one master attribute (`SourceMeta` / `extra_attrs`).
+fn hls_extra_attribute<'a>(
+    attributes: &'a [(String, broadcast_hls::AttrValue)],
+    name: &str,
+) -> Option<&'a str> {
+    attributes
+        .iter()
+        .find(|(attribute, _)| attribute.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+/// Join typed CHARACTERISTICS values into the single display string.
+fn hls_characteristics(values: &[String]) -> Option<String> {
+    (!values.is_empty()).then(|| values.join(","))
 }
 
 /// Reject recognized HLS features whose semantics are not implemented by the
@@ -3232,11 +3191,10 @@ pub(crate) fn parse_hls_master_playlist(
         broadcast_hls::PlaylistSignature::of(text) == broadcast_hls::PlaylistSignature::Multivariant
     });
     if !has_unambiguous_master_signature {
-        // Keep m3u8-rs as the compatibility path for media, mixed, and
+        // Keep the media compatibility path for media, mixed, and
         // undetermined signatures, including media playlists with DEFINE.
-        let original_playlist =
-            m3u8_rs::parse_playlist_res(body).map_err(|error| hls_parse_error(body, error))?;
-        if matches!(original_playlist, Playlist::MediaPlaylist(_)) {
+        let text = std::str::from_utf8(body).map_err(|_| ManifestError::UnsupportedPlaylist)?;
+        if broadcast_hls::MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).is_ok() {
             return Err(ManifestError::ExpectedMasterPlaylist);
         }
     }
@@ -3274,17 +3232,23 @@ pub(crate) fn parse_hls_master_playlist(
     // strict bool parser rejects the whole EXT-X-MEDIA line then, and
     // Grab's autoselect cross-check would reject the master. Unquote
     // those enumerated values before the typed parse and the scan.
-    let unquoted = unquote_hls_enumerated_yes_no(expanded);
-    let expanded = unquoted.as_deref().unwrap_or(expanded);
-    let autoselect_attribute_values = hls_media_autoselect_attribute_values(expanded)?;
-    let playlist =
-        m3u8_rs::parse_playlist_res(expanded).map_err(|error| hls_parse_error(expanded, error))?;
+    // Tolerant read: typed values stay readable and the raw wire metadata
+    // remains available to Grab's validation (Section 6.3.1 forward
+    // compatibility), so quoted enumerated values need no pre-rewrite.
+    let master_text =
+        std::str::from_utf8(expanded).map_err(|_| ManifestError::UnsupportedPlaylist)?;
+    let tolerant = broadcast_hls::MasterPlaylist::parse_tolerant(
+        master_text,
+        &BROADCAST_HLS_PARSE_LIMITS,
+    )
+    .map_err(|error| ManifestError::Parse(error.to_string()))?;
+    let autoselect_attribute_values = hls_media_autoselect_attribute_values(&tolerant)?;
+    let mut master = tolerant.into_playlist();
 
-    let Playlist::MasterPlaylist(mut master) = playlist else {
-        return Err(ManifestError::ExpectedMasterPlaylist);
-    };
-
-    reject_unsupported_hls_semantic_tags(master.unknown_tags.iter().map(|tag| tag.tag.as_str()))?;
+    reject_unsupported_hls_semantic_tags(master.extra_tags.iter().filter_map(|tag| {
+        tag.strip_prefix("#EXT-")
+            .map(|rest| rest.split(':').next().unwrap_or(rest))
+    }))?;
 
     // Session keys are optional preloading hints, not media-key substitutes.
     // Never fetch them, whatever their method/keyformat: the selected media
@@ -3294,15 +3258,14 @@ pub(crate) fn parse_hls_master_playlist(
     // Groups from ignored EXT-X-MEDIA tags are kept usable when a supported
     // sibling of the same TYPE and GROUP-ID remains in the parsed playlist.
     removed_rendition_groups.retain(|(removed_kind, removed_group)| {
-        !master.alternatives.iter().any(|alternative| {
-            let kind = match &alternative.media_type {
-                m3u8_rs::AlternativeMediaType::Audio => "AUDIO",
-                m3u8_rs::AlternativeMediaType::Video => "VIDEO",
-                m3u8_rs::AlternativeMediaType::Subtitles => "SUBTITLES",
-                m3u8_rs::AlternativeMediaType::ClosedCaptions => "CLOSED-CAPTIONS",
-                m3u8_rs::AlternativeMediaType::Other(_) => "OTHER",
+        !master.media.iter().any(|rendition| {
+            let kind = match rendition.media_type {
+                MediaType::Audio => "AUDIO",
+                MediaType::Video => "VIDEO",
+                MediaType::Subtitles => "SUBTITLES",
+                MediaType::ClosedCaptions => "CLOSED-CAPTIONS",
             };
-            kind == *removed_kind && alternative.group_id.as_str() == removed_group.as_str()
+            kind == *removed_kind && rendition.group_id.as_str() == removed_group.as_str()
         })
     });
     if !removed_rendition_groups.is_empty() {
@@ -3317,21 +3280,21 @@ pub(crate) fn parse_hls_master_playlist(
                 && !group_removed("SUBTITLES", &variant.subtitles)
                 && !matches!(
                     &variant.closed_captions,
-                    Some(m3u8_rs::ClosedCaptionGroupId::GroupId(group))
+                    Some(broadcast_hls::ClosedCaptionsRef::Group(group))
                         if removed_rendition_groups.contains(&("CLOSED-CAPTIONS", group.clone()))
                 )
         });
     }
-    validate_hls_rendition_groups(&master.alternatives, &autoselect_attribute_values)?;
-    validate_hls_closed_caption_groups(&master.alternatives, &master.variants)?;
+    validate_hls_rendition_groups(&master.media, &autoselect_attribute_values)?;
+    validate_hls_closed_caption_groups(&master.media, &master.variants)?;
 
     // Index VIDEO renditions once. The master is remote, untrusted input, so
     // expansion must be bounded before allocating one HlsVariant per choice.
     let mut video_renditions_by_group = HashMap::new();
     for rendition in master
-        .alternatives
+        .media
         .iter()
-        .filter(|alternative| alternative.media_type == AlternativeMediaType::Video)
+        .filter(|rendition| rendition.media_type == MediaType::Video)
     {
         video_renditions_by_group
             .entry(rendition.group_id.as_str())
@@ -3341,14 +3304,12 @@ pub(crate) fn parse_hls_master_playlist(
 
     let mut expanded_variant_count = 0usize;
     let mut expanded_variant_bytes = 0usize;
-    for variant in master.variants.iter().filter(|variant| !variant.is_i_frame) {
+    for variant in &master.variants {
         // Variants skipped downstream (zero BANDWIDTH, HDCP-restricted)
         // do not count toward the expanded-variant bound.
         if variant.bandwidth == 0
-            || variant
-                .hdcp_level
-                .as_ref()
-                .is_some_and(|level| !matches!(level, m3u8_rs::HDCPLevel::None))
+            || hls_extra_attribute(&variant.extra_attrs, "HDCP-LEVEL")
+                .is_some_and(|level| !level.eq_ignore_ascii_case("NONE"))
         {
             continue;
         }
@@ -3369,11 +3330,7 @@ pub(crate) fn parse_hls_master_playlist(
             + variant.video.as_deref().map_or(0, str::len)
             + variant.audio.as_deref().map_or(0, str::len)
             + variant.subtitles.as_deref().map_or(0, str::len)
-            + variant
-                .other_attributes
-                .as_ref()
-                .and_then(|attributes| attributes.get("STABLE-VARIANT-ID"))
-                .map_or(0, |value| value.as_str().len());
+            + hls_extra_attribute(&variant.extra_attrs, "STABLE-VARIANT-ID").map_or(0, str::len);
         expanded_variant_bytes = expanded_variant_bytes
             .checked_add(base_bytes.saturating_mul(additional_variants))
             .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES)
@@ -3385,7 +3342,6 @@ pub(crate) fn parse_hls_master_playlist(
     let mut variants = master
         .variants
         .into_iter()
-        .filter(|variant| !variant.is_i_frame)
         .map(|variant| {
             // Per-variant usability gates run first: an unusable variant is
             // skipped even if its own URI/group fields are malformed.
@@ -3395,11 +3351,10 @@ pub(crate) fn parse_hls_master_playlist(
                 // variant unusable, so skip it and keep its siblings.
                 return Ok(vec![]);
             }
-            // HDCP-LEVEL is consumed by m3u8-rs into the typed
-            // `hdcp_level` field; it never reaches `other_attributes`.
-            if variant
-                .hdcp_level
-                .is_some_and(|level| !matches!(level, m3u8_rs::HDCPLevel::None))
+            // HDCP-LEVEL is unmodeled by the typed variant, so it is read
+            // from the retained wire attributes.
+            if hls_extra_attribute(&variant.extra_attrs, "HDCP-LEVEL")
+                .is_some_and(|level| !level.eq_ignore_ascii_case("NONE"))
             {
                 // RFC 8216 Section 4.3.4.2: clients without output copy
                 // protection SHOULD NOT load variants requiring HDCP. Skip
@@ -3412,15 +3367,10 @@ pub(crate) fn parse_hls_master_playlist(
             let variant_url = resolve_resource_url(&base_url, &variant.uri)?;
             let (width, height) = variant
                 .resolution
-                .map(|resolution| (Some(resolution.width), Some(resolution.height)))
+                .map(|(width, height)| (Some(u64::from(width)), Some(u64::from(height))))
                 .unwrap_or((None, None));
-            let attribute = |name: &str| {
-                variant
-                    .other_attributes
-                    .as_ref()
-                    .and_then(|attributes| attributes.get(name))
-                    .map(|value| value.as_str().to_string())
-            };
+            let attribute =
+                |name: &str| hls_extra_attribute(&variant.extra_attrs, name).map(str::to_string);
             let stable_variant_id =
                 attribute("STABLE-VARIANT-ID").filter(|value| !value.is_empty());
             let video_range = attribute("VIDEO-RANGE");
@@ -3433,13 +3383,15 @@ pub(crate) fn parse_hls_master_playlist(
             let group_id = variant.video;
             let base_variant = HlsVariant {
                 url: variant_url,
-                bandwidth: variant.bandwidth,
-                average_bandwidth: variant.average_bandwidth,
+                bandwidth: u64::from(variant.bandwidth),
+                average_bandwidth: variant.average_bandwidth.map(u64::from),
                 width,
                 height,
                 codecs: variant.codecs,
                 video_range,
-                frame_rate: variant.frame_rate,
+                frame_rate: variant
+                    .frame_rate
+                    .map(|rate| f64::from(rate.millihertz()) / 1000.0),
                 audio_group: variant.audio,
                 subtitles_group: variant.subtitles,
                 video_rendition_group: None,
@@ -3486,10 +3438,8 @@ pub(crate) fn parse_hls_master_playlist(
                     }
                 };
                 let stable_video_rendition_id = rendition
-                    .other_attributes
-                    .as_ref()
-                    .and_then(|attributes| attributes.get("STABLE-RENDITION-ID"))
-                    .map(|value| value.as_str().to_string())
+                    .stable_rendition_id
+                    .clone()
                     .filter(|value| !value.is_empty());
                 if stable_video_rendition_id
                     .as_ref()
@@ -3524,12 +3474,10 @@ pub(crate) fn parse_hls_master_playlist(
     // steering master: require the spec-mandated SERVER-URI attribute
     // (PATHWAY-ID is optional, default ".") at an attribute boundary
     // before pathway collapsing applies.
-    let has_content_steering = master.unknown_tags.iter().any(|tag| {
-        tag.tag == "X-CONTENT-STEERING"
-            && tag.rest.as_deref().is_some_and(|rest| {
-                rest.starts_with("SERVER-URI=") || rest.contains(",SERVER-URI=")
-            })
-    });
+    let has_content_steering = master
+        .content_steering
+        .as_ref()
+        .is_some_and(|steering| !steering.server_uri.is_empty());
     let mut seen_variants = HashSet::new();
     if has_content_steering {
         variants.retain(|variant| {
@@ -3560,9 +3508,9 @@ pub(crate) fn parse_hls_master_playlist(
     }
 
     let audio_renditions = master
-        .alternatives
+        .media
         .iter()
-        .filter(|alternative| alternative.media_type == AlternativeMediaType::Audio)
+        .filter(|rendition| rendition.media_type == MediaType::Audio)
         .map(|alternative| {
             let url = alternative
                 .uri
@@ -3577,22 +3525,20 @@ pub(crate) fn parse_hls_master_playlist(
                 assoc_language: alternative.assoc_language.clone(),
                 is_default: alternative.default,
                 is_autoselect: alternative.autoselect,
-                characteristics: alternative.characteristics.clone(),
+                characteristics: hls_characteristics(&alternative.characteristics),
                 channels: alternative.channels.clone(),
                 stable_rendition_id: alternative
-                    .other_attributes
-                    .as_ref()
-                    .and_then(|attributes| attributes.get("STABLE-RENDITION-ID"))
-                    .map(|value| value.as_str().to_string())
+                    .stable_rendition_id
+                    .clone()
                     .filter(|value| !value.is_empty()),
             })
         })
         .collect::<Result<Vec<_>, ManifestError>>()?;
 
     let subtitle_renditions = master
-        .alternatives
+        .media
         .iter()
-        .filter(|alternative| alternative.media_type == AlternativeMediaType::Subtitles)
+        .filter(|rendition| rendition.media_type == MediaType::Subtitles)
         .map(|alternative| {
             let uri = alternative
                 .uri
@@ -3608,21 +3554,19 @@ pub(crate) fn parse_hls_master_playlist(
                 is_default: alternative.default,
                 is_autoselect: alternative.autoselect,
                 is_forced: alternative.forced,
-                characteristics: alternative.characteristics.clone(),
+                characteristics: hls_characteristics(&alternative.characteristics),
                 stable_rendition_id: alternative
-                    .other_attributes
-                    .as_ref()
-                    .and_then(|attributes| attributes.get("STABLE-RENDITION-ID"))
-                    .map(|value| value.as_str().to_string())
+                    .stable_rendition_id
+                    .clone()
                     .filter(|value| !value.is_empty()),
             })
         })
         .collect::<Result<Vec<_>, ManifestError>>()?;
 
     let closed_caption_rendition_count = master
-        .alternatives
+        .media
         .iter()
-        .filter(|alternative| alternative.media_type == AlternativeMediaType::ClosedCaptions)
+        .filter(|rendition| rendition.media_type == MediaType::ClosedCaptions)
         .count();
     if audio_renditions
         .len()
@@ -3941,45 +3885,6 @@ fn hls_attribute_list_has_duplicate_names(attributes: &[u8]) -> bool {
 /// m3u8-rs. Quoted enumerated values carry no distinct meaning. Restricted
 /// to `#EXT-X-MEDIA:` lines at attribute boundaries (after the tag colon
 /// or a comma) so URI lines and unrelated attributes are never rewritten.
-fn unquote_hls_enumerated_yes_no(body: &[u8]) -> Option<Vec<u8>> {
-    const PATTERNS: &[(&[u8], &[u8])] = &[
-        (b"FORCED=\"YES\"", b"FORCED=YES"),
-        (b"FORCED=\"NO\"", b"FORCED=NO"),
-        (b"DEFAULT=\"YES\"", b"DEFAULT=YES"),
-        (b"DEFAULT=\"NO\"", b"DEFAULT=NO"),
-        (b"AUTOSELECT=\"YES\"", b"AUTOSELECT=YES"),
-        (b"AUTOSELECT=\"NO\"", b"AUTOSELECT=NO"),
-    ];
-    let mut out = Vec::with_capacity(body.len());
-    let mut changed = false;
-    for line in body.split_inclusive(|byte| *byte == b'\n') {
-        if !line.trim_ascii_start().starts_with(b"#EXT-X-MEDIA:") {
-            out.extend_from_slice(line);
-            continue;
-        }
-        let mut index = 0;
-        while index < line.len() {
-            let mut matched = false;
-            if index > 0 && matches!(line[index - 1], b':' | b',') {
-                for (quoted, plain) in PATTERNS {
-                    if line[index..].starts_with(quoted) {
-                        out.extend_from_slice(plain);
-                        index += quoted.len();
-                        matched = true;
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-            if !matched {
-                out.push(line[index]);
-                index += 1;
-            }
-        }
-    }
-    changed.then_some(out)
-}
-
 /// Validate RFC 8216 playlist-kind separation, singleton tags and tag ordering
 /// before broadcast-hls folds the raw tag stream into typed structures.
 fn validate_rfc8216_playlist_structure(
@@ -7024,22 +6929,6 @@ one.ts
         );
     }
 
-    #[test]
-    fn unquote_yes_no_only_touches_ext_x_media_lines() {
-        // Byte-wise replacement must not rewrite URI lines or unrelated
-        // attributes that merely contain the pattern as a substring.
-        let body = b"#EXTM3U\n#EXT-X-MEDIA:URI=\"subs/index.m3u8\",TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",FORCED=\"NO\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nFORCED=\"NO\".m3u8\n";
-        let out = unquote_hls_enumerated_yes_no(body).expect("media line changes");
-        let text = std::str::from_utf8(&out).expect("utf8");
-        assert!(
-            text.contains("FORCED=NO"),
-            "media-line enumerated value is unquoted: {text}"
-        );
-        assert!(
-            text.contains("FORCED=\"NO\".m3u8"),
-            "URI line keeps its bytes verbatim: {text}"
-        );
-    }
 
     #[test]
     fn quoted_yes_no_enumerated_attributes_still_parse() {

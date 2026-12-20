@@ -6912,7 +6912,6 @@ async fn static_hls_resource_403_without_source_headers_is_not_retried() {
     );
 }
 
-
 #[tokio::test]
 async fn encrypted_hls_init_waits_for_key_resource_when_init_finishes_first() {
     use aws_lc_rs::cipher::{
@@ -6923,8 +6922,8 @@ async fn encrypted_hls_init_waits_for_key_resource_when_init_finishes_first() {
     use tokio::io::AsyncWriteExt as _;
 
     const KEY: [u8; 16] = [
-        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
-        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
+        0x0c, 0x0d, 0x0e, 0x0f,
     ];
     const IV: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
     let plaintext_init = b"encrypted init fixture payload";
@@ -6944,6 +6943,9 @@ async fn encrypted_hls_init_waits_for_key_resource_when_init_finishes_first() {
 #EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
 #EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000002
+#EXTINF:4,
+prefix.m4s
 #EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
 #EXT-X-MAP:URI="init.mp4"
 #EXTINF:4,
@@ -6958,8 +6960,10 @@ segment.m4s
     assert_eq!(plan.encrypted_init_maps.len(), 1);
     let request_count = plan.resources.len();
     let files = Arc::new(HashMap::from([
+        ("/key-a.bin".to_string(), vec![0x10; 16]),
         ("/key.bin".to_string(), KEY.to_vec()),
         ("/init.mp4".to_string(), encrypted_init),
+        ("/prefix.m4s".to_string(), b"prefix segment fixture".to_vec()),
         ("/segment.m4s".to_string(), b"segment fixture".to_vec()),
     ]));
 
@@ -6989,10 +6993,15 @@ segment.m4s
                         response.extend_from_slice(body);
                         response
                     }
-                    None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        .to_vec(),
+                    None => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    },
                 };
-                socket.write_all(&response).await.expect("write fixture response");
+                socket
+                    .write_all(&response)
+                    .await
+                    .expect("write fixture response");
             }));
         }
         for request in requests {
@@ -7039,7 +7048,9 @@ segment.m4s
         result.expect("the key must be staged before init decryption"),
         "the full resource set must finish"
     );
-    complete_rx.await.expect("signal completed resource transfer");
+    complete_rx
+        .await
+        .expect("signal completed resource transfer");
     wait_for_fixture_server(server).await;
 
     let init = &plan.encrypted_init_maps[0];

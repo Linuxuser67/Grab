@@ -904,8 +904,8 @@ pub(crate) fn parse_dash_manifest_at(
                         })
                         .map(|label| label.text.clone())
                 };
-                let label =
-                    label_for_language(&representation.labels).or_else(|| label_for_language(&adaptation.labels));
+                let label = label_for_language(&representation.labels)
+                    .or_else(|| label_for_language(&adaptation.labels));
                 let identity = RepresentationIdentity {
                     id: Some(representation_id.as_str()),
                     kind,

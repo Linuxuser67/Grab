@@ -4592,11 +4592,15 @@ fn install_hls_key_pre_tag(
                 .pre_tags
                 .insert(map_position, HLS_METHOD_NONE_KEY_TAG.to_string());
             if key_tag != HLS_METHOD_NONE_KEY_TAG {
-                segment.pre_tags.insert(map_position + 2, key_tag.to_string());
+                segment
+                    .pre_tags
+                    .insert(map_position + 2, key_tag.to_string());
             }
             return;
         }
-        segment.pre_tags.insert(map_position + 1, key_tag.to_string());
+        segment
+            .pre_tags
+            .insert(map_position + 1, key_tag.to_string());
         return;
     }
     let Some(key_tag) = key_tag else {

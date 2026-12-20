@@ -3945,7 +3945,8 @@ fn validate_rfc8216_playlist_structure(
     // format; METHOD=NONE clears every active format (RFC 8216bis §4.4.4.4).
     // The values borrow the bounded source body and never escape this scan.
     let mut active_key_methods: HashMap<&[u8], &[u8]> = HashMap::new();
-    let mut active_key_is_encrypted = false;
+    let mut active_key_method: Option<Vec<u8>> = None;
+    let mut active_key_has_iv = false;
     let mut declared_version = None;
     let mut required_version = 1_usize;
 
@@ -4001,8 +4002,8 @@ fn validate_rfc8216_playlist_structure(
             // MAP inherits the key that is active at the point where the MAP
             // tag appears, not the key attached later to its media segment.
             // Treat malformed/missing METHOD as encrypted and fail closed.
-            active_key_is_encrypted =
-                hls_attribute_value(attributes, b"METHOD") != Some(&b"NONE"[..]);
+            active_key_method = hls_attribute_value(attributes, b"METHOD").map(<[u8]>::to_vec);
+            active_key_has_iv = hls_attribute_value(attributes, b"IV").is_some();
 
             // KEYFORMAT scopes overlap across segment boundaries. Keep the
             // latest key for each format; the URI check above validates the
@@ -4019,9 +4020,15 @@ fn validate_rfc8216_playlist_structure(
         }
         if playlist_kind == HlsPlaylistKind::Media
             && tag == b"#EXT-X-MAP"
-            && active_key_is_encrypted
+            && let Some(method) = active_key_method.as_deref()
+            && !method.eq_ignore_ascii_case(b"NONE")
         {
-            return Err(ManifestError::UnsupportedEncryption);
+            // RFC 8216bis §4.4.4.5 allows an encrypted Media Initialization
+            // Section only for identity AES-128 with an explicit IV; every
+            // other method (and a missing IV) stays fail-closed.
+            if !method.eq_ignore_ascii_case(b"AES-128") || !active_key_has_iv {
+                return Err(ManifestError::UnsupportedEncryption);
+            }
         }
 
         let is_master_tag = tag == b"#EXT-X-MEDIA"

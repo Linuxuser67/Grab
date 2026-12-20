@@ -5461,8 +5461,25 @@ async fn decrypt_staged_init_map(
     else {
         return Ok(());
     };
-    let init_path = directory.join(&init.filename);
-    let ciphertext_path = directory.join(format!("{}.ct", init.filename));
+    decrypt_init_file(
+        &directory.join(&init.filename),
+        &directory.join(&init.key_filename),
+        &init.iv,
+    )
+    .await
+}
+
+/// Decrypt one staged init file, keeping the ciphertext as `<name>.ct`.
+///
+/// Repeating the call re-derives the same plaintext from the ciphertext
+/// instead of decrypting the previous output.
+async fn decrypt_init_file(
+    init_path: &Path,
+    key_path: &Path,
+    iv: &[u8; 16],
+) -> Result<(), ManifestRunError> {
+    let init_path = init_path.to_path_buf();
+    let ciphertext_path = init_path.with_extension("bin.ct");
     if tokio::fs::symlink_metadata(&ciphertext_path).await.is_err() {
         tokio::fs::rename(&init_path, &ciphertext_path)
             .await
@@ -5475,13 +5492,12 @@ async fn decrypt_staged_init_map(
     let ciphertext = tokio::fs::read(&ciphertext_path).await.map_err(|error| {
         ManifestRunError::Failed(format!("Could not read the encrypted init section: {error}"))
     })?;
-    let key_path = directory.join(&init.key_filename);
-    let key = tokio::fs::read(&key_path).await.map_err(|error| {
+    let key = tokio::fs::read(key_path).await.map_err(|error| {
         ManifestRunError::Failed(format!("Could not read the init-section key: {error}"))
     })?;
-    let plaintext = hls_decrypt::decrypt_aes128_segment(&key, &init.iv, ciphertext)
+    let plaintext = hls_decrypt::decrypt_aes128_segment(&key, iv, ciphertext)
         .map_err(ManifestRunError::Failed)?;
-    let part = directory.join(format!("{}.decrypted.part", init.filename));
+    let part = init_path.with_extension("bin.decrypted.part");
     tokio::fs::write(&part, &plaintext).await.map_err(|error| {
         ManifestRunError::Failed(format!("Could not stage the decrypted init section: {error}"))
     })?;
@@ -13206,6 +13222,54 @@ mod byte_range_response_diagnostics_tests {
                 "a byte-range segment",
             )
             .is_ok()
+        );
+    }
+}
+
+#[cfg(test)]
+mod encrypted_init_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn init_decryption_is_idempotent_across_attempts() {
+        use aws_lc_rs::cipher::{
+            AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
+        };
+        use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+
+        let directory = tempfile::tempdir().expect("create init fixture directory");
+        let init_path = directory.path().join("init-dec.bin");
+        let key_path = directory.path().join("key-dec.bin");
+        let key = [7_u8; 16];
+        let iv = [9_u8; 16];
+        let plaintext = b"init section payload, not a multiple of sixteen".to_vec();
+        std::fs::write(&key_path, key).expect("write key");
+        let unbound = UnboundCipherKey::new(&AES_128, &key).expect("build key");
+        let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("build encryptor");
+        let mut buffer = plaintext.clone();
+        let len = encrypting
+            .encrypt(
+                &mut buffer,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&iv)),
+            )
+            .expect("encrypt fixture")
+            .len();
+        buffer.truncate(len);
+        std::fs::write(&init_path, &buffer).expect("write ciphertext init");
+
+        for attempt in 0..2 {
+            decrypt_init_file(&init_path, &key_path, &iv)
+                .await
+                .expect("decrypt the init");
+            assert_eq!(
+                std::fs::read(&init_path).expect("read init"),
+                plaintext,
+                "attempt {attempt} yields the same plaintext"
+            );
+        }
+        assert!(
+            std::fs::symlink_metadata(init_path.with_extension("bin.ct")).is_ok(),
+            "the ciphertext is kept so retries never decrypt plaintext"
         );
     }
 }

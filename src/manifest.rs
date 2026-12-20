@@ -413,8 +413,8 @@ pub(crate) struct HlsPlan {
     pub(crate) discontinuity_epochs: Box<[u64]>,
     /// First-segment probe measured during intake lookup, when available.
     pub(crate) media_probe: Option<MediaProbeInfo>,
-    /// Ad breaks derived from the source playlist's SCTE-35 date ranges.
-    pub(crate) ad_breaks: Box<[HlsAdBreak]>,
+    /// Chapters derived from the source playlist's typed date ranges.
+    pub(crate) chapters: Box<[HlsChapter]>,
 }
 
 impl HlsPlan {
@@ -525,7 +525,7 @@ impl HlsPlan {
             discontinuity_epochs: retained_epochs.into_boxed_slice(),
             media_probe: None,
             encrypted_init_maps: Vec::new().into_boxed_slice(),
-            ad_breaks: Vec::new().into_boxed_slice(),
+            chapters: Vec::new().into_boxed_slice(),
         })
     }
 
@@ -2676,22 +2676,60 @@ pub(crate) fn hls_discontinuity_tag_counts(body: &[u8]) -> Result<(Vec<u64>, u64
     Ok((segment_counts, pending_count))
 }
 
-/// One ad break on the presentation timeline, derived from typed
-/// `EXT-X-DATERANGE` SCTE-35 metadata.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct HlsAdBreak {
+/// One chapter on the presentation timeline, derived from typed
+/// `EXT-X-DATERANGE` metadata.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HlsChapter {
     /// Seconds from the presentation origin.
     pub(crate) start: f64,
     /// Known length, when the markers declare one.
     pub(crate) duration: Option<f64>,
+    /// Display title: the ad label for SCTE-35 breaks, else `CLASS` or `ID`.
+    pub(crate) title: String,
 }
 
-/// Collect ad breaks from a media playlist's SCTE-35 date ranges.
+/// Format ad breaks as an `FFMETADATA1` chapter list for FFmpeg.
 ///
-/// A break opens at `SCTE35-OUT` and closes at the matching `SCTE35-IN`
-/// (or keeps its declared duration). Positions are seconds relative to the
-/// earliest date-range start, so they line up with the media timeline.
-pub(crate) fn hls_ad_breaks(body: &[u8]) -> Vec<HlsAdBreak> {
+/// Breaks without a known end are dropped: a chapter needs both bounds.
+pub(crate) fn chapter_metadata(chapters: &[HlsChapter]) -> String {
+    let mut output = String::from(";FFMETADATA1\n");
+    for chapter in chapters {
+        let start_ms = (chapter.start.max(0.0) * 1000.0).round() as u64;
+        let Some(duration) = chapter.duration else {
+            continue;
+        };
+        let end_ms = start_ms.saturating_add((duration.max(0.0) * 1000.0).round() as u64);
+        if end_ms <= start_ms {
+            continue;
+        }
+        // FFmetadata escapes these with a backslash; line breaks are not
+        // representable, so they collapse to spaces. Titles come from the
+        // server (CLASS/ID), so this is a trust boundary.
+        let mut title = String::with_capacity(chapter.title.len());
+        for character in chapter.title.chars() {
+            match character {
+                '\n' | '\r' => title.push(' '),
+                '\\' | '=' | ';' | '#' => {
+                    title.push('\\');
+                    title.push(character);
+                }
+                _ => title.push(character),
+            }
+        }
+        output.push_str(&format!(
+            "[CHAPTER]\nTIMEBASE=1/1000\nSTART={start_ms}\nEND={end_ms}\ntitle={title}\n"
+        ));
+    }
+    output
+}
+
+/// Collect chapters from a media playlist's typed date ranges.
+///
+/// SCTE-35 `OUT`/`IN` pairs become advertisement chapters; every other
+/// bounded range (interstitials, class-tagged markers) becomes a chapter
+/// titled by its `CLASS`, then `ID`. Positions are seconds relative to the
+/// earliest date-range start.
+pub(crate) fn hls_chapters(body: &[u8]) -> Vec<HlsChapter> {
     let Ok(text) = std::str::from_utf8(body) else {
         return Vec::new();
     };
@@ -2715,8 +2753,9 @@ pub(crate) fn hls_ad_breaks(body: &[u8]) -> Vec<HlsAdBreak> {
         let delta = nanos(timestamp).saturating_sub(nanos(origin));
         delta as f64 / 1_000_000_000.0
     };
-    let mut breaks: Vec<HlsAdBreak> = Vec::new();
-    let mut open: Option<HlsAdBreak> = None;
+    let advertisement = gettextrs::gettext("Advertisement");
+    let mut chapters: Vec<HlsChapter> = Vec::new();
+    let mut open: Option<HlsChapter> = None;
     for range in &ranges {
         let Some(start) = range.start() else {
             continue;
@@ -2726,9 +2765,13 @@ pub(crate) fn hls_ad_breaks(body: &[u8]) -> Vec<HlsAdBreak> {
         match range.scte35().map(|(kind, _)| kind) {
             Some(broadcast_hls::Scte35Kind::Out) => {
                 if let Some(previous) = open.take() {
-                    breaks.push(previous);
+                    chapters.push(previous);
                 }
-                open = Some(HlsAdBreak { start, duration });
+                open = Some(HlsChapter {
+                    start,
+                    duration,
+                    title: advertisement.clone(),
+                });
             }
             Some(broadcast_hls::Scte35Kind::In) => {
                 // The IN tag repeats START-DATE and declares the actual end.
@@ -2737,18 +2780,43 @@ pub(crate) fn hls_ad_breaks(body: &[u8]) -> Vec<HlsAdBreak> {
                     .map(|end| seconds(end.timestamp()))
                     .unwrap_or(start);
                 let break_start = open.take().map_or(start, |opened| opened.start);
-                breaks.push(HlsAdBreak {
+                chapters.push(HlsChapter {
                     start: break_start,
                     duration: Some((end - break_start).max(0.0)),
+                    title: advertisement.clone(),
                 });
             }
-            _ => {}
+            Some(broadcast_hls::Scte35Kind::Cmd) => {}
+            // The kind enum is non-exhaustive: other splice payloads carry
+            // no break boundary Grab interprets.
+            Some(_) => {}
+            None => {
+                let end = range
+                    .end()
+                    .map(|end| seconds(end.timestamp()))
+                    .or(duration.map(|duration| start + duration));
+                let Some(end) = end.filter(|end| *end > start) else {
+                    continue;
+                };
+                let title = range
+                    .class()
+                    .filter(|class| !class.is_empty())
+                    .or_else(|| Some(range.id()).filter(|id| !id.is_empty()))
+                    .unwrap_or("Chapter")
+                    .to_string();
+                chapters.push(HlsChapter {
+                    start,
+                    duration: Some(end - start),
+                    title,
+                });
+            }
         }
     }
     if let Some(opened) = open {
-        breaks.push(opened);
+        chapters.push(opened);
     }
-    breaks
+    chapters.sort_by(|left, right| left.start.total_cmp(&right.start));
+    chapters
 }
 
 fn hls_discontinuity_epochs_from_counts(
@@ -4614,7 +4682,7 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let (discontinuity_tag_counts, _) = hls_discontinuity_tag_counts(body)?;
     let mut plan = build_hls_plan(base_url, playlist, discontinuity_tag_counts)?;
     // Ad markers come from the source text: the localized playlist drops them.
-    plan.ad_breaks = hls_ad_breaks(body).into_boxed_slice();
+    plan.chapters = hls_chapters(body).into_boxed_slice();
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     plan.independent_segments = master_independent_segments;
     Ok(plan)
@@ -5240,7 +5308,7 @@ fn build_hls_plan(
         discontinuity_epochs: retained_epochs.into_boxed_slice(),
         media_probe: None,
         encrypted_init_maps: encrypted_init_maps.into_boxed_slice(),
-        ad_breaks: Vec::new().into_boxed_slice(),
+        chapters: Vec::new().into_boxed_slice(),
     })
 }
 
@@ -9564,16 +9632,45 @@ one.ts
     }
 
     #[test]
-    fn ad_breaks_pair_scte35_out_and_in() {
+    fn chapter_metadata_bounds_each_ad_break() {
+        let breaks = [
+            HlsChapter {
+                start: 4.0,
+                duration: Some(8.0),
+                title: "Ad".to_string(),
+            },
+            HlsChapter {
+                start: 30.5,
+                duration: None,
+                title: "Open".to_string(),
+            },
+            HlsChapter {
+                start: 40.0,
+                duration: Some(0.0),
+                title: "Empty".to_string(),
+            },
+        ];
+        let metadata = chapter_metadata(&breaks);
+        assert!(metadata.starts_with(";FFMETADATA1\n"));
+        assert!(metadata.contains("[CHAPTER]\nTIMEBASE=1/1000\nSTART=4000\nEND=12000\n"));
+        assert_eq!(
+            metadata.matches("[CHAPTER]").count(),
+            1,
+            "unbounded and empty breaks are dropped: {metadata}"
+        );
+    }
+
+    #[test]
+    fn chapters_pair_scte35_out_and_in() {
         let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",DURATION=8.0,SCTE35-OUT=0xFC\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",END-DATE=\"2026-01-01T00:00:12Z\",SCTE35-IN=0xFC\n";
-        let breaks = hls_ad_breaks(body);
+        let breaks = hls_chapters(body);
         assert_eq!(breaks.len(), 1);
         assert!((breaks[0].start - 0.0).abs() < 1e-6, "{:?}", breaks[0]);
         assert_eq!(breaks[0].duration, Some(8.0));
 
         // An unpaired OUT keeps its declared duration.
         let open = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DATERANGE:ID=\"ad2\",START-DATE=\"2026-01-01T00:00:04Z\",PLANNED-DURATION=30,SCTE35-OUT=0xFC\n";
-        let breaks = hls_ad_breaks(open);
+        let breaks = hls_chapters(open);
         assert_eq!(breaks.len(), 1);
         assert_eq!(breaks[0].duration, None);
     }

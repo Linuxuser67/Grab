@@ -5282,8 +5282,8 @@ async fn fetch_hls_resources_incrementally(
     let resource_count = resources.len();
     let mut completed = vec![false; resource_count];
     tracing::debug!(
-        ad_breaks = plan.ad_breaks.len(),
-        "HLS ad markers on the capture"
+        chapters = plan.chapters.len(),
+        "HLS chapter markers on the capture"
     );
     let key_indices: Vec<_> = plan
         .resources
@@ -5444,6 +5444,18 @@ async fn fetch_hls_resources_incrementally(
     )
     .await
     .map_err(ManifestRunError::Failed)?;
+    let chapters = crate::manifest::chapter_metadata(&plan.chapters);
+    if chapters.lines().count() > 1 {
+        crate::staged_file::write_staged_file_atomic(
+            directory,
+            "chapters.ffmeta.next",
+            "chapters.ffmeta",
+            chapters.as_bytes(),
+            crate::staged_file::StagedPublish::Replace,
+        )
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    }
     let _ = complete_ready.send(());
     Ok(true)
 }
@@ -7501,6 +7513,20 @@ async fn run_ffmpeg_with_offsets_timeout(
         }
         append_mux_input(&mut command, subtitle_input, None);
     }
+    // Chapters are a metadata input added after every media input, so the
+    // existing -map indices stay valid.
+    let chapters_path = video_input
+        .path
+        .parent()
+        .map(|parent| parent.join("chapters.ffmeta"))
+        .filter(|path| path.is_file());
+    if let Some(chapters_path) = chapters_path.as_ref() {
+        command
+            .arg("-f")
+            .arg("ffmetadata")
+            .arg("-i")
+            .arg(chapters_path);
+    }
     // -map is an output option: it must follow every -i. FFmpeg treats an
     // option placed before the next input as belonging to that input, which
     // makes a third (subtitle) input fail with "Invalid argument".
@@ -7563,6 +7589,11 @@ async fn run_ffmpeg_with_offsets_timeout(
                 command.args(["-mpegts_copyts", "1", "-avoid_negative_ts", "disabled"]);
             }
         }
+    }
+    if chapters_path.is_some() {
+        let chapter_index =
+            1 + usize::from(audio_input.is_some()) + usize::from(subtitles.input.is_some());
+        command.arg("-map_chapters").arg(chapter_index.to_string());
     }
     command.arg(&output_argument);
     if subtitles.input.is_some() && !subtitles.embed {

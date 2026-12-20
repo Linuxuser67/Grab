@@ -3136,7 +3136,9 @@ fn validate_hls_closed_caption_groups(
 /// signed URLs and tokens, so only the line number and reason are kept.
 fn hls_parser_diagnostic(error: &broadcast_hls::Error) -> String {
     match error {
-        broadcast_hls::Error::HlsParse { line_no, reason, .. } => {
+        broadcast_hls::Error::HlsParse {
+            line_no, reason, ..
+        } => {
             format!("line {line_no}: {reason}")
         }
         _ => "HLS playlist could not be parsed".to_string(),

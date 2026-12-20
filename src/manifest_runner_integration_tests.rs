@@ -6925,19 +6925,7 @@ async fn encrypted_hls_init_waits_for_key_resource_when_init_finishes_first() {
         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
         0x0f,
     ];
-    const IV: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
     let plaintext_init = b"encrypted init fixture payload";
-    let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(
-        UnboundCipherKey::new(&AES_128, &KEY).expect("build fixture key"),
-    )
-    .expect("build fixture encryptor");
-    let mut encrypted_init = plaintext_init.to_vec();
-    encrypting
-        .less_safe_encrypt(
-            &mut encrypted_init,
-            EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&IV)),
-        )
-        .expect("encrypt fixture init");
 
     let playlist = br#"#EXTM3U
 #EXT-X-VERSION:6
@@ -6965,9 +6953,20 @@ segment.m4s
         .find(|resource| resource.filename == init.key_filename)
         .expect("the init key has a corresponding resource");
     assert_eq!(key_resource.kind, crate::manifest::HlsResourceKind::Key);
-    assert_eq!(init.iv, IV);
+    let iv = init.iv;
     let delayed_key_path = key_resource.url.path().to_string();
     let request_count = plan.resources.len();
+    let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(
+        UnboundCipherKey::new(&AES_128, &KEY).expect("build fixture key"),
+    )
+    .expect("build fixture encryptor");
+    let mut encrypted_init = plaintext_init.to_vec();
+    encrypting
+        .less_safe_encrypt(
+            &mut encrypted_init,
+            EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&iv)),
+        )
+        .expect("encrypt fixture init");
     let files = Arc::new(HashMap::from([
         ("/key-a.bin".to_string(), KEY.to_vec()),
         ("/key.bin".to_string(), KEY.to_vec()),

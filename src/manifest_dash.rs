@@ -143,6 +143,8 @@ pub(crate) struct DashManifestPlan {
     pub(crate) video_representations: Box<[DashRepresentation]>,
     pub(crate) audio_representations: Box<[DashRepresentation]>,
     pub(crate) subtitle_representations: Box<[DashRepresentation]>,
+    /// Chapters derived from typed event streams (SCTE-35 ad breaks).
+    pub(crate) chapters: Box<[crate::manifest::HlsChapter]>,
 }
 
 impl DashManifestPlan {
@@ -476,6 +478,56 @@ fn system_time_from_timestamp(timestamp: jiff::Timestamp) -> Option<SystemTime> 
 fn has_content_protection_tag(body: &[u8]) -> bool {
     body.windows(b"<ContentProtection".len())
         .any(|window| window == b"<ContentProtection")
+}
+
+/// Chapters from SCTE-35 event streams, on the presentation timeline.
+///
+/// Event times are media-time ticks relative to their EventStream's
+/// `presentationTimeOffset` and Period start; only events with a duration
+/// describe a bounded ad break.
+fn dash_chapters(mpd: &broadcast_dash::Mpd) -> Vec<crate::manifest::HlsChapter> {
+    let advertisement = gettextrs::gettext("Advertisement");
+    let mut chapters = Vec::new();
+    let mut period_start = 0.0_f64;
+    for period in &mpd.periods {
+        if let Some(start) = period.start {
+            period_start = start.as_secs_f64();
+        }
+        for stream in &period.event_streams {
+            if !stream.scheme_id_uri.to_ascii_lowercase().contains("scte35") {
+                continue;
+            }
+            let timescale = stream
+                .timescale
+                .map_or(1_u64, |timescale| u64::from(timescale.get()));
+            if timescale == 0 {
+                continue;
+            }
+            let offset = stream.presentation_time_offset.unwrap_or(0);
+            for event in &stream.events {
+                let Some(duration_ticks) = event.duration else {
+                    continue;
+                };
+                if duration_ticks == 0 {
+                    continue;
+                }
+                let start_ticks = event.presentation_time.max(offset) - offset;
+                let start = period_start + start_ticks as f64 / timescale as f64;
+                let duration = duration_ticks as f64 / timescale as f64;
+                chapters.push(crate::manifest::HlsChapter {
+                    start,
+                    duration: Some(duration),
+                    title: stream
+                        .value
+                        .as_deref()
+                        .filter(|value| !value.is_empty())
+                        .map_or_else(|| advertisement.clone(), str::to_string),
+                });
+            }
+        }
+    }
+    chapters.sort_by(|left, right| left.start.total_cmp(&right.start));
+    chapters
 }
 
 pub(crate) fn parse_dash_manifest_at(
@@ -1026,6 +1078,7 @@ pub(crate) fn parse_dash_manifest_at(
         video_representations: video_representations.into_boxed_slice(),
         audio_representations: audio_representations.into_boxed_slice(),
         subtitle_representations: subtitle_representations.into_boxed_slice(),
+        chapters: dash_chapters(&mpd).into_boxed_slice(),
     })
 }
 
@@ -4199,6 +4252,32 @@ mod tests {
             SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_860),
             "2020-01-01T00:01:00Z is used instead of the header clock"
         );
+    }
+
+    #[test]
+    fn event_stream_scte35_events_become_chapters() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">
+  <Period duration="PT30S">
+    <EventStream schemeIdUri="urn:scte:scte35:2013:bin" timescale="90000" value="Ad">
+      <Event presentationTime="180000" duration="360000" id="1"/>
+      <Event presentationTime="900000"/>
+    </EventStream>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let plan = parse_dash_manifest(BASE_URL, body)
+            .expect("an MPD with an SCTE-35 event stream parses");
+        assert_eq!(
+            plan.chapters.len(),
+            1,
+            "an event without a duration is not a bounded break"
+        );
+        assert!((plan.chapters[0].start - 2.0).abs() < 1e-9);
+        assert_eq!(plan.chapters[0].duration, Some(4.0));
+        assert_eq!(plan.chapters[0].title, "Ad");
     }
 
     #[test]

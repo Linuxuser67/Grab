@@ -487,7 +487,11 @@ pub(crate) fn parse_dash_manifest_at(
         body.as_bytes(),
         &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
     )
-    .map_err(|_| DashError::Parse)?;
+    .map_err(|error| {
+        // TEMP-QA-DIAGNOSTIC
+        eprintln!("broadcast-dash parse diagnostic: {error:?}");
+        DashError::Parse
+    })?;
     let mut presentation = match mpd.kind {
         broadcast_dash::PresentationType::Static => {
             if mpd.minimum_update_period.is_some()

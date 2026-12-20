@@ -864,10 +864,7 @@ pub(crate) fn parse_dash_manifest_at(
                     .common.codecs
                     .clone()
                     .or_else(|| adaptation.common.codecs.clone());
-                let language = representation
-                    .clone()
-                    .clone()
-                    .or_else(|| adaptation.lang.clone());
+                let language = adaptation.lang.clone();
                 let label_for_language = |labels: &[broadcast_dash::Label]| {
                     let matching = language.as_deref().and_then(|language| {
                         labels.iter().find(|label| {

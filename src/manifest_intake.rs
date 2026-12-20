@@ -204,6 +204,14 @@ fn is_cacheable_static_manifest(lookup: &ManifestLookup) -> bool {
                     .any(|resource| has_query_parameters(&resource.url))
         }
         crate::manifest_types::NativeManifest::Dash(plan) => {
+            if !plan.chapters.is_empty() {
+                // Ad metadata never affects caching, but a marker is worth
+                // seeing in debug logs.
+                tracing::debug!(
+                    chapters = plan.chapters.len(),
+                    "DASH chapter markers on the source"
+                );
+            }
             !source_has_query
                 && matches!(
                     &plan.presentation,

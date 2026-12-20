@@ -9560,6 +9560,50 @@ segment-c.m4s
     }
 
     #[test]
+    fn clear_map_after_key_reset_stays_clear_when_aes_is_reenabled() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+segment-a.m4s
+#EXT-X-KEY:METHOD=NONE
+#EXT-X-MAP:URI="init-clear.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+segment-b.m4s
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("a clear initialization map followed by encrypted media is supported");
+        let local_bytes = plan
+            .local_playlist_bytes()
+            .expect("serialize the localized playlist");
+        let local_text = String::from_utf8(local_bytes).expect("localized playlist is UTF-8");
+
+        let maps = broadcast_hls::MediaPlaylist::keys_at_maps(&local_text);
+        assert_eq!(maps.len(), 1);
+        assert!(
+            maps[0].1.is_none(),
+            "the MAP must remain clear after METHOD=NONE even when the previous AES key is re-enabled for media"
+        );
+
+        let local = broadcast_hls::MediaPlaylist::parse(
+            &local_text,
+            &BROADCAST_HLS_PARSE_LIMITS,
+        )
+        .expect("parse the localized playlist");
+        let media_keys = local.segment_keys().expect("resolve localized media keys");
+        assert!(
+            media_keys[1]
+                .as_ref()
+                .is_some_and(|key| key.method == EncryptionMethod::Aes128),
+            "the AES-128 key must apply to the media segment after the clear MAP"
+        );
+    }
+
+    #[test]
     fn encrypted_map_remains_unsupported_when_key_is_reset_before_media() {
         let body = br#"#EXTM3U
 #EXT-X-VERSION:6

@@ -3339,9 +3339,6 @@ pub(crate) fn parse_hls_master_playlist(
     {
         return Err(ManifestError::UnsupportedPlaylist);
     }
-    let normalized_media = strip_unused_hls_non_caption_instream_ids(body);
-    let body = normalized_media.as_deref().unwrap_or(body);
-
     let (expanded_body, inherited_variables) =
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
     let expanded = expanded_body.as_deref().unwrap_or(body);
@@ -3815,87 +3812,6 @@ fn hls_attribute_list_has_required_attribute(attributes: &[u8]) -> bool {
         }
     }
     entry_has_required_attribute(&attributes[start..])
-}
-
-/// Remove the non-caption INSTREAM-ID attribute for the typed parser.
-///
-/// RFC 8216bis v13 allows INSTREAM-ID on every EXT-X-MEDIA TYPE, but the pinned
-/// m3u8-rs parser still rejects it outside CLOSED-CAPTIONS. Grab does not use
-/// these other-type identifiers to select media, so discard only this unused
-/// attribute after the raw validator has enforced the v13 requirement.
-fn strip_unused_hls_non_caption_instream_ids(body: &[u8]) -> Option<Vec<u8>> {
-    let mut output = Vec::with_capacity(body.len());
-    let mut changed = false;
-
-    for line in body.split_inclusive(|byte| *byte == b'\n') {
-        let leading_len = line.len() - line.trim_ascii_start().len();
-        let trailing_len = line.len() - line.trim_ascii_end().len();
-        let core_end = line.len().saturating_sub(trailing_len);
-        let core = line.get(leading_len..core_end).unwrap_or_default();
-        if let Some(attributes) = core.strip_prefix(b"#EXT-X-MEDIA:")
-            && hls_attribute_value(attributes, b"TYPE") != Some(&b"CLOSED-CAPTIONS"[..])
-            && hls_attribute_value(attributes, b"INSTREAM-ID").is_some()
-            && let Some(stripped) = hls_attribute_list_without_attribute(attributes, b"INSTREAM-ID")
-        {
-            output.extend_from_slice(&line[..leading_len]);
-            output.extend_from_slice(b"#EXT-X-MEDIA:");
-            output.extend_from_slice(&stripped);
-            output.extend_from_slice(&line[core_end..]);
-            changed = true;
-        } else {
-            output.extend_from_slice(line);
-        }
-    }
-
-    changed.then_some(output)
-}
-
-/// Return an HLS attribute list without the named attribute. Attribute values
-/// are quote-aware because quoted strings may contain commas.
-fn hls_attribute_list_without_attribute(attributes: &[u8], removed_name: &[u8]) -> Option<Vec<u8>> {
-    let mut output = Vec::with_capacity(attributes.len());
-    let mut start = 0;
-    let mut quoted = false;
-    let mut changed = false;
-
-    for (index, byte) in attributes.iter().enumerate() {
-        match byte {
-            b'"' => quoted = !quoted,
-            b',' if !quoted => {
-                let entry = attributes[start..index].trim_ascii();
-                let is_removed = entry
-                    .iter()
-                    .position(|byte| *byte == b'=')
-                    .is_some_and(|equals| entry[..equals].trim_ascii() == removed_name);
-                if is_removed {
-                    changed = true;
-                } else {
-                    if !output.is_empty() {
-                        output.push(b',');
-                    }
-                    output.extend_from_slice(entry);
-                }
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-
-    let entry = attributes[start..].trim_ascii();
-    let is_removed = entry
-        .iter()
-        .position(|byte| *byte == b'=')
-        .is_some_and(|equals| entry[..equals].trim_ascii() == removed_name);
-    if is_removed {
-        changed = true;
-    } else if !entry.is_empty() {
-        if !output.is_empty() {
-            output.push(b',');
-        }
-        output.extend_from_slice(entry);
-    }
-
-    changed.then_some(output)
 }
 
 /// Remove tags carrying an unknown REQ-* attribute before variable expansion

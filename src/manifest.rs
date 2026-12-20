@@ -2941,9 +2941,7 @@ fn hls_discontinuity_timelines_match(
     }
     let tolerance_micros = [video.target_duration, audio.target_duration]
         .into_iter()
-        .map(|target_seconds| {
-            i64::from(target_seconds).saturating_mul(1_000_000)
-        })
+        .map(|target_seconds| i64::from(target_seconds).saturating_mul(1_000_000))
         .max()
         .unwrap_or(0);
     let boundaries_in_range = |intervals: &[HlsDiscontinuityInterval]| -> Vec<(i64, u64)> {

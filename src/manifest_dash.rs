@@ -4202,6 +4202,34 @@ mod tests {
     }
 
     #[test]
+    fn direct_utc_timing_outside_header_clock_skew_uses_http_date() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="2020-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT2S"
+     timeShiftBufferDepth="PT10S">
+  <UTCTiming schemeIdUri="urn:mpeg:dash:utc:direct:2014" value="2020-01-01T00:10:00Z"/>
+  <Period>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let http_date = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_860);
+        let manifest = parse_dash_manifest_at(BASE_URL, body, http_date)
+            .expect("dynamic MPD with an implausible direct time remains parseable");
+        let DashPresentation::Dynamic(dynamic) = &manifest.presentation else {
+            panic!("fixture is dynamic");
+        };
+        assert_eq!(
+            dynamic.server_now,
+            http_date,
+            "a direct value outside the bounded skew must not replace the HTTP Date clock"
+        );
+    }
+
+    #[test]
     fn accepts_dynamic_single_period_with_nonzero_period_start() {
         let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"

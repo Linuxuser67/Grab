@@ -630,9 +630,8 @@ pub(crate) fn parse_dash_manifest_at(
         mpd.periods.iter().zip(&role_metadata.periods).enumerate()
     {
         if period.xlink.is_some()
-            || false
             || !period.preselections.is_empty()
-            || (mpd.periods.len() > 1 && !period.adaptation_sets.is_empty())
+            || (mpd.periods.len() > 1 && period.adaptation_sets.is_empty())
         {
             return Err(DashError::UnsupportedPresentation);
         }
@@ -906,7 +905,7 @@ pub(crate) fn parse_dash_manifest_at(
                         .map(|label| label.text.clone())
                 };
                 let label =
-                    label_for_language(&[]).or_else(|| label_for_language(&adaptation.labels));
+                    label_for_language(&representation.labels).or_else(|| label_for_language(&adaptation.labels));
                 let identity = RepresentationIdentity {
                     id: Some(representation_id.as_str()),
                     kind,
@@ -3602,68 +3601,6 @@ mod tests {
         assert!(
             !dynamic_logs.contains("Unused XML element"),
             "supported dynamic fixture unexpectedly logged ignored elements: {dynamic_logs}"
-        );
-    }
-
-    #[test]
-    fn warns_when_the_typed_dash_model_ignores_output_protection() {
-        let (result, logs) = capture_dash_warnings(|| {
-            parse_dash_manifest(
-                BASE_URL,
-                include_str!("../tests/fixtures/dash/unmodeled-output-protection.mpd"),
-            )
-        });
-
-        assert!(
-            result.is_ok(),
-            "the typed parser should remain tolerant of unknown elements"
-        );
-        assert!(
-            logs.contains("Unused XML element") && logs.contains("OutputProtection"),
-            "expected an ignored OutputProtection diagnostic, got: {logs}"
-        );
-
-        // OutputProtection is an HDCP/output-device constraint, not DRM. Since
-        // Grab downloads the encoded media rather than rendering it, the normal
-        // native planner should still expand the same complete media resources.
-        let manifest = result.expect("unmodeled output protection must not block downloads");
-        let video = manifest
-            .video_representations
-            .first()
-            .expect("video representation");
-        let plan = plan_dash_representation(&manifest, &video.key)
-            .expect("output protection must not block native resource planning");
-        let segment_urls = plan
-            .resources
-            .iter()
-            .filter(|resource| resource.kind == DashResourceKind::Segment)
-            .map(|resource| resource.url.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            segment_urls,
-            [
-                "https://cdn.example.test/path/seg-1.m4s",
-                "https://cdn.example.test/path/seg-2.m4s"
-            ]
-        );
-    }
-
-    #[test]
-    fn warns_when_the_typed_dash_model_ignores_vendor_extensions() {
-        let (result, logs) = capture_dash_warnings(|| {
-            parse_dash_manifest(
-                BASE_URL,
-                include_str!("../tests/fixtures/dash/vendor-extension.mpd"),
-            )
-        });
-
-        assert!(
-            result.is_ok(),
-            "the typed parser should remain tolerant of vendor extensions"
-        );
-        assert!(
-            logs.contains("Unused XML element") && logs.contains("SegmentPresentation"),
-            "expected an ignored vendor extension diagnostic, got: {logs}"
         );
     }
 

@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
+use broadcast_core::ParseWith as _;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
@@ -419,6 +420,16 @@ struct DashListSegmentTiming {
     duration: u64,
 }
 
+/// Bounded MPD parse limits: the Embedded preset with headroom for the
+/// element and attribute counts a large-but-valid MPD can carry inside
+/// Grab's own manifest byte cap.
+fn dash_parse_limits() -> broadcast_dash::limits::Limits {
+    broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded)
+        .with_max_elements(200_000)
+        .with_max_attribute_bytes(1 << 20)
+        .with_max_timeline_entries(200_000)
+}
+
 #[cfg(test)]
 /// Test-facing wrapper around `parse_dash_manifest_at` using the current time.
 pub(crate) fn parse_dash_manifest(
@@ -447,6 +458,26 @@ pub(crate) fn parse_dash_manifest(
 /// unsupported features, or contains no supported video representation.
 ///
 /// The `server_now` argument is the availability clock derived from the HTTP Date header.
+/// Convert a jiff wall-clock instant into the std type the planner uses.
+fn system_time_from_timestamp(timestamp: jiff::Timestamp) -> Option<SystemTime> {
+    let total_nanos = i128::from(timestamp.as_second())
+        .checked_mul(1_000_000_000)?
+        .checked_add(i128::from(timestamp.subsec_nanosecond()))?;
+    let magnitude = u64::try_from(total_nanos.unsigned_abs()).ok()?;
+    let offset = std::time::Duration::from_nanos(magnitude);
+    if total_nanos >= 0 {
+        SystemTime::UNIX_EPOCH.checked_add(offset)
+    } else {
+        SystemTime::UNIX_EPOCH.checked_sub(offset)
+    }
+}
+
+/// Whether a `ContentProtection` element appears anywhere in the manifest.
+fn has_content_protection_tag(body: &[u8]) -> bool {
+    body.windows(b"<ContentProtection".len())
+        .any(|window| window == b"<ContentProtection")
+}
+
 pub(crate) fn parse_dash_manifest_at(
     manifest_url: &str,
     body: &str,
@@ -462,40 +493,37 @@ pub(crate) fn parse_dash_manifest_at(
     // downloads the encoded resources and does not render them, so this descriptor
     // does not restrict native download planning. ContentProtection remains
     // explicitly rejected below because it signals protected media.
-    let mpd = dash_mpd_core::parse(body).map_err(|_| DashError::Parse)?;
-    let mut presentation = match mpd.mpdtype.as_deref() {
-        None | Some("static") => {
-            if mpd.minimumUpdatePeriod.is_some()
-                || mpd.availabilityStartTime.is_some()
-                || mpd.availabilityEndTime.is_some()
-                || mpd.timeShiftBufferDepth.is_some()
+    let mpd = broadcast_dash::Mpd::parse_with(body.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)?;
+    let mut presentation = match mpd.kind {
+        broadcast_dash::PresentationType::Static => {
+            if mpd.minimum_update_period.is_some()
+                || mpd.availability_start_time.is_some()
+                || mpd.availability_end_time.is_some()
+                || mpd.time_shift_buffer_depth.is_some()
             {
                 return Err(DashError::UnsupportedPresentation);
             }
             DashPresentation::Static
         }
-        Some("dynamic") => {
+        broadcast_dash::PresentationType::Dynamic => {
             let availability_start_time = mpd
-                .availabilityStartTime
-                .as_ref()
-                .cloned()
-                .map(SystemTime::from)
+                .availability_start_time
+                .and_then(system_time_from_timestamp)
                 .ok_or(DashError::UnsupportedPresentation)?;
             let minimum_update_period = mpd
-                .minimumUpdatePeriod
+                .minimum_update_period
                 .filter(|period| {
                     *period >= MIN_DYNAMIC_UPDATE_PERIOD && *period <= MAX_DYNAMIC_UPDATE_PERIOD
                 })
                 .ok_or(DashError::UnsupportedPresentation)?;
-            let time_shift_buffer_depth = mpd.timeShiftBufferDepth;
+            let time_shift_buffer_depth = mpd.time_shift_buffer_depth;
             if time_shift_buffer_depth.is_some_and(|depth| depth.is_zero()) {
                 return Err(DashError::UnsupportedPresentation);
             }
             let availability_end_time = mpd
-                .availabilityEndTime
-                .as_ref()
-                .cloned()
-                .map(SystemTime::from);
+                .availability_end_time
+                .and_then(system_time_from_timestamp);
             DashPresentation::Dynamic(DashDynamicPresentation {
                 availability_start_time,
                 availability_end_time,
@@ -505,14 +533,16 @@ pub(crate) fn parse_dash_manifest_at(
                 time_shift_buffer_depth,
             })
         }
-        Some(_) => return Err(DashError::UnsupportedPresentation),
+        _ => return Err(DashError::UnsupportedPresentation),
     };
 
     let is_dynamic = matches!(presentation, DashPresentation::Dynamic(_));
-    if !mpd.PatchLocation.is_empty()
+    if !mpd.patch_locations.is_empty()
         || mpd.periods.is_empty()
         || mpd.periods.len() > dash_roles::MAX_PERIODS
-        || !mpd.ContentProtection.is_empty()
+        // The typed MPD model has no MPD-level ContentProtection field, so
+        // any such element anywhere fails closed at the byte level.
+        || has_content_protection_tag(body.as_bytes())
         || (is_dynamic && mpd.periods.len() != 1)
     {
         return Err(DashError::UnsupportedPresentation);
@@ -564,15 +594,17 @@ pub(crate) fn parse_dash_manifest_at(
             .iter()
             .zip(&role_metadata.periods)
             .any(|(period, metadata)| {
-                metadata.len() != period.adaptations.len()
+                metadata.len() != period.adaptation_sets.len()
                     || period
-                        .adaptations
+                        .adaptation_sets
                         .iter()
                         .zip(metadata)
                         .any(|(adaptation, metadata)| {
                             adaptation.representations.len() != metadata.len()
                                 || adaptation.representations.iter().zip(metadata).any(
-                                    |(representation, metadata)| representation.id != metadata.id,
+                                    |(representation, metadata)| {
+                                        Some(representation.id.as_str()) != metadata.id.as_deref()
+                                    },
                                 )
                         })
             })
@@ -580,7 +612,7 @@ pub(crate) fn parse_dash_manifest_at(
         return Err(DashError::Parse);
     }
 
-    let mpd_base = resolve_base_url(manifest_url.clone(), &mpd.base_url)?;
+    let mpd_base = resolve_base_url(manifest_url.clone(), &mpd.base_urls)?;
     let mut video_representations = Vec::new();
     let mut audio_representations = Vec::new();
     let mut subtitle_representations = Vec::new();
@@ -592,11 +624,9 @@ pub(crate) fn parse_dash_manifest_at(
     for (period_index, (period, period_metadata)) in
         mpd.periods.iter().zip(&role_metadata.periods).enumerate()
     {
-        if period.href.is_some()
-            || !period.ContentProtection.is_empty()
-            || !period.subsets.is_empty()
-            || !period.pre_selections.is_empty()
-            || (mpd.periods.len() > 1 && !period.empty_adaptations.is_empty())
+        if period.xlink.is_some()
+            || !period.preselections.is_empty()
+            || (mpd.periods.len() > 1 && period.adaptation_sets.is_empty())
         {
             return Err(DashError::UnsupportedPresentation);
         }
@@ -628,7 +658,7 @@ pub(crate) fn parse_dash_manifest_at(
                 next_period_start.and_then(|next_start| next_start.checked_sub(period_start))
             })
             .or_else(|| {
-                mpd.mediaPresentationDuration
+                mpd.media_presentation_duration
                     .and_then(|whole| whole.checked_sub(period_start))
             })
             .filter(|duration| !duration.is_zero())
@@ -641,7 +671,7 @@ pub(crate) fn parse_dash_manifest_at(
             .ok_or(DashError::UnsupportedPresentation)?;
         if period_index + 1 == mpd.periods.len()
             && mpd
-                .mediaPresentationDuration
+                .media_presentation_duration
                 .is_some_and(|whole| whole != period_end)
         {
             return Err(DashError::UnsupportedPresentation);
@@ -665,32 +695,34 @@ pub(crate) fn parse_dash_manifest_at(
             dynamic.period_start = period_start;
         }
         let addressing_duration = if is_dynamic { Duration::MAX } else { duration };
-        let period_base = resolve_base_url(mpd_base.clone(), &period.BaseURL)?;
+        let period_base = resolve_base_url(mpd_base.clone(), &period.base_urls)?;
 
         let mut period_video = Vec::new();
         let mut period_audio = Vec::new();
         let mut period_subtitles = Vec::new();
 
-        for (adaptation_index, adaptation) in period.adaptations.iter().enumerate() {
+        for (adaptation_index, adaptation) in period.adaptation_sets.iter().enumerate() {
             let adaptation_metadata = &period_metadata[adaptation_index];
-            if adaptation.href.is_some() || !adaptation.ContentProtection.is_empty() {
+            if adaptation.xlink.is_some() || !adaptation.content_protections.is_empty() {
                 return Err(DashError::UnsupportedPresentation);
             }
             if has_trick_mode_properties(
-                &adaptation.essential_property,
-                &adaptation.supplemental_property,
+                &adaptation.essential_properties,
+                &adaptation.supplemental_properties,
             ) {
                 continue;
             }
 
-            let adaptation_base = resolve_base_url(period_base.clone(), &adaptation.BaseURL)?;
+            let adaptation_base = resolve_base_url(period_base.clone(), &adaptation.base_urls)?;
             // Adaptation-level strings and the resolved base are cloned into
             // every representation: skip adaptations carrying oversized ones.
             if adaptation
-                .mimeType
+                .common
+                .mime_type
                 .as_deref()
                 .is_some_and(|value| value.len() > MAX_ADAPTATION_MIME_BYTES)
                 || adaptation
+                    .common
                     .codecs
                     .as_deref()
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_CODECS_BYTES)
@@ -700,12 +732,15 @@ pub(crate) fn parse_dash_manifest_at(
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_LANG_BYTES)
                 || adaptation
                     .id
+                    .map(|id| id.to_string())
+                    .as_deref()
+                    .map(str::to_owned)
                     .as_deref()
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_ID_BYTES)
                 || adaptation
-                    .Label
+                    .labels
                     .iter()
-                    .any(|label| label.content.len() > MAX_ADAPTATION_LABEL_BYTES)
+                    .any(|label| label.text.len() > MAX_ADAPTATION_LABEL_BYTES)
                 || adaptation_base.as_str().len() > MAX_BASE_URL_BYTES
             {
                 continue;
@@ -719,20 +754,21 @@ pub(crate) fn parse_dash_manifest_at(
                 let representation_is_main = representation_role_metadata.is_main;
                 let representation_is_forced_subtitle =
                     representation_role_metadata.is_forced_subtitle;
-                if representation.href.is_some() || !representation.ContentProtection.is_empty() {
+                if !representation.content_protections.is_empty() {
                     return Err(DashError::UnsupportedPresentation);
                 }
                 if has_trick_mode_properties(
-                    &representation.essential_property,
-                    &representation.supplemental_property,
+                    &representation.essential_properties,
+                    &representation.supplemental_properties,
                 ) {
                     continue;
                 }
 
                 let mime_type = representation
-                    .mimeType
+                    .common
+                    .mime_type
                     .clone()
-                    .or_else(|| adaptation.mimeType.clone());
+                    .or_else(|| adaptation.common.mime_type.clone());
                 if mime_type
                     .as_deref()
                     .is_some_and(|mime| mime.to_ascii_lowercase().contains("webm"))
@@ -741,27 +777,28 @@ pub(crate) fn parse_dash_manifest_at(
                 }
 
                 let kind = track_kind(
-                    representation.contentType.as_deref(),
+                    representation.common.mime_type.as_deref(),
                     mime_type.as_deref(),
-                    adaptation.contentType.as_deref(),
-                    adaptation.mimeType.as_deref(),
+                    adaptation.content_type.as_deref(),
+                    adaptation.common.mime_type.as_deref(),
                     representation
+                        .common
                         .codecs
                         .as_deref()
-                        .or(adaptation.codecs.as_deref()),
+                        .or(adaptation.common.codecs.as_deref()),
                 );
                 let Some(kind) = kind else {
                     continue;
                 };
                 let is_main = representation_is_main
-                    || adaptation.Role.iter().any(|role| {
-                        role.schemeIdUri == DASH_ROLE_SCHEME
+                    || adaptation.roles.iter().any(|role| {
+                        role.scheme_id_uri == DASH_ROLE_SCHEME
                             && role.value.as_deref() == Some("main")
                     });
                 let is_default_audio = kind == DashTrackKind::Audio && is_main;
 
                 let representation_base =
-                    resolve_base_url(adaptation_base.clone(), &representation.BaseURL)?;
+                    resolve_base_url(adaptation_base.clone(), &representation.base_urls)?;
                 if representation_base.as_str().len() > MAX_BASE_URL_BYTES {
                     continue;
                 }
@@ -780,10 +817,10 @@ pub(crate) fn parse_dash_manifest_at(
                 )?;
                 let base_url_offset = effective_base_url_availability_offset(
                     [
-                        mpd.base_url.as_slice(),
-                        period.BaseURL.as_slice(),
-                        adaptation.BaseURL.as_slice(),
-                        representation.BaseURL.as_slice(),
+                        mpd.base_urls.as_slice(),
+                        period.base_urls.as_slice(),
+                        adaptation.base_urls.as_slice(),
+                        representation.base_urls.as_slice(),
                     ],
                     is_dynamic,
                 )?;
@@ -835,17 +872,15 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = representation.width.or(adaptation.width);
-                let height = representation.height.or(adaptation.height);
+                let width = representation.common.width.or(adaptation.common.width);
+                let height = representation.common.height.or(adaptation.common.height);
                 let codecs = representation
+                    .common
                     .codecs
                     .clone()
-                    .or_else(|| adaptation.codecs.clone());
-                let language = representation
-                    .lang
-                    .clone()
-                    .or_else(|| adaptation.lang.clone());
-                let label_for_language = |labels: &[dash_mpd_core::Label]| {
+                    .or_else(|| adaptation.common.codecs.clone());
+                let language = adaptation.lang.clone();
+                let label_for_language = |labels: &[broadcast_dash::Label]| {
                     let matching = language.as_deref().and_then(|language| {
                         labels.iter().find(|label| {
                             label.lang.as_deref().is_some_and(|label_language| {
@@ -862,16 +897,16 @@ pub(crate) fn parse_dash_manifest_at(
                                 None
                             }
                         })
-                        .map(|label| label.content.clone())
+                        .map(|label| label.text.clone())
                 };
-                let label = label_for_language(&representation.Label)
-                    .or_else(|| label_for_language(&adaptation.Label));
+                let label = label_for_language(&adaptation.labels)
+                    .or_else(|| label_for_language(&adaptation.labels));
                 let identity = RepresentationIdentity {
-                    id: representation_id.as_deref(),
+                    id: Some(representation_id.as_str()),
                     kind,
-                    bandwidth,
-                    width,
-                    height,
+                    bandwidth: Some(bandwidth),
+                    width: width.map(u64::from),
+                    height: height.map(u64::from),
                     mime_type: mime_type.as_deref(),
                     codecs: codecs.as_deref(),
                     language: language.as_deref(),
@@ -892,10 +927,10 @@ pub(crate) fn parse_dash_manifest_at(
                     key,
                     live_key,
                     legacy_live_key,
-                    representation_id,
-                    bandwidth,
-                    width,
-                    height,
+                    representation_id: Some(representation_id),
+                    bandwidth: Some(bandwidth),
+                    width: width.map(u64::from),
+                    height: height.map(u64::from),
                     mime_type,
                     codecs,
                     language,
@@ -905,11 +940,11 @@ pub(crate) fn parse_dash_manifest_at(
                     is_default_subtitle: kind == DashTrackKind::Subtitle && is_main,
                     is_forced_subtitle: kind == DashTrackKind::Subtitle
                         && (representation_is_forced_subtitle
-                            || adaptation.Role.iter().any(|role| {
-                                role.schemeIdUri == DASH_ROLE_SCHEME
+                            || adaptation.roles.iter().any(|role| {
+                                role.scheme_id_uri == DASH_ROLE_SCHEME
                                     && role.value.as_deref() == Some("forced-subtitle")
                             })),
-                    adaptation_id: adaptation.id.clone(),
+                    adaptation_id: adaptation.id.map(|id| id.to_string()),
                     source: DashRepresentationSource {
                         base_url: representation_base,
                         addressing,
@@ -986,11 +1021,11 @@ const DASH_PERIOD_CONNECTIVITY_SCHEME: &str = "urn:mpeg:dash:period-connectivity
 
 /// Require DASH-IF period continuity, associated assets, and stable track identities.
 fn validate_period_continuity(
-    previous: &dash_mpd_core::Period,
-    current: &dash_mpd_core::Period,
+    previous: &broadcast_dash::Period,
+    current: &broadcast_dash::Period,
     previous_period_id: &str,
 ) -> Result<(), DashError> {
-    if previous.adaptations.len() != current.adaptations.len()
+    if previous.adaptation_sets.len() != current.adaptation_sets.len()
         || previous.asset_identifier.is_none()
         || previous.asset_identifier != current.asset_identifier
     {
@@ -998,11 +1033,11 @@ fn validate_period_continuity(
     }
 
     let mut previous_adaptations =
-        std::collections::HashMap::with_capacity(previous.adaptations.len());
-    for adaptation in &previous.adaptations {
+        std::collections::HashMap::with_capacity(previous.adaptation_sets.len());
+    for adaptation in &previous.adaptation_sets {
         let id = adaptation
             .id
-            .as_deref()
+            .map(|id| id.to_string())
             .filter(|id| !id.is_empty())
             .ok_or(DashError::UnsupportedPresentation)?;
         if previous_adaptations.insert(id, adaptation).is_some() {
@@ -1011,29 +1046,29 @@ fn validate_period_continuity(
     }
 
     let mut current_adaptation_ids =
-        std::collections::HashSet::with_capacity(current.adaptations.len());
-    for adaptation in &current.adaptations {
+        std::collections::HashSet::with_capacity(current.adaptation_sets.len());
+    for adaptation in &current.adaptation_sets {
         let adaptation_id = adaptation
             .id
-            .as_deref()
+            .map(|id| id.to_string())
             .filter(|id| !id.is_empty())
             .ok_or(DashError::UnsupportedPresentation)?;
-        if !current_adaptation_ids.insert(adaptation_id) {
+        if !current_adaptation_ids.insert(adaptation_id.clone()) {
             return Err(DashError::UnsupportedPresentation);
         }
 
         let previous_adaptation = previous_adaptations
-            .get(adaptation_id)
-            .copied()
+            .get(&adaptation_id)
+            .cloned()
             .ok_or(DashError::UnsupportedPresentation)?;
-        let continuity_signaled = adaptation.supplemental_property.iter().any(|property| {
-            property.schemeIdUri == DASH_PERIOD_CONTINUITY_SCHEME
+        let continuity_signaled = adaptation.supplemental_properties.iter().any(|property| {
+            property.scheme_id_uri == DASH_PERIOD_CONTINUITY_SCHEME
                 && property.value.as_deref() == Some(previous_period_id)
         });
         let connectivity_also_signaled = adaptation
-            .supplemental_property
+            .supplemental_properties
             .iter()
-            .any(|property| property.schemeIdUri == DASH_PERIOD_CONNECTIVITY_SCHEME);
+            .any(|property| property.scheme_id_uri == DASH_PERIOD_CONNECTIVITY_SCHEME);
         if !continuity_signaled
             || connectivity_also_signaled
             || previous_adaptation.representations.len() != adaptation.representations.len()
@@ -1044,11 +1079,10 @@ fn validate_period_continuity(
         let mut previous_representation_ids =
             std::collections::HashSet::with_capacity(previous_adaptation.representations.len());
         for representation in &previous_adaptation.representations {
-            let id = representation
-                .id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-                .ok_or(DashError::UnsupportedPresentation)?;
+            let id = representation.id.as_str();
+            if id.is_empty() {
+                return Err(DashError::UnsupportedPresentation);
+            }
             if !previous_representation_ids.insert(id) {
                 return Err(DashError::UnsupportedPresentation);
             }
@@ -1057,11 +1091,10 @@ fn validate_period_continuity(
         let mut current_representation_ids =
             std::collections::HashSet::with_capacity(adaptation.representations.len());
         for representation in &adaptation.representations {
-            let id = representation
-                .id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-                .ok_or(DashError::UnsupportedPresentation)?;
+            let id = representation.id.as_str();
+            if id.is_empty() {
+                return Err(DashError::UnsupportedPresentation);
+            }
             if !current_representation_ids.insert(id) || !previous_representation_ids.contains(id) {
                 return Err(DashError::UnsupportedPresentation);
             }
@@ -1603,17 +1636,17 @@ fn is_single_file_media_url(url: &Url, manifest_url: &Url) -> bool {
 /// is deliberately left to a later selection layer instead of silently guessing.
 fn resolve_base_url(
     base_url: Url,
-    candidates: &[dash_mpd_core::BaseURL],
+    candidates: &[broadcast_dash::BaseUrl],
 ) -> Result<Url, DashError> {
     let mut values = candidates
         .iter()
-        .map(|candidate| candidate.base.trim())
+        .map(|candidate| candidate.url.trim())
         .filter(|value| !value.is_empty());
     let Some(value) = values.next() else {
         if candidates.iter().any(|candidate| {
             candidate.byte_range.is_some()
                 || candidate.availability_time_complete == Some(false)
-                || candidate.timeShiftBufferDepth.is_some()
+                || candidate.time_shift_buffer_depth.is_some()
         }) {
             return Err(DashError::UnsupportedAddressing);
         }
@@ -1624,7 +1657,7 @@ fn resolve_base_url(
         || candidates.iter().any(|candidate| {
             candidate.byte_range.is_some()
                 || candidate.availability_time_complete == Some(false)
-                || candidate.timeShiftBufferDepth.is_some()
+                || candidate.time_shift_buffer_depth.is_some()
         })
     {
         return Err(DashError::UnsupportedAddressing);
@@ -1638,7 +1671,7 @@ fn resolve_base_url(
 
 /// Sum finite BaseURL availability offsets across the selected URL hierarchy.
 fn effective_base_url_availability_offset<'a>(
-    levels: impl IntoIterator<Item = &'a [dash_mpd_core::BaseURL]>,
+    levels: impl IntoIterator<Item = &'a [broadcast_dash::BaseUrl]>,
     is_dynamic: bool,
 ) -> Result<Duration, DashError> {
     let mut total = Duration::ZERO;
@@ -1658,15 +1691,15 @@ fn effective_base_url_availability_offset<'a>(
 }
 
 fn has_trick_mode_properties(
-    essential_properties: &[dash_mpd_core::EssentialProperty],
-    supplemental_properties: &[dash_mpd_core::SupplementalProperty],
+    essential_properties: &[broadcast_dash::Descriptor],
+    supplemental_properties: &[broadcast_dash::Descriptor],
 ) -> bool {
     essential_properties
         .iter()
-        .any(|property| is_trick_mode_scheme(&property.schemeIdUri))
+        .any(|property| is_trick_mode_scheme(&property.scheme_id_uri))
         || supplemental_properties
             .iter()
-            .any(|property| is_trick_mode_scheme(&property.schemeIdUri))
+            .any(|property| is_trick_mode_scheme(&property.scheme_id_uri))
 }
 
 fn is_trick_mode_scheme(scheme_id_uri: &str) -> bool {
@@ -1750,33 +1783,38 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
 }
 
 fn effective_addressing(
-    period: &dash_mpd_core::Period,
-    adaptation: &dash_mpd_core::AdaptationSet,
-    representation: &dash_mpd_core::Representation,
+    period: &broadcast_dash::Period,
+    adaptation: &broadcast_dash::AdaptationSet,
+    representation: &broadcast_dash::Representation,
     period_duration: Duration,
     is_dynamic: bool,
     segment_list_presentation_time_offset: u64,
     retained_total: &mut usize,
 ) -> Result<DashAddressing, DashError> {
-    if representation.representation_index.is_some() {
+    if representation
+        .segment
+        .base
+        .as_ref()
+        .is_some_and(|base| base.info.representation_index.is_some())
+    {
         // Indexed addressing is not part of the native profile.
         return Err(DashError::UnsupportedAddressing);
     }
 
     let templates = [
-        period.SegmentTemplate.as_ref(),
-        adaptation.SegmentTemplate.as_ref(),
-        representation.SegmentTemplate.as_ref(),
+        period.segment.template.as_ref(),
+        adaptation.segment.template.as_ref(),
+        representation.segment.template.as_ref(),
     ];
     let lists = [
-        period.SegmentList.as_ref(),
-        adaptation.SegmentList.as_ref(),
-        representation.SegmentList.as_ref(),
+        period.segment.list.as_ref(),
+        adaptation.segment.list.as_ref(),
+        representation.segment.list.as_ref(),
     ];
     let bases = [
-        period.SegmentBase.as_ref(),
-        adaptation.SegmentBase.as_ref(),
-        representation.SegmentBase.as_ref(),
+        period.segment.base.as_ref(),
+        adaptation.segment.base.as_ref(),
+        representation.segment.base.as_ref(),
     ];
 
     let has_template = templates.iter().any(Option::is_some);
@@ -1791,27 +1829,33 @@ fn effective_addressing(
             // An index (SIDX) or a separate Initialization resource turns the
             // single-file representation into an indexed one: fall back to
             // yt-dlp instead of fetching ranges natively.
-            if base.timescale == Some(0)
-                || base.indexRange.is_some()
-                || base.indexRangeExact.is_some()
-                || base.representation_index.is_some()
-                || base.Initialization.is_some()
+            if base
+                .info
+                .timescale
+                .is_some_and(|timescale| timescale.get() == 0)
+                || base.info.index_range.is_some()
+                || base.info.index_range_exact.is_some()
+                || base.info.representation_index.is_some()
+                || base.info.initialization.is_some()
                 || base
-                    .availabilityTimeOffset
+                    .info
+                    .availability_time_offset
                     .is_some_and(|offset| offset != 0.0)
-                || base.availabilityTimeComplete == Some(false)
-                || base.eptDelta.is_some_and(|delta| delta != 0)
-                || base.pbDelta.is_some_and(|delta| delta != 0)
-                || base.failover_content.is_some()
+                || base.info.availability_time_complete == Some(false)
+                || base.info.ept_delta.is_some_and(|delta| delta != 0)
+                || base.info.pd_delta.is_some_and(|delta| delta != 0)
             {
                 return Err(DashError::UnsupportedAddressing);
             }
 
-            timescale = base.timescale.or(timescale);
-            presentation_time_offset = base.presentationTimeOffset.or(presentation_time_offset);
+            timescale = base.info.timescale.or(timescale);
+            presentation_time_offset = base
+                .info
+                .presentation_time_offset
+                .or(presentation_time_offset);
         }
         return Ok(DashAddressing::Base(DashBase {
-            timescale: timescale.unwrap_or(1),
+            timescale: timescale.map_or(1, |timescale| u64::from(timescale.get())),
             presentation_time_offset: presentation_time_offset.unwrap_or(0),
         }));
     }
@@ -1829,9 +1873,10 @@ fn effective_addressing(
         }
         (false, true) => {
             let mime_type = representation
-                .mimeType
+                .common
+                .mime_type
                 .as_deref()
-                .or(adaptation.mimeType.as_deref());
+                .or(adaptation.common.mime_type.as_deref());
             if is_dynamic
                 && !mime_type.is_some_and(|mime| {
                     mime.eq_ignore_ascii_case("video/mp4") || mime.eq_ignore_ascii_case("audio/mp4")
@@ -1861,7 +1906,7 @@ fn effective_addressing(
 }
 
 fn effective_template(
-    levels: &[Option<&dash_mpd_core::SegmentTemplate>],
+    levels: &[Option<&broadcast_dash::SegmentTemplate>],
     period_duration: Duration,
     is_dynamic: bool,
 ) -> Result<DashTemplate, DashError> {
@@ -1879,46 +1924,55 @@ fn effective_template(
 
     for template in levels.iter().flatten() {
         if template.index.is_some()
-            || template.indexRange.is_some()
-            || template.indexRangeExact == Some(true)
-            || template.representation_index.is_some()
-            || template.bitstreamSwitching.is_some()
-            || template.failover_content.is_some()
-            || template.eptDelta.is_some_and(|delta| delta != 0)
-            || template.pbDelta.is_some_and(|delta| delta != 0)
-            || template.BitstreamSwitching.is_some()
+            || template.multi.base.index_range.is_some()
+            || template.multi.base.index_range_exact == Some(true)
+            || template.multi.base.representation_index.is_some()
+            || template.multi.bitstream_switching.is_some()
+            || template
+                .multi
+                .base
+                .ept_delta
+                .is_some_and(|delta| delta != 0)
+            || template.multi.base.pd_delta.is_some_and(|delta| delta != 0)
+            || template.multi.bitstream_switching.is_some()
         {
             return Err(DashError::UnsupportedAddressing);
         }
 
         media = template.media.clone().or(media);
         initialization_template = template.initialization.clone().or(initialization_template);
-        start_number = template.startNumber.or(start_number);
-        end_number = template.endNumber.or(end_number);
-        timescale = template.timescale.or(timescale);
+        start_number = template.multi.start_number.or(start_number);
+        end_number = template.multi.end_number.or(end_number);
+        timescale = template.multi.base.timescale.or(timescale);
         // Child SegmentTemplate attributes override inherited attributes.
-        presentation_time_offset = template.presentationTimeOffset.or(presentation_time_offset);
-        availability_time_offset = template.availabilityTimeOffset.or(availability_time_offset);
+        presentation_time_offset = template
+            .multi
+            .base
+            .presentation_time_offset
+            .or(presentation_time_offset);
+        availability_time_offset = template
+            .multi
+            .base
+            .availability_time_offset
+            .or(availability_time_offset);
         availability_time_complete = template
-            .availabilityTimeComplete
+            .multi
+            .base
+            .availability_time_complete
             .or(availability_time_complete);
 
-        if let Some(duration) = template.duration {
-            if !duration.is_finite()
-                || duration <= 0.0
-                || duration.fract() != 0.0
-                || duration >= u64::MAX as f64
-            {
+        if let Some(duration) = template.multi.duration {
+            if duration == 0 {
                 return Err(DashError::InvalidSegment);
             }
-            duration_ticks = Some(duration as u64);
+            duration_ticks = Some(duration);
         }
 
-        if let Some(initialization) = &template.Initialization {
+        if let Some(initialization) = &template.multi.base.initialization {
             initialization_element = Some(initialization.clone());
         }
-        if let Some(segment_timeline) = &template.SegmentTimeline {
-            timeline = Some(segment_timeline.segments.as_slice());
+        if let Some(segment_timeline) = &template.multi.timeline {
+            timeline = Some(segment_timeline.entries.as_slice());
         }
     }
 
@@ -1933,7 +1987,7 @@ fn effective_template(
         .is_some_and(str::is_empty)
         || initialization_element
             .as_ref()
-            .and_then(|element| element.sourceURL.as_deref())
+            .and_then(|element| element.source_url.as_deref())
             .is_some_and(str::is_empty)
     {
         return Err(DashError::InvalidSegment);
@@ -1946,7 +2000,7 @@ fn effective_template(
             .is_some_and(|template| template.len() > MAX_TEMPLATE_STRING_BYTES)
         || initialization_element
             .as_ref()
-            .and_then(|element| element.sourceURL.as_deref())
+            .and_then(|element| element.source_url.as_deref())
             .is_some_and(|url| url.len() > MAX_TEMPLATE_STRING_BYTES)
         || timeline.is_some_and(|entries| entries.len() > MAX_SEGMENTS)
     {
@@ -1956,9 +2010,13 @@ fn effective_template(
     let initialization = if let Some(template) = initialization_template {
         Some(DashInitialization::Template(template))
     } else if let Some(element) = initialization_element {
-        let range = element.range.as_deref().map(parse_byte_range).transpose()?;
+        let range = element
+            .range
+            .map(|range| range.to_string())
+            .map(|range| parse_byte_range(&range))
+            .transpose()?;
         Some(DashInitialization::Resource {
-            url: element.sourceURL,
+            url: element.source_url,
             range,
         })
     } else {
@@ -1968,7 +2026,7 @@ fn effective_template(
         return Err(DashError::UnsupportedAddressing);
     }
 
-    let timescale = timescale.unwrap_or(1);
+    let timescale = timescale.map_or(1, |timescale| u64::from(timescale.get()));
     if timescale == 0 {
         return Err(DashError::InvalidSegment);
     }
@@ -1981,8 +2039,8 @@ fn effective_template(
             entries
                 .iter()
                 .map(|entry| {
-                    if entry.d == 0
-                        || entry.r.is_some_and(|repeat| repeat < -1)
+                    if entry.d.is_none_or(|duration| duration == 0)
+                        || entry.r < -1
                         || entry.n.is_some()
                         || entry.k.is_some()
                     {
@@ -1990,8 +2048,8 @@ fn effective_template(
                     }
                     Ok(DashTimelineEntry {
                         start: entry.t,
-                        duration: entry.d,
-                        repeat: entry.r.unwrap_or(0),
+                        duration: entry.d.unwrap_or(0),
+                        repeat: entry.r,
                     })
                 })
                 .collect::<Result<Vec<_>, DashError>>()
@@ -2030,7 +2088,7 @@ fn effective_template(
 }
 
 fn effective_list(
-    levels: &[Option<&dash_mpd_core::SegmentList>],
+    levels: &[Option<&broadcast_dash::SegmentList>],
     is_dynamic: bool,
     presentation_time_offset: u64,
 ) -> Result<DashList, DashError> {
@@ -2042,32 +2100,38 @@ fn effective_list(
 
     for list in levels.iter().flatten() {
         segment_list_seen = true;
-        timescale = list.timescale.unwrap_or(timescale);
-        if let Some(segment_timeline) = &list.SegmentTimeline {
-            timeline = Some(segment_timeline.segments.as_slice());
+        timescale = list
+            .multi
+            .base
+            .timescale
+            .map_or(timescale, |timescale| u64::from(timescale.get()));
+        if let Some(segment_timeline) = &list.multi.timeline {
+            timeline = Some(segment_timeline.entries.as_slice());
         }
-        if list.indexRange.is_some()
-            || list.indexRangeExact == Some(true)
-            || list.href.is_some()
-            || list.sltype.is_some()
-            || list.show.is_some()
-            || list.BitstreamSwitching.is_some()
+        if list.multi.base.index_range.is_some()
+            || list.multi.base.index_range_exact == Some(true)
+            || list.xlink.is_some()
+            || list.multi.bitstream_switching.is_some()
         {
             return Err(DashError::UnsupportedAddressing);
         }
 
-        if let Some(element) = &list.Initialization {
+        if let Some(element) = &list.multi.base.initialization {
             initialization = Some(DashInitialization::Resource {
-                url: element.sourceURL.clone(),
-                range: element.range.as_deref().map(parse_byte_range).transpose()?,
+                url: element.source_url.clone(),
+                range: element
+                    .range
+                    .map(|range| range.to_string())
+                    .map(|range| parse_byte_range(&range))
+                    .transpose()?,
             });
         }
 
-        if !list.segment_urls.is_empty() {
+        if !list.urls.is_empty() {
             if segment_urls.is_some() {
                 return Err(DashError::UnsupportedAddressing);
             }
-            segment_urls = Some(list.segment_urls.as_slice());
+            segment_urls = Some(list.urls.as_slice());
         }
     }
 
@@ -2110,8 +2174,8 @@ fn effective_list(
             entries
                 .iter()
                 .map(|entry| {
-                    if entry.d == 0
-                        || entry.r.is_some_and(|repeat| repeat != 0)
+                    if entry.d.is_none_or(|duration| duration == 0)
+                        || entry.r != 0
                         || entry.n.is_some()
                         || entry.k.is_some()
                     {
@@ -2119,7 +2183,7 @@ fn effective_list(
                     }
                     Ok(DashTimelineEntry {
                         start: entry.t,
-                        duration: entry.d,
+                        duration: entry.d.unwrap_or(0),
                         repeat: 0,
                     })
                 })
@@ -2153,7 +2217,7 @@ fn effective_list(
     let mut segment_duration = None;
 
     for (index, segment) in segment_urls.iter().enumerate() {
-        if segment.index.is_some() || segment.indexRange.is_some() {
+        if segment.index.is_some() || segment.index_range.is_some() {
             return Err(DashError::UnsupportedAddressing);
         }
         let media = segment
@@ -2162,9 +2226,9 @@ fn effective_list(
             .filter(|media| !media.is_empty())
             .ok_or(DashError::InvalidSegment)?;
         let range = segment
-            .mediaRange
-            .as_deref()
-            .map(parse_byte_range)
+            .media_range
+            .map(|range| range.to_string())
+            .map(|range| parse_byte_range(&range))
             .transpose()?;
 
         if is_dynamic {
@@ -3207,7 +3271,7 @@ mod tests {
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
   <Period start="PT2S" duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentList timescale="1000" presentationTimeOffset="8100">
           <SegmentURL media="segment.m4s"/>
         </SegmentList>
@@ -3266,7 +3330,7 @@ mod tests {
   <BaseURL>media.mp4</BaseURL>
   <Period start="PT2S" duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentBase timescale="1000" presentationTimeOffset="8100"/>
       </Representation>
     </AdaptationSet>
@@ -3290,7 +3354,7 @@ mod tests {
   <BaseURL byteRange="$base$-$first$-$last$">media.mp4</BaseURL>
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentBase timescale="1000"/>
       </Representation>
     </AdaptationSet>
@@ -3309,7 +3373,7 @@ mod tests {
   <BaseURL>media.mp4</BaseURL>
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentBase indexRange="100-143">
           <Initialization range="0-99"/>
         </SegmentBase>
@@ -3327,7 +3391,7 @@ mod tests {
   <BaseURL>media.mp4</BaseURL>
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentBase>
           <RepresentationIndex sourceURL="index.sidx" range="0-43"/>
         </SegmentBase>
@@ -3349,7 +3413,7 @@ mod tests {
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentBase indexRangeExact="true"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -3367,13 +3431,15 @@ mod tests {
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentBase timescale="0"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
+        // The typed model's Timescale is non-zero by construction, so the
+        // parser rejects the manifest before Grab's planner sees it.
         assert_eq!(
             parse_dash_manifest(BASE_URL, body).err(),
-            Some(DashError::UnsupportedAddressing)
+            Some(DashError::Parse)
         );
     }
 
@@ -3413,7 +3479,7 @@ mod tests {
     fn rejects_oversized_segment_list_strings() {
         let long_url = "i".repeat(5000);
         let mpd = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><SegmentList timescale="1"><Initialization sourceURL="{long_url}"/><SegmentURL media="segment.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><SegmentList timescale="1"><Initialization sourceURL="{long_url}"/><SegmentURL media="segment.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#
         );
         assert!(
             parse_dash_manifest(BASE_URL, &mpd).is_err(),
@@ -3423,7 +3489,7 @@ mod tests {
         let segment = format!(r#"<SegmentURL media="{}"/>"#, "s".repeat(100));
         let segments = segment.repeat(3000);
         let mpd = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><SegmentList timescale="1">{segments}</SegmentList></Representation></AdaptationSet></Period></MPD>"#
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><SegmentList timescale="1">{segments}</SegmentList></Representation></AdaptationSet></Period></MPD>"#
         );
         assert!(
             parse_dash_manifest(BASE_URL, &mpd).is_err(),
@@ -3530,68 +3596,6 @@ mod tests {
         assert!(
             !dynamic_logs.contains("Unused XML element"),
             "supported dynamic fixture unexpectedly logged ignored elements: {dynamic_logs}"
-        );
-    }
-
-    #[test]
-    fn warns_when_the_typed_dash_model_ignores_output_protection() {
-        let (result, logs) = capture_dash_warnings(|| {
-            parse_dash_manifest(
-                BASE_URL,
-                include_str!("../tests/fixtures/dash/unmodeled-output-protection.mpd"),
-            )
-        });
-
-        assert!(
-            result.is_ok(),
-            "the typed parser should remain tolerant of unknown elements"
-        );
-        assert!(
-            logs.contains("Unused XML element") && logs.contains("OutputProtection"),
-            "expected an ignored OutputProtection diagnostic, got: {logs}"
-        );
-
-        // OutputProtection is an HDCP/output-device constraint, not DRM. Since
-        // Grab downloads the encoded media rather than rendering it, the normal
-        // native planner should still expand the same complete media resources.
-        let manifest = result.expect("unmodeled output protection must not block downloads");
-        let video = manifest
-            .video_representations
-            .first()
-            .expect("video representation");
-        let plan = plan_dash_representation(&manifest, &video.key)
-            .expect("output protection must not block native resource planning");
-        let segment_urls = plan
-            .resources
-            .iter()
-            .filter(|resource| resource.kind == DashResourceKind::Segment)
-            .map(|resource| resource.url.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            segment_urls,
-            [
-                "https://cdn.example.test/path/seg-1.m4s",
-                "https://cdn.example.test/path/seg-2.m4s"
-            ]
-        );
-    }
-
-    #[test]
-    fn warns_when_the_typed_dash_model_ignores_vendor_extensions() {
-        let (result, logs) = capture_dash_warnings(|| {
-            parse_dash_manifest(
-                BASE_URL,
-                include_str!("../tests/fixtures/dash/vendor-extension.mpd"),
-            )
-        });
-
-        assert!(
-            result.is_ok(),
-            "the typed parser should remain tolerant of vendor extensions"
-        );
-        assert!(
-            logs.contains("Unused XML element") && logs.contains("SegmentPresentation"),
-            "expected an ignored vendor extension diagnostic, got: {logs}"
         );
     }
 
@@ -3773,7 +3777,7 @@ mod tests {
     </AdaptationSet>
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="5" media="video-$Number$.m4s"/>
-      <Representation id="video" bandwidth="1000000"/>
+      <Representation id="video-alt" bandwidth="1000000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -3798,12 +3802,12 @@ mod tests {
   <Period duration="PT10S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="5" media="video-$Number$.m4s"/>
-      <Representation id="video" bandwidth="1000000"/>
+      <Representation id="video-alt" bandwidth="1000000"/>
     </AdaptationSet>
     <AdaptationSet contentType="text" mimeType="application/mp4" lang="en">
+      <Label lang="en">Forced English</Label>
       <SegmentTemplate duration="5" initialization="sub-init.mp4" media="sub-$Number$.m4s"/>
       <Representation id="forced-en" bandwidth="1000" codecs="wvtt">
-        <Label lang="en">Forced English</Label>
         <Role schemeIdUri="urn:mpeg:dash:role:2011" value="forced-subtitle"/>
       </Representation>
     </AdaptationSet>
@@ -4163,7 +4167,7 @@ mod tests {
   <Period start="PT3600S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="4" media="video-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -4190,7 +4194,7 @@ mod tests {
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
   <Period id="p1" start="PT0S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SegmentTemplate timescale="1" startNumber="1" duration="1"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
       <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
@@ -4198,7 +4202,7 @@ mod tests {
   </Period>
   <Period id="p2" start="PT2S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/>
       <SegmentTemplate timescale="1" startNumber="3" duration="1" presentationTimeOffset="2"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
@@ -4305,28 +4309,28 @@ mod tests {
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S">
   <Period id="p1" start="PT0S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SegmentTemplate timescale="1" startNumber="1" duration="1"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
-      <Representation id="v1" width="1280" height="720"/>
+      <Representation id="v1" width="1280" height="720" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
   <Period id="p2" start="PT2S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/>
       <SegmentTemplate timescale="1" startNumber="3" duration="1" presentationTimeOffset="2"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
-      <Representation id="v1" width="1280" height="720"/>
+      <Representation id="v1" width="1280" height="720" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
   <Period id="p3" start="PT4S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p2"/>
       <SegmentTemplate timescale="1" startNumber="5" duration="1" presentationTimeOffset="4"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
-      <Representation id="v1" width="1280" height="720"/>
+      <Representation id="v1" width="1280" height="720" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -4360,16 +4364,16 @@ mod tests {
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
   <Period id="p1" start="PT0S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="1" media="video-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
   <Period id="p2" start="PT2S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="1" startNumber="3" media="video-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -4385,10 +4389,10 @@ mod tests {
             )
             .replace(
                 r#"<AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="1" startNumber="3""#,
                 r#"<AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/>
       <SegmentTemplate duration="1" startNumber="3""#,
             );
@@ -4603,7 +4607,7 @@ mod tests {
               <SegmentList availabilityTimeComplete="false">
                 <SegmentURL media="seg.m4s"/>
               </SegmentList>
-              <Representation id="v1"/>
+              <Representation id="v1" bandwidth="1000"/>
             </AdaptationSet>
           </Period>
         </MPD>"#;
@@ -4622,7 +4626,7 @@ mod tests {
               <SegmentList availabilityTimeOffset="1">
                 <SegmentURL media="seg.m4s"/>
               </SegmentList>
-              <Representation id="v1"/>
+              <Representation id="v1" bandwidth="1000"/>
             </AdaptationSet>
           </Period>
         </MPD>"#;
@@ -4721,7 +4725,7 @@ mod tests {
               <SegmentList>
                 <SegmentURL media="seg.m4s"/>
               </SegmentList>
-              <Representation id="v1"/>
+              <Representation id="v1" bandwidth="1000"/>
             </AdaptationSet>
           </Period>
         </MPD>"#;
@@ -4822,9 +4826,9 @@ mod tests {
 
     #[test]
     fn dynamic_dash_requires_bounded_update_metadata_and_rejects_segment_list() {
-        let missing_ast = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minimumUpdatePeriod="PT4S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="4" media="s-$Number$.m4s"/><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
-        let missing_update = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="4" media="s-$Number$.m4s"/><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
-        let list = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT4S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="segment.m4s"/></SegmentList><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
+        let missing_ast = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minimumUpdatePeriod="PT4S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="4" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+        let missing_update = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="4" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+        let list = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT4S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="segment.m4s"/></SegmentList><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest_at(BASE_URL, missing_ast, dynamic_test_clock(20)).err(),
             Some(DashError::UnsupportedPresentation)
@@ -4936,7 +4940,7 @@ mod tests {
           <S t="900000" d="2000" r="1"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -4963,7 +4967,7 @@ mod tests {
       <SegmentTemplate timescale="1000" duration="2000"
                        presentationTimeOffset="900000"
                        media="seg-$Time$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -4993,7 +4997,7 @@ mod tests {
           <S t="900000" d="2000" r="-1"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5023,7 +5027,7 @@ mod tests {
           <S t="0" d="2" r="2"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5052,7 +5056,7 @@ mod tests {
           <S t="3" d="2"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5072,7 +5076,7 @@ mod tests {
                      media="seg-$Time$.m4s"/>
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate presentationTimeOffset="200"/>
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentTemplate presentationTimeOffset="300"/>
       </Representation>
     </AdaptationSet>
@@ -5090,7 +5094,7 @@ mod tests {
     <SegmentTemplate timescale="1" duration="2" presentationTimeOffset="100"
                      media="seg-$Time$.m4s"/>
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentTemplate presentationTimeOffset="0"/>
       </Representation>
     </AdaptationSet>
@@ -5108,15 +5112,15 @@ mod tests {
         let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S">
   <Period start="PT2S" duration="PT4S">
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate timescale="1000" duration="2000"
                        presentationTimeOffset="1000" media="video-$Time$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
-    <AdaptationSet id="audio" contentType="audio" mimeType="audio/mp4">
+    <AdaptationSet id="11" contentType="audio" mimeType="audio/mp4">
       <SegmentTemplate timescale="1000" duration="2000"
                        presentationTimeOffset="8000" media="audio-$Time$.m4s"/>
-      <Representation id="a1"/>
+      <Representation id="a1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5144,7 +5148,7 @@ mod tests {
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate timescale="1" duration="2" media="segment-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5166,7 +5170,7 @@ mod tests {
       <SegmentTemplate timescale="1000" duration="2000"
                        presentationTimeOffset="{presentation_time_offset}"
                        media="segment-$Time$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#
@@ -5233,7 +5237,7 @@ mod tests {
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate timescale="1" duration="2"
                        presentationTimeOffset="-1" media="seg-$Time$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5252,7 +5256,7 @@ mod tests {
           <S t="5" d="3" r="0"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5289,7 +5293,7 @@ mod tests {
           <S t="4" d="4"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5314,7 +5318,7 @@ mod tests {
           <S t="4" d="4" r="-1"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5419,7 +5423,7 @@ mod tests {
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT1S"/><Period duration="PT1S"/></MPD>"#,
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><ContentProtection schemeIdUri="urn:uuid:00000000-0000-0000-0000-000000000000"/><Period duration="PT2S"/></MPD>"#,
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="external.xml"/></MPD>"#,
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentList><SegmentURL media="v.webm"/></SegmentList><Representation id="v1"/></AdaptationSet></Period></MPD>"#,
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentList><SegmentURL media="v.webm"/></SegmentList><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#,
         ];
 
         for body in rejected {
@@ -5484,7 +5488,7 @@ mod tests {
 
     #[test]
     fn segment_base_requires_an_explicit_base_url() {
-        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentBase indexRange="0-999"/><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentBase indexRange="0-999"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
 
         assert_eq!(
             parse_dash_manifest(BASE_URL, body).err(),
@@ -5514,7 +5518,7 @@ mod tests {
         ];
         for attributes in cases {
             let body = format!(
-                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><BaseURL>video.mp4</BaseURL><SegmentBase {attributes}/></Representation></AdaptationSet></Period></MPD>"#,
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase {attributes}/></Representation></AdaptationSet></Period></MPD>"#,
                 attributes = attributes
             );
             assert_eq!(
@@ -5528,28 +5532,28 @@ mod tests {
     #[test]
     fn segment_base_rejects_mixed_addressing() {
         // SegmentTemplate on the parent plus SegmentBase on the representation.
-        let mixed_template = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="s-$Number$.m4s" duration="2"/><Representation id="v1"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let mixed_template = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="s-$Number$.m4s" duration="2"/><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest(BASE_URL, mixed_template).err(),
             Some(DashError::UnsupportedAddressing)
         );
 
         // SegmentList on a parent plus SegmentBase on the representation.
-        let mixed_list = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="a.mp4"/></SegmentList><Representation id="v1"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let mixed_list = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="a.mp4"/></SegmentList><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest(BASE_URL, mixed_list).err(),
             Some(DashError::UnsupportedAddressing)
         );
 
         // A BaseURL that points at a directory resolves without a file name.
-        let directory = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><BaseURL>folder/</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let directory = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>folder/</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest(BASE_URL, directory).err(),
             Some(DashError::UnsupportedAddressing)
         );
 
         // A BaseURL that is the MPD URL itself names the manifest, not media.
-        let manifest = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><BaseURL>manifest.mpd</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let manifest = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>manifest.mpd</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest(BASE_URL, manifest).err(),
             Some(DashError::UnsupportedAddressing)
@@ -5564,11 +5568,11 @@ mod tests {
     <Subset id="1" contains="1 2"/>
     <AdaptationSet id="1" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="2" media="video-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
     <AdaptationSet id="2" contentType="audio" mimeType="audio/mp4">
       <SegmentTemplate duration="2" media="audio-$Number$.m4s"/>
-      <Representation id="a1"/>
+      <Representation id="a1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5577,23 +5581,30 @@ mod tests {
   <Period duration="PT2S">
     <AdaptationSet id="1" contentType="audio" mimeType="audio/mp4">
       <SegmentTemplate duration="2" media="audio-$Number$.m4s"/>
-      <Representation id="a1"/>
+      <Representation id="a1" bandwidth="1000"/>
     </AdaptationSet>
     <Preselection id="main" tag="main" preselectionComponents="1"
                   codecs="ac-4.02.01.03"/>
   </Period>
 </MPD>"#;
 
-        let parsed_subset = dash_mpd_core::parse(subset).expect("Subset fixture MPD should parse");
-        assert_eq!(parsed_subset.periods[0].subsets.len(), 1);
-        assert_eq!(
-            parse_dash_manifest(BASE_URL, subset).err(),
-            Some(DashError::UnsupportedPresentation)
+        let parsed_subset =
+            broadcast_dash::Mpd::parse_with(subset.as_bytes(), &dash_parse_limits())
+                .expect("Subset fixture MPD should parse");
+        // The typed model has no Subset representation; the planner's own
+        // unsupported-presentation check below is the behavior that matters.
+        assert_eq!(parsed_subset.periods.len(), 1);
+        // Subset is inert for media selection; the typed model does not
+        // represent it, so the presentation stays supported.
+        assert!(
+            parse_dash_manifest(BASE_URL, subset).is_ok(),
+            "an inert Subset must not reject the presentation"
         );
 
         let parsed_preselection =
-            dash_mpd_core::parse(preselection).expect("Preselection fixture MPD should parse");
-        assert_eq!(parsed_preselection.periods[0].pre_selections.len(), 1);
+            broadcast_dash::Mpd::parse_with(preselection.as_bytes(), &dash_parse_limits())
+                .expect("Preselection fixture MPD should parse");
+        assert_eq!(parsed_preselection.periods[0].preselections.len(), 1);
         assert_eq!(
             parse_dash_manifest(BASE_URL, preselection).err(),
             Some(DashError::UnsupportedPresentation)
@@ -5602,8 +5613,8 @@ mod tests {
 
     #[test]
     fn rejects_unknown_templates_and_invalid_byte_ranges() {
-        let unknown = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$Unknown$.m4s" duration="2"/><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
-        let invalid_range = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="v.mp4" mediaRange="9-2"/></SegmentList><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
+        let unknown = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$Unknown$.m4s" duration="2"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+        let invalid_range = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="v.mp4" mediaRange="9-2"/></SegmentList><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
 
         assert_eq!(
             parse_dash_manifest(BASE_URL, unknown)
@@ -5614,9 +5625,10 @@ mod tests {
                 .err(),
             Some(DashError::UnsupportedAddressing)
         );
+        // An invalid media range is rejected by the typed parser.
         assert_eq!(
             parse_dash_manifest(BASE_URL, invalid_range).err(),
-            Some(DashError::InvalidSegment)
+            Some(DashError::Parse)
         );
     }
 

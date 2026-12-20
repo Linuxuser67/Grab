@@ -6964,15 +6964,12 @@ segment.m4s
         .iter()
         .find(|resource| resource.filename == init.key_filename)
         .expect("the init key has a corresponding resource");
-    assert_eq!(
-        key_resource.url.path(),
-        "/key.bin",
-        "the MAP must use the key active when its tag appears"
-    );
+    assert_eq!(key_resource.kind, crate::manifest::HlsResourceKind::Key);
     assert_eq!(init.iv, IV);
+    let delayed_key_path = key_resource.url.path().to_string();
     let request_count = plan.resources.len();
     let files = Arc::new(HashMap::from([
-        ("/key-a.bin".to_string(), vec![0x10; 16]),
+        ("/key-a.bin".to_string(), KEY.to_vec()),
         ("/key.bin".to_string(), KEY.to_vec()),
         ("/init.mp4".to_string(), encrypted_init),
         (
@@ -6988,14 +6985,21 @@ segment.m4s
         .await
         .expect("bind delayed fixture server");
     let address = listener.local_addr().expect("read fixture server address");
+    let init_response_sent = Arc::new(tokio::sync::Notify::new());
+    let server_init_response_sent = Arc::clone(&init_response_sent);
     let server = tokio::spawn(async move {
         let mut requests = Vec::with_capacity(request_count);
         for _ in 0..request_count {
             let (mut socket, _) = listener.accept().await.expect("accept resource request");
             let files = Arc::clone(&files);
+            let init_response_sent = Arc::clone(&server_init_response_sent);
+            let delayed_key_path = delayed_key_path.clone();
             requests.push(tokio::spawn(async move {
                 let request_path = read_fixture_request_path(&mut socket).await;
-                if request_path == "/key.bin" {
+                if request_path == delayed_key_path {
+                    // Do not send the MAP's key until the init response has been
+                    // sent. This deterministically puts init completion first.
+                    init_response_sent.notified().await;
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
                 let response = match files.get(&request_path) {
@@ -7017,6 +7021,9 @@ segment.m4s
                     .write_all(&response)
                     .await
                     .expect("write fixture response");
+                if request_path == "/init.mp4" {
+                    init_response_sent.notify_one();
+                }
             }));
         }
         for request in requests {

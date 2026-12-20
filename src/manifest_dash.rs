@@ -136,7 +136,7 @@ pub(crate) struct DashDynamicPresentation {
 }
 
 /// Parsed static or supported dynamic DASH presentation and its representations.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DashManifestPlan {
     pub(crate) duration: Duration,
     pub(crate) presentation: DashPresentation,

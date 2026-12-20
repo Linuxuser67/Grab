@@ -375,6 +375,16 @@ pub(crate) struct MediaProbeInfo {
     pub bandwidth_bps: Option<u64>,
 }
 
+/// An init section the source declared under an active AES-128 key.
+#[derive(Clone, Debug)]
+pub(crate) struct EncryptedInitMap {
+    /// Staged filename of the (still encrypted) init section.
+    pub(crate) filename: String,
+    /// Staged filename of the key that encrypts it.
+    pub(crate) key_filename: String,
+    pub(crate) iv: [u8; 16],
+}
+
 /// Validated HLS media playlist, ordered resources, and local FFmpeg input.
 #[derive(Clone, Debug)]
 pub(crate) struct HlsPlan {
@@ -395,6 +405,9 @@ pub(crate) struct HlsPlan {
     /// Master-level EXT-X-INDEPENDENT-SEGMENTS inherited from the parent
     /// multivariant playlist, when declared there.
     pub(crate) independent_segments: bool,
+    /// Init sections encrypted by the key active at their MAP; decrypted
+    /// once fetched, before the local playlist is consumed.
+    pub(crate) encrypted_init_maps: Box<[EncryptedInitMap]>,
     local_playlist: MediaPlaylist,
     /// Per-segment discontinuity sequence numbers, including repeated source tags.
     pub(crate) discontinuity_epochs: Box<[u64]>,
@@ -509,6 +522,7 @@ impl HlsPlan {
             local_playlist,
             discontinuity_epochs: retained_epochs.into_boxed_slice(),
             media_probe: None,
+            encrypted_init_maps: Vec::new().into_boxed_slice(),
         })
     }
 
@@ -3945,7 +3959,9 @@ fn validate_rfc8216_playlist_structure(
     // format; METHOD=NONE clears every active format (RFC 8216bis §4.4.4.4).
     // The values borrow the bounded source body and never escape this scan.
     let mut active_key_methods: HashMap<&[u8], &[u8]> = HashMap::new();
-    let mut active_key_is_encrypted = false;
+    let mut active_key_method: Option<Vec<u8>> = None;
+    let mut active_key_has_iv = false;
+    let mut encrypted_map_awaiting_segment = false;
     let mut declared_version = None;
     let mut required_version = 1_usize;
 
@@ -4001,8 +4017,8 @@ fn validate_rfc8216_playlist_structure(
             // MAP inherits the key that is active at the point where the MAP
             // tag appears, not the key attached later to its media segment.
             // Treat malformed/missing METHOD as encrypted and fail closed.
-            active_key_is_encrypted =
-                hls_attribute_value(attributes, b"METHOD") != Some(&b"NONE"[..]);
+            active_key_method = hls_attribute_value(attributes, b"METHOD").map(<[u8]>::to_vec);
+            active_key_has_iv = hls_attribute_value(attributes, b"IV").is_some();
 
             // KEYFORMAT scopes overlap across segment boundaries. Keep the
             // latest key for each format; the URI check above validates the
@@ -4019,8 +4035,30 @@ fn validate_rfc8216_playlist_structure(
         }
         if playlist_kind == HlsPlaylistKind::Media
             && tag == b"#EXT-X-MAP"
-            && active_key_is_encrypted
+            && let Some(method) = active_key_method.as_deref()
+            && !method.eq_ignore_ascii_case(b"NONE")
         {
+            // RFC 8216bis §4.4.4.5 allows an encrypted Media Initialization
+            // Section only for identity AES-128 with an explicit IV; every
+            // other method (and a missing IV) stays fail-closed. Only complete
+            // presentations qualify: a live journal records a clear init, so a
+            // resume could not re-derive the encryption.
+            let complete_presentation = body
+                .split(|byte| *byte == b'\n')
+                .map(|line| line.trim_ascii())
+                .any(|line| line == b"#EXT-X-ENDLIST");
+            if !method.eq_ignore_ascii_case(b"AES-128")
+                || !active_key_has_iv
+                || !complete_presentation
+            {
+                return Err(ManifestError::UnsupportedEncryption);
+            }
+            encrypted_map_awaiting_segment = true;
+        }
+        // The init section's key must be the one its segment carries: a key
+        // reset or rotation between the MAP and the URI would leave the
+        // staged init encrypted under a key no longer associated with it.
+        if tag == b"#EXT-X-KEY" && encrypted_map_awaiting_segment {
             return Err(ManifestError::UnsupportedEncryption);
         }
 
@@ -4101,6 +4139,7 @@ fn validate_rfc8216_playlist_structure(
             }
             if tag == b"#EXTINF" {
                 saw_media_segment = true;
+                encrypted_map_awaiting_segment = false;
             }
             if tag == b"#EXT-X-DISCONTINUITY" {
                 saw_discontinuity = true;
@@ -4720,6 +4759,7 @@ fn build_hls_plan(
     let mut total_duration = Duration::ZERO;
     let mut maximum_segment_duration = 0.0_f64;
     let mut omitted_gap_before = false;
+    let mut encrypted_init_maps: Vec<EncryptedInitMap> = Vec::new();
 
     let gap_removal = hls_gaps::plan_gap_removal(&playlist)?;
 
@@ -5009,6 +5049,23 @@ fn build_hls_plan(
         } else {
             install_hls_key_pre_tag(segment, None, false, source_key_pre_tag_index);
         }
+        // Init sections inherited from a key declared before their MAP are
+        // decrypted after fetch; record each one once.
+        if let Some(map) = segment.map.as_ref()
+            && let Some(key) = current_output_key.as_ref().or(last_output_key.as_ref())
+            && key.method == EncryptionMethod::Aes128
+            && let Some(iv) = key.iv
+            && let Some(key_filename) = key.uri.as_deref()
+            && !encrypted_init_maps
+                .iter()
+                .any(|init| init.filename == map.uri)
+        {
+            encrypted_init_maps.push(EncryptedInitMap {
+                filename: map.uri.clone(),
+                key_filename: key_filename.to_string(),
+                iv,
+            });
+        }
         last_output_key = current_output_key;
 
         let filename = resource_filename("segment", Some(resource_index), &segment_url, range);
@@ -5076,6 +5133,7 @@ fn build_hls_plan(
         local_playlist: playlist,
         discontinuity_epochs: retained_epochs.into_boxed_slice(),
         media_probe: None,
+        encrypted_init_maps: encrypted_init_maps.into_boxed_slice(),
     })
 }
 
@@ -9487,10 +9545,24 @@ third.m4s
 segment.m4s
 #EXT-X-ENDLIST
 "#;
-        assert_eq!(
-            plan_hls_media_playlist(BASE_URL, encrypted_map_key_before_map).err(),
-            Some(ManifestError::UnsupportedEncryption),
-            "the parser library serializes MAP before KEY, which would make this encrypted map appear clear"
+        let plan = plan_hls_media_playlist(BASE_URL, encrypted_map_key_before_map)
+            .expect("an encrypted MAP with an explicit IV is supported");
+        let local = String::from_utf8(
+            plan.local_playlist_bytes()
+                .expect("serialize the localized playlist"),
+        )
+        .expect("localized playlist is UTF-8");
+        let map_line = local
+            .lines()
+            .position(|line| line.starts_with("#EXT-X-MAP:"))
+            .expect("the MAP is kept");
+        let key_line = local
+            .lines()
+            .position(|line| line.starts_with("#EXT-X-KEY:"))
+            .expect("the media key is kept");
+        assert!(
+            map_line < key_line,
+            "the decrypted init must be declared before the media key:\n{local}"
         );
 
         let rotated_key_before_map = br#"#EXTM3U
@@ -9505,10 +9577,9 @@ segment-a.m4s
 segment-b.m4s
 #EXT-X-ENDLIST
 "#;
-        assert_eq!(
-            plan_hls_media_playlist(BASE_URL, rotated_key_before_map).err(),
-            Some(ManifestError::UnsupportedEncryption),
-            "the rewritten MAP would otherwise inherit key-a rather than key-b"
+        assert!(
+            plan_hls_media_playlist(BASE_URL, rotated_key_before_map).is_ok(),
+            "the MAP follows the rotated key, so it is decrypted with key-b"
         );
 
         let map_before_key_rotation = br#"#EXTM3U
@@ -9587,6 +9658,42 @@ segment-b.m4s
                 .as_ref()
                 .is_some_and(|key| key.method == EncryptionMethod::Aes128),
             "the AES-128 key must apply to the media segment after the clear MAP"
+        );
+    }
+
+    #[test]
+    fn encrypted_map_with_explicit_iv_is_supported() {
+        // RFC 8216bis §4.4.4.5 permits an encrypted Media Initialization
+        // Section: the MAP inherits the AES-128 key active where it appears,
+        // and the IV attribute is required. The staged init is decrypted with
+        // that key, so the local journal must declare it before the media key.
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+segment.m4s
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("an encrypted init section with an explicit IV is supported");
+        let local = plan
+            .local_playlist_bytes()
+            .expect("serialize the localized playlist");
+        let local = String::from_utf8(local).expect("localized playlist is UTF-8");
+        let map_line = local
+            .lines()
+            .position(|line| line.starts_with("#EXT-X-MAP:"))
+            .expect("the local playlist keeps the MAP");
+        let key_line = local
+            .lines()
+            .position(|line| line.starts_with("#EXT-X-KEY:"))
+            .expect("the local playlist keeps the media key");
+        assert!(
+            map_line < key_line,
+            "the decrypted init must be declared before the media key:\n{local}"
         );
     }
 

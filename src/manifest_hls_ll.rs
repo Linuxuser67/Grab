@@ -1259,6 +1259,7 @@ impl LlHlsPlanBuilder {
             end_list: validated.end_list,
             source_target_duration: validated.source_target_duration,
             playlist_received_at: None,
+            encrypted_init_maps: Box::default(),
             local_playlist,
             discontinuity_epochs: discontinuity_epochs.into_boxed_slice(),
             low_latency: Some(crate::manifest::HlsLowLatencyPlan {

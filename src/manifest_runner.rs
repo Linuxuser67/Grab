@@ -5420,8 +5420,46 @@ async fn fetch_hls_resources_incrementally(
     )
     .await
     .map_err(ManifestRunError::Failed)?;
+    decrypt_staged_init_maps(plan, directory).await?;
     let _ = complete_ready.send(());
     Ok(true)
+}
+
+/// Decrypt init sections the source declared under an active AES-128 key.
+///
+/// Intake accepts those only in complete presentations, so this runs once per
+/// attempt on freshly fetched resources; the local journal always declares
+/// the decrypted init before the media key.
+async fn decrypt_staged_init_maps(
+    plan: &crate::manifest::HlsPlan,
+    directory: &Path,
+) -> Result<(), ManifestRunError> {
+    for init in plan.encrypted_init_maps.iter() {
+        let init_path = directory.join(&init.filename);
+        let key_path = directory.join(&init.key_filename);
+        let ciphertext = tokio::fs::read(&init_path).await.map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not read the encrypted init section: {error}"
+            ))
+        })?;
+        let key = tokio::fs::read(&key_path).await.map_err(|error| {
+            ManifestRunError::Failed(format!("Could not read the init-section key: {error}"))
+        })?;
+        let plaintext = hls_decrypt::decrypt_aes128_segment(&key, &init.iv, ciphertext)
+            .map_err(ManifestRunError::Failed)?;
+        let part = directory.join(format!("{}.decrypted.part", init.filename));
+        tokio::fs::write(&part, &plaintext).await.map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not stage the decrypted init section: {error}"
+            ))
+        })?;
+        tokio::fs::rename(&part, &init_path)
+            .await
+            .map_err(|error| {
+                ManifestRunError::Failed(format!("Could not replace the init section: {error}"))
+            })?;
+    }
+    Ok(())
 }
 
 async fn write_playlist(directory: &Path, plan: &HlsPlan) -> Result<(), String> {

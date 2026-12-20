@@ -26,10 +26,9 @@ gio = "0.22"
 # Remembered download logins (libsecret picks the Secret portal file backend inside Flatpak, the Secret Service outside).
 libsecret = "0.9"
 url = "2"
-# Convert broadcast-hls's typed PDT timestamps into m3u8-rs's output date-time type.
+# RFC 3339 parsing and shifting for program date-time values.
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # HLS playlist parsing and local media-playlist serialization.
-m3u8-rs = "6.0.1"
 # Exact-pin the untrusted-input HLS parser; upgrades require fixture/security review.
 # The 0.10 API requires caller-supplied manifest and segment-count limits.
 broadcast-hls = "=0.11.1"
@@ -37,8 +36,6 @@ broadcast-hls = "=0.11.1"
 broadcast-core = "=0.1.2"
 # Parse ISO BMFF box trees for structural validation of native fMP4 resources.
 mp4box = { version = "=0.14.0", default-features = false }
-# Parse HLS diagnostics without exposing playlist contents. m3u8-rs exposes nom 7 parser errors.
-nom = "7"
 # DASH MPD parsing and serialization; pin the audited 0.1.1 API used by the planner.
 dash-mpd-core = "=0.1.1"
 # Read Representation-level DASH Role elements omitted by the typed MPD model.

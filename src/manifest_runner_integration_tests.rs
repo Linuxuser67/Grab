@@ -8,6 +8,15 @@
 
 use super::*;
 
+/// Parse a local playlist with the canonical HLS parser.
+fn parse_local_playlist(bytes: &[u8]) -> broadcast_hls::MediaPlaylist {
+    broadcast_hls::MediaPlaylist::parse(
+        std::str::from_utf8(bytes).expect("local playlist is UTF-8"),
+        &crate::manifest::BROADCAST_HLS_PARSE_LIMITS,
+    )
+    .expect("parse local playlist")
+}
+
 use std::collections::{HashMap, hash_map::Entry};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -798,8 +807,7 @@ async fn hls_separate_inputs_preserve_rendition_timestamp_offsets() {
     let concat_track = |directory: &Path| {
         let playlist_bytes =
             std::fs::read(directory.join("local.m3u8")).expect("read rendition playlist");
-        let playlist =
-            m3u8_rs::parse_media_playlist_res(&playlist_bytes).expect("parse rendition playlist");
+        let playlist = parse_local_playlist(&playlist_bytes);
         let mut bytes = Vec::new();
         for segment in playlist.segments {
             bytes.extend(
@@ -1506,14 +1514,13 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         finish_outcome.output,
         super::LiveHlsOutput::DestinationParts
     );
-    let final_playlist = m3u8_rs::parse_media_playlist_res(
+    let final_playlist = parse_local_playlist(
         &tokio::fs::read(video_dir.join("local.m3u8"))
             .await
             .expect("read finalized local playlist"),
-    )
-    .expect("parse finalized local playlist");
+    );
     assert_eq!(final_playlist.segments.len(), 1);
-    assert!(final_playlist.end_list);
+    assert!(final_playlist.endlist);
     assert_eq!(
         tokio::fs::read(video_dir.join(&final_playlist.segments[0].uri))
             .await
@@ -1866,21 +1873,14 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
         LiveHlsSnapshotOutcome::Committed
     );
     assert_eq!(track.accumulator.segment_count(), 2);
-    tokio::fs::remove_file(
-        video_dir.join(
-            m3u8_rs::parse_media_playlist_res(
-                &tokio::fs::read(video_dir.join("local.m3u8"))
-                    .await
-                    .expect("read initial local live playlist"),
-            )
-            .expect("parse initial local live playlist")
-            .segments[1]
-                .uri
-                .as_str(),
-        ),
-    )
-    .await
-    .expect("remove one cached overlapping segment to exercise resume repair");
+    let initial_local = parse_local_playlist(
+        &tokio::fs::read(video_dir.join("local.m3u8"))
+            .await
+            .expect("read initial local live playlist"),
+    );
+    tokio::fs::remove_file(video_dir.join(&initial_local.segments[1].uri))
+        .await
+        .expect("remove one cached overlapping segment to exercise resume repair");
     assert!(
         tokio::fs::symlink_metadata(video_dir.join("local.m3u8"))
             .await
@@ -1927,11 +1927,10 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
     let local = tokio::fs::read(video_dir.join("local.m3u8"))
         .await
         .expect("read accumulated local playlist");
-    let playlist =
-        m3u8_rs::parse_media_playlist_res(&local).expect("accumulated local playlist parses");
-    assert_eq!(playlist.media_sequence, 100);
+    let playlist = parse_local_playlist(&local);
+    assert_eq!(playlist.msn.value(), 100);
     assert_eq!(playlist.segments.len(), 3);
-    assert!(playlist.end_list);
+    assert!(playlist.endlist);
     for (segment, expected) in playlist.segments.iter().zip([
         b"segment-100".as_slice(),
         b"segment-101".as_slice(),
@@ -2041,12 +2040,11 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
         LiveHlsSnapshotOutcome::Committed
     );
     assert_eq!(track.accumulator.segment_count(), 3);
-    let first_local = m3u8_rs::parse_media_playlist_res(
+    let first_local = parse_local_playlist(
         &tokio::fs::read(video_dir.join("local.m3u8"))
             .await
             .expect("read first LL-HLS local playlist"),
-    )
-    .expect("parse first LL-HLS local playlist");
+    );
     assert_eq!(first_local.segments.len(), 3);
 
     assert_eq!(
@@ -2072,12 +2070,11 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
     assert_eq!(track.accumulator.segment_count(), 4);
     assert!(track.ended, "the ENDLIST snapshot ends live capture");
     assert!(track.next_poll_at.is_none());
-    let final_local = m3u8_rs::parse_media_playlist_res(
+    let final_local = parse_local_playlist(
         &tokio::fs::read(video_dir.join("local.m3u8"))
             .await
             .expect("read final LL-HLS local playlist"),
-    )
-    .expect("parse final LL-HLS local playlist");
+    );
     assert_eq!(final_local.segments.len(), 4);
     for (index, expected) in [
         b"part-10-0".as_slice(),
@@ -2159,12 +2156,11 @@ async fn llhls_mapless_parts_are_staged_without_packet_sniffing() {
     );
     wait_for_fixture_server(server).await;
     assert_eq!(track.accumulator.segment_count(), 1);
-    let local = m3u8_rs::parse_media_playlist_res(
+    let local = parse_local_playlist(
         &tokio::fs::read(video_dir.join("local.m3u8"))
             .await
             .expect("read mapless local playlist"),
-    )
-    .expect("parse mapless local playlist");
+    );
     assert!(local.segments[0].map.is_none());
     assert_eq!(
         tokio::fs::read(video_dir.join(&local.segments[0].uri))
@@ -2228,12 +2224,11 @@ async fn llhls_mapless_non_transport_stream_part_is_staged_for_ffmpeg() {
     );
     wait_for_fixture_server(server).await;
     assert_eq!(track.accumulator.segment_count(), 1);
-    let local = m3u8_rs::parse_media_playlist_res(
+    let local = parse_local_playlist(
         &tokio::fs::read(video_dir.join("local.m3u8"))
             .await
             .expect("read staged mapless playlist"),
-    )
-    .expect("parse staged mapless playlist");
+    );
     assert!(local.segments[0].map.is_none());
     assert_eq!(
         tokio::fs::read(video_dir.join(&local.segments[0].uri))
@@ -2300,8 +2295,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
 
     let source_bytes =
         std::fs::read(&source_playlist_path).expect("read generated VOD HLS playlist");
-    let source =
-        m3u8_rs::parse_media_playlist_res(&source_bytes).expect("parse generated VOD HLS playlist");
+    let source = parse_local_playlist(&source_bytes);
     assert!(
         source.segments.len() >= 3,
         "fixture generation must produce at least three media segments"
@@ -2310,11 +2304,11 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
     let mut initial = source.clone();
     initial.segments.truncate(2);
     initial.playlist_type = None;
-    initial.end_list = false;
-    let mut initial_bytes = Vec::new();
-    initial
-        .write_to(&mut initial_bytes)
-        .expect("serialize first live HLS window");
+    initial.endlist = false;
+    let initial_bytes = initial
+        .to_m3u8()
+        .expect("serialize first live HLS window")
+        .into_bytes();
 
     let final_bytes = source_bytes;
     let mut initial_plan = crate::manifest::plan_hls_media_playlist(
@@ -2567,8 +2561,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
     let local = tokio::fs::read(video_dir.join("local.m3u8"))
         .await
         .expect("read last committed live playlist");
-    let playlist =
-        m3u8_rs::parse_media_playlist_res(&local).expect("parse last committed live playlist");
+    let playlist = parse_local_playlist(&local);
     assert_eq!(playlist.segments.len(), 1);
     assert_eq!(track.accumulator.segment_count(), 1);
     assert_eq!(
@@ -3513,8 +3506,7 @@ async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
 
     let plaintext_playlist =
         std::fs::read(&plaintext_playlist_path).expect("read generated plaintext HLS playlist");
-    let source = m3u8_rs::parse_media_playlist_res(&plaintext_playlist)
-        .expect("parse generated plaintext HLS playlist");
+    let source = parse_local_playlist(&plaintext_playlist);
     assert!(
         source.segments.len() >= 2,
         "fixture must contain multiple complete media segments"
@@ -5053,8 +5045,7 @@ program-after.ts
     let local_bytes = tokio::fs::read(video_dir.join("local.m3u8"))
         .await
         .expect("read the complete local HLS playlist");
-    let local = m3u8_rs::parse_media_playlist_res(&local_bytes)
-        .expect("parse the complete local HLS playlist");
+    let local = parse_local_playlist(&local_bytes);
     assert_eq!(local.segments.len(), 3);
     let planned_segments = plan
         .resources

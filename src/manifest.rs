@@ -3961,6 +3961,7 @@ fn validate_rfc8216_playlist_structure(
     let mut active_key_methods: HashMap<&[u8], &[u8]> = HashMap::new();
     let mut active_key_method: Option<Vec<u8>> = None;
     let mut active_key_has_iv = false;
+    let mut encrypted_map_awaiting_segment = false;
     let mut declared_version = None;
     let mut required_version = 1_usize;
 
@@ -4039,10 +4040,26 @@ fn validate_rfc8216_playlist_structure(
         {
             // RFC 8216bis §4.4.4.5 allows an encrypted Media Initialization
             // Section only for identity AES-128 with an explicit IV; every
-            // other method (and a missing IV) stays fail-closed.
-            if !method.eq_ignore_ascii_case(b"AES-128") || !active_key_has_iv {
+            // other method (and a missing IV) stays fail-closed. Only complete
+            // presentations qualify: a live journal records a clear init, so a
+            // resume could not re-derive the encryption.
+            let complete_presentation = body
+                .split(|byte| *byte == b'\n')
+                .map(|line| line.trim_ascii())
+                .any(|line| line == b"#EXT-X-ENDLIST");
+            if !method.eq_ignore_ascii_case(b"AES-128")
+                || !active_key_has_iv
+                || !complete_presentation
+            {
                 return Err(ManifestError::UnsupportedEncryption);
             }
+            encrypted_map_awaiting_segment = true;
+        }
+        // The init section's key must be the one its segment carries: a key
+        // reset or rotation between the MAP and the URI would leave the
+        // staged init encrypted under a key no longer associated with it.
+        if tag == b"#EXT-X-KEY" && encrypted_map_awaiting_segment {
+            return Err(ManifestError::UnsupportedEncryption);
         }
 
         let is_master_tag = tag == b"#EXT-X-MEDIA"
@@ -4122,6 +4139,7 @@ fn validate_rfc8216_playlist_structure(
             }
             if tag == b"#EXTINF" {
                 saw_media_segment = true;
+                encrypted_map_awaiting_segment = false;
             }
             if tag == b"#EXT-X-DISCONTINUITY" {
                 saw_discontinuity = true;
@@ -9486,10 +9504,24 @@ third.m4s
 segment.m4s
 #EXT-X-ENDLIST
 "#;
-        assert_eq!(
-            plan_hls_media_playlist(BASE_URL, encrypted_map_key_before_map).err(),
-            Some(ManifestError::UnsupportedEncryption),
-            "the parser library serializes MAP before KEY, which would make this encrypted map appear clear"
+        let plan = plan_hls_media_playlist(BASE_URL, encrypted_map_key_before_map)
+            .expect("an encrypted MAP with an explicit IV is supported");
+        let local = String::from_utf8(
+            plan.local_playlist_bytes()
+                .expect("serialize the localized playlist"),
+        )
+        .expect("localized playlist is UTF-8");
+        let map_line = local
+            .lines()
+            .position(|line| line.starts_with("#EXT-X-MAP:"))
+            .expect("the MAP is kept");
+        let key_line = local
+            .lines()
+            .position(|line| line.starts_with("#EXT-X-KEY:"))
+            .expect("the media key is kept");
+        assert!(
+            map_line < key_line,
+            "the decrypted init must be declared before the media key:\n{local}"
         );
 
         let rotated_key_before_map = br#"#EXTM3U
@@ -9504,10 +9536,9 @@ segment-a.m4s
 segment-b.m4s
 #EXT-X-ENDLIST
 "#;
-        assert_eq!(
-            plan_hls_media_playlist(BASE_URL, rotated_key_before_map).err(),
-            Some(ManifestError::UnsupportedEncryption),
-            "the rewritten MAP would otherwise inherit key-a rather than key-b"
+        assert!(
+            plan_hls_media_playlist(BASE_URL, rotated_key_before_map).is_ok(),
+            "the MAP follows the rotated key, so it is decrypted with key-b"
         );
 
         let map_before_key_rotation = br#"#EXTM3U

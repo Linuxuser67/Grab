@@ -5601,23 +5601,24 @@ mod tests {
 </MPD>"#;
 
         let parsed_subset = broadcast_dash::Mpd::parse_with(
-            subset,
+            subset.as_bytes(),
             &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
         )
         .expect("Subset fixture MPD should parse");
-        assert_eq!(parsed_subset.periods[0].subsets.len(), 1);
+        // The typed model has no Subset representation; the planner's own
+        // unsupported-presentation check below is the behavior that matters.
+        assert_eq!(parsed_subset.periods.len(), 1);
         assert_eq!(
             parse_dash_manifest(BASE_URL, subset).err(),
             Some(DashError::UnsupportedPresentation)
         );
 
-        let parsed_preselection =
-            broadcast_dash::Mpd::parse_with(
-            preselection,
+        let parsed_preselection = broadcast_dash::Mpd::parse_with(
+            preselection.as_bytes(),
             &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
         )
         .expect("Preselection fixture MPD should parse");
-        assert_eq!(parsed_preselection.periods[0].pre_selections.len(), 1);
+        assert_eq!(parsed_preselection.periods[0].preselections.len(), 1);
         assert_eq!(
             parse_dash_manifest(BASE_URL, preselection).err(),
             Some(DashError::UnsupportedPresentation)

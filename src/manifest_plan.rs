@@ -181,28 +181,42 @@ impl ManifestLookup {
                     })
                 })
                 .collect(),
-            NativeManifest::HlsMedia(plan) => vec![ManifestChoice {
-                key: "hls-media".into(),
-                label: match &plan.media_probe {
-                    Some(probe) => join_label_parts(
-                        resolution_label(
-                            Some(u64::from(probe.width)),
-                            Some(u64::from(probe.height)),
+            NativeManifest::HlsMedia(plan) => {
+                // EXT-X-BITRATE declares an approximate peak bitrate in kbps
+                // per segment; it labels a choice the probe could not measure
+                // (resolution and codec still need the probe).
+                let declared_bitrate = plan
+                    .declared_bitrate_kbps
+                    .and_then(|kbps| kbps.checked_mul(1000));
+                vec![ManifestChoice {
+                    key: "hls-media".into(),
+                    label: match &plan.media_probe {
+                        Some(probe) => join_label_parts(
+                            resolution_label(
+                                Some(u64::from(probe.width)),
+                                Some(u64::from(probe.height)),
+                            ),
+                            bitrate_label(probe.bandwidth_bps),
+                            codec_label(probe.codec.as_deref()),
                         ),
-                        bitrate_label(probe.bandwidth_bps),
-                        codec_label(probe.codec.as_deref()),
-                    ),
-                    None => gettext("Source playlist"),
-                },
-                height: plan
-                    .media_probe
-                    .as_ref()
-                    .map(|probe| u64::from(probe.height)),
-                bandwidth: plan
-                    .media_probe
-                    .as_ref()
-                    .and_then(|probe| probe.bandwidth_bps),
-            }],
+                        None => match bitrate_label(declared_bitrate) {
+                            Some(bitrate) => {
+                                format!("{} · {bitrate}", gettext("Source playlist"))
+                            }
+                            None => gettext("Source playlist"),
+                        },
+                    },
+                    height: plan
+                        .media_probe
+                        .as_ref()
+                        .map(|probe| u64::from(probe.height)),
+                    bandwidth: plan
+                        .media_probe
+                        .as_ref()
+                        .and_then(|probe| probe.bandwidth_bps)
+                        .or(declared_bitrate),
+                }]
+            }
             NativeManifest::Dash(dash) => dash
                 .video_representations
                 .iter()
@@ -1430,6 +1444,29 @@ video/1080p.m3u8
         for codec in ["vp8", "vorbis", "theora", "mp4a", "wvtt", ""] {
             assert_eq!(hls_mp4_codec_kind(codec), None, "{codec}");
         }
+    }
+
+    #[test]
+    fn media_playlist_choice_uses_declared_bitrate_without_a_probe() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/media.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-BITRATE:2000\n#EXTINF:4,\nseg0.ts\n#EXT-X-ENDLIST\n",
+        )
+        .expect("media playlist with EXT-X-BITRATE should plan");
+        let lookup = ManifestLookup {
+            source_url: "https://cdn.example.test/media.m3u8".to_string(),
+            content_type_identified: false,
+            manifest: NativeManifest::HlsMedia(Box::new(plan)),
+        };
+        let choices = lookup.choices();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].bandwidth, Some(2_000_000));
+        assert_eq!(choices[0].height, None);
+        assert!(
+            choices[0].label.contains("2.0 Mb/s"),
+            "{}",
+            choices[0].label
+        );
     }
 
     #[test]

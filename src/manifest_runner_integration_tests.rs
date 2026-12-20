@@ -807,8 +807,7 @@ async fn hls_separate_inputs_preserve_rendition_timestamp_offsets() {
     let concat_track = |directory: &Path| {
         let playlist_bytes =
             std::fs::read(directory.join("local.m3u8")).expect("read rendition playlist");
-        let playlist =
-            parse_local_playlist(&playlist_bytes);
+        let playlist = parse_local_playlist(&playlist_bytes);
         let mut bytes = Vec::new();
         for segment in playlist.segments {
             bytes.extend(
@@ -1928,9 +1927,8 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
     let local = tokio::fs::read(video_dir.join("local.m3u8"))
         .await
         .expect("read accumulated local playlist");
-    let playlist =
-        parse_local_playlist(&local);
-    assert_eq!(playlist.media_sequence, 100);
+    let playlist = parse_local_playlist(&local);
+    assert_eq!(playlist.msn, 100);
     assert_eq!(playlist.segments.len(), 3);
     assert!(playlist.endlist);
     for (segment, expected) in playlist.segments.iter().zip([
@@ -2297,8 +2295,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
 
     let source_bytes =
         std::fs::read(&source_playlist_path).expect("read generated VOD HLS playlist");
-    let source =
-        parse_local_playlist(&source_bytes);
+    let source = parse_local_playlist(&source_bytes);
     assert!(
         source.segments.len() >= 3,
         "fixture generation must produce at least three media segments"

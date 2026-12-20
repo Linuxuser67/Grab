@@ -5077,9 +5077,9 @@ fn build_hls_plan(
     }
     playlist.start = None;
     playlist.version = playlist
-            .version
-            .max(3)
-            .max(playlist.computed_version().unwrap_or_default());
+        .version
+        .max(3)
+        .max(playlist.computed_version().unwrap_or_default());
     playlist.playlist_type = Some(PlaylistType::Vod);
     playlist.endlist = true;
 

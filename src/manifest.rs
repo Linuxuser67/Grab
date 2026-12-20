@@ -9436,6 +9436,47 @@ third.m4s
     }
 
     #[test]
+    fn explicit_key_ivs_follow_the_draft_grammar() {
+        // RFC 8216bis §4.4.4.4: the IV attribute is 0x-prefixed hexadecimal.
+        // This pins the typed parser's behavior now that Grab no longer has
+        // its own permissive IV reader.
+        let body = |iv: &str| {
+            format!(
+                "#EXTM3U\n#EXT-X-VERSION:2\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV={iv}\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n"
+            )
+        };
+        let plan = plan_hls_media_playlist(
+            BASE_URL,
+            body("0x00000000000000000000000000000001").as_bytes(),
+        )
+        .expect("the prefixed IV is the wire form");
+        let mut expected = [0_u8; 16];
+        expected[15] = 1;
+        let keys = plan
+            .local_playlist()
+            .segment_keys()
+            .expect("resolve the localized key");
+        assert_eq!(
+            keys[0].as_ref().and_then(|key| key.iv),
+            Some(expected),
+            "the IV is carried as its sixteen decoded bytes"
+        );
+
+        for invalid in [
+            // Bare hex: accepted by Grab's former reader, not by the draft.
+            "00000000000000000000000000000001",
+            // Odd digit count and non-hex digits.
+            "0x123",
+            "0xZZ000000000000000000000000000001",
+        ] {
+            assert!(
+                plan_hls_media_playlist(BASE_URL, body(invalid).as_bytes()).is_err(),
+                "IV={invalid} must be rejected by the typed parser"
+            );
+        }
+    }
+
+    #[test]
     fn encrypted_map_key_order_must_survive_local_playlist_serialization() {
         let encrypted_map_key_before_map = br#"#EXTM3U
 #EXT-X-VERSION:6

@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.7" type="development" date="2026-12-20">
+      <description>
+        <ul>
+          <li>HLS handling now uses one parser and playlist model throughout: master, media, low-latency and local journal parsing all run on broadcast-hls, and m3u8-rs (with its nom 7 pin) has been removed.</li>
+          <li>DASH manifests are parsed with the broadcast-dash typed model, which enforces the DASH-IF/spec rules the old parser ignored (required BANDWIDTH, unsigned ids, valid timescales, ranges and presentation time offsets); invalid manifests fall back to yt-dlp instead of being half-read.</li>
+          <li>Playlist downloads no longer leave their file rows waiting in the collection when the collection process fails (for example, posts the account cannot access).</li>
+          <li>The quality picker shows the source's codec identifier again; the friendly codec-name labels were reverted.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.6" type="development" date="2026-12-19">
       <description>
         <ul>

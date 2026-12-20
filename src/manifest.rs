@@ -375,8 +375,6 @@ pub(crate) struct MediaProbeInfo {
     pub bandwidth_bps: Option<u64>,
 }
 
-/// Validated HLS media playlist, ordered resources, and local FFmpeg input.
-#[derive(Clone, Debug)]
 /// An init section the source declared under an active AES-128 key.
 #[derive(Clone, Debug)]
 pub(crate) struct EncryptedInitMap {
@@ -387,6 +385,8 @@ pub(crate) struct EncryptedInitMap {
     pub(crate) iv: [u8; 16],
 }
 
+/// Validated HLS media playlist, ordered resources, and local FFmpeg input.
+#[derive(Clone, Debug)]
 pub(crate) struct HlsPlan {
     pub(crate) resources: Box<[HlsResource]>,
     /// URL requested from the master or caller before HTTP redirects.
@@ -522,6 +522,7 @@ impl HlsPlan {
             local_playlist,
             discontinuity_epochs: retained_epochs.into_boxed_slice(),
             media_probe: None,
+            encrypted_init_maps: Vec::new().into_boxed_slice(),
         })
     }
 

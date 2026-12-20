@@ -9586,14 +9586,11 @@ segment-b.m4s
         assert_eq!(maps.len(), 1);
         assert!(
             maps[0].1.is_none(),
-            "the MAP must remain clear after METHOD=NONE even when the previous AES key is re-enabled for media"
+            "the MAP must remain clear after METHOD=NONE even when the previous AES key is re-enabled for media:\n{local_text}"
         );
 
-        let local = broadcast_hls::MediaPlaylist::parse(
-            &local_text,
-            &BROADCAST_HLS_PARSE_LIMITS,
-        )
-        .expect("parse the localized playlist");
+        let local = broadcast_hls::MediaPlaylist::parse(&local_text, &BROADCAST_HLS_PARSE_LIMITS)
+            .expect("parse the localized playlist");
         let media_keys = local.segment_keys().expect("resolve localized media keys");
         assert!(
             media_keys[1]

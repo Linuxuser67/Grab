@@ -9640,6 +9640,29 @@ third.m4s
     }
 
     #[test]
+    fn carried_clear_map_is_not_recorded_as_encrypted_after_explicit_iv_key() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MAP:URI="init-clear.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+first.m4s
+#EXTINF:4,
+second.m4s
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("a clear init map remains clear after a media key is enabled");
+
+        assert!(
+            plan.encrypted_init_maps.is_empty(),
+            "a carried clear MAP must not be scheduled for AES decryption"
+        );
+    }
+
+    #[test]
     fn explicit_key_ivs_follow_the_draft_grammar() {
         // RFC 8216bis §4.4.4.4: the IV attribute is 0x-prefixed hexadecimal.
         // This pins the typed parser's behavior now that Grab no longer has

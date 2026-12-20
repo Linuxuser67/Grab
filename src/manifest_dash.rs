@@ -3843,7 +3843,7 @@ mod tests {
     </AdaptationSet>
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="5" media="video-$Number$.m4s"/>
-      <Representation id="video" bandwidth="1000000"/>
+      <Representation id="video-alt" bandwidth="1000000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -3868,7 +3868,7 @@ mod tests {
   <Period duration="PT10S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="5" media="video-$Number$.m4s"/>
-      <Representation id="video" bandwidth="1000000"/>
+      <Representation id="video-alt" bandwidth="1000000"/>
     </AdaptationSet>
     <AdaptationSet contentType="text" mimeType="application/mp4" lang="en">
       <SegmentTemplate duration="5" initialization="sub-init.mp4" media="sub-$Number$.m4s"/>

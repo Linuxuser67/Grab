@@ -3826,12 +3826,12 @@ video/es.m3u8
       <SegmentTemplate duration="5" media="video-$Number$.m4s"/>
       <Representation id="v1" bandwidth="1000000" width="1280" height="720" codecs="avc1.64001f"/>
     </AdaptationSet>
-    <AdaptationSet id="audio-en" contentType="audio" mimeType="audio/mp4" lang="en">
+    <AdaptationSet id="20" contentType="audio" mimeType="audio/mp4" lang="en">
       <Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>
       <SegmentTemplate duration="5" media="audio-en-$Number$.m4s"/>
       <Representation id="a-en" bandwidth="128000" codecs="mp4a.40.2"/>
     </AdaptationSet>
-    <AdaptationSet id="audio-fr" contentType="audio" mimeType="audio/mp4" lang="fr">
+    <AdaptationSet id="21" contentType="audio" mimeType="audio/mp4" lang="fr">
       <SegmentTemplate duration="5" media="audio-fr-$Number$.m4s"/>
       <Representation id="a-fr" bandwidth="192000" codecs="mp4a.40.2"/>
     </AdaptationSet>

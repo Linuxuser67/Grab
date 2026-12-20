@@ -5145,7 +5145,11 @@ fn build_hls_plan(
         };
         // Init sections under an AES-128 key are decrypted once fetched;
         // record each one with the key active at its MAP.
-        if let Some(map) = segment.map.as_ref()
+        if segment
+            .pre_tags
+            .iter()
+            .any(|tag| tag.starts_with("#EXT-X-MAP:"))
+            && let Some(map) = segment.map.as_ref()
             && let Some(key) = map_key.as_ref()
             && key.method == EncryptionMethod::Aes128
             && let Some(iv) = key.iv

@@ -1043,7 +1043,7 @@ fn validate_period_continuity(
         }
 
         let previous_adaptation = previous_adaptations
-            .get(adaptation_id)
+            .get(&adaptation_id)
             .cloned()
             .ok_or(DashError::UnsupportedPresentation)?;
         let continuity_signaled = adaptation.supplemental_properties.iter().any(|property| {
@@ -2179,8 +2179,8 @@ fn effective_list(
             .ok_or(DashError::InvalidSegment)?;
         let range = segment
             .media_range
-            .as_deref()
-            .map(parse_byte_range)
+            .map(|range| range.to_string())
+            .map(|range| parse_byte_range(&range))
             .transpose()?;
 
         if is_dynamic {

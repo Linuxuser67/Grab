@@ -1456,9 +1456,6 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
     let outcome = run_live_hls_tracks(LiveHlsTrackRun {
         source_url: "https://origin.example.test/master.m3u8",
         destination_dir: root.path(),
-        destination: &destination,
-        item_id: 0,
-        staging: root.path(),
         video_plan: &local_plan,
         audio_plan: None,
         finish_only: false,

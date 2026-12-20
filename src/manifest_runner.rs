@@ -5289,6 +5289,17 @@ async fn fetch_hls_resources_incrementally(
             (resource.kind == crate::manifest::HlsResourceKind::Key).then_some(index)
         })
         .collect();
+    let init_indices: Vec<_> = plan
+        .resources
+        .iter()
+        .enumerate()
+        .filter_map(|(index, resource)| {
+            plan.encrypted_init_maps
+                .iter()
+                .any(|init| init.filename == resource.filename)
+                .then_some(index)
+        })
+        .collect();
     let mut next_to_commit = 0usize;
     let mut completed_segments = 0usize;
     let mut last_snapshot_segments = 0usize;
@@ -5337,13 +5348,22 @@ async fn fetch_hls_resources_incrementally(
                     )
                     .await?;
                     completed[index] = true;
+                    if init_indices.contains(&index) {
+                        decrypt_staged_init_map(
+                            plan,
+                            directory,
+                            &plan.resources[index].filename,
+                        )
+                        .await?;
+                    }
                     while next_to_commit < resource_count && completed[next_to_commit] {
                         if plan.resources[next_to_commit].kind == crate::manifest::HlsResourceKind::Segment {
                             completed_segments += 1;
                         }
                         next_to_commit += 1;
                     }
-                    let all_keys_ready = key_indices.iter().all(|index| completed[*index]);
+                    let all_keys_ready = key_indices.iter().all(|index| completed[*index])
+                        && init_indices.iter().all(|index| completed[*index]);
                     if all_keys_ready
                         && completed_segments > last_snapshot_segments
                         && (last_snapshot_segments == 0
@@ -5420,45 +5440,56 @@ async fn fetch_hls_resources_incrementally(
     )
     .await
     .map_err(ManifestRunError::Failed)?;
-    decrypt_staged_init_maps(plan, directory).await?;
     let _ = complete_ready.send(());
     Ok(true)
 }
 
-/// Decrypt init sections the source declared under an active AES-128 key.
+/// Decrypt one init section the source declared under an active AES-128 key.
 ///
-/// Intake accepts those only in complete presentations, so this runs once per
-/// attempt on freshly fetched resources; the local journal always declares
-/// the decrypted init before the media key.
-async fn decrypt_staged_init_maps(
+/// The fetched init is kept as `<name>.ct` and the plaintext is re-derived
+/// from it, so a resumed or retried attempt repeats the step instead of
+/// decrypting its own output.
+async fn decrypt_staged_init_map(
     plan: &crate::manifest::HlsPlan,
     directory: &Path,
+    filename: &str,
 ) -> Result<(), ManifestRunError> {
-    for init in plan.encrypted_init_maps.iter() {
-        let init_path = directory.join(&init.filename);
-        let key_path = directory.join(&init.key_filename);
-        let ciphertext = tokio::fs::read(&init_path).await.map_err(|error| {
-            ManifestRunError::Failed(format!(
-                "Could not read the encrypted init section: {error}"
-            ))
-        })?;
-        let key = tokio::fs::read(&key_path).await.map_err(|error| {
-            ManifestRunError::Failed(format!("Could not read the init-section key: {error}"))
-        })?;
-        let plaintext = hls_decrypt::decrypt_aes128_segment(&key, &init.iv, ciphertext)
-            .map_err(ManifestRunError::Failed)?;
-        let part = directory.join(format!("{}.decrypted.part", init.filename));
-        tokio::fs::write(&part, &plaintext).await.map_err(|error| {
-            ManifestRunError::Failed(format!(
-                "Could not stage the decrypted init section: {error}"
-            ))
-        })?;
-        tokio::fs::rename(&part, &init_path)
+    let Some(init) = plan
+        .encrypted_init_maps
+        .iter()
+        .find(|init| init.filename == filename)
+    else {
+        return Ok(());
+    };
+    let init_path = directory.join(&init.filename);
+    let ciphertext_path = directory.join(format!("{}.ct", init.filename));
+    if tokio::fs::symlink_metadata(&ciphertext_path).await.is_err() {
+        tokio::fs::rename(&init_path, &ciphertext_path)
             .await
             .map_err(|error| {
-                ManifestRunError::Failed(format!("Could not replace the init section: {error}"))
+                ManifestRunError::Failed(format!(
+                    "Could not preserve the encrypted init section: {error}"
+                ))
             })?;
     }
+    let ciphertext = tokio::fs::read(&ciphertext_path).await.map_err(|error| {
+        ManifestRunError::Failed(format!("Could not read the encrypted init section: {error}"))
+    })?;
+    let key_path = directory.join(&init.key_filename);
+    let key = tokio::fs::read(&key_path).await.map_err(|error| {
+        ManifestRunError::Failed(format!("Could not read the init-section key: {error}"))
+    })?;
+    let plaintext = hls_decrypt::decrypt_aes128_segment(&key, &init.iv, ciphertext)
+        .map_err(ManifestRunError::Failed)?;
+    let part = directory.join(format!("{}.decrypted.part", init.filename));
+    tokio::fs::write(&part, &plaintext).await.map_err(|error| {
+        ManifestRunError::Failed(format!("Could not stage the decrypted init section: {error}"))
+    })?;
+    tokio::fs::rename(&part, &init_path)
+        .await
+        .map_err(|error| {
+            ManifestRunError::Failed(format!("Could not replace the init section: {error}"))
+        })?;
     Ok(())
 }
 

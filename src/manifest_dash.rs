@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
+use broadcast_core::ParseWith as _;
 use thiserror::Error;
 use url::Url;
 
@@ -447,6 +448,26 @@ pub(crate) fn parse_dash_manifest(
 /// unsupported features, or contains no supported video representation.
 ///
 /// The `server_now` argument is the availability clock derived from the HTTP Date header.
+/// Convert a jiff wall-clock instant into the std type the planner uses.
+fn system_time_from_timestamp(timestamp: jiff::Timestamp) -> Option<SystemTime> {
+    let total_nanos = i128::from(timestamp.as_second())
+        .checked_mul(1_000_000_000)?
+        .checked_add(i128::from(timestamp.subsec_nanosecond()))?;
+    let magnitude = u64::try_from(total_nanos.unsigned_abs()).ok()?;
+    let offset = std::time::Duration::from_nanos(magnitude);
+    if total_nanos >= 0 {
+        SystemTime::UNIX_EPOCH.checked_add(offset)
+    } else {
+        SystemTime::UNIX_EPOCH.checked_sub(offset)
+    }
+}
+
+/// Whether a `ContentProtection` element appears anywhere in the manifest.
+fn has_content_protection_tag(body: &[u8]) -> bool {
+    body.windows(b"<ContentProtection".len())
+        .any(|window| window == b"<ContentProtection")
+}
+
 pub(crate) fn parse_dash_manifest_at(
     manifest_url: &str,
     body: &str,
@@ -462,40 +483,40 @@ pub(crate) fn parse_dash_manifest_at(
     // downloads the encoded resources and does not render them, so this descriptor
     // does not restrict native download planning. ContentProtection remains
     // explicitly rejected below because it signals protected media.
-    let mpd = dash_mpd_core::parse(body).map_err(|_| DashError::Parse)?;
-    let mut presentation = match mpd.mpdtype.as_deref() {
-        None | Some("static") => {
-            if mpd.minimumUpdatePeriod.is_some()
-                || mpd.availabilityStartTime.is_some()
-                || mpd.availabilityEndTime.is_some()
-                || mpd.timeShiftBufferDepth.is_some()
+    let mpd = broadcast_dash::Mpd::parse_with(
+        body,
+        &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
+    )
+    .map_err(|_| DashError::Parse)?;
+    let mut presentation = match mpd.kind {
+        broadcast_dash::PresentationType::Static => {
+            if mpd.minimum_update_period.is_some()
+                || mpd.availability_start_time.is_some()
+                || mpd.availability_end_time.is_some()
+                || mpd.time_shift_buffer_depth.is_some()
             {
                 return Err(DashError::UnsupportedPresentation);
             }
             DashPresentation::Static
         }
-        Some("dynamic") => {
+        broadcast_dash::PresentationType::Dynamic => {
             let availability_start_time = mpd
-                .availabilityStartTime
-                .as_ref()
-                .cloned()
-                .map(SystemTime::from)
+                .availability_start_time
+                .and_then(system_time_from_timestamp)
                 .ok_or(DashError::UnsupportedPresentation)?;
             let minimum_update_period = mpd
-                .minimumUpdatePeriod
+                .minimum_update_period
                 .filter(|period| {
                     *period >= MIN_DYNAMIC_UPDATE_PERIOD && *period <= MAX_DYNAMIC_UPDATE_PERIOD
                 })
                 .ok_or(DashError::UnsupportedPresentation)?;
-            let time_shift_buffer_depth = mpd.timeShiftBufferDepth;
+            let time_shift_buffer_depth = mpd.time_shift_buffer_depth;
             if time_shift_buffer_depth.is_some_and(|depth| depth.is_zero()) {
                 return Err(DashError::UnsupportedPresentation);
             }
             let availability_end_time = mpd
-                .availabilityEndTime
-                .as_ref()
-                .cloned()
-                .map(SystemTime::from);
+                .availability_end_time
+                .and_then(system_time_from_timestamp);
             DashPresentation::Dynamic(DashDynamicPresentation {
                 availability_start_time,
                 availability_end_time,
@@ -505,14 +526,16 @@ pub(crate) fn parse_dash_manifest_at(
                 time_shift_buffer_depth,
             })
         }
-        Some(_) => return Err(DashError::UnsupportedPresentation),
+        _ => return Err(DashError::UnsupportedPresentation),
     };
 
     let is_dynamic = matches!(presentation, DashPresentation::Dynamic(_));
-    if !mpd.PatchLocation.is_empty()
+    if !mpd.patch_locations.is_empty()
         || mpd.periods.is_empty()
         || mpd.periods.len() > dash_roles::MAX_PERIODS
-        || !mpd.ContentProtection.is_empty()
+        // The typed MPD model has no MPD-level ContentProtection field, so
+        // any such element anywhere fails closed at the byte level.
+        || has_content_protection_tag(body)
         || (is_dynamic && mpd.periods.len() != 1)
     {
         return Err(DashError::UnsupportedPresentation);

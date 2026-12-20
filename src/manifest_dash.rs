@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
-use sha2::{Digest, Sha256};
 use broadcast_core::ParseWith as _;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
@@ -595,7 +595,9 @@ pub(crate) fn parse_dash_manifest_at(
                         .any(|(adaptation, metadata)| {
                             adaptation.representations.len() != metadata.len()
                                 || adaptation.representations.iter().zip(metadata).any(
-                                    |(representation, metadata)| Some(representation.id.as_str()) != metadata.id.as_deref(),
+                                    |(representation, metadata)| {
+                                        Some(representation.id.as_str()) != metadata.id.as_deref()
+                                    },
                                 )
                         })
             })
@@ -617,7 +619,6 @@ pub(crate) fn parse_dash_manifest_at(
     {
         if period.xlink.is_some()
             || false
-
             || !period.preselections.is_empty()
             || (mpd.periods.len() > 1 && !period.adaptation_sets.is_empty())
         {
@@ -710,11 +711,13 @@ pub(crate) fn parse_dash_manifest_at(
             // Adaptation-level strings and the resolved base are cloned into
             // every representation: skip adaptations carrying oversized ones.
             if adaptation
-                .common.mime_type
+                .common
+                .mime_type
                 .as_deref()
                 .is_some_and(|value| value.len() > MAX_ADAPTATION_MIME_BYTES)
                 || adaptation
-                    .common.codecs
+                    .common
+                    .codecs
                     .as_deref()
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_CODECS_BYTES)
                 || adaptation
@@ -723,7 +726,10 @@ pub(crate) fn parse_dash_manifest_at(
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_LANG_BYTES)
                 || adaptation
                     .id
-                    .map(|id| id.to_string()).as_deref().map(str::to_owned).as_deref()
+                    .map(|id| id.to_string())
+                    .as_deref()
+                    .map(str::to_owned)
+                    .as_deref()
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_ID_BYTES)
                 || adaptation
                     .labels
@@ -753,7 +759,8 @@ pub(crate) fn parse_dash_manifest_at(
                 }
 
                 let mime_type = representation
-                    .common.mime_type
+                    .common
+                    .mime_type
                     .clone()
                     .or_else(|| adaptation.common.mime_type.clone());
                 if mime_type
@@ -769,7 +776,8 @@ pub(crate) fn parse_dash_manifest_at(
                     adaptation.content_type.as_deref(),
                     adaptation.common.mime_type.as_deref(),
                     representation
-                        .common.codecs
+                        .common
+                        .codecs
                         .as_deref()
                         .or(adaptation.common.codecs.as_deref()),
                 );
@@ -861,7 +869,8 @@ pub(crate) fn parse_dash_manifest_at(
                 let width = representation.common.width.or(adaptation.common.width);
                 let height = representation.common.height.or(adaptation.common.height);
                 let codecs = representation
-                    .common.codecs
+                    .common
+                    .codecs
                     .clone()
                     .or_else(|| adaptation.common.codecs.clone());
                 let language = adaptation.lang.clone();
@@ -884,8 +893,8 @@ pub(crate) fn parse_dash_manifest_at(
                         })
                         .map(|label| label.text.clone())
                 };
-                let label = label_for_language(&[])
-                    .or_else(|| label_for_language(&adaptation.labels));
+                let label =
+                    label_for_language(&[]).or_else(|| label_for_language(&adaptation.labels));
                 let identity = RepresentationIdentity {
                     id: Some(representation_id.as_str()),
                     kind,
@@ -1776,7 +1785,12 @@ fn effective_addressing(
     segment_list_presentation_time_offset: u64,
     retained_total: &mut usize,
 ) -> Result<DashAddressing, DashError> {
-    if representation.segment.base.as_ref().is_some_and(|base| base.info.representation_index.is_some()) {
+    if representation
+        .segment
+        .base
+        .as_ref()
+        .is_some_and(|base| base.info.representation_index.is_some())
+    {
         // Indexed addressing is not part of the native profile.
         return Err(DashError::UnsupportedAddressing);
     }
@@ -1809,24 +1823,30 @@ fn effective_addressing(
             // An index (SIDX) or a separate Initialization resource turns the
             // single-file representation into an indexed one: fall back to
             // yt-dlp instead of fetching ranges natively.
-            if base.info.timescale.is_some_and(|timescale| timescale.get() == 0)
+            if base
+                .info
+                .timescale
+                .is_some_and(|timescale| timescale.get() == 0)
                 || base.info.index_range.is_some()
                 || base.info.index_range_exact.is_some()
                 || base.info.representation_index.is_some()
                 || base.info.initialization.is_some()
                 || base
-                    .info.availability_time_offset
+                    .info
+                    .availability_time_offset
                     .is_some_and(|offset| offset != 0.0)
                 || base.info.availability_time_complete == Some(false)
                 || base.info.ept_delta.is_some_and(|delta| delta != 0)
                 || base.info.pd_delta.is_some_and(|delta| delta != 0)
-
             {
                 return Err(DashError::UnsupportedAddressing);
             }
 
             timescale = base.info.timescale.or(timescale);
-            presentation_time_offset = base.info.presentation_time_offset.or(presentation_time_offset);
+            presentation_time_offset = base
+                .info
+                .presentation_time_offset
+                .or(presentation_time_offset);
         }
         return Ok(DashAddressing::Base(DashBase {
             timescale: timescale.map_or(1, |timescale| u64::from(timescale.get())),
@@ -1847,7 +1867,8 @@ fn effective_addressing(
         }
         (false, true) => {
             let mime_type = representation
-                .common.mime_type
+                .common
+                .mime_type
                 .as_deref()
                 .or(adaptation.common.mime_type.as_deref());
             if is_dynamic
@@ -1901,8 +1922,11 @@ fn effective_template(
             || template.multi.base.index_range_exact == Some(true)
             || template.multi.base.representation_index.is_some()
             || template.multi.bitstream_switching.is_some()
-
-            || template.multi.base.ept_delta.is_some_and(|delta| delta != 0)
+            || template
+                .multi
+                .base
+                .ept_delta
+                .is_some_and(|delta| delta != 0)
             || template.multi.base.pd_delta.is_some_and(|delta| delta != 0)
             || template.multi.bitstream_switching.is_some()
         {
@@ -1915,10 +1939,20 @@ fn effective_template(
         end_number = template.multi.end_number.or(end_number);
         timescale = template.multi.base.timescale.or(timescale);
         // Child SegmentTemplate attributes override inherited attributes.
-        presentation_time_offset = template.multi.base.presentation_time_offset.or(presentation_time_offset);
-        availability_time_offset = template.multi.base.availability_time_offset.or(availability_time_offset);
+        presentation_time_offset = template
+            .multi
+            .base
+            .presentation_time_offset
+            .or(presentation_time_offset);
+        availability_time_offset = template
+            .multi
+            .base
+            .availability_time_offset
+            .or(availability_time_offset);
         availability_time_complete = template
-            .multi.base.availability_time_complete
+            .multi
+            .base
+            .availability_time_complete
             .or(availability_time_complete);
 
         if let Some(duration) = template.multi.duration {
@@ -1970,7 +2004,11 @@ fn effective_template(
     let initialization = if let Some(template) = initialization_template {
         Some(DashInitialization::Template(template))
     } else if let Some(element) = initialization_element {
-        let range = element.range.map(|range| range.to_string()).map(|range| parse_byte_range(&range)).transpose()?;
+        let range = element
+            .range
+            .map(|range| range.to_string())
+            .map(|range| parse_byte_range(&range))
+            .transpose()?;
         Some(DashInitialization::Resource {
             url: element.source_url,
             range,
@@ -2075,7 +2113,11 @@ fn effective_list(
         if let Some(element) = &list.multi.base.initialization {
             initialization = Some(DashInitialization::Resource {
                 url: element.source_url.clone(),
-                range: element.range.map(|range| range.to_string()).map(|range| parse_byte_range(&range)).transpose()?,
+                range: element
+                    .range
+                    .map(|range| range.to_string())
+                    .map(|range| parse_byte_range(&range))
+                    .transpose()?,
             });
         }
 

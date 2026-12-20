@@ -1928,7 +1928,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
         .await
         .expect("read accumulated local playlist");
     let playlist = parse_local_playlist(&local);
-    assert_eq!(playlist.msn, 100);
+    assert_eq!(playlist.msn.value(), 100);
     assert_eq!(playlist.segments.len(), 3);
     assert!(playlist.endlist);
     for (segment, expected) in playlist.segments.iter().zip([

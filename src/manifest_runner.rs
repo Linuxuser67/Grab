@@ -5281,6 +5281,10 @@ async fn fetch_hls_resources_incrementally(
     let batch_size = total_segments.div_ceil(MAX_PLAYLIST_SNAPSHOTS).max(1);
     let resource_count = resources.len();
     let mut completed = vec![false; resource_count];
+    tracing::debug!(
+        ad_breaks = plan.ad_breaks.len(),
+        "HLS ad markers on the capture"
+    );
     let key_indices: Vec<_> = plan
         .resources
         .iter()

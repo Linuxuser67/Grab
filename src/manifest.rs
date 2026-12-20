@@ -413,6 +413,8 @@ pub(crate) struct HlsPlan {
     pub(crate) discontinuity_epochs: Box<[u64]>,
     /// First-segment probe measured during intake lookup, when available.
     pub(crate) media_probe: Option<MediaProbeInfo>,
+    /// Ad breaks derived from the source playlist's SCTE-35 date ranges.
+    pub(crate) ad_breaks: Box<[HlsAdBreak]>,
 }
 
 impl HlsPlan {
@@ -523,6 +525,7 @@ impl HlsPlan {
             discontinuity_epochs: retained_epochs.into_boxed_slice(),
             media_probe: None,
             encrypted_init_maps: Vec::new().into_boxed_slice(),
+            ad_breaks: Vec::new().into_boxed_slice(),
         })
     }
 
@@ -2673,6 +2676,81 @@ pub(crate) fn hls_discontinuity_tag_counts(body: &[u8]) -> Result<(Vec<u64>, u64
     Ok((segment_counts, pending_count))
 }
 
+/// One ad break on the presentation timeline, derived from typed
+/// `EXT-X-DATERANGE` SCTE-35 metadata.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HlsAdBreak {
+    /// Seconds from the presentation origin.
+    pub(crate) start: f64,
+    /// Known length, when the markers declare one.
+    pub(crate) duration: Option<f64>,
+}
+
+/// Collect ad breaks from a media playlist's SCTE-35 date ranges.
+///
+/// A break opens at `SCTE35-OUT` and closes at the matching `SCTE35-IN`
+/// (or keeps its declared duration). Positions are seconds relative to the
+/// earliest date-range start, so they line up with the media timeline.
+pub(crate) fn hls_ad_breaks(body: &[u8]) -> Vec<HlsAdBreak> {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return Vec::new();
+    };
+    let ranges = broadcast_hls::PlaylistLines::scan(text)
+        .daterange()
+        .iter()
+        .filter_map(|line| line.parse().ok())
+        .collect::<Vec<_>>();
+    let origin = ranges
+        .iter()
+        .find_map(|range| range.start())
+        .map(|start| start.timestamp());
+    let Some(origin) = origin else {
+        return Vec::new();
+    };
+    let nanos = |timestamp: jiff::Timestamp| {
+        i128::from(timestamp.as_second()) * 1_000_000_000
+            + i128::from(timestamp.subsec_nanosecond())
+    };
+    let seconds = |timestamp: jiff::Timestamp| -> f64 {
+        let delta = nanos(timestamp).saturating_sub(nanos(origin));
+        delta as f64 / 1_000_000_000.0
+    };
+    let mut breaks: Vec<HlsAdBreak> = Vec::new();
+    let mut open: Option<HlsAdBreak> = None;
+    for range in &ranges {
+        let Some(start) = range.start() else {
+            continue;
+        };
+        let start = seconds(start.timestamp());
+        let duration = range.duration().map(|duration| duration.get());
+        match range.scte35().map(|(kind, _)| kind) {
+            Some(broadcast_hls::Scte35Kind::Out) => {
+                if let Some(previous) = open.take() {
+                    breaks.push(previous);
+                }
+                open = Some(HlsAdBreak { start, duration });
+            }
+            Some(broadcast_hls::Scte35Kind::In) => {
+                // The IN tag repeats START-DATE and declares the actual end.
+                let end = range
+                    .end()
+                    .map(|end| seconds(end.timestamp()))
+                    .unwrap_or(start);
+                let break_start = open.take().map_or(start, |opened| opened.start);
+                breaks.push(HlsAdBreak {
+                    start: break_start,
+                    duration: Some((end - break_start).max(0.0)),
+                });
+            }
+            _ => {}
+        }
+    }
+    if let Some(opened) = open {
+        breaks.push(opened);
+    }
+    breaks
+}
+
 fn hls_discontinuity_epochs_from_counts(
     initial_epoch: u64,
     tag_counts: &[u64],
@@ -4535,6 +4613,8 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let playlist = parse_hls_media_playlist(body)?;
     let (discontinuity_tag_counts, _) = hls_discontinuity_tag_counts(body)?;
     let mut plan = build_hls_plan(base_url, playlist, discontinuity_tag_counts)?;
+    // Ad markers come from the source text: the localized playlist drops them.
+    plan.ad_breaks = hls_ad_breaks(body).into_boxed_slice();
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     plan.independent_segments = master_independent_segments;
     Ok(plan)
@@ -5160,6 +5240,7 @@ fn build_hls_plan(
         discontinuity_epochs: retained_epochs.into_boxed_slice(),
         media_probe: None,
         encrypted_init_maps: encrypted_init_maps.into_boxed_slice(),
+        ad_breaks: Vec::new().into_boxed_slice(),
     })
 }
 
@@ -9480,6 +9561,21 @@ one.ts
             parse_local_hls_media_playlist(&bytes).expect("finalized local playlist should parse");
         assert_eq!(parsed.segments.len(), 1);
         assert!(parsed.endlist);
+    }
+
+    #[test]
+    fn ad_breaks_pair_scte35_out_and_in() {
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",DURATION=8.0,SCTE35-OUT=0xFC\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",END-DATE=\"2026-01-01T00:00:12Z\",SCTE35-IN=0xFC\n";
+        let breaks = hls_ad_breaks(body);
+        assert_eq!(breaks.len(), 1);
+        assert!((breaks[0].start - 0.0).abs() < 1e-6, "{:?}", breaks[0]);
+        assert_eq!(breaks[0].duration, Some(8.0));
+
+        // An unpaired OUT keeps its declared duration.
+        let open = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DATERANGE:ID=\"ad2\",START-DATE=\"2026-01-01T00:00:04Z\",PLANNED-DURATION=30,SCTE35-OUT=0xFC\n";
+        let breaks = hls_ad_breaks(open);
+        assert_eq!(breaks.len(), 1);
+        assert_eq!(breaks[0].duration, None);
     }
 
     #[test]

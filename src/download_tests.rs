@@ -13257,6 +13257,71 @@ fn playlist_staged_import_requeues_a_failed_owner_with_new_entries() {
 }
 
 #[test]
+fn failed_playlist_owner_settles_queued_children_instead_of_leaving_them_waiting() {
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("playlist-fail-settles-children");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    manager.shutdown_started.set(true);
+
+    let root = tempfile::tempdir().expect("create playlist destination");
+    let destination = root.path().join("Failing playlist");
+    std::fs::create_dir(&destination).expect("create playlist folder");
+    let entry = |id: &str| crate::media_types::VideoPlaylistFile {
+        id: id.to_string(),
+        title: format!("Entry {id}"),
+        page_url: format!("https://example.com/failing-playlist/{id}"),
+        status: DownloadStatus::Queued,
+        progress: 0.0,
+        path: None,
+    };
+    let owner = manager
+        .enqueue_video_playlist_staged(crate::download::VideoPlaylistEnqueue {
+            page_url: "https://example.com/failing-playlist".to_string(),
+            title: "Failing playlist".to_string(),
+            dest_dir: destination
+                .to_str()
+                .expect("UTF-8 playlist folder")
+                .to_string(),
+            files: vec![entry("one"), entry("two")],
+            quality: "best".to_string(),
+            audio_only: false,
+            referer: None,
+        })
+        .expect("initial selection");
+    // Attempt start queues every unfinished child ("Waiting in collection").
+    manager.prepare_video_playlist_file_rows_for_attempt(&owner);
+    assert!(
+        manager
+            .items()
+            .filter(DownloadItem::is_collection_child)
+            .all(|child| child.status() == DownloadStatus::Queued)
+    );
+
+    // The collection process then fails: queued children must settle.
+    manager.finish_video_playlist_file_rows(owner.id(), DownloadStatus::Failed);
+
+    assert!(
+        manager
+            .items()
+            .filter(DownloadItem::is_collection_child)
+            .all(|child| child.status() == DownloadStatus::Failed),
+        "a failed collection must settle its queued children, not leave them waiting"
+    );
+    let Some(crate::media_types::VideoSource::Playlist { state, .. }) =
+        manager.video_source(owner.id())
+    else {
+        panic!("the owner must retain its playlist source");
+    };
+    assert!(
+        state
+            .files
+            .iter()
+            .all(|file| file.status == DownloadStatus::Failed)
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn playlist_staged_import_does_not_duplicate_identical_entry() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("playlist-dedupe");

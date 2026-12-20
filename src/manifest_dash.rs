@@ -1038,7 +1038,7 @@ fn validate_period_continuity(
             .map(|id| id.to_string())
             .filter(|id| !id.is_empty())
             .ok_or(DashError::UnsupportedPresentation)?;
-        if !current_adaptation_ids.insert(adaptation_id) {
+        if !current_adaptation_ids.insert(adaptation_id.clone()) {
             return Err(DashError::UnsupportedPresentation);
         }
 

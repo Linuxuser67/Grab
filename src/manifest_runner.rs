@@ -5420,7 +5420,7 @@ async fn fetch_hls_resources_incrementally(
     )
     .await
     .map_err(ManifestRunError::Failed)?;
-    decrypt_staged_init_maps(&plan, directory).await?;
+    decrypt_staged_init_maps(plan, directory).await?;
     let _ = complete_ready.send(());
     Ok(true)
 }

@@ -5293,17 +5293,50 @@ async fn fetch_hls_resources_incrementally(
             (resource.kind == crate::manifest::HlsResourceKind::Key).then_some(index)
         })
         .collect();
-    let init_indices: Vec<_> = plan
+    let resource_indices: std::collections::HashMap<_, _> = plan
         .resources
         .iter()
         .enumerate()
-        .filter_map(|(index, resource)| {
-            plan.encrypted_init_maps
-                .iter()
-                .any(|init| init.filename == resource.filename)
-                .then_some(index)
-        })
+        .map(|(index, resource)| (resource.filename.as_str(), index))
         .collect();
+    let init_key_indices: Vec<_> = plan
+        .encrypted_init_maps
+        .iter()
+        .map(|init| {
+            let init_index = resource_indices
+                .get(init.filename.as_str())
+                .copied()
+                .ok_or_else(|| {
+                    ManifestRunError::Failed(format!(
+                        "The encrypted HLS init map {} has no scheduled resource",
+                        init.filename
+                    ))
+                })?;
+            let key_index = resource_indices
+                .get(init.key_filename.as_str())
+                .copied()
+                .ok_or_else(|| {
+                    ManifestRunError::Failed(format!(
+                        "The encrypted HLS init map key {} has no scheduled resource",
+                        init.key_filename
+                    ))
+                })?;
+            if plan.resources[init_index].kind != HlsResourceKind::InitMap
+                || plan.resources[key_index].kind != HlsResourceKind::Key
+            {
+                return Err(ManifestRunError::Failed(
+                    "An encrypted HLS init map references resources with unexpected kinds"
+                        .to_string(),
+                ));
+            }
+            Ok((init_index, key_index))
+        })
+        .collect::<Result<_, ManifestRunError>>()?;
+    let init_indices: Vec<_> = init_key_indices
+        .iter()
+        .map(|(init_index, _)| *init_index)
+        .collect();
+    let mut decrypted_init_maps = vec![false; init_key_indices.len()];
     let mut next_to_commit = 0usize;
     let mut completed_segments = 0usize;
     let mut last_snapshot_segments = 0usize;
@@ -5352,13 +5385,21 @@ async fn fetch_hls_resources_incrementally(
                     )
                     .await?;
                     completed[index] = true;
-                    if init_indices.contains(&index) {
-                        decrypt_staged_init_map(
-                            plan,
-                            directory,
-                            &plan.resources[index].filename,
-                        )
-                        .await?;
+                    for (map_index, (init_index, key_index)) in
+                        init_key_indices.iter().enumerate()
+                    {
+                        if !decrypted_init_maps[map_index]
+                            && completed[*init_index]
+                            && completed[*key_index]
+                        {
+                            decrypt_staged_init_map(
+                                plan,
+                                directory,
+                                &plan.resources[*init_index].filename,
+                            )
+                            .await?;
+                            decrypted_init_maps[map_index] = true;
+                        }
                     }
                     while next_to_commit < resource_count && completed[next_to_commit] {
                         if plan.resources[next_to_commit].kind == crate::manifest::HlsResourceKind::Segment {

@@ -3088,7 +3088,10 @@ fn validate_hls_closed_caption_groups(
         if rendition.uri.is_some()
             || !matches!(
                 rendition.instream_id.as_ref(),
-                Some(broadcast_hls::InstreamId::Cc(1..=4) | broadcast_hls::InstreamId::Service(1..=63))
+                Some(
+                    broadcast_hls::InstreamId::Cc(1..=4)
+                        | broadcast_hls::InstreamId::Service(1..=63)
+                )
             )
         {
             return Err(ManifestError::UnsupportedPlaylist);
@@ -3237,11 +3240,9 @@ pub(crate) fn parse_hls_master_playlist(
     // compatibility), so quoted enumerated values need no pre-rewrite.
     let master_text =
         std::str::from_utf8(expanded).map_err(|_| ManifestError::UnsupportedPlaylist)?;
-    let tolerant = broadcast_hls::MasterPlaylist::parse_tolerant(
-        master_text,
-        &BROADCAST_HLS_PARSE_LIMITS,
-    )
-    .map_err(|error| ManifestError::Parse(error.to_string()))?;
+    let tolerant =
+        broadcast_hls::MasterPlaylist::parse_tolerant(master_text, &BROADCAST_HLS_PARSE_LIMITS)
+            .map_err(|error| ManifestError::Parse(error.to_string()))?;
     let autoselect_attribute_values = hls_media_autoselect_attribute_values(&tolerant)?;
     let mut master = tolerant.into_playlist();
 
@@ -6928,7 +6929,6 @@ one.ts
             "the media key resource is still fetched and staged"
         );
     }
-
 
     #[test]
     fn quoted_yes_no_enumerated_attributes_still_parse() {

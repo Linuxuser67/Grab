@@ -495,10 +495,10 @@ pub(crate) fn parse_dash_manifest_at(
     // explicitly rejected below because it signals protected media.
     let mpd = broadcast_dash::Mpd::parse_with(body.as_bytes(), &dash_parse_limits())
         .map_err(|_| DashError::Parse)?;
-    // A direct UTCTiming carries the wall clock in the manifest and is more
-    // accurate than the HTTP Date header. Network-based schemes (HEAD/GET/NTP)
-    // are the caller's job and keep the server clock.
-    let server_now = mpd
+    // A direct value may improve the response Date clock, but cached or
+    // malformed manifests must not shift the live edge by an arbitrary amount.
+    const MAX_DIRECT_UTC_TIMING_SKEW: Duration = Duration::from_secs(5 * 60);
+    let direct_utc = mpd
         .utc_timings
         .iter()
         .find(|timing| timing.scheme == broadcast_dash::utc_timing::UtcScheme::Direct)
@@ -507,7 +507,13 @@ pub(crate) fn parse_dash_manifest_at(
                 .ok()
                 .and_then(|parsed| system_time_from_timestamp(parsed.unix))
         })
-        .unwrap_or(server_now);
+        .filter(|candidate| {
+            candidate.duration_since(server_now).map_or_else(
+                |error| error.duration() <= MAX_DIRECT_UTC_TIMING_SKEW,
+                |difference| difference <= MAX_DIRECT_UTC_TIMING_SKEW,
+            )
+        });
+    let server_now = direct_utc.unwrap_or(server_now);
     let mut presentation = match mpd.kind {
         broadcast_dash::PresentationType::Static => {
             if mpd.minimum_update_period.is_some()
@@ -4187,9 +4193,9 @@ mod tests {
     </AdaptationSet>
   </Period>
 </MPD>"#;
-        // The HTTP Date clock is deliberately wrong here: the direct value
-        // must win for the live-edge arithmetic.
-        let manifest = parse_dash_manifest_at(BASE_URL, body, SystemTime::UNIX_EPOCH)
+        // A plausible direct value may refine the HTTP Date clock.
+        let http_date = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_830);
+        let manifest = parse_dash_manifest_at(BASE_URL, body, http_date)
             .expect("direct UTCTiming drives a supported dynamic presentation");
         let DashPresentation::Dynamic(dynamic) = &manifest.presentation else {
             panic!("fixture is dynamic");
@@ -4223,8 +4229,7 @@ mod tests {
             panic!("fixture is dynamic");
         };
         assert_eq!(
-            dynamic.server_now,
-            http_date,
+            dynamic.server_now, http_date,
             "a direct value outside the bounded skew must not replace the HTTP Date clock"
         );
     }

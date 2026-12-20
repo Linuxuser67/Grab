@@ -3201,6 +3201,13 @@ pub(crate) fn parse_hls_master_playlist(
         if broadcast_hls::MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).is_ok() {
             return Err(ManifestError::ExpectedMasterPlaylist);
         }
+        // Neither signature: report the parser diagnostic (kind and offset,
+        // never playlist bytes) instead of a later structural rejection.
+        if let Err(error) =
+            broadcast_hls::MasterPlaylist::parse_tolerant(text, &BROADCAST_HLS_PARSE_LIMITS)
+        {
+            return Err(ManifestError::Parse(error.to_string()));
+        }
     }
 
     // Classify first so a media playlist probed as a master retains the
@@ -3245,6 +3252,19 @@ pub(crate) fn parse_hls_master_playlist(
         broadcast_hls::MasterPlaylist::parse_tolerant(master_text, &BROADCAST_HLS_PARSE_LIMITS)
             .map_err(|error| ManifestError::Parse(error.to_string()))?;
     let autoselect_attribute_values = hls_media_autoselect_attribute_values(&tolerant)?;
+    // A tolerant read normalizes a forbidden CLOSED-CAPTIONS URI away; the
+    // original wire attributes still carry it, so check them before the model.
+    if (0..tolerant.media.len()).any(|index| {
+        tolerant.media[index].media_type == MediaType::ClosedCaptions
+            && tolerant.media_source(index).is_some_and(|source| {
+                source
+                    .attrs()
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("URI"))
+            })
+    }) {
+        return Err(ManifestError::UnsupportedPlaylist);
+    }
     let mut master = tolerant.into_playlist();
 
     reject_unsupported_hls_semantic_tags(master.extra_tags.iter().filter_map(|tag| {

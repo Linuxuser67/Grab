@@ -1099,7 +1099,14 @@ pub(crate) fn guard_output_folder(
     if parent != dest {
         return Ok(folder);
     }
-    crate::file_names::create_guarded_dir(dest, &leaf.to_string_lossy())
+    // Validate the queued parent now; the backend creates the folder on its
+    // first write, so an empty or failed torrent leaves nothing behind. An
+    // existing entry is still deduped past a planted symlink or reused.
+    dest.canonicalize()?;
+    if folder.symlink_metadata().is_ok() {
+        return crate::file_names::create_guarded_dir(dest, &leaf.to_string_lossy());
+    }
+    Ok(folder)
 }
 
 /// Two or more files means the torrent downloads into its own folder.

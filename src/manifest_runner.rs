@@ -11298,7 +11298,7 @@ segment-2.m4s
         let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S">
   <Period duration="PT10S">
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate timescale="1" duration="5" initialization="init.mp4" media="seg-$Number$.m4s"/>
       <Representation id="v1" bandwidth="1000000" codecs="avc1.64001f"/>
     </AdaptationSet>
@@ -11464,7 +11464,7 @@ segment-2.m4s
         let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S">
   <Period duration="PT10S">
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="5" media="video-$Number$.m4s"/>
       <Representation id="v1" bandwidth="1000000" width="1280" height="720" codecs="avc1.64001f"/>
     </AdaptationSet>

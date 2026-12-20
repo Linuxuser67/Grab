@@ -427,6 +427,7 @@ fn dash_parse_limits() -> broadcast_dash::limits::Limits {
     broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded)
         .with_max_elements(200_000)
         .with_max_attribute_bytes(1 << 20)
+        .with_max_timeline_entries(200_000)
 }
 
 #[cfg(test)]

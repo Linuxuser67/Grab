@@ -868,7 +868,7 @@ pub(crate) fn parse_dash_manifest_at(
                     .lang
                     .clone()
                     .or_else(|| adaptation.lang.clone());
-                let label_for_language = |labels: &[dash_mpd_core::Label]| {
+                let label_for_language = |labels: &[broadcast_dash::Label]| {
                     let matching = language.as_deref().and_then(|language| {
                         labels.iter().find(|label| {
                             label.lang.as_deref().is_some_and(|label_language| {
@@ -1009,8 +1009,8 @@ const DASH_PERIOD_CONNECTIVITY_SCHEME: &str = "urn:mpeg:dash:period-connectivity
 
 /// Require DASH-IF period continuity, associated assets, and stable track identities.
 fn validate_period_continuity(
-    previous: &dash_mpd_core::Period,
-    current: &dash_mpd_core::Period,
+    previous: &broadcast_dash::Period,
+    current: &broadcast_dash::Period,
     previous_period_id: &str,
 ) -> Result<(), DashError> {
     if previous.adaptations.len() != current.adaptations.len()
@@ -1626,7 +1626,7 @@ fn is_single_file_media_url(url: &Url, manifest_url: &Url) -> bool {
 /// is deliberately left to a later selection layer instead of silently guessing.
 fn resolve_base_url(
     base_url: Url,
-    candidates: &[dash_mpd_core::BaseURL],
+    candidates: &[broadcast_dash::BaseUrl],
 ) -> Result<Url, DashError> {
     let mut values = candidates
         .iter()
@@ -1661,7 +1661,7 @@ fn resolve_base_url(
 
 /// Sum finite BaseURL availability offsets across the selected URL hierarchy.
 fn effective_base_url_availability_offset<'a>(
-    levels: impl IntoIterator<Item = &'a [dash_mpd_core::BaseURL]>,
+    levels: impl IntoIterator<Item = &'a [broadcast_dash::BaseUrl]>,
     is_dynamic: bool,
 ) -> Result<Duration, DashError> {
     let mut total = Duration::ZERO;
@@ -1681,8 +1681,8 @@ fn effective_base_url_availability_offset<'a>(
 }
 
 fn has_trick_mode_properties(
-    essential_properties: &[dash_mpd_core::EssentialProperty],
-    supplemental_properties: &[dash_mpd_core::SupplementalProperty],
+    essential_properties: &[broadcast_dash::Descriptor],
+    supplemental_properties: &[broadcast_dash::Descriptor],
 ) -> bool {
     essential_properties
         .iter()
@@ -1773,9 +1773,9 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
 }
 
 fn effective_addressing(
-    period: &dash_mpd_core::Period,
-    adaptation: &dash_mpd_core::AdaptationSet,
-    representation: &dash_mpd_core::Representation,
+    period: &broadcast_dash::Period,
+    adaptation: &broadcast_dash::AdaptationSet,
+    representation: &broadcast_dash::Representation,
     period_duration: Duration,
     is_dynamic: bool,
     segment_list_presentation_time_offset: u64,
@@ -1884,7 +1884,7 @@ fn effective_addressing(
 }
 
 fn effective_template(
-    levels: &[Option<&dash_mpd_core::SegmentTemplate>],
+    levels: &[Option<&broadcast_dash::SegmentTemplate>],
     period_duration: Duration,
     is_dynamic: bool,
 ) -> Result<DashTemplate, DashError> {
@@ -2053,7 +2053,7 @@ fn effective_template(
 }
 
 fn effective_list(
-    levels: &[Option<&dash_mpd_core::SegmentList>],
+    levels: &[Option<&broadcast_dash::SegmentList>],
     is_dynamic: bool,
     presentation_time_offset: u64,
 ) -> Result<DashList, DashError> {
@@ -5607,7 +5607,11 @@ mod tests {
   </Period>
 </MPD>"#;
 
-        let parsed_subset = dash_mpd_core::parse(subset).expect("Subset fixture MPD should parse");
+        let parsed_subset = broadcast_dash::Mpd::parse_with(
+            subset,
+            &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
+        )
+        .expect("Subset fixture MPD should parse");
         assert_eq!(parsed_subset.periods[0].subsets.len(), 1);
         assert_eq!(
             parse_dash_manifest(BASE_URL, subset).err(),
@@ -5615,7 +5619,11 @@ mod tests {
         );
 
         let parsed_preselection =
-            dash_mpd_core::parse(preselection).expect("Preselection fixture MPD should parse");
+            broadcast_dash::Mpd::parse_with(
+            preselection,
+            &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
+        )
+        .expect("Preselection fixture MPD should parse");
         assert_eq!(parsed_preselection.periods[0].pre_selections.len(), 1);
         assert_eq!(
             parse_dash_manifest(BASE_URL, preselection).err(),

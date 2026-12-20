@@ -2686,6 +2686,28 @@ pub(crate) struct HlsAdBreak {
     pub(crate) duration: Option<f64>,
 }
 
+/// Format ad breaks as an `FFMETADATA1` chapter list for FFmpeg.
+///
+/// Breaks without a known end are dropped: a chapter needs both bounds.
+pub(crate) fn chapter_metadata(breaks: &[HlsAdBreak]) -> String {
+    let mut output = String::from(";FFMETADATA1\n");
+    let title = gettext("Advertisement");
+    for ad in breaks {
+        let start_ms = (ad.start.max(0.0) * 1000.0).round() as u64;
+        let Some(duration) = ad.duration else {
+            continue;
+        };
+        let end_ms = start_ms.saturating_add((duration.max(0.0) * 1000.0).round() as u64);
+        if end_ms <= start_ms {
+            continue;
+        }
+        output.push_str(&format!(
+            "[CHAPTER]\nTIMEBASE=1/1000\nSTART={start_ms}\nEND={end_ms}\ntitle={title}\n"
+        ));
+    }
+    output
+}
+
 /// Collect ad breaks from a media playlist's SCTE-35 date ranges.
 ///
 /// A break opens at `SCTE35-OUT` and closes at the matching `SCTE35-IN`
@@ -9561,6 +9583,23 @@ one.ts
             parse_local_hls_media_playlist(&bytes).expect("finalized local playlist should parse");
         assert_eq!(parsed.segments.len(), 1);
         assert!(parsed.endlist);
+    }
+
+    #[test]
+    fn chapter_metadata_bounds_each_ad_break() {
+        let breaks = [
+            HlsAdBreak { start: 4.0, duration: Some(8.0) },
+            HlsAdBreak { start: 30.5, duration: None },
+            HlsAdBreak { start: 40.0, duration: Some(0.0) },
+        ];
+        let metadata = chapter_metadata(&breaks);
+        assert!(metadata.starts_with(";FFMETADATA1\n"));
+        assert!(metadata.contains("[CHAPTER]\nTIMEBASE=1/1000\nSTART=4000\nEND=12000\n"));
+        assert_eq!(
+            metadata.matches("[CHAPTER]").count(),
+            1,
+            "unbounded and empty breaks are dropped: {metadata}"
+        );
     }
 
     #[test]

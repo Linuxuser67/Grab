@@ -2767,11 +2767,8 @@ mod tests {
         );
         assert_eq!(plan.local_playlist.segments.len(), 3);
         assert!(
-            plan.local_playlist.segments[1]
-                .pre_tags
-                .iter()
-                .any(|tag| tag.starts_with("#EXT-X-GAP")),
-            "the staged gap segment carries EXT-X-GAP for restore"
+            plan.local_playlist.segments[1].gap,
+            "the typed staged gap segment carries EXT-X-GAP for restore"
         );
         let segment_resources = plan
             .resources
@@ -2920,11 +2917,8 @@ mod tests {
             )
         );
         assert!(
-            plan.local_playlist.segments[1]
-                .pre_tags
-                .iter()
-                .any(|tag| tag.starts_with("#EXT-X-GAP")),
-            "the staged gap part carries EXT-X-GAP for restore"
+            plan.local_playlist.segments[1].gap,
+            "the typed staged gap part carries EXT-X-GAP for restore"
         );
     }
 

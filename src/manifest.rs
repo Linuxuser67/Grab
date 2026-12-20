@@ -1252,9 +1252,14 @@ impl HlsLiveAccumulator {
             .iter()
             .any(|segment| segment.map.is_some());
         let segment_keys = resolved_hls_segment_keys(&playlist)?;
-        let has_key_state = segment_keys.iter().any(Option::is_some);
+        let has_key_declaration = playlist.segments.iter().any(|segment| {
+            segment
+                .pre_tags
+                .iter()
+                .any(|tag| tag.starts_with("#EXT-X-KEY:"))
+        });
         let reject = match provenance {
-            JournalProvenance::Legacy => has_initialization_map && has_key_state,
+            JournalProvenance::Legacy => has_initialization_map && has_key_declaration,
             JournalProvenance::StampedClearMap => false,
             JournalProvenance::StampedEncryptedMap => has_initialization_map,
         };
@@ -1369,9 +1374,7 @@ impl HlsLiveAccumulator {
         }
         // Preserve an explicit version as a floor while ensuring the typed
         // renderer can emit every feature present in the retained journal.
-        playlist.version = playlist
-            .version
-            .max(playlist.computed_version().unwrap_or_default());
+        playlist.version = playlist.version.max(3).max(playlist.computed_version().unwrap_or_default());
 
         let has_retained_gap = playlist.segments.iter().any(|segment| segment.gap);
         let has_source_sequence_gap = standard_live_playlist_has_sequence_gap(&playlist);
@@ -1794,9 +1797,7 @@ impl HlsLiveAccumulator {
         committed_epochs.extend(update.new_segment_epochs.iter().copied());
         // broadcast-hls derives the required version from the typed content.
         // Preserve any larger explicit version already selected for the journal.
-        playlist.version = playlist
-            .version
-            .max(playlist.computed_version().unwrap_or_default());
+        playlist.version = playlist.version.max(3).max(playlist.computed_version().unwrap_or_default());
 
         // Validate the bounded serialized result before mutating the accumulator.
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
@@ -4625,9 +4626,31 @@ fn insert_pending_hls_map_pre_tag(
     segment.pre_tags.insert(insert_at, map_tag);
 }
 
+fn render_localized_hls_map_tag(map: &SharedMap) -> Result<String, ManifestError> {
+    let duration = broadcast_hls::DecimalSeconds::new(1.0)
+        .map_err(|_| ManifestError::InvalidDuration)?;
+    let playlist = MediaPlaylist {
+        segments: vec![MediaSegment {
+            uri: "map-render-placeholder.m4s".to_string(),
+            duration,
+            map: Some(map.clone()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let rendered = playlist
+        .render_segment(0)
+        .map_err(|_| ManifestError::Serialize)?;
+    rendered
+        .lines()
+        .find(|line| line.starts_with("#EXT-X-MAP:"))
+        .map(str::to_owned)
+        .ok_or(ManifestError::UnsupportedPlaylist)
+}
+
 fn replace_local_hls_map_tag(
     segment: &mut MediaSegment,
-    filename: &str,
+    map: &SharedMap,
 ) -> Result<(), ManifestError> {
     let Some(tag) = segment
         .pre_tags
@@ -4637,19 +4660,7 @@ fn replace_local_hls_map_tag(
     else {
         return Ok(());
     };
-    let Some(uri_start) = tag.find("URI=") else {
-        return Err(ManifestError::UnsupportedPlaylist);
-    };
-    let value_start = uri_start + "URI=".len();
-    if !tag[value_start..].starts_with('"') {
-        return Err(ManifestError::UnsupportedPlaylist);
-    }
-    let value_start = value_start + 1;
-    let Some(value_end_relative) = tag[value_start..].find('"') else {
-        return Err(ManifestError::UnsupportedPlaylist);
-    };
-    let value_end = value_start + value_end_relative;
-    tag.replace_range(value_start..value_end, filename);
+    *tag = render_localized_hls_map_tag(map)?;
     Ok(())
 }
 
@@ -4666,6 +4677,27 @@ fn build_hls_plan(
     mut playlist: MediaPlaylist,
     discontinuity_tag_counts: Vec<u64>,
 ) -> Result<HlsPlan, ManifestError> {
+    let has_ll_parts = playlist
+        .segments
+        .iter()
+        .any(|segment| !segment.parts.is_empty());
+    let unhandled_ll_tag = if playlist.skip.is_some() {
+        Some("#EXT-X-SKIP")
+    } else if has_ll_parts {
+        Some("#EXT-X-PART")
+    } else if playlist.open_segment.is_some() {
+        Some("LL-HLS open segment")
+    } else if !playlist.rendition_reports.is_empty() {
+        Some("#EXT-X-RENDITION-REPORT")
+    } else if playlist.low_latency.is_some() {
+        Some("#EXT-X-SERVER-CONTROL/#EXT-X-PART-INF")
+    } else {
+        None
+    };
+    if let Some(tag) = unhandled_ll_tag {
+        return Err(ManifestError::UnsupportedPlaylistFeature(tag.to_string()));
+    }
+
     if let Some(start) = playlist.start.as_ref()
         && !start.time_offset.get().is_finite()
     {
@@ -4716,6 +4748,9 @@ fn build_hls_plan(
             .map(|tag| hls_extension_tag_name(tag)),
     )?;
     playlist.extra_tags.clear();
+    for segment in &mut playlist.segments {
+        segment.bitrate = None;
+    }
 
     let mut resources = Vec::with_capacity(playlist.segments.len());
     let mut retained_url_bytes = 0usize;
@@ -4895,8 +4930,8 @@ fn build_hls_plan(
             };
             let localized =
                 localized_hls_map(active_map.as_ref().expect("active map"), filename.clone());
+            replace_local_hls_map_tag(segment, &localized)?;
             segment.map = Some(localized);
-            replace_local_hls_map_tag(segment, &filename)?;
         } else {
             segment.map = None;
         }
@@ -5035,9 +5070,7 @@ fn build_hls_plan(
         playlist.target_duration = rounded_target_duration as u32;
     }
     playlist.start = None;
-    playlist.version = playlist
-        .version
-        .max(playlist.computed_version().unwrap_or_default());
+    playlist.version = playlist.version.max(3).max(playlist.computed_version().unwrap_or_default());
     playlist.playlist_type = Some(PlaylistType::Vod);
     playlist.endlist = true;
 
@@ -5059,7 +5092,7 @@ fn build_hls_plan(
 }
 
 fn minimum_hls_playlist_version(playlist: &MediaPlaylist) -> usize {
-    usize::from(playlist.computed_version().unwrap_or_default())
+    usize::from(playlist.computed_version().unwrap_or(3).max(3))
 }
 
 fn is_valid_https_resource_url(url: &Url) -> bool {

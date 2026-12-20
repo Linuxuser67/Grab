@@ -4036,7 +4036,7 @@ fn validate_rfc8216_playlist_structure(
         if playlist_kind == HlsPlaylistKind::Media
             && tag == b"#EXT-X-MAP"
             && let Some(method) = active_key_method.as_deref()
-            && !method.eq_ignore_ascii_case(b"NONE")
+            && method != b"NONE"
         {
             // RFC 8216bis §4.4.4.5 allows an encrypted Media Initialization
             // Section only for identity AES-128 with an explicit IV; every
@@ -4047,7 +4047,8 @@ fn validate_rfc8216_playlist_structure(
                 .split(|byte| *byte == b'\n')
                 .map(|line| line.trim_ascii())
                 .any(|line| line == b"#EXT-X-ENDLIST");
-            if !method.eq_ignore_ascii_case(b"AES-128")
+            // METHOD is a case-sensitive enumerated-string.
+            if method != b"AES-128"
                 || !active_key_has_iv
                 || !complete_presentation
             {
@@ -9577,9 +9578,22 @@ segment-a.m4s
 segment-b.m4s
 #EXT-X-ENDLIST
 "#;
+        let rotated = plan_hls_media_playlist(BASE_URL, rotated_key_before_map)
+            .expect("the MAP follows the rotated key");
+        let rotated_local = String::from_utf8(
+            rotated
+                .local_playlist_bytes()
+                .expect("serialize the rotated-key playlist"),
+        )
+        .expect("localized playlist is UTF-8");
+        let rotated_key_line = rotated_local
+            .lines()
+            .find(|line| line.starts_with("#EXT-X-KEY:"))
+            .expect("the rotated media key is kept");
+        assert_eq!(rotated.encrypted_init_maps.len(), 1);
         assert!(
-            plan_hls_media_playlist(BASE_URL, rotated_key_before_map).is_ok(),
-            "the MAP follows the rotated key, so it is decrypted with key-b"
+            rotated_key_line.contains(&rotated.encrypted_init_maps[0].key_filename),
+            "the init is decrypted with the key active at its MAP (key-b), not key-a"
         );
 
         let map_before_key_rotation = br#"#EXTM3U

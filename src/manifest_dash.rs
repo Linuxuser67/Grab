@@ -858,8 +858,8 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = representation.common.width.or(adaptation.width);
-                let height = representation.common.height.or(adaptation.height);
+                let width = representation.common.width.or(adaptation.common.width);
+                let height = representation.common.height.or(adaptation.common.height);
                 let codecs = representation
                     .common.codecs
                     .clone()
@@ -882,7 +882,7 @@ pub(crate) fn parse_dash_manifest_at(
                                 None
                             }
                         })
-                        .map(|label| label.content.clone())
+                        .map(|label| label.text.clone())
                 };
                 let label = label_for_language(&[])
                     .or_else(|| label_for_language(&adaptation.labels));
@@ -1064,11 +1064,10 @@ fn validate_period_continuity(
         let mut previous_representation_ids =
             std::collections::HashSet::with_capacity(previous_adaptation.representations.len());
         for representation in &previous_adaptation.representations {
-            let id = representation
-                .id
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .ok_or(DashError::UnsupportedPresentation)?;
+            let id = representation.id.as_str();
+            if id.is_empty() {
+                return Err(DashError::UnsupportedPresentation);
+            }
             if !previous_representation_ids.insert(id) {
                 return Err(DashError::UnsupportedPresentation);
             }
@@ -1924,11 +1923,7 @@ fn effective_template(
             .or(availability_time_complete);
 
         if let Some(duration) = template.multi.duration {
-            if !duration.is_finite()
-                || duration <= 0.0
-                || duration.fract() != 0.0
-                || duration >= u64::MAX as f64
-            {
+            if duration == 0 {
                 return Err(DashError::InvalidSegment);
             }
             duration_ticks = Some(duration as u64);
@@ -2072,7 +2067,7 @@ fn effective_list(
         }
         if list.multi.base.index_range.is_some()
             || list.multi.base.index_range_exact == Some(true)
-            || list.xlink.href.is_some()
+            || list.xlink.is_some()
             || list.multi.bitstream_switching.is_some()
         {
             return Err(DashError::UnsupportedAddressing);

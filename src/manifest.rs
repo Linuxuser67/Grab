@@ -2742,19 +2742,24 @@ pub(crate) fn hls_chapters(body: &[u8]) -> Vec<HlsChapter> {
         .iter()
         .filter_map(|line| line.parse().ok())
         .collect::<Vec<_>>();
-    let origin = ranges
-        .iter()
-        .find_map(|range| range.start())
-        .map(|start| start.timestamp());
-    let Some(origin) = origin else {
+    let Some(origin) = playlist
+        .segments
+        .first()
+        .and_then(|segment| segment.program_date_time.as_ref())
+        .and_then(|program_date_time| {
+            chrono::DateTime::parse_from_rfc3339(&program_date_time.render()).ok()
+        })
+    else {
         return Vec::new();
     };
+    let origin_nanos = i128::from(origin.timestamp()) * 1_000_000_000
+        + i128::from(origin.timestamp_subsec_nanos());
     let nanos = |timestamp: jiff::Timestamp| {
         i128::from(timestamp.as_second()) * 1_000_000_000
             + i128::from(timestamp.subsec_nanosecond())
     };
     let seconds = |timestamp: jiff::Timestamp| -> f64 {
-        let delta = nanos(timestamp).saturating_sub(nanos(origin));
+        let delta = nanos(timestamp).saturating_sub(origin_nanos);
         delta as f64 / 1_000_000_000.0
     };
     let advertisement = gettextrs::gettext("Advertisement");
@@ -4637,10 +4642,11 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
             discontinuity_tag_counts.drain(..skip);
         }
     }
+    // Ad markers come from the source text: the localized playlist drops them.
+    let chapters = hls_chapters(body, &playlist);
     let mut plan = build_hls_plan(base_url, playlist, discontinuity_tag_counts)?;
     plan.declared_bitrate_kbps = declared_bitrate_kbps;
-    // Ad markers come from the source text: the localized playlist drops them.
-    plan.chapters = hls_chapters(body).into_boxed_slice();
+    plan.chapters = chapters.into_boxed_slice();
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
     plan.independent_segments = master_independent_segments;
     Ok(plan)
@@ -9644,17 +9650,22 @@ one.ts
         );
     }
 
+    fn hls_chapters_for_test(body: &[u8]) -> Vec<HlsChapter> {
+        let playlist = parse_hls_media_playlist(body).expect("parse chapter fixture playlist");
+        hls_chapters(body, &playlist)
+    }
+
     #[test]
     fn chapters_pair_scte35_out_and_in() {
         let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:4,\nsegment.ts\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",DURATION=8.0,SCTE35-OUT=0xFC\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",END-DATE=\"2026-01-01T00:00:12Z\",SCTE35-IN=0xFC\n";
-        let breaks = hls_chapters(body);
+        let breaks = hls_chapters_for_test(body);
         assert_eq!(breaks.len(), 1);
         assert!((breaks[0].start - 4.0).abs() < 1e-6, "{:?}", breaks[0]);
         assert_eq!(breaks[0].duration, Some(8.0));
 
         // An unpaired OUT keeps its declared duration.
-        let open = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DATERANGE:ID=\"ad2\",START-DATE=\"2026-01-01T00:00:04Z\",PLANNED-DURATION=30,SCTE35-OUT=0xFC\n";
-        let breaks = hls_chapters(open);
+        let open = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:4,\nsegment.ts\n#EXT-X-DATERANGE:ID=\"ad2\",START-DATE=\"2026-01-01T00:00:04Z\",PLANNED-DURATION=30,SCTE35-OUT=0xFC\n";
+        let breaks = hls_chapters_for_test(open);
         assert_eq!(breaks.len(), 1);
         assert_eq!(breaks[0].duration, None);
     }
@@ -9668,7 +9679,7 @@ one.ts
 first.ts
 #EXT-X-DATERANGE:ID="chapter",CLASS="Scene",START-DATE="2026-01-01T00:02:00Z",DURATION=8
 "#;
-        let chapters = hls_chapters(anchored);
+        let chapters = hls_chapters_for_test(anchored);
         assert_eq!(chapters.len(), 1);
         assert!((chapters[0].start - 120.0).abs() < 1e-6);
 
@@ -9679,7 +9690,7 @@ first.ts
 #EXT-X-DATERANGE:ID="chapter",CLASS="Scene",START-DATE="2026-01-01T00:02:00Z",DURATION=8
 "#;
         assert!(
-            hls_chapters(unanchored).is_empty(),
+            hls_chapters_for_test(unanchored).is_empty(),
             "date ranges without a first-segment PROGRAM-DATE-TIME have no media-time origin"
         );
     }

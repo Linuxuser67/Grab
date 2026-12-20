@@ -1252,12 +1252,14 @@ impl HlsLiveAccumulator {
             .iter()
             .any(|segment| segment.map.is_some());
         let segment_keys = resolved_hls_segment_keys(&playlist)?;
-        let has_key_declaration = playlist.segments.iter().any(|segment| {
-            segment
-                .pre_tags
-                .iter()
-                .any(|tag| tag.starts_with("#EXT-X-KEY:"))
-        });
+        // The canonical typed parser resolves METHOD=NONE to no active key
+        // and may not retain the reset as a segment key. Legacy journals need
+        // the raw declaration because it is evidence that the MAP key scope
+        // cannot be proven from the localized playlist.
+        let has_key_declaration = body
+            .split(|byte| *byte == b'\n')
+            .map(|line| line.trim_ascii())
+            .any(|line| line.starts_with(b"#EXT-X-KEY:"));
         let reject = match provenance {
             JournalProvenance::Legacy => has_initialization_map && has_key_declaration,
             JournalProvenance::StampedClearMap => false,

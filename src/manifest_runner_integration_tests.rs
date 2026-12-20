@@ -2561,8 +2561,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
     let local = tokio::fs::read(video_dir.join("local.m3u8"))
         .await
         .expect("read last committed live playlist");
-    let playlist =
-        parse_local_playlist(&local);
+    let playlist = parse_local_playlist(&local);
     assert_eq!(playlist.segments.len(), 1);
     assert_eq!(track.accumulator.segment_count(), 1);
     assert_eq!(

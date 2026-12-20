@@ -723,7 +723,7 @@ pub(crate) fn parse_dash_manifest_at(
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_LANG_BYTES)
                 || adaptation
                     .id
-                    .as_deref()
+                    .map(|id| id.to_string()).as_deref().map(str::to_owned).as_deref()
                     .is_some_and(|value| value.len() > MAX_ADAPTATION_ID_BYTES)
                 || adaptation
                     .labels
@@ -858,14 +858,14 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = representation.common.common.width.or(adaptation.width);
-                let height = representation.common.common.height.or(adaptation.height);
+                let width = representation.common.width.or(adaptation.width);
+                let height = representation.common.height.or(adaptation.height);
                 let codecs = representation
                     .common.codecs
                     .clone()
                     .or_else(|| adaptation.common.codecs.clone());
                 let language = representation
-                    .lang
+                    .common.lang
                     .clone()
                     .or_else(|| adaptation.lang.clone());
                 let label_for_language = |labels: &[broadcast_dash::Label]| {
@@ -890,7 +890,7 @@ pub(crate) fn parse_dash_manifest_at(
                 let label = label_for_language(&representation.Label)
                     .or_else(|| label_for_language(&adaptation.labels));
                 let identity = RepresentationIdentity {
-                    id: representation_id.as_deref(),
+                    id: Some(representation_id.as_str()),
                     kind,
                     bandwidth: Some(bandwidth),
                     width,
@@ -1025,7 +1025,7 @@ fn validate_period_continuity(
     for adaptation in &previous.adaptation_sets {
         let id = adaptation
             .id
-            .as_deref()
+            .map(|id| id.to_string())
             .filter(|id| !id.is_empty())
             .ok_or(DashError::UnsupportedPresentation)?;
         if previous_adaptations.insert(id, adaptation).is_some() {
@@ -1038,7 +1038,7 @@ fn validate_period_continuity(
     for adaptation in &current.adaptation_sets {
         let adaptation_id = adaptation
             .id
-            .as_deref()
+            .map(|id| id.to_string())
             .filter(|id| !id.is_empty())
             .ok_or(DashError::UnsupportedPresentation)?;
         if !current_adaptation_ids.insert(adaptation_id) {
@@ -1082,7 +1082,7 @@ fn validate_period_continuity(
         for representation in &adaptation.representations {
             let id = representation
                 .id
-                .as_deref()
+                .as_str()
                 .filter(|id| !id.is_empty())
                 .ok_or(DashError::UnsupportedPresentation)?;
             if !current_representation_ids.insert(id) || !previous_representation_ids.contains(id) {
@@ -1979,7 +1979,7 @@ fn effective_template(
     let initialization = if let Some(template) = initialization_template {
         Some(DashInitialization::Template(template))
     } else if let Some(element) = initialization_element {
-        let range = element.range.as_deref().map(parse_byte_range).transpose()?;
+        let range = element.range.map(|range| range.to_string()).map(parse_byte_range).transpose()?;
         Some(DashInitialization::Resource {
             url: element.source_url,
             range,
@@ -2005,7 +2005,7 @@ fn effective_template(
                 .iter()
                 .map(|entry| {
                     if entry.d == 0
-                        || entry.r.is_some_and(|repeat| repeat < -1)
+                        || entry.r < -1
                         || entry.n.is_some()
                         || entry.k.is_some()
                     {
@@ -2014,7 +2014,7 @@ fn effective_template(
                     Ok(DashTimelineEntry {
                         start: entry.t,
                         duration: entry.d,
-                        repeat: entry.r.unwrap_or(0),
+                        repeat: entry.r,
                     })
                 })
                 .collect::<Result<Vec<_>, DashError>>()
@@ -2086,7 +2086,7 @@ fn effective_list(
         if let Some(element) = &list.multi.base.initialization {
             initialization = Some(DashInitialization::Resource {
                 url: element.source_url.clone(),
-                range: element.range.as_deref().map(parse_byte_range).transpose()?,
+                range: element.range.map(|range| range.to_string()).map(parse_byte_range).transpose()?,
             });
         }
 
@@ -2138,7 +2138,7 @@ fn effective_list(
                 .iter()
                 .map(|entry| {
                     if entry.d == 0
-                        || entry.r.is_some_and(|repeat| repeat != 0)
+                        || entry.r != 0
                         || entry.n.is_some()
                         || entry.k.is_some()
                     {

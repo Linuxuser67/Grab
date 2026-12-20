@@ -595,7 +595,7 @@ pub(crate) fn parse_dash_manifest_at(
                         .any(|(adaptation, metadata)| {
                             adaptation.representations.len() != metadata.len()
                                 || adaptation.representations.iter().zip(metadata).any(
-                                    |(representation, metadata)| representation.id != metadata.id,
+                                    |(representation, metadata)| Some(representation.id.as_str()) != metadata.id.as_deref(),
                                 )
                         })
             })
@@ -728,7 +728,7 @@ pub(crate) fn parse_dash_manifest_at(
                 || adaptation
                     .labels
                     .iter()
-                    .any(|label| label.content.len() > MAX_ADAPTATION_LABEL_BYTES)
+                    .any(|label| label.text.len() > MAX_ADAPTATION_LABEL_BYTES)
                 || adaptation_base.as_str().len() > MAX_BASE_URL_BYTES
             {
                 continue;
@@ -742,7 +742,7 @@ pub(crate) fn parse_dash_manifest_at(
                 let representation_is_main = representation_role_metadata.is_main;
                 let representation_is_forced_subtitle =
                     representation_role_metadata.is_forced_subtitle;
-                if representation.xlink.is_some() || !representation.content_protections.is_empty() {
+                if !representation.content_protections.is_empty() {
                     return Err(DashError::UnsupportedPresentation);
                 }
                 if has_trick_mode_properties(
@@ -858,14 +858,14 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = representation.common.common.width.or(adaptation.width);
-                let height = representation.common.common.height.or(adaptation.height);
+                let width = representation.common.width.or(adaptation.width);
+                let height = representation.common.height.or(adaptation.height);
                 let codecs = representation
                     .common.codecs
                     .clone()
                     .or_else(|| adaptation.common.codecs.clone());
                 let language = representation
-                    .common.lang
+                    .clone()
                     .clone()
                     .or_else(|| adaptation.lang.clone());
                 let label_for_language = |labels: &[broadcast_dash::Label]| {
@@ -887,7 +887,7 @@ pub(crate) fn parse_dash_manifest_at(
                         })
                         .map(|label| label.content.clone())
                 };
-                let label = label_for_language(&representation.labels)
+                let label = label_for_language(&[])
                     .or_else(|| label_for_language(&adaptation.labels));
                 let identity = RepresentationIdentity {
                     id: Some(representation_id.as_str()),
@@ -1069,7 +1069,7 @@ fn validate_period_continuity(
         for representation in &previous_adaptation.representations {
             let id = representation
                 .id
-                .as_deref()
+                .as_str()
                 .filter(|id| !id.is_empty())
                 .ok_or(DashError::UnsupportedPresentation)?;
             if !previous_representation_ids.insert(id) {
@@ -1781,7 +1781,7 @@ fn effective_addressing(
     segment_list_presentation_time_offset: u64,
     retained_total: &mut usize,
 ) -> Result<DashAddressing, DashError> {
-    if representation.segment.base.info.representation_index.is_some() {
+    if representation.segment.base.as_ref().is_some_and(|base| base.info.representation_index.is_some()) {
         // Indexed addressing is not part of the native profile.
         return Err(DashError::UnsupportedAddressing);
     }
@@ -1814,7 +1814,7 @@ fn effective_addressing(
             // An index (SIDX) or a separate Initialization resource turns the
             // single-file representation into an indexed one: fall back to
             // yt-dlp instead of fetching ranges natively.
-            if base.info.timescale == Some(0)
+            if base.info.timescale.is_some_and(|timescale| timescale.get() == 0)
                 || base.info.index_range.is_some()
                 || base.info.index_range_exact.is_some()
                 || base.info.representation_index.is_some()
@@ -1825,7 +1825,7 @@ fn effective_addressing(
                 || base.info.availability_time_complete == Some(false)
                 || base.info.ept_delta.is_some_and(|delta| delta != 0)
                 || base.info.pd_delta.is_some_and(|delta| delta != 0)
-                || base.failover_content.is_some()
+
             {
                 return Err(DashError::UnsupportedAddressing);
             }
@@ -1834,7 +1834,7 @@ fn effective_addressing(
             presentation_time_offset = base.info.presentation_time_offset.or(presentation_time_offset);
         }
         return Ok(DashAddressing::Base(DashBase {
-            timescale: timescale.unwrap_or(1),
+            timescale: timescale.map_or(1, |timescale| u64::from(timescale.get())),
             presentation_time_offset: presentation_time_offset.unwrap_or(0),
         }));
     }
@@ -1906,7 +1906,7 @@ fn effective_template(
             || template.multi.base.index_range_exact == Some(true)
             || template.multi.base.representation_index.is_some()
             || template.bitstreamSwitching.is_some()
-            || template.failover_content.is_some()
+
             || template.eptDelta.is_some_and(|delta| delta != 0)
             || template.pbDelta.is_some_and(|delta| delta != 0)
             || template.BitstreamSwitching.is_some()
@@ -1979,7 +1979,7 @@ fn effective_template(
     let initialization = if let Some(template) = initialization_template {
         Some(DashInitialization::Template(template))
     } else if let Some(element) = initialization_element {
-        let range = element.range.map(|range| range.to_string()).map(parse_byte_range).transpose()?;
+        let range = element.range.map(|range| range.to_string()).map(|range| parse_byte_range(&range)).transpose()?;
         Some(DashInitialization::Resource {
             url: element.source_url,
             range,
@@ -2004,7 +2004,7 @@ fn effective_template(
             entries
                 .iter()
                 .map(|entry| {
-                    if entry.d == 0
+                    if entry.d.is_none_or(|duration| duration == 0)
                         || entry.r < -1
                         || entry.n.is_some()
                         || entry.k.is_some()
@@ -2013,7 +2013,7 @@ fn effective_template(
                     }
                     Ok(DashTimelineEntry {
                         start: entry.t,
-                        duration: entry.d,
+                        duration: entry.d.unwrap_or(0),
                         repeat: entry.r,
                     })
                 })
@@ -2086,7 +2086,7 @@ fn effective_list(
         if let Some(element) = &list.multi.base.initialization {
             initialization = Some(DashInitialization::Resource {
                 url: element.source_url.clone(),
-                range: element.range.map(|range| range.to_string()).map(parse_byte_range).transpose()?,
+                range: element.range.map(|range| range.to_string()).map(|range| parse_byte_range(&range)).transpose()?,
             });
         }
 
@@ -2137,7 +2137,7 @@ fn effective_list(
             entries
                 .iter()
                 .map(|entry| {
-                    if entry.d == 0
+                    if entry.d.is_none_or(|duration| duration == 0)
                         || entry.r != 0
                         || entry.n.is_some()
                         || entry.k.is_some()
@@ -2146,7 +2146,7 @@ fn effective_list(
                     }
                     Ok(DashTimelineEntry {
                         start: entry.t,
-                        duration: entry.d,
+                        duration: entry.d.unwrap_or(0),
                         repeat: 0,
                     })
                 })

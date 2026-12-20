@@ -9646,10 +9646,10 @@ one.ts
 
     #[test]
     fn chapters_pair_scte35_out_and_in() {
-        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",DURATION=8.0,SCTE35-OUT=0xFC\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",END-DATE=\"2026-01-01T00:00:12Z\",SCTE35-IN=0xFC\n";
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:4,\nsegment.ts\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",DURATION=8.0,SCTE35-OUT=0xFC\n#EXT-X-DATERANGE:ID=\"ad1\",START-DATE=\"2026-01-01T00:00:04Z\",END-DATE=\"2026-01-01T00:00:12Z\",SCTE35-IN=0xFC\n";
         let breaks = hls_chapters(body);
         assert_eq!(breaks.len(), 1);
-        assert!((breaks[0].start - 0.0).abs() < 1e-6, "{:?}", breaks[0]);
+        assert!((breaks[0].start - 4.0).abs() < 1e-6, "{:?}", breaks[0]);
         assert_eq!(breaks[0].duration, Some(8.0));
 
         // An unpaired OUT keeps its declared duration.
@@ -9657,6 +9657,31 @@ one.ts
         let breaks = hls_chapters(open);
         assert_eq!(breaks.len(), 1);
         assert_eq!(breaks[0].duration, None);
+    }
+
+    #[test]
+    fn hls_chapters_use_the_first_segment_program_date_time_as_origin() {
+        let anchored = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
+#EXTINF:4,
+first.ts
+#EXT-X-DATERANGE:ID="chapter",CLASS="Scene",START-DATE="2026-01-01T00:02:00Z",DURATION=8
+"#;
+        let chapters = hls_chapters(anchored);
+        assert_eq!(chapters.len(), 1);
+        assert!((chapters[0].start - 120.0).abs() < 1e-6);
+
+        let unanchored = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+first.ts
+#EXT-X-DATERANGE:ID="chapter",CLASS="Scene",START-DATE="2026-01-01T00:02:00Z",DURATION=8
+"#;
+        assert!(
+            hls_chapters(unanchored).is_empty(),
+            "date ranges without a first-segment PROGRAM-DATE-TIME have no media-time origin"
+        );
     }
 
     #[test]

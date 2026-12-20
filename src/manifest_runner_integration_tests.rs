@@ -6958,6 +6958,18 @@ segment.m4s
     )
     .expect("plan encrypted fMP4 HLS");
     assert_eq!(plan.encrypted_init_maps.len(), 1);
+    let init = &plan.encrypted_init_maps[0];
+    let key_resource = plan
+        .resources
+        .iter()
+        .find(|resource| resource.filename == init.key_filename)
+        .expect("the init key has a corresponding resource");
+    assert_eq!(
+        key_resource.url.path(),
+        "/key.bin",
+        "the MAP must use the key active when its tag appears"
+    );
+    assert_eq!(init.iv, IV);
     let request_count = plan.resources.len();
     let files = Arc::new(HashMap::from([
         ("/key-a.bin".to_string(), vec![0x10; 16]),
@@ -7056,7 +7068,6 @@ segment.m4s
         .expect("signal completed resource transfer");
     wait_for_fixture_server(server).await;
 
-    let init = &plan.encrypted_init_maps[0];
     assert_eq!(
         tokio::fs::read(staging.join(&init.filename))
             .await

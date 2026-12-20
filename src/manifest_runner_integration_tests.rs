@@ -1543,7 +1543,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
 }
 
 #[tokio::test]
-async fn incompatible_live_hls_discontinuity_timelines_preserve_video_only() {
+async fn incompatible_live_hls_discontinuity_timelines_preserve_both_tracks() {
     let root = TempRoot::new("live-discontinuity-mismatch");
     let video_dir = root.path().join("video");
     let audio_dir = root.path().join("audio");
@@ -1661,9 +1661,8 @@ async fn incompatible_live_hls_discontinuity_timelines_preserve_video_only() {
         audio_dir: &audio_dir,
     })
     .await;
-    let error = result.expect_err(
-        "an audio/video discontinuity mismatch must not silently finalize video only"
-    );
+    let error = result
+        .expect_err("an audio/video discontinuity mismatch must not silently finalize video only");
     assert!(
         matches!(error, ManifestRunError::Unsupported(_)),
         "the mismatch should be surfaced as an unsupported finalization: {error:?}"

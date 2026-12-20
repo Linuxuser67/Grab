@@ -3374,7 +3374,15 @@ impl DownloadManager {
             state
                 .files
                 .iter_mut()
-                .filter(|file| file.status == DownloadStatus::Downloading)
+                // Attempt start queues every unfinished child ("Waiting in
+                // collection"), so settling must cover every non-terminal
+                // state, not only the one actively downloading.
+                .filter(|file| {
+                    !matches!(
+                        file.status,
+                        DownloadStatus::Done | DownloadStatus::Failed | DownloadStatus::Cancelled
+                    )
+                })
                 .map(|file| {
                     let old_status = file.status;
                     let old_progress = file.progress;

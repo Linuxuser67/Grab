@@ -147,7 +147,7 @@ fn dynamic_segment_template_uses_availability_offset_for_chunked_live_segment() 
                        media="video-$Number$.m4s"
                        availabilityTimeOffset="3"
                        availabilityTimeComplete="false"/>
-      <Representation id="v1"/ bandwidth="1000">
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -181,7 +181,7 @@ fn dynamic_segment_template_without_availability_offset_keeps_complete_segment_w
   <Period start="PT0S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="4" startNumber="1" media="video-$Number$.m4s"/>
-      <Representation id="v1"/ bandwidth="1000">
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;

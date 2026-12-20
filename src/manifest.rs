@@ -3130,6 +3130,19 @@ fn validate_hls_closed_caption_groups(
     Ok(())
 }
 
+/// Parser diagnostic that never echoes playlist bytes.
+///
+/// broadcast-hls's `Display` appends the offending line; manifests carry
+/// signed URLs and tokens, so only the line number and reason are kept.
+fn hls_parser_diagnostic(error: &broadcast_hls::Error) -> String {
+    match error {
+        broadcast_hls::Error::HlsParse { line_no, reason, .. } => {
+            format!("line {line_no}: {reason}")
+        }
+        _ => "HLS playlist could not be parsed".to_string(),
+    }
+}
+
 /// Original wire value of one master attribute (`SourceMeta` / `extra_attrs`).
 fn hls_extra_attribute<'a>(
     attributes: &'a [(String, broadcast_hls::AttrValue)],
@@ -3206,7 +3219,7 @@ pub(crate) fn parse_hls_master_playlist(
         if let Err(error) =
             broadcast_hls::MasterPlaylist::parse_tolerant(text, &BROADCAST_HLS_PARSE_LIMITS)
         {
-            return Err(ManifestError::Parse(error.to_string()));
+            return Err(ManifestError::Parse(hls_parser_diagnostic(&error)));
         }
     }
 
@@ -3250,7 +3263,7 @@ pub(crate) fn parse_hls_master_playlist(
         std::str::from_utf8(expanded).map_err(|_| ManifestError::UnsupportedPlaylist)?;
     let tolerant =
         broadcast_hls::MasterPlaylist::parse_tolerant(master_text, &BROADCAST_HLS_PARSE_LIMITS)
-            .map_err(|error| ManifestError::Parse(error.to_string()))?;
+            .map_err(|error| ManifestError::Parse(hls_parser_diagnostic(&error)))?;
     let autoselect_attribute_values = hls_media_autoselect_attribute_values(&tolerant)?;
     // A tolerant read normalizes a forbidden CLOSED-CAPTIONS URI away; the
     // original wire attributes still carry it, so check them before the model.
@@ -10673,7 +10686,7 @@ segment.ts?quality=1080&t=child-token
             matches!(
                 &error,
                 Some(ManifestError::Parse(details))
-                    if details.contains("Tag at byte 0")
+                    if details.contains("line 1")
                         && !details.contains("not a playlist")
             ),
             "unexpected parser error: {error:?}"

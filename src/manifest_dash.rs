@@ -431,6 +431,12 @@ fn dash_parse_limits() -> broadcast_dash::limits::Limits {
 
 #[cfg(test)]
 /// Test-facing wrapper around `parse_dash_manifest_at` using the current time.
+fn parse_dash_manifest_test(
+    manifest_url: &str,
+    body: &str,
+) -> Result<DashManifestPlan, DashError> {
+    parse_dash_manifest_at(manifest_url, body, SystemTime::now())
+}
 
 pub(crate) fn parse_dash_manifest(
     manifest_url: &str,

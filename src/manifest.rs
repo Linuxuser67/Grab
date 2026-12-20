@@ -4048,10 +4048,7 @@ fn validate_rfc8216_playlist_structure(
                 .map(|line| line.trim_ascii())
                 .any(|line| line == b"#EXT-X-ENDLIST");
             // METHOD is a case-sensitive enumerated-string.
-            if method != b"AES-128"
-                || !active_key_has_iv
-                || !complete_presentation
-            {
+            if method != b"AES-128" || !active_key_has_iv || !complete_presentation {
                 return Err(ManifestError::UnsupportedEncryption);
             }
             encrypted_map_awaiting_segment = true;
@@ -5063,12 +5060,9 @@ fn build_hls_plan(
             .last()
         {
             Some(tag)
-                if tag
-                    .strip_prefix("#EXT-X-KEY:")
-                    .is_some_and(|attributes| {
-                        hls_attribute_value(attributes.as_bytes(), b"METHOD")
-                            == Some(&b"NONE"[..])
-                    }) =>
+                if tag.strip_prefix("#EXT-X-KEY:").is_some_and(|attributes| {
+                    hls_attribute_value(attributes.as_bytes(), b"METHOD") == Some(&b"NONE"[..])
+                }) =>
             {
                 None
             }

@@ -5490,7 +5490,9 @@ async fn decrypt_init_file(
             })?;
     }
     let ciphertext = tokio::fs::read(&ciphertext_path).await.map_err(|error| {
-        ManifestRunError::Failed(format!("Could not read the encrypted init section: {error}"))
+        ManifestRunError::Failed(format!(
+            "Could not read the encrypted init section: {error}"
+        ))
     })?;
     let key = tokio::fs::read(key_path).await.map_err(|error| {
         ManifestRunError::Failed(format!("Could not read the init-section key: {error}"))
@@ -5499,7 +5501,9 @@ async fn decrypt_init_file(
         .map_err(ManifestRunError::Failed)?;
     let part = init_path.with_extension("bin.decrypted.part");
     tokio::fs::write(&part, &plaintext).await.map_err(|error| {
-        ManifestRunError::Failed(format!("Could not stage the decrypted init section: {error}"))
+        ManifestRunError::Failed(format!(
+            "Could not stage the decrypted init section: {error}"
+        ))
     })?;
     tokio::fs::rename(&part, &init_path)
         .await
@@ -13247,14 +13251,12 @@ mod encrypted_init_tests {
         let unbound = UnboundCipherKey::new(&AES_128, &key).expect("build key");
         let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("build encryptor");
         let mut buffer = plaintext.clone();
-        let len = encrypting
-            .encrypt(
+        encrypting
+            .less_safe_encrypt(
                 &mut buffer,
                 EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&iv)),
             )
-            .expect("encrypt fixture")
-            .len();
-        buffer.truncate(len);
+            .expect("encrypt fixture");
         std::fs::write(&init_path, &buffer).expect("write ciphertext init");
 
         for attempt in 0..2 {

@@ -2787,6 +2787,9 @@ pub(crate) fn hls_chapters(body: &[u8]) -> Vec<HlsChapter> {
                 });
             }
             Some(broadcast_hls::Scte35Kind::Cmd) => {}
+            // The kind enum is non-exhaustive: other splice payloads carry
+            // no break boundary Grab interprets.
+            Some(_) => {}
             None => {
                 let end = range
                     .end()

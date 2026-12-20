@@ -9452,11 +9452,12 @@ third.m4s
         .expect("the prefixed IV is the wire form");
         let mut expected = [0_u8; 16];
         expected[15] = 1;
+        let keys = plan
+            .local_playlist()
+            .segment_keys()
+            .expect("resolve the localized key");
         assert_eq!(
-            plan.local_playlist().segments[0]
-                .key
-                .as_ref()
-                .and_then(|key| key.iv),
+            keys[0].as_ref().and_then(|key| key.iv),
             Some(expected),
             "the IV is carried as its sixteen decoded bytes"
         );

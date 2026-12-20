@@ -492,15 +492,13 @@ pub(crate) fn parse_dash_manifest_at(
     // downloads the encoded resources and does not render them, so this descriptor
     // does not restrict native download planning. ContentProtection remains
     // explicitly rejected below because it signals protected media.
-    let mpd = broadcast_dash::Mpd::parse_with(
-        body.as_bytes(),
-        &dash_parse_limits(),
-    )
-    .map_err(|error| {
-        // TEMP-QA-DIAGNOSTIC
-        eprintln!("broadcast-dash parse diagnostic: {error:?}");
-        DashError::Parse
-    })?;
+    let mpd = broadcast_dash::Mpd::parse_with(body.as_bytes(), &dash_parse_limits()).map_err(
+        |error| {
+            // TEMP-QA-DIAGNOSTIC
+            eprintln!("broadcast-dash parse diagnostic: {error:?}");
+            DashError::Parse
+        },
+    )?;
     let mut presentation = match mpd.kind {
         broadcast_dash::PresentationType::Static => {
             if mpd.minimum_update_period.is_some()
@@ -5655,11 +5653,9 @@ mod tests {
   </Period>
 </MPD>"#;
 
-        let parsed_subset = broadcast_dash::Mpd::parse_with(
-            subset.as_bytes(),
-            &dash_parse_limits(),
-        )
-        .expect("Subset fixture MPD should parse");
+        let parsed_subset =
+            broadcast_dash::Mpd::parse_with(subset.as_bytes(), &dash_parse_limits())
+                .expect("Subset fixture MPD should parse");
         // The typed model has no Subset representation; the planner's own
         // unsupported-presentation check below is the behavior that matters.
         assert_eq!(parsed_subset.periods.len(), 1);
@@ -5668,11 +5664,9 @@ mod tests {
             Some(DashError::UnsupportedPresentation)
         );
 
-        let parsed_preselection = broadcast_dash::Mpd::parse_with(
-            preselection.as_bytes(),
-            &dash_parse_limits(),
-        )
-        .expect("Preselection fixture MPD should parse");
+        let parsed_preselection =
+            broadcast_dash::Mpd::parse_with(preselection.as_bytes(), &dash_parse_limits())
+                .expect("Preselection fixture MPD should parse");
         assert_eq!(parsed_preselection.periods[0].preselections.len(), 1);
         assert_eq!(
             parse_dash_manifest(BASE_URL, preselection).err(),

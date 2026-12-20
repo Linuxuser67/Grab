@@ -322,6 +322,15 @@ async fn run_video_playlist_download_inner(
     let canonical_parent = tokio::fs::canonicalize(&parent_dir)
         .await
         .map_err(VideoError::staging)?;
+    // A pre-existing destination is trusted only as a plain directory: a
+    // symlink or file there would redirect the backend's writes.
+    if let Ok(metadata) = tokio::fs::symlink_metadata(&dest_dir).await
+        && !metadata.is_dir()
+    {
+        return Err(VideoError::staging(
+            "playlist destination exists and is not a directory",
+        ));
+    }
     let destination_name = dest_dir
         .file_name()
         .ok_or_else(|| VideoError::staging("playlist destination has no file name"))?;

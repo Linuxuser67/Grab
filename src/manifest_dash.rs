@@ -858,8 +858,8 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = representation.common.width.or(adaptation.width);
-                let height = representation.common.height.or(adaptation.height);
+                let width = representation.common.common.width.or(adaptation.width);
+                let height = representation.common.common.height.or(adaptation.height);
                 let codecs = representation
                     .common.codecs
                     .clone()
@@ -1905,11 +1905,11 @@ fn effective_template(
             || template.multi.base.index_range.is_some()
             || template.multi.base.index_range_exact == Some(true)
             || template.multi.base.representation_index.is_some()
-            || template.bitstreamSwitching.is_some()
+            || template.multi.bitstream_switching.is_some()
 
-            || template.eptDelta.is_some_and(|delta| delta != 0)
-            || template.pbDelta.is_some_and(|delta| delta != 0)
-            || template.BitstreamSwitching.is_some()
+            || template.multi.base.ept_delta.is_some_and(|delta| delta != 0)
+            || template.multi.base.pd_delta.is_some_and(|delta| delta != 0)
+            || template.multi.bitstream_switching.is_some()
         {
             return Err(DashError::UnsupportedAddressing);
         }
@@ -1917,16 +1917,16 @@ fn effective_template(
         media = template.media.clone().or(media);
         initialization_template = template.initialization.clone().or(initialization_template);
         start_number = template.multi.start_number.or(start_number);
-        end_number = template.endNumber.or(end_number);
+        end_number = template.multi.end_number.or(end_number);
         timescale = template.multi.base.timescale.or(timescale);
         // Child SegmentTemplate attributes override inherited attributes.
         presentation_time_offset = template.multi.base.presentation_time_offset.or(presentation_time_offset);
-        availability_time_offset = template.availabilityTimeOffset.or(availability_time_offset);
+        availability_time_offset = template.multi.base.availability_time_offset.or(availability_time_offset);
         availability_time_complete = template
-            .availabilityTimeComplete
+            .multi.base.availability_time_complete
             .or(availability_time_complete);
 
-        if let Some(duration) = template.duration {
+        if let Some(duration) = template.multi.duration {
             if !duration.is_finite()
                 || duration <= 0.0
                 || duration.fract() != 0.0
@@ -2075,10 +2075,10 @@ fn effective_list(
         }
         if list.multi.base.index_range.is_some()
             || list.multi.base.index_range_exact == Some(true)
-            || list.href.is_some()
+            || list.xlink.href.is_some()
             || list.sltype.is_some()
             || list.show.is_some()
-            || list.BitstreamSwitching.is_some()
+            || list.multi.bitstream_switching.is_some()
         {
             return Err(DashError::UnsupportedAddressing);
         }
@@ -2180,7 +2180,7 @@ fn effective_list(
     let mut segment_duration = None;
 
     for (index, segment) in segment_urls.iter().enumerate() {
-        if segment.index.is_some() || segment.indexRange.is_some() {
+        if segment.index.is_some() || segment.index_range.is_some() {
             return Err(DashError::UnsupportedAddressing);
         }
         let media = segment
@@ -2189,7 +2189,7 @@ fn effective_list(
             .filter(|media| !media.is_empty())
             .ok_or(DashError::InvalidSegment)?;
         let range = segment
-            .mediaRange
+            .media_range
             .as_deref()
             .map(parse_byte_range)
             .transpose()?;

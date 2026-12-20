@@ -1925,7 +1925,7 @@ fn effective_template(
             if duration == 0 {
                 return Err(DashError::InvalidSegment);
             }
-            duration_ticks = Some(duration as u64);
+            duration_ticks = Some(duration);
         }
 
         if let Some(initialization) = &template.multi.base.initialization {

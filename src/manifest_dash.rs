@@ -422,6 +422,15 @@ struct DashListSegmentTiming {
 
 #[cfg(test)]
 /// Test-facing wrapper around `parse_dash_manifest_at` using the current time.
+/// Bounded MPD parse limits: the Embedded preset with headroom for the
+/// element and attribute counts a large-but-valid MPD can carry inside
+/// Grab's own manifest byte cap.
+fn dash_parse_limits() -> broadcast_dash::limits::Limits {
+    broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded)
+        .with_max_elements(200_000)
+        .with_max_attribute_bytes(1 << 20)
+}
+
 pub(crate) fn parse_dash_manifest(
     manifest_url: &str,
     body: &str,
@@ -485,7 +494,7 @@ pub(crate) fn parse_dash_manifest_at(
     // explicitly rejected below because it signals protected media.
     let mpd = broadcast_dash::Mpd::parse_with(
         body.as_bytes(),
-        &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
+        &dash_parse_limits(),
     )
     .map_err(|error| {
         // TEMP-QA-DIAGNOSTIC
@@ -3269,7 +3278,7 @@ mod tests {
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
   <Period start="PT2S" duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentList timescale="1000" presentationTimeOffset="8100">
           <SegmentURL media="segment.m4s"/>
         </SegmentList>
@@ -3328,7 +3337,7 @@ mod tests {
   <BaseURL>media.mp4</BaseURL>
   <Period start="PT2S" duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentBase timescale="1000" presentationTimeOffset="8100"/>
       </Representation>
     </AdaptationSet>
@@ -3352,7 +3361,7 @@ mod tests {
   <BaseURL byteRange="$base$-$first$-$last$">media.mp4</BaseURL>
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentBase timescale="1000"/>
       </Representation>
     </AdaptationSet>
@@ -3371,7 +3380,7 @@ mod tests {
   <BaseURL>media.mp4</BaseURL>
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentBase indexRange="100-143">
           <Initialization range="0-99"/>
         </SegmentBase>
@@ -3389,7 +3398,7 @@ mod tests {
   <BaseURL>media.mp4</BaseURL>
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentBase>
           <RepresentationIndex sourceURL="index.sidx" range="0-43"/>
         </SegmentBase>
@@ -3411,7 +3420,7 @@ mod tests {
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentBase indexRangeExact="true"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -3429,7 +3438,7 @@ mod tests {
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentBase timescale="0"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -3475,7 +3484,7 @@ mod tests {
     fn rejects_oversized_segment_list_strings() {
         let long_url = "i".repeat(5000);
         let mpd = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><SegmentList timescale="1"><Initialization sourceURL="{long_url}"/><SegmentURL media="segment.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><SegmentList timescale="1"><Initialization sourceURL="{long_url}"/><SegmentURL media="segment.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#
         );
         assert!(
             parse_dash_manifest(BASE_URL, &mpd).is_err(),
@@ -3485,7 +3494,7 @@ mod tests {
         let segment = format!(r#"<SegmentURL media="{}"/>"#, "s".repeat(100));
         let segments = segment.repeat(3000);
         let mpd = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><SegmentList timescale="1">{segments}</SegmentList></Representation></AdaptationSet></Period></MPD>"#
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><SegmentList timescale="1">{segments}</SegmentList></Representation></AdaptationSet></Period></MPD>"#
         );
         assert!(
             parse_dash_manifest(BASE_URL, &mpd).is_err(),
@@ -4225,7 +4234,7 @@ mod tests {
   <Period start="PT3600S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="4" media="video-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -4252,7 +4261,7 @@ mod tests {
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
   <Period id="p1" start="PT0S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SegmentTemplate timescale="1" startNumber="1" duration="1"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
       <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
@@ -4260,7 +4269,7 @@ mod tests {
   </Period>
   <Period id="p2" start="PT2S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/>
       <SegmentTemplate timescale="1" startNumber="3" duration="1" presentationTimeOffset="2"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
@@ -4367,28 +4376,28 @@ mod tests {
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S">
   <Period id="p1" start="PT0S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SegmentTemplate timescale="1" startNumber="1" duration="1"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
-      <Representation id="v1" width="1280" height="720"/>
+      <Representation id="v1" width="1280" height="720"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
   <Period id="p2" start="PT2S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/>
       <SegmentTemplate timescale="1" startNumber="3" duration="1" presentationTimeOffset="2"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
-      <Representation id="v1" width="1280" height="720"/>
+      <Representation id="v1" width="1280" height="720"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
   <Period id="p3" start="PT4S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
       <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p2"/>
       <SegmentTemplate timescale="1" startNumber="5" duration="1" presentationTimeOffset="4"
                        initialization="init.mp4" media="video-$Number$.m4s"/>
-      <Representation id="v1" width="1280" height="720"/>
+      <Representation id="v1" width="1280" height="720"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -4422,16 +4431,16 @@ mod tests {
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
   <Period id="p1" start="PT0S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="1" media="video-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
   <Period id="p2" start="PT2S" duration="PT2S">
     <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="1" startNumber="3" media="video-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -4447,10 +4456,10 @@ mod tests {
             )
             .replace(
                 r#"<AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="1" startNumber="3""#,
                 r#"<AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/>
       <SegmentTemplate duration="1" startNumber="3""#,
             );
@@ -4665,7 +4674,7 @@ mod tests {
               <SegmentList availabilityTimeComplete="false">
                 <SegmentURL media="seg.m4s"/>
               </SegmentList>
-              <Representation id="v1"/>
+              <Representation id="v1"/ bandwidth="1000">
             </AdaptationSet>
           </Period>
         </MPD>"#;
@@ -4684,7 +4693,7 @@ mod tests {
               <SegmentList availabilityTimeOffset="1">
                 <SegmentURL media="seg.m4s"/>
               </SegmentList>
-              <Representation id="v1"/>
+              <Representation id="v1"/ bandwidth="1000">
             </AdaptationSet>
           </Period>
         </MPD>"#;
@@ -4783,7 +4792,7 @@ mod tests {
               <SegmentList>
                 <SegmentURL media="seg.m4s"/>
               </SegmentList>
-              <Representation id="v1"/>
+              <Representation id="v1"/ bandwidth="1000">
             </AdaptationSet>
           </Period>
         </MPD>"#;
@@ -4884,9 +4893,9 @@ mod tests {
 
     #[test]
     fn dynamic_dash_requires_bounded_update_metadata_and_rejects_segment_list() {
-        let missing_ast = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minimumUpdatePeriod="PT4S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="4" media="s-$Number$.m4s"/><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
-        let missing_update = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="4" media="s-$Number$.m4s"/><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
-        let list = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT4S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="segment.m4s"/></SegmentList><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
+        let missing_ast = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minimumUpdatePeriod="PT4S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="4" media="s-$Number$.m4s"/><Representation id="v1"/ bandwidth="1000"></AdaptationSet></Period></MPD>"#;
+        let missing_update = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="4" media="s-$Number$.m4s"/><Representation id="v1"/ bandwidth="1000"></AdaptationSet></Period></MPD>"#;
+        let list = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT4S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="segment.m4s"/></SegmentList><Representation id="v1"/ bandwidth="1000"></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest_at(BASE_URL, missing_ast, dynamic_test_clock(20)).err(),
             Some(DashError::UnsupportedPresentation)
@@ -4998,7 +5007,7 @@ mod tests {
           <S t="900000" d="2000" r="1"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5025,7 +5034,7 @@ mod tests {
       <SegmentTemplate timescale="1000" duration="2000"
                        presentationTimeOffset="900000"
                        media="seg-$Time$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5055,7 +5064,7 @@ mod tests {
           <S t="900000" d="2000" r="-1"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5085,7 +5094,7 @@ mod tests {
           <S t="0" d="2" r="2"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5114,7 +5123,7 @@ mod tests {
           <S t="3" d="2"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5134,7 +5143,7 @@ mod tests {
                      media="seg-$Time$.m4s"/>
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate presentationTimeOffset="200"/>
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentTemplate presentationTimeOffset="300"/>
       </Representation>
     </AdaptationSet>
@@ -5152,7 +5161,7 @@ mod tests {
     <SegmentTemplate timescale="1" duration="2" presentationTimeOffset="100"
                      media="seg-$Time$.m4s"/>
     <AdaptationSet contentType="video" mimeType="video/mp4">
-      <Representation id="v1">
+      <Representation id="v1" bandwidth="1000">
         <SegmentTemplate presentationTimeOffset="0"/>
       </Representation>
     </AdaptationSet>
@@ -5170,15 +5179,15 @@ mod tests {
         let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S">
   <Period start="PT2S" duration="PT4S">
-    <AdaptationSet id="video" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
       <SegmentTemplate timescale="1000" duration="2000"
                        presentationTimeOffset="1000" media="video-$Time$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
-    <AdaptationSet id="audio" contentType="audio" mimeType="audio/mp4">
+    <AdaptationSet id="11" contentType="audio" mimeType="audio/mp4">
       <SegmentTemplate timescale="1000" duration="2000"
                        presentationTimeOffset="8000" media="audio-$Time$.m4s"/>
-      <Representation id="a1"/>
+      <Representation id="a1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5206,7 +5215,7 @@ mod tests {
   <Period duration="PT2S">
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate timescale="1" duration="2" media="segment-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5228,7 +5237,7 @@ mod tests {
       <SegmentTemplate timescale="1000" duration="2000"
                        presentationTimeOffset="{presentation_time_offset}"
                        media="segment-$Time$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#
@@ -5295,7 +5304,7 @@ mod tests {
     <AdaptationSet contentType="video" mimeType="video/mp4">
       <SegmentTemplate timescale="1" duration="2"
                        presentationTimeOffset="-1" media="seg-$Time$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5314,7 +5323,7 @@ mod tests {
           <S t="5" d="3" r="0"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5351,7 +5360,7 @@ mod tests {
           <S t="4" d="4"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5376,7 +5385,7 @@ mod tests {
           <S t="4" d="4" r="-1"/>
         </SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5481,7 +5490,7 @@ mod tests {
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT1S"/><Period duration="PT1S"/></MPD>"#,
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><ContentProtection schemeIdUri="urn:uuid:00000000-0000-0000-0000-000000000000"/><Period duration="PT2S"/></MPD>"#,
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="external.xml"/></MPD>"#,
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentList><SegmentURL media="v.webm"/></SegmentList><Representation id="v1"/></AdaptationSet></Period></MPD>"#,
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentList><SegmentURL media="v.webm"/></SegmentList><Representation id="v1"/ bandwidth="1000"></AdaptationSet></Period></MPD>"#,
         ];
 
         for body in rejected {
@@ -5546,7 +5555,7 @@ mod tests {
 
     #[test]
     fn segment_base_requires_an_explicit_base_url() {
-        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentBase indexRange="0-999"/><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentBase indexRange="0-999"/><Representation id="v1"/ bandwidth="1000"></AdaptationSet></Period></MPD>"#;
 
         assert_eq!(
             parse_dash_manifest(BASE_URL, body).err(),
@@ -5576,7 +5585,7 @@ mod tests {
         ];
         for attributes in cases {
             let body = format!(
-                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><BaseURL>video.mp4</BaseURL><SegmentBase {attributes}/></Representation></AdaptationSet></Period></MPD>"#,
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase {attributes}/></Representation></AdaptationSet></Period></MPD>"#,
                 attributes = attributes
             );
             assert_eq!(
@@ -5590,28 +5599,28 @@ mod tests {
     #[test]
     fn segment_base_rejects_mixed_addressing() {
         // SegmentTemplate on the parent plus SegmentBase on the representation.
-        let mixed_template = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="s-$Number$.m4s" duration="2"/><Representation id="v1"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let mixed_template = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="s-$Number$.m4s" duration="2"/><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest(BASE_URL, mixed_template).err(),
             Some(DashError::UnsupportedAddressing)
         );
 
         // SegmentList on a parent plus SegmentBase on the representation.
-        let mixed_list = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="a.mp4"/></SegmentList><Representation id="v1"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let mixed_list = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="a.mp4"/></SegmentList><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest(BASE_URL, mixed_list).err(),
             Some(DashError::UnsupportedAddressing)
         );
 
         // A BaseURL that points at a directory resolves without a file name.
-        let directory = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><BaseURL>folder/</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let directory = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>folder/</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest(BASE_URL, directory).err(),
             Some(DashError::UnsupportedAddressing)
         );
 
         // A BaseURL that is the MPD URL itself names the manifest, not media.
-        let manifest = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1"><BaseURL>manifest.mpd</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let manifest = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>manifest.mpd</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
         assert_eq!(
             parse_dash_manifest(BASE_URL, manifest).err(),
             Some(DashError::UnsupportedAddressing)
@@ -5626,11 +5635,11 @@ mod tests {
     <Subset id="1" contains="1 2"/>
     <AdaptationSet id="1" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="2" media="video-$Number$.m4s"/>
-      <Representation id="v1"/>
+      <Representation id="v1"/ bandwidth="1000">
     </AdaptationSet>
     <AdaptationSet id="2" contentType="audio" mimeType="audio/mp4">
       <SegmentTemplate duration="2" media="audio-$Number$.m4s"/>
-      <Representation id="a1"/>
+      <Representation id="a1"/ bandwidth="1000">
     </AdaptationSet>
   </Period>
 </MPD>"#;
@@ -5639,7 +5648,7 @@ mod tests {
   <Period duration="PT2S">
     <AdaptationSet id="1" contentType="audio" mimeType="audio/mp4">
       <SegmentTemplate duration="2" media="audio-$Number$.m4s"/>
-      <Representation id="a1"/>
+      <Representation id="a1"/ bandwidth="1000">
     </AdaptationSet>
     <Preselection id="main" tag="main" preselectionComponents="1"
                   codecs="ac-4.02.01.03"/>
@@ -5648,7 +5657,7 @@ mod tests {
 
         let parsed_subset = broadcast_dash::Mpd::parse_with(
             subset.as_bytes(),
-            &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
+            &dash_parse_limits(),
         )
         .expect("Subset fixture MPD should parse");
         // The typed model has no Subset representation; the planner's own
@@ -5661,7 +5670,7 @@ mod tests {
 
         let parsed_preselection = broadcast_dash::Mpd::parse_with(
             preselection.as_bytes(),
-            &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
+            &dash_parse_limits(),
         )
         .expect("Preselection fixture MPD should parse");
         assert_eq!(parsed_preselection.periods[0].preselections.len(), 1);
@@ -5673,8 +5682,8 @@ mod tests {
 
     #[test]
     fn rejects_unknown_templates_and_invalid_byte_ranges() {
-        let unknown = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$Unknown$.m4s" duration="2"/><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
-        let invalid_range = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="v.mp4" mediaRange="9-2"/></SegmentList><Representation id="v1"/></AdaptationSet></Period></MPD>"#;
+        let unknown = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$Unknown$.m4s" duration="2"/><Representation id="v1"/ bandwidth="1000"></AdaptationSet></Period></MPD>"#;
+        let invalid_range = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList><SegmentURL media="v.mp4" mediaRange="9-2"/></SegmentList><Representation id="v1"/ bandwidth="1000"></AdaptationSet></Period></MPD>"#;
 
         assert_eq!(
             parse_dash_manifest(BASE_URL, unknown)

@@ -1114,22 +1114,23 @@ fn aes128_segment_transform(
     track: &LiveHlsTrack,
 ) -> Option<crate::manifest_writer::SegmentTransform> {
     let playlist = track.accumulator.local_playlist()?;
-    let base_sequence = playlist.media_sequence;
+    let base_sequence = playlist.msn.value();
+    let keys = crate::manifest::resolved_hls_segment_keys(playlist).ok()?;
     let mut params: std::collections::HashMap<String, (String, [u8; 16])> =
         std::collections::HashMap::new();
-    for (index, segment) in playlist.segments.iter().enumerate() {
-        let Some(key) = segment.key.as_ref() else {
+    for (index, (segment, key)) in playlist.segments.iter().zip(&keys).enumerate() {
+        let Some(key) = key.as_ref() else {
             continue;
         };
-        if key.method != m3u8_rs::KeyMethod::AES128 {
+        if key.method != broadcast_hls::EncryptionMethod::Aes128 {
             continue;
         }
         let uri = key.uri.as_deref()?;
         if !crate::file_names::is_single_component(uri) {
             return None;
         }
-        let iv = match key.iv.as_deref() {
-            Some(hex) => super::hls_decrypt::parse_iv_hex(hex).ok()?,
+        let iv = match key.iv {
+            Some(iv) => iv,
             None => super::hls_decrypt::implicit_iv_at(base_sequence, index as u64)?,
         };
         params.insert(segment.uri.clone(), (uri.to_string(), iv));
@@ -3838,13 +3839,15 @@ mod destination_part_tests {
         let playlist = accumulator
             .local_playlist()
             .expect("committed local playlist");
-        assert_eq!(playlist.media_sequence, 200);
+        assert_eq!(playlist.msn.value(), 200);
+        let keys = playlist
+            .segment_keys()
+            .expect("resolve broadcast identity keys");
         assert!(
-            playlist.segments.iter().all(|segment| {
-                segment
-                    .key
-                    .as_ref()
-                    .is_some_and(|key| key.method == m3u8_rs::KeyMethod::AES128 && key.iv.is_none())
+            keys.iter().all(|key| {
+                key.as_ref().is_some_and(|key| {
+                    key.method == broadcast_hls::EncryptionMethod::Aes128 && key.iv.is_none()
+                })
             }),
             "the localized playlist must preserve implicit-IV signaling"
         );

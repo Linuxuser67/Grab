@@ -107,6 +107,8 @@ struct LiveManifestTransfer<'a> {
 #[derive(Clone, Copy)]
 struct DashLiveStorage<'a> {
     destination_dir: &'a Path,
+    destination: &'a Path,
+    item_id: u64,
     video_dir: &'a Path,
     audio_dir: &'a Path,
 }
@@ -1236,6 +1238,7 @@ async fn prepare_manifest_attempt(
         crate::manifest_destination::ensure_plan(
             &staging_for_plan,
             &destination_path,
+            item_id,
             has_audio,
             has_subtitles,
         )
@@ -1395,6 +1398,7 @@ async fn prepare_manifest_attempt(
 
     Ok(ManifestPreparationOutcome::Ready(Box::new(
         ManifestPreparation {
+            staging,
             dest_dir,
             output_part,
             video_dir,
@@ -1590,6 +1594,7 @@ struct ManifestStaticTransfer<'a> {
     resource_retry_client: Option<&'a reqwest::Client>,
     tracks: &'a mut Tracks,
     destination_parts: bool,
+    staging: &'a Path,
     destination: &'a Path,
     item_id: u64,
     video_dir: &'a Path,
@@ -2486,7 +2491,8 @@ async fn cleanup_manifest_destination_part_if_present(
             crate::manifest_writer::cleanup_destination_part(
                 staging,
                 track_directory,
-                    item_id,
+                destination,
+                item_id,
                 track,
                 filename,
             )
@@ -2577,9 +2583,6 @@ async fn cleanup_static_destination_parts_after_fallback(
 
 struct LiveHlsFinalizationTimelineContext<'a> {
     source_url: &'a str,
-    staging: &'a Path,
-    destination: &'a Path,
-    item_id: u64,
     video_dir: &'a Path,
     audio_dir: &'a Path,
 }
@@ -2724,9 +2727,6 @@ async fn prepare_live_hls_finalization(
     if has_audio {
         validate_live_hls_finalization_timeline(LiveHlsFinalizationTimelineContext {
             source_url,
-            staging,
-            destination,
-            item_id,
             video_dir,
             audio_dir,
         })

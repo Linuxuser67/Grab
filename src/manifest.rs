@@ -1374,7 +1374,10 @@ impl HlsLiveAccumulator {
         }
         // Preserve an explicit version as a floor while ensuring the typed
         // renderer can emit every feature present in the retained journal.
-        playlist.version = playlist.version.max(3).max(playlist.computed_version().unwrap_or_default());
+        playlist.version = playlist
+            .version
+            .max(3)
+            .max(playlist.computed_version().unwrap_or_default());
 
         let has_retained_gap = playlist.segments.iter().any(|segment| segment.gap);
         let has_source_sequence_gap = standard_live_playlist_has_sequence_gap(&playlist);
@@ -1797,7 +1800,10 @@ impl HlsLiveAccumulator {
         committed_epochs.extend(update.new_segment_epochs.iter().copied());
         // broadcast-hls derives the required version from the typed content.
         // Preserve any larger explicit version already selected for the journal.
-        playlist.version = playlist.version.max(3).max(playlist.computed_version().unwrap_or_default());
+        playlist.version = playlist
+            .version
+            .max(3)
+            .max(playlist.computed_version().unwrap_or_default());
 
         // Validate the bounded serialized result before mutating the accumulator.
         let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
@@ -5070,7 +5076,10 @@ fn build_hls_plan(
         playlist.target_duration = rounded_target_duration as u32;
     }
     playlist.start = None;
-    playlist.version = playlist.version.max(3).max(playlist.computed_version().unwrap_or_default());
+    playlist.version = playlist
+            .version
+            .max(3)
+            .max(playlist.computed_version().unwrap_or_default());
     playlist.playlist_type = Some(PlaylistType::Vod);
     playlist.endlist = true;
 

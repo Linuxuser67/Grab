@@ -4633,8 +4633,8 @@ fn insert_pending_hls_map_pre_tag(
 }
 
 fn render_localized_hls_map_tag(map: &SharedMap) -> Result<String, ManifestError> {
-    let duration = broadcast_hls::DecimalSeconds::new(1.0)
-        .map_err(|_| ManifestError::InvalidDuration)?;
+    let duration =
+        broadcast_hls::DecimalSeconds::new(1.0).map_err(|_| ManifestError::InvalidDuration)?;
     let playlist = MediaPlaylist {
         segments: vec![MediaSegment {
             uri: "map-render-placeholder.m4s".to_string(),

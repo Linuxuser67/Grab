@@ -493,13 +493,8 @@ pub(crate) fn parse_dash_manifest_at(
     // downloads the encoded resources and does not render them, so this descriptor
     // does not restrict native download planning. ContentProtection remains
     // explicitly rejected below because it signals protected media.
-    let mpd = broadcast_dash::Mpd::parse_with(body.as_bytes(), &dash_parse_limits()).map_err(
-        |error| {
-            // TEMP-QA-DIAGNOSTIC
-            eprintln!("broadcast-dash parse diagnostic: {error:?}");
-            DashError::Parse
-        },
-    )?;
+    let mpd = broadcast_dash::Mpd::parse_with(body.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)?;
     let mut presentation = match mpd.kind {
         broadcast_dash::PresentationType::Static => {
             if mpd.minimum_update_period.is_some()

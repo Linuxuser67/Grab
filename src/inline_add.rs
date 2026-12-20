@@ -3657,14 +3657,6 @@ impl AddCard {
         &self.nav
     }
 
-    /// Reveal a URL without browser-supplied metadata.
-    ///
-    /// Kept for tests that open the card directly.
-    #[cfg(test)]
-    pub fn open(&self, initial_url: Option<String>, referer: Option<String>) {
-        self.open_with_captions(initial_url, referer, Vec::new(), None);
-    }
-
     /// Reveal a browser URL with its validated, session-only metadata.
     /// Each candidate is bound to the exact URL and never persisted.
     pub(crate) fn open_with_captions(

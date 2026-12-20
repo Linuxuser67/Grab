@@ -746,22 +746,6 @@ fn count_queue_rows(widget: &gtk4::Widget) -> usize {
     count
 }
 
-/// Rows the selected filter actually shows; hidden rows stay parented in their
-/// section, so `is_visible` is what the filter toggles.
-fn count_visible_rows(widget: &gtk4::Widget) -> usize {
-    let mut count = usize::from(
-        widget
-            .downcast_ref::<gtk4::ListBoxRow>()
-            .is_some_and(|row| row.is_visible()),
-    );
-    let mut child = widget.first_child();
-    while let Some(current) = child {
-        count += count_visible_rows(&current);
-        child = current.next_sibling();
-    }
-    count
-}
-
 /// A stored width above width_request survives build_window; a height below
 /// the request is normalized. Regression: the floor was 400 px for a 360 px
 /// window and was written back over a reachable user choice.

@@ -413,6 +413,8 @@ pub(crate) struct HlsPlan {
     pub(crate) discontinuity_epochs: Box<[u64]>,
     /// First-segment probe measured during intake lookup, when available.
     pub(crate) media_probe: Option<MediaProbeInfo>,
+    /// Ad breaks derived from the source playlist's SCTE-35 date ranges.
+    pub(crate) ad_breaks: Box<[HlsAdBreak]>,
 }
 
 impl HlsPlan {
@@ -523,6 +525,7 @@ impl HlsPlan {
             discontinuity_epochs: retained_epochs.into_boxed_slice(),
             media_probe: None,
             encrypted_init_maps: Vec::new().into_boxed_slice(),
+            ad_breaks: Vec::new().into_boxed_slice(),
         })
     }
 
@@ -5235,6 +5238,7 @@ fn build_hls_plan(
         discontinuity_epochs: retained_epochs.into_boxed_slice(),
         media_probe: None,
         encrypted_init_maps: encrypted_init_maps.into_boxed_slice(),
+        ad_breaks: hls_ad_breaks(body).into_boxed_slice(),
     })
 }
 

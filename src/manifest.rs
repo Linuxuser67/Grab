@@ -415,6 +415,9 @@ pub(crate) struct HlsPlan {
     pub(crate) media_probe: Option<MediaProbeInfo>,
     /// Chapters derived from the source playlist's typed date ranges.
     pub(crate) chapters: Box<[HlsChapter]>,
+    /// Highest `EXT-X-BITRATE` (kbps) the source declared, kept because the
+    /// localized journal drops per-segment bitrate.
+    pub(crate) declared_bitrate_kbps: Option<u64>,
 }
 
 impl HlsPlan {
@@ -525,6 +528,7 @@ impl HlsPlan {
             discontinuity_epochs: retained_epochs.into_boxed_slice(),
             media_probe: None,
             encrypted_init_maps: Vec::new().into_boxed_slice(),
+            declared_bitrate_kbps: None,
             chapters: Vec::new().into_boxed_slice(),
         })
     }
@@ -4596,7 +4600,13 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     }
     let playlist = parse_hls_media_playlist(body)?;
     let (discontinuity_tag_counts, _) = hls_discontinuity_tag_counts(body)?;
+    let declared_bitrate_kbps = playlist
+        .segments
+        .iter()
+        .filter_map(|segment| segment.bitrate)
+        .max();
     let mut plan = build_hls_plan(base_url, playlist, discontinuity_tag_counts)?;
+    plan.declared_bitrate_kbps = declared_bitrate_kbps;
     // Ad markers come from the source text: the localized playlist drops them.
     plan.chapters = hls_chapters(body).into_boxed_slice();
     plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
@@ -5224,6 +5234,7 @@ fn build_hls_plan(
         discontinuity_epochs: retained_epochs.into_boxed_slice(),
         media_probe: None,
         encrypted_init_maps: encrypted_init_maps.into_boxed_slice(),
+        declared_bitrate_kbps: None,
         chapters: Vec::new().into_boxed_slice(),
     })
 }

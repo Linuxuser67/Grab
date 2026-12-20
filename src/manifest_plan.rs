@@ -186,11 +186,7 @@ impl ManifestLookup {
                 // per segment; it labels a choice the probe could not measure
                 // (resolution and codec still need the probe).
                 let declared_bitrate = plan
-                    .local_playlist()
-                    .segments
-                    .iter()
-                    .filter_map(|segment| segment.bitrate)
-                    .max()
+                    .declared_bitrate_kbps
                     .and_then(|kbps| kbps.checked_mul(1000));
                 vec![ManifestChoice {
                     key: "hls-media".into(),

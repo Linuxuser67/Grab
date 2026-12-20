@@ -1275,6 +1275,7 @@ impl LlHlsPlanBuilder {
             independent_segments: false,
             media_probe: None,
             chapters: Vec::new().into_boxed_slice(),
+            declared_bitrate_kbps: None,
         })
     }
 }

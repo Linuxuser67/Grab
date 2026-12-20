@@ -1252,12 +1252,15 @@ impl HlsLiveAccumulator {
             .iter()
             .any(|segment| segment.map.is_some());
         let segment_keys = resolved_hls_segment_keys(&playlist)?;
-        // Legacy journals do not carry a trustworthy MAP-key provenance
-        // stamp. The localized typed playlist cannot reconstruct whether a
-        // METHOD=NONE reset hid an earlier key that protected its MAP, so
-        // reject every legacy journal containing an initialization MAP.
+        // A KEY declaration can reset a previously active key before the
+        // retained MAP is serialized. Keep the legacy guard for those
+        // journals; clear MAP journals with no KEY declaration remain valid.
+        let has_key_declaration = body
+            .split(|byte| *byte == b'\n')
+            .map(|line| line.trim_ascii())
+            .any(|line| line.starts_with(b"#EXT-X-KEY:"));
         let reject = match provenance {
-            JournalProvenance::Legacy => has_initialization_map,
+            JournalProvenance::Legacy => has_initialization_map && has_key_declaration,
             JournalProvenance::StampedClearMap => false,
             JournalProvenance::StampedEncryptedMap => has_initialization_map,
         };
@@ -4569,21 +4572,14 @@ fn install_hls_key_pre_tag(
     segment: &mut MediaSegment,
     key_tag: Option<String>,
     clear_transition: bool,
+    source_key_pre_tag_index: Option<usize>,
 ) {
-    let key_position = segment
-        .pre_tags
-        .iter()
-        .position(|tag| is_identity_hls_key_pre_tag(tag));
     let map_position = segment
         .pre_tags
         .iter()
         .position(|tag| tag.starts_with("#EXT-X-MAP:"));
-    let insert_before_map = match (key_position, map_position) {
-        (Some(key), Some(map)) => key < map,
-        (Some(_), None) => false,
-        (None, Some(_)) => clear_transition,
-        (None, None) => false,
-    };
+    let inferred_clear_before_map =
+        source_key_pre_tag_index.is_none() && clear_transition && map_position.is_some();
 
     segment
         .pre_tags
@@ -4595,12 +4591,13 @@ fn install_hls_key_pre_tag(
         .pre_tags
         .iter()
         .position(|tag| tag.starts_with("#EXT-X-MAP:"));
-    let insert_at = match map_position {
-        Some(position) if insert_before_map => position,
-        Some(position) => position + 1,
-        None => key_position
-            .unwrap_or(segment.pre_tags.len())
-            .min(segment.pre_tags.len()),
+    let insert_at = match source_key_pre_tag_index {
+        Some(position) => position.min(segment.pre_tags.len()),
+        None => match map_position {
+            Some(position) if inferred_clear_before_map => position,
+            Some(position) => position + 1,
+            None => segment.pre_tags.len(),
+        },
     };
     segment.pre_tags.insert(insert_at, key_tag);
 }
@@ -4796,6 +4793,21 @@ fn build_hls_plan(
             .pre_tags
             .iter()
             .position(|tag| is_identity_hls_key_pre_tag(tag));
+        // After removing all source KEY tags, keep the identity key's original
+        // position relative to the other ordered pre-tags (notably MAP).
+        let source_key_pre_tag_index = source_key_position.map(|key_position| {
+            segment.pre_tags[..key_position]
+                .iter()
+                .filter(|tag| !tag.starts_with("#EXT-X-KEY:"))
+                .count()
+        });
+        let source_key_reset = segment.pre_tags.iter().any(|tag| {
+            let Some(attributes) = tag.as_bytes().strip_prefix(b"#EXT-X-KEY:") else {
+                return false;
+            };
+            hls_attribute_value(attributes, b"METHOD")
+                .is_some_and(|method| method.eq_ignore_ascii_case(b"NONE"))
+        });
         let source_map_position = segment
             .pre_tags
             .iter()
@@ -4955,7 +4967,7 @@ fn build_hls_plan(
                 {
                     return Err(ManifestError::UnsupportedEncryption);
                 }
-                clear_transition = last_output_key.is_some();
+                clear_transition = last_output_key.is_some() || source_key_reset;
             } else {
                 if key.method != EncryptionMethod::Aes128
                     || key
@@ -5018,7 +5030,7 @@ fn build_hls_plan(
                 current_output_key = Some(SharedKey::new(localized_key));
             }
         } else {
-            clear_transition = last_output_key.is_some();
+            clear_transition = last_output_key.is_some() || source_key_reset;
         }
         if emitted_key_tag.is_some() || clear_transition {
             install_hls_key_pre_tag(
@@ -5026,9 +5038,10 @@ fn build_hls_plan(
                 emitted_key_tag
                     .or_else(|| clear_transition.then(|| "#EXT-X-KEY:METHOD=NONE".to_string())),
                 clear_transition,
+                source_key_pre_tag_index,
             );
         } else {
-            install_hls_key_pre_tag(segment, None, false);
+            install_hls_key_pre_tag(segment, None, false, source_key_pre_tag_index);
         }
         last_output_key = current_output_key;
 
@@ -9659,6 +9672,15 @@ segment.m4s
         let staged = accumulator
             .local_playlist_bytes()
             .expect("serialize clear MAP capture");
+        let staged_text = std::str::from_utf8(&staged).expect("staged playlist is UTF-8");
+        let reset_position = staged_text
+            .find("#EXT-X-KEY:METHOD=NONE")
+            .expect("explicit METHOD=NONE must survive local staging");
+        let map_position = staged_text.find("#EXT-X-MAP:").expect("staged MAP");
+        assert!(
+            reset_position < map_position,
+            "the source KEY/MAP order must survive local staging"
+        );
 
         assert_eq!(
             HlsLiveAccumulator::from_local_playlist_bytes(&staged).err(),

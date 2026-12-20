@@ -1076,11 +1076,10 @@ fn validate_period_continuity(
         let mut current_representation_ids =
             std::collections::HashSet::with_capacity(adaptation.representations.len());
         for representation in &adaptation.representations {
-            let id = representation
-                .id
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .ok_or(DashError::UnsupportedPresentation)?;
+            let id = representation.id.as_str();
+            if id.is_empty() {
+                return Err(DashError::UnsupportedPresentation);
+            }
             if !current_representation_ids.insert(id) || !previous_representation_ids.contains(id) {
                 return Err(DashError::UnsupportedPresentation);
             }

@@ -5438,7 +5438,9 @@ async fn decrypt_staged_init_maps(
         let init_path = directory.join(&init.filename);
         let key_path = directory.join(&init.key_filename);
         let ciphertext = tokio::fs::read(&init_path).await.map_err(|error| {
-            ManifestRunError::Failed(format!("Could not read the encrypted init section: {error}"))
+            ManifestRunError::Failed(format!(
+                "Could not read the encrypted init section: {error}"
+            ))
         })?;
         let key = tokio::fs::read(&key_path).await.map_err(|error| {
             ManifestRunError::Failed(format!("Could not read the init-section key: {error}"))
@@ -5447,11 +5449,15 @@ async fn decrypt_staged_init_maps(
             .map_err(ManifestRunError::Failed)?;
         let part = directory.join(format!("{}.decrypted.part", init.filename));
         tokio::fs::write(&part, &plaintext).await.map_err(|error| {
-            ManifestRunError::Failed(format!("Could not stage the decrypted init section: {error}"))
+            ManifestRunError::Failed(format!(
+                "Could not stage the decrypted init section: {error}"
+            ))
         })?;
-        tokio::fs::rename(&part, &init_path).await.map_err(|error| {
-            ManifestRunError::Failed(format!("Could not replace the init section: {error}"))
-        })?;
+        tokio::fs::rename(&part, &init_path)
+            .await
+            .map_err(|error| {
+                ManifestRunError::Failed(format!("Could not replace the init section: {error}"))
+            })?;
     }
     Ok(())
 }

@@ -235,9 +235,16 @@ pub async fn run_video_playlist_download(
     ) {
         return Err(VideoError::expired_handoff_cookies());
     }
+    let destination = std::path::PathBuf::from(&job.dest);
     let outcome = run_video_playlist_download_inner(job, state, gate, abort, tx).await;
     if matches!(outcome, Ok(VideoOutcome::Finished(_))) {
         crate::extension_server::discard_handoff_cookies_async(&page_url);
+    }
+    // The collection folder is created up front for its containment check.
+    // A run that produced no files (every item failed or was skipped) must
+    // not leave an empty folder behind; a non-empty folder is untouched.
+    if !matches!(&outcome, Ok(VideoOutcome::Finished(size)) if *size > 0) {
+        let _ = tokio::fs::remove_dir(&destination).await;
     }
     outcome
 }

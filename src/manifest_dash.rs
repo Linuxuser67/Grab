@@ -420,8 +420,6 @@ struct DashListSegmentTiming {
     duration: u64,
 }
 
-#[cfg(test)]
-/// Test-facing wrapper around `parse_dash_manifest_at` using the current time.
 /// Bounded MPD parse limits: the Embedded preset with headroom for the
 /// element and attribute counts a large-but-valid MPD can carry inside
 /// Grab's own manifest byte cap.
@@ -430,6 +428,9 @@ fn dash_parse_limits() -> broadcast_dash::limits::Limits {
         .with_max_elements(200_000)
         .with_max_attribute_bytes(1 << 20)
 }
+
+#[cfg(test)]
+/// Test-facing wrapper around `parse_dash_manifest_at` using the current time.
 
 pub(crate) fn parse_dash_manifest(
     manifest_url: &str,

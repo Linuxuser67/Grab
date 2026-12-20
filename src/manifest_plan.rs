@@ -1130,41 +1130,7 @@ fn bitrate_label(bandwidth: Option<u64>) -> Option<String> {
 }
 
 fn codec_label(codecs: Option<&str>) -> Option<String> {
-    let codecs = codecs.filter(|codecs| !codecs.is_empty())?;
-    // Raw codec strings (`avc1.640028,mp4a.40.2`) ellipsize in closed
-    // picker rows, losing the codec first; show a short friendly name
-    // for known codecs and keep the sanitized raw label otherwise.
-    let first_token = codecs.split(',').next().unwrap_or(codecs);
-    let prefix = first_token.split('.').next().unwrap_or(first_token);
-    let lowered = prefix.to_ascii_lowercase();
-    let friendly = match lowered.as_str() {
-        "avc1" | "avc3" | "avc" | "h264" => "H.264",
-        "hev1" | "hvc1" | "hev" | "hevc" => "HEVC",
-        "av01" | "av1" => "AV1",
-        "vp09" | "vp9" => "VP9",
-        "vp08" | "vp8" => "VP8",
-        "vp07" | "vp7" => "VP7",
-        "h263" => "H.263",
-        "mp4v" | "mp4s" | "mpeg4" | "mpeg4video" => "MPEG-4",
-        "mpeg2video" | "mpeg2" => "MPEG-2",
-        "mpeg1video" | "mpeg1" => "MPEG-1",
-        "theora" => "Theora",
-        "wmv3" => "WMV3",
-        "prores" => "ProRes",
-        "dnxhd" => "DNxHD",
-        "ffv1" => "FFV1",
-        "dirac" => "Dirac",
-        "mjpeg" | "mjpg" => "MJPEG",
-        "mp4a" => "AAC",
-        "opus" => "Opus",
-        "ec-3" | "ec3" => "E-AC-3",
-        "ac-3" | "ac3" => "AC-3",
-        "alac" => "ALAC",
-        "flac" => "FLAC",
-        "vorbis" => "Vorbis",
-        _ => return Some(short_label(codecs)),
-    };
-    Some(friendly.to_string())
+    codecs.filter(|codecs| !codecs.is_empty()).map(short_label)
 }
 
 fn short_label(value: &str) -> String {
@@ -1205,45 +1171,6 @@ fn join_label_parts(resolution: String, bitrate: Option<String>, codecs: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn codec_label_uses_friendly_names_for_known_codecs() {
-        // Picker rows ellipsize long raw codec strings (the closed
-        // ComboRow clips the codec first), so known codecs display as
-        // short friendly names derived from the first codec token.
-        for (codecs, friendly) in [
-            ("avc1.640028,mp4a.40.2", "H.264"),
-            ("avc3.640028", "H.264"),
-            ("h264", "H.264"),
-            ("hvc1.1.6.L93.B0", "HEVC"),
-            ("hev1.1.6.L93.B0", "HEVC"),
-            ("hevc", "HEVC"),
-            ("av01.0.08M.08", "AV1"),
-            ("av1", "AV1"),
-            ("vp09.00.10.08", "VP9"),
-            ("vp08.00.10.08", "VP8"),
-            ("h263", "H.263"),
-            ("mp4v.20.8", "MPEG-4"),
-            ("mpeg2video", "MPEG-2"),
-            ("mpeg4", "MPEG-4"),
-            ("theora", "Theora"),
-            ("mp4a.40.2", "AAC"),
-            ("opus", "Opus"),
-            ("ec-3", "E-AC-3"),
-            ("ac-3", "AC-3"),
-            ("flac", "FLAC"),
-        ] {
-            assert_eq!(
-                codec_label(Some(codecs)).as_deref(),
-                Some(friendly),
-                "{codecs} should display as {friendly}"
-            );
-        }
-        // Unknown codecs keep the sanitized raw label.
-        assert_eq!(codec_label(Some("xyz1.2.3")).as_deref(), Some("xyz1.2.3"));
-        assert_eq!(codec_label(None), None);
-        assert_eq!(codec_label(Some("")), None);
-    }
 
     #[test]
     fn short_label_strips_bidi_and_control_characters() {
@@ -1525,7 +1452,7 @@ video/1080p.m3u8
         };
         let choices = lookup.choices();
         assert_eq!(choices.len(), 1);
-        assert_eq!(choices[0].label, "720p · 4.2 Mb/s · H.264");
+        assert_eq!(choices[0].label, "720p · 4.2 Mb/s · h264");
         assert_eq!(choices[0].height, Some(720));
         assert_eq!(choices[0].bandwidth, Some(4_200_000));
     }

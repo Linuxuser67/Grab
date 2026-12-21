@@ -25,10 +25,11 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
-# This exception is intentionally limited to the pinned Mozilla/CCADB root
-# certificate data crate. Its data license text is installed with the app.
+# These exceptions are intentionally limited to the pinned Mozilla/CCADB root
+# certificate data crates. Their data license text is installed with the app.
 exceptions = [
     { crate = "webpki-root-certs@1.0.12", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [sources]

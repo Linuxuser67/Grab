@@ -459,11 +459,9 @@ const MAX_OWNER_MARKER_BYTES: usize = 64 * 1024;
 /// the opened descriptor, so a marker swapped after the directory check can
 /// neither block the caller nor supply foreign contents.
 fn read_owner_marker_text(marker: &Path) -> Option<String> {
-    let bytes = crate::bounded_file::read_owned_regular_file_bounded(
-        marker,
-        MAX_OWNER_MARKER_BYTES,
-    )
-    .ok()?;
+    let bytes =
+        crate::bounded_file::read_owned_regular_file_bounded(marker, MAX_OWNER_MARKER_BYTES)
+            .ok()?;
     String::from_utf8(bytes).ok()
 }
 

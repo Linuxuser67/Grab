@@ -2791,8 +2791,12 @@ fn expand_dynamic_template(
     let period_end_ticks = if template.period_duration.is_zero() {
         None
     } else {
-        Some(duration_to_ticks(template.period_duration, template.timescale)?)
-    };    if period_end_ticks.is_some_and(|end| window_start_ticks >= end) {
+        Some(duration_to_ticks(
+            template.period_duration,
+            template.timescale,
+        )?)
+    };
+    if period_end_ticks.is_some_and(|end| window_start_ticks >= end) {
         return Err(DashError::NoAvailableSegments);
     }
     let elapsed_ticks = match period_end_ticks {

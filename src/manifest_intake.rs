@@ -1063,6 +1063,67 @@ fn inherit_hls_master_query_parameters(
     }
 }
 
+/// Resolve the first network `UTCTiming` entry so the live edge uses the
+/// origin's clock instead of the HTTP Date header.
+///
+/// The manifest is only pre-parsed to read the typed timing list; the DASH
+/// planner parses it again. Every failure keeps the header clock, and the
+/// request is bounded by a short timeout and a one KiB body cap.
+async fn resolve_network_utc_timing(
+    client: &reqwest::Client,
+    body: &str,
+    server_now: SystemTime,
+) -> SystemTime {
+    use broadcast_dash::utc_timing::UtcScheme;
+
+    let Some(timing) = crate::manifest::dash::network_utc_timing(body) else {
+        return server_now;
+    };
+    // `@value` is a whitespace-separated URL list for the network schemes.
+    let Some(url) = timing.value.split_whitespace().next() else {
+        return server_now;
+    };
+    let Ok(url) = url::Url::parse(url) else {
+        return server_now;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return server_now;
+    }
+    let request = match timing.scheme {
+        UtcScheme::HttpHead => client.head(url),
+        _ => client.get(url),
+    };
+    let response = match tokio::time::timeout(Duration::from_secs(3), request.send()).await {
+        Ok(Ok(response)) if response.status().is_success() => response,
+        _ => return server_now,
+    };
+    if timing.scheme == UtcScheme::HttpHead {
+        return response
+            .headers()
+            .get(reqwest::header::DATE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| httpdate::parse_http_date(value).ok())
+            .unwrap_or(server_now);
+    }
+    let Ok(bytes) = read_bounded_response_with_limit(response, 1024, "UTC timing").await else {
+        return server_now;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return server_now;
+    };
+    let text = text.trim();
+    let timestamp = match timing.scheme {
+        UtcScheme::HttpIso => text.parse::<jiff::Timestamp>().ok(),
+        UtcScheme::HttpXsdate => broadcast_dash::xs_datetime::parse_xs_datetime(text)
+            .ok()
+            .map(|parsed| parsed.unix),
+        _ => None,
+    };
+    timestamp
+        .and_then(crate::manifest::dash::system_time_from_timestamp)
+        .unwrap_or(server_now)
+}
+
 async fn lookup_with_client_policy(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
@@ -1146,6 +1207,7 @@ async fn lookup_with_client_policy(
                     "The DASH manifest is not valid UTF-8: {error}"
                 ))
             })?;
+            let server_now = resolve_network_utc_timing(client, body, server_now).await;
             let plan =
                 crate::manifest::dash::parse_dash_manifest_at(final_url.as_str(), body, server_now)
                     .map_err(|error| {

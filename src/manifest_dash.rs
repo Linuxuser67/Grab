@@ -1624,6 +1624,19 @@ pub(crate) fn plan_dash_representation(
         return Err(DashError::InvalidSegment);
     }
 
+    // Annex I inherited query parameters belong on every resource URL, not
+    // only the site that happened to apply them. Apply them once, after all
+    // addressing modes expanded, and keep the expanded-size bound.
+    if let Some(query) = representation.request_query.as_deref() {
+        let mut expanded_bytes = 0usize;
+        for resource in &mut resources {
+            resource.url = with_request_query(resource.url.clone(), Some(query))?;
+            expanded_bytes = expanded_bytes
+                .checked_add(resource.url.as_str().len())
+                .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
+                .ok_or(DashError::LimitExceeded)?;
+        }
+    }
     Ok(DashRepresentationPlan {
         representation,
         duration: manifest.duration,
@@ -2793,10 +2806,7 @@ fn expand_dynamic_template(
     let mut retained_bytes = 0usize;
     for (number, time, segment_ticks) in segments {
         let uri = substitute_template(media_template, representation, number, time, true)?;
-        let url = with_request_query(
-            resolve_resource(&representation.source.base_url, &uri)?,
-            representation.request_query.as_deref(),
-        )?;
+        let url = resolve_resource(&representation.source.base_url, &uri)?;
         retained_bytes = retained_bytes
             .checked_add(url.as_str().len())
             .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
@@ -3090,7 +3100,6 @@ fn expand_template(
                 (resolved, *range)
             }
         };
-        let url = with_request_query(url, representation.request_query.as_deref())?;
         let filename = super::resource_filename("dash-init", None, &url, range);
         resources.push(DashResource {
             url,
@@ -4524,6 +4533,33 @@ mod tests {
         assert_eq!(
             plan.video_representations[0].request_query.as_deref(),
             Some("token=abc")
+        );
+        let resources = plan_dash_representation(&plan, &plan.video_representations[0].key)
+            .expect("the template expands");
+        assert!(
+            resources
+                .resources
+                .iter()
+                .all(|resource| resource.url.query() == Some("token=abc")),
+            "every initialization and media URL carries the inherited query"
+        );
+
+        // The same must hold for SegmentList addressing, which used to apply
+        // the query nowhere.
+        let list_body = body.replace(
+            r#"<SegmentTemplate duration="2" media="seg-$Number$.m4s" initialization="init.mp4"/>"#,
+            r#"<SegmentList duration="2"><Initialization sourceURL="init.mp4"/><SegmentURL media="seg-1.m4s"/></SegmentList>"#,
+        );
+        let list_plan = parse_dash_manifest(BASE_URL, &list_body).expect("SegmentList MPD plans");
+        let list_resources =
+            plan_dash_representation(&list_plan, &list_plan.video_representations[0].key)
+                .expect("the list expands");
+        assert!(
+            list_resources
+                .resources
+                .iter()
+                .all(|resource| resource.url.query() == Some("token=abc")),
+            "SegmentList initialization and media URLs carry the inherited query"
         );
     }
 

@@ -1063,7 +1063,7 @@ pub(super) async fn apply_dash_live_snapshot(
             super::ManifestResourceClients {
                 primary: client,
                 without_source_headers: transfer.resource_retry_client,
-                emulated: None,
+                emulated: transfer.emulated,
             },
             dash_resources_from(&resources_to_fetch),
             &track.directory,

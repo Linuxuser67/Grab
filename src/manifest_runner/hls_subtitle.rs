@@ -245,6 +245,7 @@ pub(super) fn playlist_path(staging: &Path) -> PathBuf {
 pub(super) async fn fetch(
     client: reqwest::Client,
     resource_retry_client: Option<reqwest::Client>,
+    emulated: Option<crate::download_emulation::EmulatedClient>,
     plan: Arc<HlsPlan>,
     staging: PathBuf,
     tx: UnboundedSender<EngineMsg>,
@@ -257,7 +258,7 @@ pub(super) async fn fetch(
         super::ManifestResourceClients {
             primary: &client,
             without_source_headers: resource_retry_client.as_ref(),
-            emulated: None,
+            emulated: emulated.as_ref(),
         },
         hls_resources(plan.as_ref()),
         &directory,

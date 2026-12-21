@@ -2773,7 +2773,8 @@ fn dynamic_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan {
         .expect("plan dynamic DASH fixture segments")
 }
 
-fn low_latency_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan {    let body = r#"<?xml version="1.0"?>
+fn low_latency_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan {
+    let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
      type="dynamic"
      availabilityStartTime="1970-01-01T00:00:00Z"
@@ -2823,7 +2824,8 @@ fn rewrite_dash_period(
             DashResourceKind::Segment => {
                 let name = format!("{media_prefix}-{media_index}.m4s");
                 resource.url.set_path(&name);
-                resource.filename = format!("dash-live-segment-{media_prefix}-{media_index:02}.bin");
+                resource.filename =
+                    format!("dash-live-segment-{media_prefix}-{media_index:02}.bin");
                 resource.segment_number = Some(u64::from(media_index) + 1);
                 std::fs::write(fixture_dir.join(&name), format!("media-{name}"))
                     .expect("write Period fixture resource");

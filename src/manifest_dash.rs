@@ -6031,6 +6031,81 @@ mod tests {
     }
 
     #[test]
+    fn plans_a_sliding_dynamic_multi_period_window() {
+        let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT4S" timeShiftBufferDepth="PT20S">
+  <Period id="p1" start="PT0S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init1.mp4" media="v1-$Number$.m4s"/>
+      <Representation id="v1" width="1280" height="720" bandwidth="1000"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="p2" start="PT20S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init2.mp4" media="v2-$Number$.m4s"/>
+      <Representation id="v1" width="1280" height="720" bandwidth="1000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let manifest = parse_dash_manifest_at(
+            BASE_URL,
+            body,
+            std::time::UNIX_EPOCH + Duration::from_secs(30),
+        )
+        .expect("a sliding multi-Period dynamic MPD should parse");
+        assert_eq!(manifest.video_representations.len(), 1);
+        let representation = &manifest.video_representations[0];
+        assert_eq!(representation.additional_sources.len(), 1);
+
+        let plan = plan_dash_representation(&manifest, &representation.live_key)
+            .expect("both live Periods should expand");
+        let initializations = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Initialization)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            initializations.len(),
+            2,
+            "each Period keeps its own initialization generation"
+        );
+        assert_eq!(
+            initializations[0].period_start,
+            Duration::ZERO,
+            "the first Period expands from its own start"
+        );
+        assert_eq!(
+            initializations[1].period_start,
+            Duration::from_secs(20),
+            "the second Period expands from its own start"
+        );
+        let segments = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .collect::<Vec<_>>();
+        assert!(
+            segments.iter().any(|segment| segment.period_start == Duration::ZERO)
+                && segments
+                    .iter()
+                    .any(|segment| segment.period_start == Duration::from_secs(20)),
+            "the window spans both Periods"
+        );
+        assert_eq!(
+            segments
+                .iter()
+                .find(|segment| segment.period_start == Duration::from_secs(20))
+                .and_then(|segment| segment.duration),
+            Some(Duration::from_secs(4)),
+            "resources carry their nominal duration"
+        );
+    }
+
+    #[test]
     fn expands_single_file_segment_base_as_one_media_resource() {
         let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">

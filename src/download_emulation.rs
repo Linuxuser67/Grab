@@ -38,7 +38,8 @@ impl EmulatedClient {
         referer_context: Option<crate::referrer::RefererContext<'_>>,
     ) -> Option<Self> {
         let mut headers = Vec::new();
-        for (name, value) in crate::download_net::source_context_headers(referer_context) {
+        let source_headers = crate::download_net::source_context_headers(referer_context);
+        for (name, value) in source_headers.iter() {
             headers.push((name.as_str().to_string(), value.as_bytes().to_vec()));
         }
         if let Some(user_agent) = user_agent {
@@ -52,9 +53,9 @@ impl EmulatedClient {
             // Grab has no automatic protocol retry; the caller owns retries.
             .retry(primp::retry::never())
             .dns_resolver(EmulatedResolver);
-        if let Some(proxy) = proxy {
-            let proxy = match primp::Proxy::all(proxy.cli_url.clone()) {
-                Ok(proxy) => proxy.no_proxy(primp::NoProxy::from_string(&proxy.no_proxy_env)),
+        if let Some(resolved) = proxy {
+            let proxy = match primp::Proxy::all(resolved.cli_url.clone()) {
+                Ok(proxy) => proxy.no_proxy(primp::NoProxy::from_string(&resolved.no_proxy_env)),
                 Err(error) => {
                     tracing::warn!(error = %error, "emulated manifest retry disabled: invalid proxy");
                     return None;

@@ -4546,10 +4546,15 @@ mod tests {
 
         // The same must hold for SegmentList addressing, which used to apply
         // the query nowhere.
-        let list_body = body.replace(
-            r#"<SegmentTemplate duration="2" media="seg-$Number$.m4s" initialization="init.mp4"/>"#,
-            r#"<SegmentList duration="2"><Initialization sourceURL="init.mp4"/><SegmentURL media="seg-1.m4s"/></SegmentList>"#,
-        );
+        let list_body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period duration="PT4S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <RequestParam queryString="token=abc"/>
+      <SegmentList><Initialization sourceURL="init.mp4"/><SegmentURL media="seg-1.m4s"/></SegmentList>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
         let list_plan = parse_dash_manifest(BASE_URL, &list_body).expect("SegmentList MPD plans");
         let list_resources =
             plan_dash_representation(&list_plan, &list_plan.video_representations[0].key)

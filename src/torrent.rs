@@ -1406,17 +1406,24 @@ fn torrent_interior_symlink_escape(
     entry_paths: &[std::path::PathBuf],
 ) -> bool {
     for entry in entry_paths {
-        let Some(parent) = entry.parent() else {
+        let components = entry.components().collect::<Vec<_>>();
+        if components.is_empty() {
             continue;
-        };
+        }
         let mut current = folder.to_path_buf();
-        for component in parent.components() {
+        for (index, component) in components.iter().enumerate() {
             let std::path::Component::Normal(name) = component else {
-                continue;
+                // A non-normal component cannot be validated: fail closed.
+                return true;
             };
             current.push(name);
+            let is_leaf = index + 1 == components.len();
             match std::fs::symlink_metadata(&current) {
-                Ok(md) if md.file_type().is_symlink() || !md.is_dir() => return true,
+                Ok(md) if md.file_type().is_symlink() => return true,
+                // Intermediate components must be real directories and the
+                // entry itself a regular file: the engine opens the leaf.
+                Ok(md) if is_leaf && !md.is_file() => return true,
+                Ok(md) if !is_leaf && !md.is_dir() => return true,
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -2653,6 +2660,9 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                     let hash_hex = hash_id.as_string();
                     let raw_name = raw_torrent_name(meta.info.data.name.as_ref());
                     let multi = is_multi_file(meta.info.data.files.as_deref());
+                    // Single-file torrents carry no entry list, but the engine
+                    // writes the payload name under the folder: guard that leaf.
+                    let single_file_leaf = if multi { None } else { raw_name.clone() };
                     let stub =
                         safe_torrent_name(raw_name.clone()).unwrap_or_else(|| hash_hex.clone());
                     // Collision-recorded subfolder from intake: already final.
@@ -2674,6 +2684,10 @@ pub(crate) async fn run_torrent(job: TorrentJob) {
                             }
                         }
                     };
+                    let mut entry_paths = entry_paths;
+                    if let Some(leaf) = single_file_leaf {
+                        entry_paths.push(std::path::PathBuf::from(leaf));
+                    }
                     (
                         hash_hex,
                         hash_id,

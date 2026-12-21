@@ -454,9 +454,14 @@ const MAX_OWNER_MARKER_BYTES: usize = 64 * 1024;
 /// `O_NOFOLLOW|O_NONBLOCK` open with the regular-file check on the
 /// opened descriptor, so a FIFO/device/symlink marker can neither
 /// block the caller nor load unbounded into memory.
+/// Read an owner marker through the bounded owned-file reader: the open is
+/// `O_NOFOLLOW|O_NONBLOCK` and the current-uid and regular-file checks run on
+/// the opened descriptor, so a marker swapped after the directory check can
+/// neither block the caller nor supply foreign contents.
 fn read_owner_marker_text(marker: &Path) -> Option<String> {
     let bytes =
-        crate::bounded_file::read_regular_file_bounded(marker, MAX_OWNER_MARKER_BYTES).ok()?;
+        crate::bounded_file::read_owned_regular_file_bounded(marker, MAX_OWNER_MARKER_BYTES)
+            .ok()?;
     String::from_utf8(bytes).ok()
 }
 

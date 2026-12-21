@@ -781,8 +781,7 @@ pub(super) async fn apply_dash_live_snapshot(
             }
             let index = candidate.segments.len();
             let period_start_ms =
-                u64::try_from(plan.representation.period_start().as_millis())
-                    .unwrap_or(u64::MAX);
+                u64::try_from(plan.representation.period_start().as_millis()).unwrap_or(u64::MAX);
             let period = match candidate.segments.last() {
                 Some(last) if last.period_start_ms == period_start_ms => last.period,
                 Some(last) => last.period.saturating_add(1),

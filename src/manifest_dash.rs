@@ -337,10 +337,139 @@ enum DashAddressing {
     Base(DashBase),
 }
 
+/// Failure of one segment-index expansion.
+pub(crate) enum SegmentIndexError {
+    /// The index request failed transiently; the capture may retry.
+    Fetch(String),
+    /// The index or addressing cannot be expanded.
+    Unsupported(String),
+}
+
+impl DashManifestPlan {
+    /// Fetch each indexed `SegmentBase`'s index once and expand it into media
+    /// byte ranges. The request is bounded and uses the caller's guarded
+    /// client; nested indexes stay unsupported.
+    pub(crate) async fn expand_segment_indexes(
+        &mut self,
+        client: &reqwest::Client,
+    ) -> Result<(), SegmentIndexError> {
+        const MAX_INDEX_BYTES: usize = 1 << 20;
+        for representations in [
+            &mut self.video_representations,
+            &mut self.audio_representations,
+            &mut self.subtitle_representations,
+        ] {
+            for representation in representations.iter_mut() {
+                let DashAddressing::Base(base) = &mut representation.source.addressing else {
+                    continue;
+                };
+                let Some(index_range) = base.index_range else {
+                    continue;
+                };
+                let end = index_range
+                    .offset
+                    .checked_add(index_range.length)
+                    .and_then(|end| end.checked_sub(1))
+                    .ok_or_else(|| {
+                        SegmentIndexError::Unsupported(
+                            "The DASH segment index range is invalid".to_string(),
+                        )
+                    })?;
+                let response = client
+                    .get(representation.source.base_url.clone())
+                    .header(
+                        reqwest::header::RANGE,
+                        format!("bytes={}-{end}", index_range.offset),
+                    )
+                    .send()
+                    .await
+                    .map_err(|error| {
+                        SegmentIndexError::Fetch(format!(
+                            "Could not fetch the DASH segment index: {error}"
+                        ))
+                    })?;
+                if !response.status().is_success() {
+                    return Err(SegmentIndexError::Unsupported(
+                        "The DASH segment index request failed".to_string(),
+                    ));
+                }
+                let bytes = crate::manifest_intake::read_bounded_response_with_limit(
+                    response,
+                    MAX_INDEX_BYTES,
+                    "DASH segment index",
+                )
+                .await
+                .map_err(|error| SegmentIndexError::Fetch(error.to_string()))?;
+                base.indexed_ranges = media_ranges_from_sidx(&bytes, index_range.offset)
+                    .map_err(|error| SegmentIndexError::Unsupported(error.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DashBase {
     timescale: u64,
     presentation_time_offset: u64,
+    /// Initialization resource declared by a `SegmentBase` child.
+    initialization: Option<DashInitialization>,
+    /// `indexRange` of the segment index inside the single media file.
+    index_range: Option<ManifestByteRange>,
+    /// Media byte ranges expanded from the index at intake.
+    indexed_ranges: Vec<ManifestByteRange>,
+}
+
+/// Cap on the references one segment index may expand into.
+const MAX_SIDX_REFERENCES: usize = 100_000;
+
+/// Media byte ranges declared by one ISO BMFF segment index.
+///
+/// `index_start` is the absolute offset of `index_bytes` in the media file;
+/// the first reference begins right after the sidx box plus its
+/// `first_offset` (ISO/IEC 14496-12 8.16.3). Nested indexes
+/// (`reference_type == 1`) are not expanded yet.
+fn media_ranges_from_sidx(
+    index_bytes: &[u8],
+    index_start: u64,
+) -> Result<Vec<ManifestByteRange>, DashError> {
+    let size = u64::try_from(index_bytes.len()).map_err(|_| DashError::InvalidSegment)?;
+    let mut reader = std::io::Cursor::new(index_bytes);
+    // Decode so the typed SegmentIndex data is available; the caller bounds
+    // the index bytes, so the allocation stays bounded too.
+    let boxes = mp4box::get_boxes(&mut reader, size, true).map_err(|_| DashError::Parse)?;
+    let sidx = boxes
+        .iter()
+        .find_map(|box_| match box_.structured_data.as_ref() {
+            Some(mp4box::registry::StructuredData::SegmentIndex(sidx)) => Some(sidx),
+            _ => None,
+        })
+        .ok_or(DashError::Parse)?;
+    let box_end = index_start
+        .checked_add(size)
+        .ok_or(DashError::InvalidSegment)?;
+    let mut next = box_end
+        .checked_add(sidx.first_offset)
+        .ok_or(DashError::InvalidSegment)?;
+    let mut ranges = Vec::with_capacity(sidx.references.len().min(MAX_SIDX_REFERENCES));
+    for reference in &sidx.references {
+        if reference.reference_type != 0 {
+            return Err(DashError::UnsupportedAddressing);
+        }
+        let length = u64::from(reference.referenced_size);
+        if length == 0 || ranges.len() >= MAX_SIDX_REFERENCES {
+            return Err(DashError::InvalidSegment);
+        }
+        ranges.push(ManifestByteRange {
+            offset: next,
+            length,
+        });
+        next = next.checked_add(length).ok_or(DashError::InvalidSegment)?;
+    }
+    if ranges.is_empty() {
+        return Err(DashError::InvalidSegment);
+    }
+    Ok(ranges)
 }
 
 #[derive(Clone, Copy)]
@@ -1922,6 +2051,8 @@ fn effective_addressing(
         }
         let mut timescale = None;
         let mut presentation_time_offset = None;
+        let mut initialization = None;
+        let mut index_range = None;
         for base in bases.iter().flatten() {
             // An index (SIDX) or a separate Initialization resource turns the
             // single-file representation into an indexed one: fall back to
@@ -1930,10 +2061,7 @@ fn effective_addressing(
                 .info
                 .timescale
                 .is_some_and(|timescale| timescale.get() == 0)
-                || base.info.index_range.is_some()
-                || base.info.index_range_exact.is_some()
                 || base.info.representation_index.is_some()
-                || base.info.initialization.is_some()
                 || base
                     .info
                     .availability_time_offset
@@ -1945,6 +2073,33 @@ fn effective_addressing(
                 return Err(DashError::UnsupportedAddressing);
             }
 
+            if let Some(init) = base.info.initialization.as_ref() {
+                let range = match init.range {
+                    Some(range) => Some(ManifestByteRange {
+                        offset: range.first,
+                        length: range
+                            .last
+                            .and_then(|last| last.checked_sub(range.first))
+                            .and_then(|length| length.checked_add(1))
+                            .ok_or(DashError::UnsupportedAddressing)?,
+                    }),
+                    None => None,
+                };
+                initialization = Some(DashInitialization::Resource {
+                    url: init.source_url.clone(),
+                    range,
+                });
+            }
+            if let Some(range) = base.info.index_range {
+                let last = range.last.ok_or(DashError::UnsupportedAddressing)?;
+                index_range = Some(ManifestByteRange {
+                    offset: range.first,
+                    length: last
+                        .checked_sub(range.first)
+                        .and_then(|length| length.checked_add(1))
+                        .ok_or(DashError::InvalidSegment)?,
+                });
+            }
             timescale = base.info.timescale.or(timescale);
             presentation_time_offset = base
                 .info
@@ -1954,6 +2109,9 @@ fn effective_addressing(
         return Ok(DashAddressing::Base(DashBase {
             timescale: timescale.map_or(1, |timescale| u64::from(timescale.get())),
             presentation_time_offset: presentation_time_offset.unwrap_or(0),
+            initialization,
+            index_range,
+            indexed_ranges: Vec::new(),
         }));
     }
 
@@ -3253,17 +3411,58 @@ fn validate_media_url(url: &Url) -> Result<(), DashError> {
 
 /// A single-file `SegmentBase` representation: the `BaseURL` is the media file.
 fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>, DashError> {
-    // Retain the whole-file path for unindexed SegmentBase representations.
+    let DashAddressing::Base(base) = &representation.source.addressing else {
+        return Err(DashError::UnsupportedAddressing);
+    };
     let url = representation.source.base_url.clone();
     validate_media_url(&url)?;
-    let filename = super::resource_filename("dash-segment", Some(0), &url, None);
-    Ok(vec![DashResource {
-        url,
-        range: None,
-        filename,
-        kind: DashResourceKind::Segment,
-        segment_number: Some(0),
-    }])
+    let mut resources = Vec::new();
+    if let Some(initialization) = &base.initialization {
+        let (init_url, init_range) = match initialization {
+            DashInitialization::Template(_) => return Err(DashError::UnsupportedAddressing),
+            DashInitialization::Resource { url: Some(uri), range } => {
+                (resolve_resource(&url, uri)?, *range)
+            }
+            DashInitialization::Resource { url: None, range } => (url.clone(), *range),
+        };
+        validate_media_url(&init_url)?;
+        let filename = super::resource_filename("dash-init", None, &init_url, init_range);
+        resources.push(DashResource {
+            url: init_url,
+            range: init_range,
+            filename,
+            kind: DashResourceKind::Initialization,
+            segment_number: None,
+        });
+    }
+    if base.indexed_ranges.is_empty() {
+        // Retain the whole-file path for unindexed SegmentBase representations.
+        let filename = super::resource_filename("dash-segment", Some(0), &url, None);
+        resources.push(DashResource {
+            url,
+            range: None,
+            filename,
+            kind: DashResourceKind::Segment,
+            segment_number: Some(0),
+        });
+        return Ok(resources);
+    }
+    let mut retained_bytes = 0usize;
+    for (index, range) in base.indexed_ranges.iter().enumerate() {
+        retained_bytes = retained_bytes
+            .checked_add(usize::try_from(range.length).map_err(|_| DashError::InvalidSegment)?)
+            .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
+            .ok_or(DashError::InvalidSegment)?;
+        let filename = super::resource_filename("dash-segment", Some(index), &url, Some(*range));
+        resources.push(DashResource {
+            url: url.clone(),
+            range: Some(*range),
+            filename,
+            kind: DashResourceKind::Segment,
+            segment_number: Some(index),
+        });
+    }
+    Ok(resources)
 }
 
 /// Return whether two checked half-open ranges overlap.

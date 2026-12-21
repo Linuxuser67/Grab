@@ -2109,9 +2109,10 @@ fn effective_addressing(
         return Err(DashError::UnsupportedAddressing);
     }
     if layers.iter().any(|layer| {
-        layer.list.as_ref().is_some_and(|list| {
-            list.xlink.is_some() || list.multi.bitstream_switching.is_some()
-        })
+        layer
+            .list
+            .as_ref()
+            .is_some_and(|list| list.xlink.is_some() || list.multi.bitstream_switching.is_some())
     }) {
         return Err(DashError::UnsupportedAddressing);
     }
@@ -2120,7 +2121,11 @@ fn effective_addressing(
         .map_err(|_| DashError::UnsupportedAddressing)?;
     let addressing = match info {
         SegmentInfo::Template(template) => {
-            DashAddressing::Template(effective_template(template, period_duration, is_dynamic)?)
+            let template = effective_template(template, period_duration, is_dynamic)?;
+            if is_dynamic && template.presentation_time_offset != 0 {
+                return Err(DashError::UnsupportedAddressing);
+            }
+            DashAddressing::Template(template)
         }
         SegmentInfo::List(list) => {
             let mime_type =
@@ -2499,7 +2504,9 @@ fn effective_base(
         return Err(DashError::UnsupportedAddressing);
     }
     Ok(DashBase {
-        timescale: base.timescale.map_or(1, |timescale| u64::from(timescale.get())),
+        timescale: base
+            .timescale
+            .map_or(1, |timescale| u64::from(timescale.get())),
         presentation_time_offset: base.presentation_time_offset.unwrap_or(0),
         initialization,
         index_range,
@@ -4951,7 +4958,7 @@ mod tests {
         );
 
         let later = dynamic_mpd(
-            r#"<SegmentTemplate timescale="1" startNumber="1" duration="4" media="seg-$Number$.m4s">
+            r#"<SegmentTemplate timescale="1" startNumber="1" media="seg-$Number$.m4s">
   <SegmentTimeline><S t="0" d="4" r="-1"/></SegmentTimeline>
 </SegmentTemplate>"#,
             r#"timeShiftBufferDepth="PT20S""#,

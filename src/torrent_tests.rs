@@ -844,6 +844,46 @@ fn sweep_archives_refuses_a_symlinked_root() {
 
 #[cfg(unix)]
 #[test]
+fn archive_entries_enumerate_through_the_verified_root() {
+    use std::os::unix::fs::symlink;
+
+    let base = std::env::temp_dir().join(format!(
+        "grab-torrent-entries-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after Unix epoch")
+            .as_nanos()
+    ));
+    let root = base.join("archive");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&root).expect("create archive root");
+    std::fs::create_dir_all(&outside).expect("create outside directory");
+    std::fs::write(root.join("inside.torrent"), b"inside").expect("write archive entry");
+    std::fs::write(outside.join("outside.torrent"), b"outside").expect("write outside entry");
+    let archive = ArchiveDir::open(&root).expect("open archive root");
+
+    let moved = base.join("moved");
+    std::fs::rename(&root, &moved).expect("move the verified root");
+    symlink(&outside, &root).expect("swap the root path for a symlink");
+
+    let names: Vec<std::ffi::OsString> = archive
+        .entries()
+        .expect("enumerate the verified root")
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+
+    assert_eq!(names, vec![std::ffi::OsString::from("inside.torrent")]);
+    assert!(
+        outside.join("outside.torrent").exists(),
+        "enumeration must not be redirected through the swapped path"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
 fn sweep_archives_removes_unreferenced_non_utf8_torrent_names() {
     use std::os::unix::ffi::OsStringExt as _;
 

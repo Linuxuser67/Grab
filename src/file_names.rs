@@ -532,7 +532,12 @@ pub(crate) fn media_filename_from_url(url_str: &str) -> String {
     if let Ok(parsed) = url::Url::parse(url_str)
         && let Some(segs) = parsed.path_segments()
     {
-        segments = segs.map(str::to_string).collect();
+        // A trailing slash makes the last segment empty while the basename is
+        // still the previous one; keep the filename as the segment popped below.
+        segments = segs
+            .filter(|segment| !segment.is_empty())
+            .map(str::to_string)
+            .collect();
     }
     let parent = segments[..segments.len().saturating_sub(1)]
         .iter()
@@ -1520,6 +1525,18 @@ mod url_title_tests {
         assert_eq!(
             media_filename_from_url("https://cdn.example.test/sd.mp4"),
             "cdn.example.test-sd.mp4"
+        );
+    }
+
+    #[test]
+    fn media_filename_from_url_ignores_trailing_empty_segments() {
+        assert_eq!(
+            media_filename_from_url("https://cdn.example.test/v2/id/sd.mp4/"),
+            "id-sd.mp4"
+        );
+        assert_eq!(
+            media_filename_from_url("https://cdn.example.test/v2/id//hd.mp4"),
+            "id-hd.mp4"
         );
     }
 

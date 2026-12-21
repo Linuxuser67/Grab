@@ -355,6 +355,12 @@ struct ArchiveDir {
     fd: std::os::fd::OwnedFd,
 }
 
+/// One regular-file entry of the archive root, read through its verified descriptor.
+struct ArchiveEntry {
+    name: std::ffi::OsString,
+    modified: std::time::SystemTime,
+}
+
 impl ArchiveDir {
     fn open(dir: &Path) -> io::Result<Self> {
         #[cfg(unix)]
@@ -465,6 +471,110 @@ impl ArchiveDir {
         #[cfg(not(unix))]
         {
             std::fs::File::open(&self.path)?.sync_all()
+        }
+    }
+
+    /// List the root's regular files without following links.
+    ///
+    /// Unix enumerates through the verified descriptor so a path swapped in
+    /// after [`ArchiveDir::open`] cannot redirect the sweep.
+    fn entries(&self) -> io::Result<Vec<ArchiveEntry>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+
+            let mut entries = Vec::new();
+            for entry in rustix::fs::Dir::read_from(&self.fd)? {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            "torrent archive sweep could not read a directory entry"
+                        );
+                        continue;
+                    }
+                };
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let name_str = std::ffi::OsStr::from_bytes(name.to_bytes());
+                let fd = match rustix::fs::openat(
+                    &self.fd,
+                    name,
+                    rustix::fs::OFlags::RDONLY
+                        | rustix::fs::OFlags::NOFOLLOW
+                        | rustix::fs::OFlags::CLOEXEC
+                        | rustix::fs::OFlags::NONBLOCK,
+                    rustix::fs::Mode::empty(),
+                ) {
+                    Ok(fd) => fd,
+                    Err(error) if error == rustix::io::Errno::NOENT => continue,
+                    Err(error) => {
+                        tracing::warn!(
+                            name = ?name_str,
+                            error = %error,
+                            "torrent archive sweep could not inspect an entry"
+                        );
+                        continue;
+                    }
+                };
+                let modified = match std::fs::File::from(fd)
+                    .metadata()
+                    .and_then(|metadata| metadata.modified())
+                {
+                    Ok(modified) => modified,
+                    Err(error) => {
+                        tracing::warn!(
+                            name = ?name_str,
+                            error = %error,
+                            "torrent archive sweep could not read an entry timestamp"
+                        );
+                        continue;
+                    }
+                };
+                entries.push(ArchiveEntry {
+                    name: name_str.to_owned(),
+                    modified,
+                });
+            }
+            Ok(entries)
+        }
+        #[cfg(not(unix))]
+        {
+            let mut entries = Vec::new();
+            for entry in std::fs::read_dir(&self.path)? {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            "torrent archive sweep could not read a directory entry"
+                        );
+                        continue;
+                    }
+                };
+                let modified = match std::fs::symlink_metadata(entry.path())
+                    .and_then(|metadata| metadata.modified())
+                {
+                    Ok(modified) => modified,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => {
+                        tracing::warn!(
+                            name = ?entry.file_name(),
+                            error = %error,
+                            "torrent archive sweep could not inspect an entry"
+                        );
+                        continue;
+                    }
+                };
+                entries.push(ArchiveEntry {
+                    name: entry.file_name(),
+                    modified,
+                });
+            }
+            Ok(entries)
         }
     }
 }
@@ -982,7 +1092,7 @@ fn sweep_archives_in_before(
         .filter(|url| is_magnet(url))
         .filter_map(|url| parse_magnet(url).ok()?.as_id20().map(|id| id.as_string()))
         .collect();
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match archive.entries() {
         Ok(entries) => entries,
         Err(error) => {
             tracing::warn!(
@@ -994,46 +1104,12 @@ fn sweep_archives_in_before(
         }
     };
     for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                tracing::warn!(
-                    path = %dir.display(),
-                    error = %error,
-                    "torrent archive sweep could not read a directory entry"
-                );
-                continue;
-            }
-        };
-        let path = entry.path();
-        let file_name = entry.file_name();
-        if let Some(snapshot_time) = snapshot_time {
-            let metadata = match std::fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    tracing::warn!(
-                        name = ?file_name,
-                        error = %error,
-                        "torrent archive sweep could not inspect an entry"
-                    );
-                    continue;
-                }
-            };
-            let modified = match metadata.modified() {
-                Ok(modified) => modified,
-                Err(error) => {
-                    tracing::warn!(
-                        name = ?file_name,
-                        error = %error,
-                        "torrent archive sweep could not read an entry timestamp"
-                    );
-                    continue;
-                }
-            };
-            if modified >= snapshot_time {
-                continue;
-            }
+        let path = dir.join(&entry.name);
+        let file_name = entry.name;
+        if let Some(snapshot_time) = snapshot_time
+            && entry.modified >= snapshot_time
+        {
+            continue;
         }
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("torrent") => {

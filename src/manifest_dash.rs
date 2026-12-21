@@ -4555,7 +4555,7 @@ mod tests {
     </AdaptationSet>
   </Period>
 </MPD>"#;
-        let list_plan = parse_dash_manifest(BASE_URL, &list_body).expect("SegmentList MPD plans");
+        let list_plan = parse_dash_manifest(BASE_URL, list_body).expect("SegmentList MPD plans");
         let list_resources =
             plan_dash_representation(&list_plan, &list_plan.video_representations[0].key)
                 .expect("the list expands");

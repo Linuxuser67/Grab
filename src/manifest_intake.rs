@@ -3634,6 +3634,115 @@ video.m3u8
         }
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn manifest_request_retries_bot_rejection_with_a_browser_fingerprint_once() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let count = socket.read(&mut chunk).await.expect("read HTTP request");
+                assert_ne!(count, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    return String::from_utf8(request).expect("HTTP headers are UTF-8");
+                }
+                assert!(request.len() <= 16 * 1024, "request headers stay bounded");
+            }
+        }
+
+        fn request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+            request.lines().find_map(|line| {
+                let (header, value) = line.split_once(':')?;
+                header.eq_ignore_ascii_case(name).then_some(value.trim())
+            })
+        }
+
+        const HLS_BODY: &str =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind emulated retry fixture");
+        let port = listener.local_addr().expect("fixture address").port();
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.expect("accept first request");
+            let first_request = read_request_headers(&mut first).await;
+            first
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("deny the first request");
+            drop(first);
+
+            let (mut retry, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                .await
+                .expect("the emulated retry arrives")
+                .expect("accept emulated retry");
+            let retry_request = read_request_headers(&mut retry).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                HLS_BODY.len(),
+                HLS_BODY
+            );
+            retry
+                .write_all(response.as_bytes())
+                .await
+                .expect("serve HLS manifest to the retry");
+            vec![first_request, retry_request]
+        });
+
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/master.m3u8"))
+            .expect("fixture manifest URL");
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        jar.add_cookie_str("sid=retry; Path=/", &url);
+        let primary = reqwest::Client::builder()
+            .no_proxy()
+            .cookie_provider(std::sync::Arc::clone(&jar))
+            .user_agent("Grab-Manifest-Test/1.0")
+            .build()
+            .expect("build primary client");
+        let emulated =
+            crate::download_emulation::EmulatedClient::new(None, Some(jar), None, None)
+                .expect("build the emulated client");
+
+        let result = fetch_manifest_once_with_options(
+            &primary,
+            None,
+            Some(&emulated),
+            &url,
+            ManifestFetchOptions {
+                transport_policy: ManifestTransportPolicy::HttpFixture,
+                request_timeout: Duration::from_secs(2),
+                max_attempts: 1,
+                mode: ManifestFetchMode::Preview,
+                max_bytes: MAX_MANIFEST_BYTES,
+            },
+        )
+        .await;
+        let requests = server.await.expect("emulated retry fixture task");
+
+        let (final_url, body, _) = result.expect("the emulated retry should succeed");
+        assert_eq!(final_url, url);
+        assert_eq!(body, HLS_BODY.as_bytes());
+        assert_eq!(requests.len(), 2, "one ordinary request and one retry");
+        assert_eq!(
+            request_header(&requests[0], "user-agent"),
+            Some("Grab-Manifest-Test/1.0")
+        );
+        assert!(
+            request_header(&requests[1], "user-agent").is_some_and(|ua| ua.contains("Chrome")),
+            "the retry presents a browser profile"
+        );
+        assert!(
+            request_header(&requests[1], "cookie")
+                .is_some_and(|cookie| cookie.contains("sid=retry")),
+            "the retry keeps the attempt's cookies"
+        );
+    }
+
     #[test]
     fn manifest_transport_classifies_reset_and_refused_causes() {
         let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);

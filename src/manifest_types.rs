@@ -50,6 +50,10 @@ pub(crate) struct ManifestSubtitleMetadata {
 
 /// Parsed native presentation, before the user's representation selection is applied.
 #[derive(Clone, Debug)]
+// One manifest enum per download, never in a hot loop: the DASH plan is only
+// slightly over clippy's size heuristic and boxing it would add an indirection
+// to every access.
+#[expect(clippy::large_enum_variant)]
 pub(crate) enum NativeManifest {
     HlsMaster(Box<HlsMasterPlan>),
     HlsMedia(Box<HlsPlan>),

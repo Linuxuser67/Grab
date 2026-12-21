@@ -257,6 +257,7 @@ pub(super) async fn fetch(
         super::ManifestResourceClients {
             primary: &client,
             without_source_headers: resource_retry_client.as_ref(),
+            emulated: None,
         },
         hls_resources(plan.as_ref()),
         &directory,

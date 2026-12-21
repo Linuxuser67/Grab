@@ -1063,6 +1063,7 @@ pub(super) async fn apply_dash_live_snapshot(
             super::ManifestResourceClients {
                 primary: client,
                 without_source_headers: transfer.resource_retry_client,
+                emulated: None,
             },
             dash_resources_from(&resources_to_fetch),
             &track.directory,
@@ -1497,6 +1498,7 @@ pub(super) async fn run_live_dash_tracks(
         let refreshed = resolve_tracks_with_fallback(
             client,
             transfer.resource_retry_client,
+            transfer.emulated,
             lookup,
             &ManifestSource {
                 url: source_url.to_string(),

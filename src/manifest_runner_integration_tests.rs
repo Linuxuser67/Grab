@@ -1232,6 +1232,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
             ManifestResourceClients {
                 primary: &client,
                 without_source_headers: None,
+                emulated: None,
             },
             vec![complete_resource.clone()],
             &staging,
@@ -1280,6 +1281,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
             ManifestResourceClients {
                 primary: &attempt_client,
                 without_source_headers: None,
+                emulated: None,
             },
             vec![attempt_resource],
             &attempt_directory,
@@ -1349,6 +1351,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
             ManifestResourceClients {
                 primary: &client,
                 without_source_headers: None,
+                emulated: None,
             },
             vec![complete_resource, slow_resource],
             &staging,
@@ -1467,6 +1470,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -1500,6 +1504,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -1757,6 +1762,7 @@ async fn finish_keeps_video_when_live_audio_has_no_committed_segments() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -1858,6 +1864,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -1897,6 +1904,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2025,6 +2033,7 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2051,6 +2060,7 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2140,6 +2150,7 @@ async fn llhls_mapless_parts_are_staged_without_packet_sniffing() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2208,6 +2219,7 @@ async fn llhls_mapless_non_transport_stream_part_is_staged_for_ffmpeg() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2351,6 +2363,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 4,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2369,6 +2382,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 4,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2450,6 +2464,7 @@ async fn live_hls_sequence_gap_preserves_already_committed_media() {
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2519,6 +2534,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2543,6 +2559,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2589,6 +2606,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2674,6 +2692,7 @@ async fn live_hls_runner_returns_paused_without_finalizing() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2719,6 +2738,7 @@ async fn live_hls_pause_does_not_commit_an_interrupted_window() {
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,
@@ -2907,6 +2927,7 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 3,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2950,6 +2971,7 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 3,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -3087,6 +3109,7 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
     let transfer = LiveManifestTransfer {
         client: &client,
         resource_retry_client: None,
+        emulated: None,
         concurrency: 3,
         tx: &tx,
         downloaded: &downloaded,
@@ -3326,6 +3349,7 @@ async fn low_latency_dash_fetches_initialization_then_oldest_segments_with_one_r
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 8,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -3468,6 +3492,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 8,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -3512,6 +3537,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
             &LiveManifestTransfer {
                 client: &attempt_client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 8,
                 tx: &attempt_tx,
                 downloaded: &attempt_downloaded,
@@ -3602,6 +3628,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 8,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -3917,6 +3944,7 @@ async fn hls_fmp4_fixture_downloads_and_finalizes_with_audio_and_video() {
             ManifestResourceClients {
                 primary: &client,
                 without_source_headers: None,
+                emulated: None,
             },
             hls_resources(&plan),
             &video_dir,
@@ -4180,6 +4208,7 @@ segment-001.m4s
             downloaded: &downloaded,
             mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
             abort: &mut abort,
+            emulated: None,
         })
         .await
     });
@@ -4301,6 +4330,7 @@ segment.m4s
             tx: &tx,
             downloaded: &downloaded,
             abort: &mut abort,
+            emulated: None,
         })
         .await
         .expect("stage HLS fMP4 resources without per-resource parsing"),
@@ -4596,6 +4626,7 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
             ManifestResourceClients {
                 primary: &client,
                 without_source_headers: None,
+                emulated: None,
             },
             dash_resources(&video_plan),
             &video_dir,
@@ -4613,6 +4644,7 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
             ManifestResourceClients {
                 primary: &client,
                 without_source_headers: None,
+                emulated: None,
             },
             dash_resources(&audio_plan),
             &audio_dir,
@@ -4825,6 +4857,7 @@ async fn dynamic_dash_fmp4_fixture_runs_live_capture_and_finalizes_playable_mp4(
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 3,
             tx: &tx,
             downloaded: &downloaded,
@@ -4965,6 +4998,7 @@ async fn dynamic_dash_live_runner_pauses_and_retains_committed_window() {
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 3,
             tx: &tx,
             downloaded: &downloaded,
@@ -5027,6 +5061,7 @@ async fn dynamic_dash_live_runner_pauses_and_retains_committed_window() {
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 3,
             tx: &tx,
             downloaded: &downloaded,
@@ -5122,6 +5157,7 @@ async fn live_hls_snapshot_appends_fetched_mpegts_fragments_to_visible_destinati
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 2,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -5240,6 +5276,7 @@ program-after.ts
             ManifestResourceClients {
                 primary: &client,
                 without_source_headers: None,
+                emulated: None,
             },
             hls_resources(&plan),
             &video_dir,
@@ -5477,6 +5514,7 @@ combined.mp4
         downloaded: &downloaded,
         mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
         abort: &mut abort,
+        emulated: None,
     })
     .await;
     server.await.expect("join single-file fMP4 fixture server");
@@ -5659,6 +5697,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
             downloaded: &downloaded,
             mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
             abort: &mut abort,
+            emulated: None,
         })
         .await
         .expect("transfer muxed HLS MPEG-TS resources"),
@@ -6078,6 +6117,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
             finish_requested: false,
             concurrency: 1,
             downloaded: Arc::new(AtomicU64::new(0)),
+            emulated: None,
         },
     );
 
@@ -6410,6 +6450,7 @@ async fn run_referer_sensitive_static_hls_transfer(
         downloaded: &downloaded,
         mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
         abort: &mut abort,
+        emulated: None,
     })
     .await
 }
@@ -6688,6 +6729,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
         ManifestResourceClients {
             primary: &client,
             without_source_headers: None,
+            emulated: None,
         },
         &resource,
         &mut writer,
@@ -6713,6 +6755,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
         ManifestResourceClients {
             primary: &client,
             without_source_headers: None,
+            emulated: None,
         },
         &resource,
         &mut writer,
@@ -6852,6 +6895,7 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
         ManifestResourceClients {
             primary: &client,
             without_source_headers: None,
+            emulated: None,
         },
         &resource,
         &mut writer,
@@ -6955,6 +6999,7 @@ async fn ordered_hls_empty_fragment_is_unsupported_not_failed() {
         ManifestResourceClients {
             primary: &client,
             without_source_headers: None,
+            emulated: None,
         },
         &resource,
         &mut writer,
@@ -7279,6 +7324,7 @@ segment.m4s
         connections: 3,
         first_segment_ready,
         complete_ready,
+        emulated: None,
     })
     .await;
     assert!(

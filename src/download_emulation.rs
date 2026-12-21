@@ -83,29 +83,13 @@ impl EmulatedClient {
         })
     }
 
-    /// Send one GET. The body is read only for a success and never exceeds
-    /// `max_bytes`. The server time comes from the response Date header.
-    ///
-    /// `include_source_headers` is false when the header-free fallback was the
-    /// last request shape tried: the retry should not re-add Referer/Origin.
-    pub(crate) async fn get(
+    /// Start one GET with the attempt's source headers and cookies.
+    pub(crate) fn request(
         &self,
         url: &Url,
-        max_bytes: usize,
-        timeout: Duration,
         include_source_headers: bool,
-    ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
-        let mut request = self.client.get(url.as_str()).timeout(timeout);
-        // primp consults /etc/hosts before the custom resolver; re-check the
-        // guarded answer here so a hosts-file shortcut cannot bypass it.
-        if let Some(host) = url.host_str() {
-            let public_only = !crate::download_net::is_local_or_private_host(host);
-            crate::download_net::lookup_guarded_addresses(host, public_only)
-                .await
-                .map_err(|error| {
-                    format!("The emulated retry destination is not permitted: {error}")
-                })?;
-        }
+    ) -> primp::RequestBuilder {
+        let mut request = self.client.get(url.as_str());
         for (name, value) in &self.headers {
             if !include_source_headers && matches!(name.as_str(), "referer" | "origin") {
                 continue;
@@ -122,7 +106,31 @@ impl EmulatedClient {
         {
             request = request.header(primp::header::COOKIE, cookie);
         }
-        let response = request.send().await.map_err(|error| error.to_string())?;
+        request
+    }
+
+    /// Send a prepared request after the guarded destination check, bounded by
+    /// `timeout`, and keep any rotated cookies in the attempt jar.
+    pub(crate) async fn send(
+        &self,
+        request: primp::RequestBuilder,
+        url: &Url,
+        timeout: Duration,
+    ) -> Result<primp::Response, String> {
+        // primp consults /etc/hosts before the custom resolver; re-check the
+        // guarded answer here so a hosts-file shortcut cannot bypass it.
+        if let Some(host) = url.host_str() {
+            let public_only = !crate::download_net::is_local_or_private_host(host);
+            crate::download_net::lookup_guarded_addresses(host, public_only)
+                .await
+                .map_err(|error| {
+                    format!("The emulated retry destination is not permitted: {error}")
+                })?;
+        }
+        let response = tokio::time::timeout(timeout, request.timeout(timeout).send())
+            .await
+            .map_err(|_| "The emulated retry timed out".to_string())?
+            .map_err(|error| error.to_string())?;
         // reqwest's clients update the attempt jar automatically; the retry
         // must not lose a rotated session cookie.
         if let Some(jar) = self.jar.as_ref() {
@@ -132,6 +140,24 @@ impl EmulatedClient {
                 }
             }
         }
+        Ok(response)
+    }
+
+    /// Send one GET and buffer the body. The body is read only for a success
+    /// and never exceeds `max_bytes`. The server time comes from the response
+    /// Date header.
+    ///
+    /// `include_source_headers` is false when the header-free fallback was the
+    /// last request shape tried: the retry should not re-add Referer/Origin.
+    pub(crate) async fn get_bytes(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+        timeout: Duration,
+        include_source_headers: bool,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
+        let request = self.request(url, include_source_headers);
+        let response = self.send(request, url, timeout).await?;
         let status = response.status();
         let server_now = response
             .headers()

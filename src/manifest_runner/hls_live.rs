@@ -718,6 +718,7 @@ async fn apply_live_hls_snapshot_step(
             super::ManifestResourceClients {
                 primary: client,
                 without_source_headers: transfer.resource_retry_client,
+                emulated: transfer.emulated,
             },
             resources,
             &track.directory,
@@ -1622,7 +1623,8 @@ pub(super) async fn run_live_hls_tracks(
         guarded_child_hosts,
         abort,
     } = context;
-    let super::LiveManifestTransfer { tx, downloaded, .. } = transfer;
+    let super::LiveManifestTransfer {        emulated: None,
+ tx, downloaded, .. } = transfer;
     let mut video = load_live_hls_track(video_plan, video_dir).await?;
     let mut audio = match audio_plan {
         Some(plan) => Some(load_live_hls_track(plan, audio_dir).await?),
@@ -2452,6 +2454,7 @@ mod destination_part_tests {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2503,6 +2506,7 @@ mod destination_part_tests {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2553,6 +2557,7 @@ mod destination_part_tests {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2603,6 +2608,7 @@ mod destination_part_tests {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2671,6 +2677,7 @@ mod destination_part_tests {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2780,6 +2787,7 @@ mod destination_part_tests {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2861,6 +2869,7 @@ mod destination_part_tests {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                emulated: None,
                 concurrency: 1,
                 tx: &tx,
                 downloaded: &downloaded,
@@ -2936,6 +2945,7 @@ mod destination_part_tests {
         let transfer = LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            emulated: None,
             concurrency: 1,
             tx: &tx,
             downloaded: &downloaded,

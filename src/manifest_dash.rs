@@ -3460,7 +3460,7 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
             range: Some(*range),
             filename,
             kind: DashResourceKind::Segment,
-            segment_number: Some(index),
+            segment_number: Some(u64::try_from(index).map_err(|_| DashError::InvalidSegment)?),
         });
     }
     Ok(resources)

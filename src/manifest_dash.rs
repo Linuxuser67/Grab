@@ -965,11 +965,8 @@ pub(crate) fn parse_dash_manifest_at(
                     continue;
                 }
 
-                let mime_type = representation
-                    .common
-                    .mime_type
-                    .clone()
-                    .or_else(|| adaptation.common.mime_type.clone());
+                let common = broadcast_dash::inherit::effective_common(adaptation, representation);
+                let mime_type = common.mime_type.clone();
                 if mime_type
                     .as_deref()
                     .is_some_and(|mime| mime.to_ascii_lowercase().contains("webm"))
@@ -982,11 +979,7 @@ pub(crate) fn parse_dash_manifest_at(
                     mime_type.as_deref(),
                     adaptation.content_type.as_deref(),
                     adaptation.common.mime_type.as_deref(),
-                    representation
-                        .common
-                        .codecs
-                        .as_deref()
-                        .or(adaptation.common.codecs.as_deref()),
+                    common.codecs.as_deref(),
                 );
                 let Some(kind) = kind else {
                     continue;
@@ -1073,13 +1066,9 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = representation.common.width.or(adaptation.common.width);
-                let height = representation.common.height.or(adaptation.common.height);
-                let codecs = representation
-                    .common
-                    .codecs
-                    .clone()
-                    .or_else(|| adaptation.common.codecs.clone());
+                let width = common.width.map(u64::from);
+                let height = common.height.map(u64::from);
+                let codecs = common.codecs.clone();
                 let language = adaptation.lang.clone();
                 let label_for_language = |labels: &[broadcast_dash::Label]| {
                     let matching = language.as_deref().and_then(|language| {
@@ -1106,8 +1095,8 @@ pub(crate) fn parse_dash_manifest_at(
                     id: Some(representation_id.as_str()),
                     kind,
                     bandwidth: Some(bandwidth),
-                    width: width.map(u64::from),
-                    height: height.map(u64::from),
+                    width,
+                    height,
                     mime_type: mime_type.as_deref(),
                     codecs: codecs.as_deref(),
                     language: language.as_deref(),
@@ -1157,8 +1146,8 @@ pub(crate) fn parse_dash_manifest_at(
                     legacy_live_key,
                     representation_id: Some(representation_id),
                     bandwidth: Some(bandwidth),
-                    width: width.map(u64::from),
-                    height: height.map(u64::from),
+                    width,
+                    height,
                     mime_type,
                     codecs,
                     language,
@@ -3431,84 +3420,57 @@ fn substitute_template(
     time: u64,
     allow_segment_tokens: bool,
 ) -> Result<String, DashError> {
-    let mut output = String::with_capacity(template.len() + 32);
-    let mut chars = template.chars().peekable();
+    use broadcast_dash::template::TemplateError;
 
-    while let Some(character) = chars.next() {
-        if character != '$' {
-            output.push(character);
-            continue;
-        }
-
-        if chars.peek() == Some(&'$') {
-            chars.next();
-            output.push('$');
-            continue;
-        }
-
-        let mut token = String::new();
-        let mut closed = false;
-        for next in chars.by_ref() {
-            if next == '$' {
-                closed = true;
-                break;
-            }
-            token.push(next);
-        }
-        if !closed || token.is_empty() {
-            return Err(DashError::InvalidSegment);
-        }
-
-        let (name, width) = match token.split_once("%0") {
-            Some((name, format)) => {
-                let width = format
-                    .strip_suffix('d')
-                    .and_then(|digits| digits.parse::<usize>().ok())
-                    .filter(|width| (1..=32).contains(width))
-                    .ok_or(DashError::InvalidSegment)?;
-                (name, Some(width))
-            }
-            None => (token.as_str(), None),
-        };
-
-        let value = match name {
-            "RepresentationID" if width.is_none() => {
-                let id = representation
-                    .representation_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
-                    .filter(|id| !matches!(*id, "." | ".."))
-                    .filter(|id| id.len() <= MAX_ADAPTATION_ID_BYTES)
-                    .filter(|id| {
-                        id.chars().all(|character| {
-                            character.is_ascii_alphanumeric()
-                                || matches!(character, '-' | '_' | '.' | '~' | '=' | ',' | '+')
-                        })
-                    })
-                    .ok_or(DashError::InvalidSegment)?;
-                id.to_owned()
-            }
-            "Number" if allow_segment_tokens => format_number(number, width),
-            "Time" if allow_segment_tokens => format_number(time, width),
-            "Bandwidth" => format_number(
-                representation.bandwidth.ok_or(DashError::InvalidSegment)?,
-                width,
-            ),
-            _ => return Err(DashError::UnsupportedAddressing),
-        };
-        output.push_str(&value);
-        if output.len() > MAX_SUBSTITUTED_TEMPLATE_BYTES {
-            return Err(DashError::InvalidSegment);
-        }
+    let used = broadcast_dash::template::scan(template).map_err(template_fault_error)?;
+    // The library substitutes the Representation ID verbatim, so validate it
+    // here: it becomes a path component of every expanded resource URL.
+    let representation_id = if used.representation_id {
+        representation
+            .representation_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .filter(|id| !matches!(*id, "." | ".."))
+            .filter(|id| id.len() <= MAX_ADAPTATION_ID_BYTES)
+            .filter(|id| {
+                id.chars().all(|character| {
+                    character.is_ascii_alphanumeric()
+                        || matches!(character, '-' | '_' | '.' | '~' | '=' | ',' | '+')
+                })
+            })
+            .ok_or(DashError::InvalidSegment)?
+    } else {
+        representation.representation_id.as_deref().unwrap_or("")
+    };
+    if used.bandwidth && representation.bandwidth.is_none() {
+        return Err(DashError::InvalidSegment);
     }
-
-    Ok(output)
+    let bandwidth = representation.bandwidth.unwrap_or(0);
+    let (number, time) = if allow_segment_tokens {
+        (Some(number), Some(time))
+    } else {
+        (None, None)
+    };
+    let substituted =
+        broadcast_dash::template::substitute(template, representation_id, number, time, bandwidth)
+            .map_err(|error| match error {
+                TemplateError::Invalid(fault) => template_fault_error(fault),
+                _ => DashError::UnsupportedAddressing,
+            })?;
+    if substituted.len() > MAX_SUBSTITUTED_TEMPLATE_BYTES {
+        return Err(DashError::InvalidSegment);
+    }
+    Ok(substituted)
 }
 
-fn format_number(value: u64, width: Option<usize>) -> String {
-    match width {
-        Some(width) => format!("{value:0width$}"),
-        None => value.to_string(),
+fn template_fault_error(fault: broadcast_dash::template::TemplateFault) -> DashError {
+    use broadcast_dash::template::TemplateFault;
+
+    match fault {
+        TemplateFault::BadFormatTag
+        | TemplateFault::WidthTooLarge
+        | TemplateFault::UnterminatedIdentifier => DashError::InvalidSegment,
+        _ => DashError::UnsupportedAddressing,
     }
 }
 
@@ -4107,10 +4069,13 @@ mod tests {
             "oversized substituted segment URL must be rejected"
         );
 
-        // Repeated wide $Number$ tokens amplify a <4 KiB template past
-        // any sane URL size: also rejected.
-        let repeated = "$Number%032d$".repeat(300);
-        let body = TEMPLATE_MPD.replace("$RepresentationID$/$Number%03d$-$Time$.m4s", &repeated);
+        // A 256-byte RepresentationID repeated by the media template still
+        // exceeds the substituted URL bound.
+        let long_id = "a".repeat(MAX_ADAPTATION_ID_BYTES);
+        let repeated = "$RepresentationID$".repeat(40);
+        let body = TEMPLATE_MPD
+            .replace("id=\"v1\"", &format!("id=\"{long_id}\""))
+            .replace("$RepresentationID$/$Number%03d$-$Time$.m4s", &repeated);
         let plan = parse_dash_manifest(BASE_URL, &body).expect("MPD parses");
         let key = plan.video_representations[0].key.clone();
         assert!(

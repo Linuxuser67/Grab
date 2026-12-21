@@ -4598,13 +4598,45 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         }
         return Ok(plan);
     }
-    let playlist = parse_hls_media_playlist(body)?;
-    let (discontinuity_tag_counts, _) = hls_discontinuity_tag_counts(body)?;
+    let mut playlist = parse_hls_media_playlist(body)?;
+    let (mut discontinuity_tag_counts, _) = hls_discontinuity_tag_counts(body)?;
     let declared_bitrate_kbps = playlist
         .segments
         .iter()
         .filter_map(|segment| segment.bitrate)
         .max();
+    // EXT-X-START with a negative TIME-OFFSET asks a player to join behind
+    // the live edge. A recorder applies it by skipping the leading window
+    // segments and rebasing the discontinuity sequence to the first kept one.
+    // VOD keeps its offset as a playback hint only, so its content is never cut.
+    if !playlist.endlist
+        && let Some(start) = playlist.start.as_ref()
+        && start.time_offset.get() < 0.0
+    {
+        let skip_seconds = -start.time_offset.get();
+        let mut elapsed = 0.0_f64;
+        let mut skip = 0usize;
+        for segment in &playlist.segments {
+            if elapsed >= skip_seconds || skip + 1 >= playlist.segments.len() {
+                break;
+            }
+            elapsed += segment.duration.get();
+            skip += 1;
+        }
+        if skip > 0 {
+            let epochs = hls_discontinuity_epochs_from_counts(
+                playlist.discontinuity_sequence,
+                &discontinuity_tag_counts,
+            )?;
+            playlist.discontinuity_sequence = epochs
+                .get(skip)
+                .copied()
+                .unwrap_or(playlist.discontinuity_sequence)
+                .saturating_sub(discontinuity_tag_counts.get(skip).copied().unwrap_or(0));
+            playlist.segments.drain(..skip);
+            discontinuity_tag_counts.drain(..skip);
+        }
+    }
     let mut plan = build_hls_plan(base_url, playlist, discontinuity_tag_counts)?;
     plan.declared_bitrate_kbps = declared_bitrate_kbps;
     // Ad markers come from the source text: the localized playlist drops them.
@@ -5946,6 +5978,9 @@ segment-2.ts
 
     #[test]
     fn ignores_start_offset_for_complete_and_ordinary_live_recordings() {
+        // Complete presentations keep every segment: for them START is a
+        // playback hint. A live window applies a negative offset as the join
+        // point (asserted below), so only the complete cases stay here.
         for (playlist_type, end_list, start) in [
             (
                 "#EXT-X-PLAYLIST-TYPE:VOD\n",
@@ -5957,7 +5992,6 @@ segment-2.ts
                 "#EXT-X-ENDLIST\n",
                 "#EXT-X-START:TIME-OFFSET=-1.5,PRECISE=YES\n",
             ),
-            ("", "", "#EXT-X-START:TIME-OFFSET=-3.0,PRECISE=NO\n"),
         ] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-TARGETDURATION:4\n{playlist_type}{start}#EXTINF:4,\nfirst.ts\n#EXTINF:4,\nsecond.ts\n{end_list}"
@@ -8730,6 +8764,25 @@ segment.ts
             Some(ManifestError::LiveSequenceGap),
             "a backward source sequence must remain fail-closed"
         );
+    }
+
+    #[test]
+    fn live_start_offset_skips_leading_window_segments() {
+        let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-DISCONTINUITY-SEQUENCE:3\n#EXT-X-START:TIME-OFFSET=-4.0\n#EXTINF:4,\n10.ts\n#EXTINF:4,\n11.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n12.ts\n#EXTINF:4,\n13.ts\n";
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("live playlist with a negative start offset plans");
+        let local = plan.local_playlist();
+        assert_eq!(local.segments.len(), 3, "one leading segment is skipped");
+        assert_eq!(
+            hls_discontinuity_epochs(local).expect("kept segment epochs"),
+            [3, 4, 4],
+            "the epoch path survives the trim"
+        );
+
+        // VOD keeps every segment: the offset is a playback hint there.
+        let vod = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-START:TIME-OFFSET=-4.0\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n";
+        let plan = plan_hls_media_playlist(BASE_URL, vod).expect("VOD with a start offset plans");
+        assert_eq!(plan.local_playlist().segments.len(), 2);
     }
 
     #[test]

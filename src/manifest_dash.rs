@@ -4235,7 +4235,7 @@ mod tests {
 
     #[test]
     fn base_url_alternates_are_ordered_by_priority_and_weight() {
-        let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:dvb="urn:dvb:dash:profile:dvb-dash:2014" type="static" mediaPresentationDuration="PT2S">
+        let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:dvb="urn:dvb:dash:dash-extensions:2014-1" type="static" mediaPresentationDuration="PT2S">
   <BaseURL dvb:priority="5">low/</BaseURL>
   <BaseURL dvb:priority="1">high/</BaseURL>
   <BaseURL dvb:priority="1" dvb:weight="9">heavy/</BaseURL>

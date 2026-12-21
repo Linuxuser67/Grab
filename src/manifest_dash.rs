@@ -656,9 +656,20 @@ pub(crate) fn parse_dash_manifest_at(
     let mut previous_period_end = Duration::ZERO;
     let mut previous_period_duration = Duration::ZERO;
 
+    // MPD-level essential properties apply to the whole presentation, so an
+    // unhandled one cannot be skipped: fail closed.
+    if skips_unsupported_property(&mpd.essential_properties, &mpd.supplemental_properties) {
+        return Err(DashError::UnsupportedPresentation);
+    }
     for (period_index, (period, period_metadata)) in
         mpd.periods.iter().zip(&role_metadata.periods).enumerate()
     {
+        if skips_unsupported_property(
+            &period.essential_properties,
+            &period.supplemental_properties,
+        ) {
+            return Err(DashError::UnsupportedPresentation);
+        }
         if period.xlink.is_some()
             || !period.preselections.is_empty()
             || (mpd.periods.len() > 1 && period.adaptation_sets.is_empty())
@@ -741,7 +752,7 @@ pub(crate) fn parse_dash_manifest_at(
             if adaptation.xlink.is_some() || !adaptation.content_protections.is_empty() {
                 return Err(DashError::UnsupportedPresentation);
             }
-            if has_trick_mode_properties(
+            if skips_unsupported_property(
                 &adaptation.essential_properties,
                 &adaptation.supplemental_properties,
             ) {
@@ -792,7 +803,7 @@ pub(crate) fn parse_dash_manifest_at(
                 if !representation.content_protections.is_empty() {
                     return Err(DashError::UnsupportedPresentation);
                 }
-                if has_trick_mode_properties(
+                if skips_unsupported_property(
                     &representation.essential_properties,
                     &representation.supplemental_properties,
                 ) {
@@ -1734,6 +1745,18 @@ fn has_trick_mode_properties(
         || supplemental_properties
             .iter()
             .any(|property| is_trick_mode_scheme(&property.scheme_id_uri))
+}
+
+/// Whether Grab must skip this level: trick mode is never downloaded, and an
+/// essential property the client does not understand cannot be honoured.
+fn skips_unsupported_property(
+    essential_properties: &[broadcast_dash::Descriptor],
+    supplemental_properties: &[broadcast_dash::Descriptor],
+) -> bool {
+    has_trick_mode_properties(essential_properties, supplemental_properties)
+        || essential_properties
+            .iter()
+            .any(|property| !broadcast_dash::descriptors::essential_understood(property))
 }
 
 fn is_trick_mode_scheme(scheme_id_uri: &str) -> bool {

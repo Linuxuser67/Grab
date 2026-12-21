@@ -2088,147 +2088,56 @@ fn effective_addressing(
     segment_list_presentation_time_offset: u64,
     retained_total: &mut usize,
 ) -> Result<DashAddressing, DashError> {
-    if representation
-        .segment
-        .base
-        .as_ref()
-        .is_some_and(|base| base.info.representation_index.is_some())
-    {
-        // Indexed addressing is not part of the native profile.
+    use broadcast_dash::inherit::{SegmentInfo, resolve_segment_info};
+
+    let layers = [&period.segment, &adaptation.segment, &representation.segment];
+    let has_template = layers.iter().any(|layer| layer.template.is_some());
+    let has_list = layers.iter().any(|layer| layer.list.is_some());
+    let has_base = layers.iter().any(|layer| layer.base.is_some());
+    if !has_template && !has_list && !has_base {
+        // A plain BaseURL representation is not part of the native profile.
         return Err(DashError::UnsupportedAddressing);
     }
-
-    let templates = [
-        period.segment.template.as_ref(),
-        adaptation.segment.template.as_ref(),
-        representation.segment.template.as_ref(),
-    ];
-    let lists = [
-        period.segment.list.as_ref(),
-        adaptation.segment.list.as_ref(),
-        representation.segment.list.as_ref(),
-    ];
-    let bases = [
-        period.segment.base.as_ref(),
-        adaptation.segment.base.as_ref(),
-        representation.segment.base.as_ref(),
-    ];
-
-    let has_template = templates.iter().any(Option::is_some);
-    let has_list = lists.iter().any(Option::is_some);
-    if bases.iter().any(Option::is_some) {
-        if is_dynamic || has_template || has_list {
-            return Err(DashError::UnsupportedAddressing);
-        }
-        let mut timescale = None;
-        let mut presentation_time_offset = None;
-        let mut initialization = None;
-        let mut index_range = None;
-        let mut index_range_exact = false;
-        for base in bases.iter().flatten() {
-            // An index (SIDX) or a separate Initialization resource turns the
-            // single-file representation into an indexed one: fall back to
-            // yt-dlp instead of fetching ranges natively.
-            if base
-                .info
-                .timescale
-                .is_some_and(|timescale| timescale.get() == 0)
-                || base.info.representation_index.is_some()
-                || base
-                    .info
-                    .availability_time_offset
-                    .is_some_and(|offset| offset != 0.0)
-                || base.info.availability_time_complete == Some(false)
-                || base.info.ept_delta.is_some_and(|delta| delta != 0)
-                || base.info.pd_delta.is_some_and(|delta| delta != 0)
-            {
-                return Err(DashError::UnsupportedAddressing);
-            }
-
-            if let Some(init) = base.info.initialization.as_ref() {
-                let range = match init.range {
-                    Some(range) => Some(ManifestByteRange {
-                        offset: range.first,
-                        length: range
-                            .last
-                            .and_then(|last| last.checked_sub(range.first))
-                            .and_then(|length| length.checked_add(1))
-                            .ok_or(DashError::UnsupportedAddressing)?,
-                    }),
-                    None => None,
-                };
-                initialization = Some(DashInitialization::Resource {
-                    url: init.source_url.clone(),
-                    range,
-                });
-            }
-            if let Some(range) = base.info.index_range {
-                let last = range.last.ok_or(DashError::UnsupportedAddressing)?;
-                index_range = Some(ManifestByteRange {
-                    offset: range.first,
-                    length: last
-                        .checked_sub(range.first)
-                        .and_then(|length| length.checked_add(1))
-                        .ok_or(DashError::InvalidSegment)?,
-                });
-            }
-            index_range_exact |= base.info.index_range_exact.is_some();
-            timescale = base.info.timescale.or(timescale);
-            presentation_time_offset = base
-                .info
-                .presentation_time_offset
-                .or(presentation_time_offset);
-        }
-        if index_range_exact && index_range.is_none() {
-            return Err(DashError::UnsupportedAddressing);
-        }
-        return Ok(DashAddressing::Base(DashBase {
-            timescale: timescale.map_or(1, |timescale| u64::from(timescale.get())),
-            presentation_time_offset: presentation_time_offset.unwrap_or(0),
-            initialization,
-            index_range,
-            indexed_ranges: Vec::new(),
-        }));
+    if has_base && (is_dynamic || has_template || has_list) {
+        return Err(DashError::UnsupportedAddressing);
     }
-
     if is_dynamic && (has_template == has_list) {
         return Err(DashError::UnsupportedAddressing);
     }
-    let addressing = match (has_template, has_list) {
-        (true, false) => {
-            let template = effective_template(&templates, period_duration, is_dynamic)?;
-            if is_dynamic && template.presentation_time_offset != 0 {
-                return Err(DashError::UnsupportedAddressing);
-            }
-            DashAddressing::Template(template)
+    if layers
+        .iter()
+        .any(|layer| layer.list.as_ref().is_some_and(|list| list.xlink.is_some()))
+    {
+        return Err(DashError::UnsupportedAddressing);
+    }
+
+    let info = resolve_segment_info(period, adaptation, representation)
+        .map_err(|_| DashError::UnsupportedAddressing)?;
+    let addressing = match info {
+        SegmentInfo::Template(template) => {
+            DashAddressing::Template(effective_template(template, period_duration, is_dynamic)?)
         }
-        (false, true) => {
-            let mime_type = representation
-                .common
-                .mime_type
-                .as_deref()
-                .or(adaptation.common.mime_type.as_deref());
+        SegmentInfo::List(list) => {
+            let mime_type =
+                broadcast_dash::inherit::effective_common(adaptation, representation).mime_type;
             if is_dynamic
-                && !mime_type.is_some_and(|mime| {
-                    mime.eq_ignore_ascii_case("video/mp4") || mime.eq_ignore_ascii_case("audio/mp4")
+                && !mime_type.as_deref().is_some_and(|mime| {
+                    mime.eq_ignore_ascii_case("video/mp4")
+                        || mime.eq_ignore_ascii_case("audio/mp4")
                 })
             {
                 return Err(DashError::UnsupportedAddressing);
             }
-            effective_list(&lists, is_dynamic, segment_list_presentation_time_offset)
-                .map(DashAddressing::List)?
+            DashAddressing::List(effective_list(
+                list,
+                is_dynamic,
+                segment_list_presentation_time_offset,
+            )?)
         }
+        SegmentInfo::Base(base) => DashAddressing::Base(effective_base(base, is_dynamic)?),
+        // The enum is non-exhaustive: a future kind stays on fallback.
         _ => return Err(DashError::UnsupportedAddressing),
     };
-    if is_dynamic
-        && matches!(
-            &addressing,
-            DashAddressing::Template(template)
-                if !template.media.contains("$Number") && !template.media.contains("$Time")
-        )
-    {
-        return Err(DashError::UnsupportedAddressing);
-    }
     *retained_total = retained_total
         .checked_add(retained_addressing_bytes(&addressing))
         .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
@@ -2237,79 +2146,29 @@ fn effective_addressing(
 }
 
 fn effective_template(
-    levels: &[Option<&broadcast_dash::SegmentTemplate>],
+    template: broadcast_dash::inherit::TemplateInfo,
     period_duration: Duration,
     is_dynamic: bool,
 ) -> Result<DashTemplate, DashError> {
-    let mut media = None;
-    let mut initialization_template = None;
-    let mut initialization_element = None;
-    let mut start_number = None;
-    let mut end_number = None;
-    let mut timescale = None;
-    let mut duration_ticks = None;
-    let mut presentation_time_offset = None;
-    let mut availability_time_offset = None;
-    let mut availability_time_complete = None;
-    let mut timeline = None;
-
-    for template in levels.iter().flatten() {
-        if template.index.is_some()
-            || template.multi.base.index_range.is_some()
-            || template.multi.base.index_range_exact == Some(true)
-            || template.multi.base.representation_index.is_some()
-            || template.multi.bitstream_switching.is_some()
-            || template
-                .multi
-                .base
-                .ept_delta
-                .is_some_and(|delta| delta != 0)
-            || template.multi.base.pd_delta.is_some_and(|delta| delta != 0)
-            || template.multi.bitstream_switching.is_some()
-        {
-            return Err(DashError::UnsupportedAddressing);
-        }
-
-        media = template.media.clone().or(media);
-        initialization_template = template.initialization.clone().or(initialization_template);
-        start_number = template.multi.start_number.or(start_number);
-        end_number = template.multi.end_number.or(end_number);
-        timescale = template.multi.base.timescale.or(timescale);
-        // Child SegmentTemplate attributes override inherited attributes.
-        presentation_time_offset = template
-            .multi
-            .base
-            .presentation_time_offset
-            .or(presentation_time_offset);
-        availability_time_offset = template
-            .multi
-            .base
-            .availability_time_offset
-            .or(availability_time_offset);
-        availability_time_complete = template
-            .multi
-            .base
-            .availability_time_complete
-            .or(availability_time_complete);
-
-        if let Some(duration) = template.multi.duration {
-            if duration == 0 {
-                return Err(DashError::InvalidSegment);
-            }
-            duration_ticks = Some(duration);
-        }
-
-        if let Some(initialization) = &template.multi.base.initialization {
-            initialization_element = Some(initialization.clone());
-        }
-        if let Some(segment_timeline) = &template.multi.timeline {
-            timeline = Some(segment_timeline.entries.as_slice());
-        }
+    let multi = template.multi;
+    let base = multi.base.clone();
+    if template.index.is_some()
+        || base.index_range.is_some()
+        || base.index_range_exact == Some(true)
+        || base.representation_index.is_some()
+        || template.bitstream_switching.is_some()
+        || base.ept_delta.is_some_and(|delta| delta != 0)
+        || base.pd_delta.is_some_and(|delta| delta != 0)
+    {
+        return Err(DashError::UnsupportedAddressing);
     }
 
-    let media = media
+    let media = template
+        .media
         .filter(|media| !media.is_empty())
         .ok_or(DashError::UnsupportedAddressing)?;
+    let initialization_template = template.initialization;
+    let initialization_element = base.initialization.as_ref();
     if initialization_template.is_some() && initialization_element.is_some() {
         return Err(DashError::UnsupportedAddressing);
     }
@@ -2317,7 +2176,6 @@ fn effective_template(
         .as_deref()
         .is_some_and(str::is_empty)
         || initialization_element
-            .as_ref()
             .and_then(|element| element.source_url.as_deref())
             .is_some_and(str::is_empty)
     {
@@ -2330,10 +2188,12 @@ fn effective_template(
             .as_deref()
             .is_some_and(|template| template.len() > MAX_TEMPLATE_STRING_BYTES)
         || initialization_element
-            .as_ref()
             .and_then(|element| element.source_url.as_deref())
             .is_some_and(|url| url.len() > MAX_TEMPLATE_STRING_BYTES)
-        || timeline.is_some_and(|entries| entries.len() > MAX_SEGMENTS)
+        || multi
+            .timeline
+            .as_ref()
+            .is_some_and(|timeline| timeline.entries.len() > MAX_SEGMENTS)
     {
         return Err(DashError::InvalidSegment);
     }
@@ -2347,27 +2207,24 @@ fn effective_template(
             .map(|range| parse_byte_range(&range))
             .transpose()?;
         Some(DashInitialization::Resource {
-            url: element.source_url,
+            url: element.source_url.clone(),
             range,
         })
     } else {
         None
     };
-    if availability_time_complete == Some(false) && initialization.is_none() {
+    if base.availability_time_complete == Some(false) && initialization.is_none() {
         return Err(DashError::UnsupportedAddressing);
     }
-
-    let timescale = timescale.map_or(1, |timescale| u64::from(timescale.get()));
-    if timescale == 0 {
-        return Err(DashError::InvalidSegment);
-    }
-    if end_number.is_some_and(|end| end < start_number.unwrap_or(1)) {
+    if multi.end_number.is_some_and(|end| end < multi.start_number) {
         return Err(DashError::InvalidSegment);
     }
 
-    let timeline = timeline
+    let timeline = multi
+        .timeline
         .map(|entries| {
             entries
+                .entries
                 .iter()
                 .map(|entry| {
                     if entry.d.is_none_or(|duration| duration == 0)
@@ -2387,16 +2244,16 @@ fn effective_template(
                 .map(Vec::into_boxed_slice)
         })
         .transpose()?;
-
-    if timeline.is_none() && duration_ticks.is_none() {
+    if timeline.is_none() && multi.duration.is_none() {
         return Err(DashError::UnsupportedAddressing);
     }
 
-    let availability_time_offset = availability_time_offset
+    let availability_time_offset = base
+        .availability_time_offset
         .map(low_latency::parse_availability_time_offset)
         .transpose()?
         .unwrap_or_default();
-    let availability_time_complete = availability_time_complete.unwrap_or(true);
+    let availability_time_complete = base.availability_time_complete.unwrap_or(true);
     low_latency::validate_template_availability(
         is_dynamic,
         availability_time_offset,
@@ -2406,12 +2263,12 @@ fn effective_template(
     Ok(DashTemplate {
         media,
         initialization,
-        start_number: start_number.unwrap_or(1),
-        end_number,
-        timescale,
-        duration_ticks,
+        start_number: multi.start_number,
+        end_number: multi.end_number,
+        timescale: multi.timescale.get(),
+        duration_ticks: multi.duration,
         timeline,
-        presentation_time_offset: presentation_time_offset.unwrap_or(0),
+        presentation_time_offset: multi.presentation_time_offset,
         availability_time_offset,
         availability_time_complete,
         period_duration,
@@ -2419,58 +2276,35 @@ fn effective_template(
 }
 
 fn effective_list(
-    levels: &[Option<&broadcast_dash::SegmentList>],
+    list: broadcast_dash::inherit::ListInfo,
     is_dynamic: bool,
     presentation_time_offset: u64,
 ) -> Result<DashList, DashError> {
-    let mut initialization = None;
-    let mut segment_urls = None;
-    let mut segment_list_seen = false;
-    let mut timescale = 1_u64;
-    let mut timeline = None;
+    let multi = list.multi;
+    let base = multi.base.clone();
+    if base.index_range.is_some()
+        || base.index_range_exact == Some(true)
+        || multi.bitstream_switching.is_some()
+    {
+        return Err(DashError::UnsupportedAddressing);
+    }
 
-    for list in levels.iter().flatten() {
-        segment_list_seen = true;
-        timescale = list
-            .multi
-            .base
-            .timescale
-            .map_or(timescale, |timescale| u64::from(timescale.get()));
-        if let Some(segment_timeline) = &list.multi.timeline {
-            timeline = Some(segment_timeline.entries.as_slice());
-        }
-        if list.multi.base.index_range.is_some()
-            || list.multi.base.index_range_exact == Some(true)
-            || list.xlink.is_some()
-            || list.multi.bitstream_switching.is_some()
-        {
-            return Err(DashError::UnsupportedAddressing);
-        }
-
-        if let Some(element) = &list.multi.base.initialization {
-            initialization = Some(DashInitialization::Resource {
+    let initialization = base
+        .initialization
+        .as_ref()
+        .map(|element| {
+            Ok(DashInitialization::Resource {
                 url: element.source_url.clone(),
                 range: element
                     .range
                     .map(|range| range.to_string())
                     .map(|range| parse_byte_range(&range))
                     .transpose()?,
-            });
-        }
+            })
+        })
+        .transpose()?;
 
-        if !list.urls.is_empty() {
-            if segment_urls.is_some() {
-                return Err(DashError::UnsupportedAddressing);
-            }
-            segment_urls = Some(list.urls.as_slice());
-        }
-    }
-
-    if !segment_list_seen {
-        return Err(DashError::UnsupportedAddressing);
-    }
-
-    let segment_urls = segment_urls.ok_or(DashError::InvalidSegment)?;
+    let segment_urls = list.urls;
     if segment_urls.is_empty() || segment_urls.len() > MAX_SEGMENTS {
         return Err(if segment_urls.len() > MAX_SEGMENTS {
             DashError::LimitExceeded
@@ -2495,14 +2329,13 @@ fn effective_list(
         return Err(DashError::LimitExceeded);
     }
 
-    if timescale == 0 {
-        return Err(DashError::InvalidSegment);
-    }
+    let timescale = multi.timescale.get();
     let timeline = is_dynamic
-        .then_some(timeline)
+        .then_some(multi.timeline)
         .flatten()
-        .map(|entries| {
-            entries
+        .map(|timeline| {
+            timeline
+                .entries
                 .iter()
                 .map(|entry| {
                     if entry.d.is_none_or(|duration| duration == 0)
@@ -2611,6 +2444,67 @@ fn effective_list(
     })
 }
 
+/// One `SegmentBase` representation: the `BaseURL` is the media file.
+fn effective_base(
+    base: broadcast_dash::model::BaseInfo,
+    is_dynamic: bool,
+) -> Result<DashBase, DashError> {
+    if is_dynamic
+        || base.representation_index.is_some()
+        || base
+            .availability_time_offset
+            .is_some_and(|offset| offset != 0.0)
+        || base.availability_time_complete == Some(false)
+        || base.ept_delta.is_some_and(|delta| delta != 0)
+        || base.pd_delta.is_some_and(|delta| delta != 0)
+    {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let initialization = base
+        .initialization
+        .as_ref()
+        .map(|init| {
+            let range = match init.range {
+                Some(range) => Some(ManifestByteRange {
+                    offset: range.first,
+                    length: range
+                        .last
+                        .and_then(|last| last.checked_sub(range.first))
+                        .and_then(|length| length.checked_add(1))
+                        .ok_or(DashError::UnsupportedAddressing)?,
+                }),
+                None => None,
+            };
+            Ok(DashInitialization::Resource {
+                url: init.source_url.clone(),
+                range,
+            })
+        })
+        .transpose()?;
+    let index_range = match base.index_range {
+        Some(range) => {
+            let last = range.last.ok_or(DashError::UnsupportedAddressing)?;
+            Some(ManifestByteRange {
+                offset: range.first,
+                length: last
+                    .checked_sub(range.first)
+                    .and_then(|length| length.checked_add(1))
+                    .ok_or(DashError::InvalidSegment)?,
+            })
+        }
+        None => None,
+    };
+    if base.index_range_exact.is_some() && index_range.is_none() {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    Ok(DashBase {
+        timescale: base.timescale.map_or(1, |timescale| timescale.get()),
+        presentation_time_offset: base.presentation_time_offset.unwrap_or(0),
+        initialization,
+        index_range,
+        indexed_ranges: Vec::new(),
+    })
+}
 /// Parse DASH's inclusive first-last byte-range syntax.
 fn parse_byte_range(raw: &str) -> Result<ManifestByteRange, DashError> {
     let (first, last) = raw.split_once('-').ok_or(DashError::InvalidSegment)?;

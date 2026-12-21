@@ -6186,9 +6186,8 @@ mod tests {
             std::time::UNIX_EPOCH + Duration::from_secs(31),
         )
         .expect("the next window parses");
-        let later_plan =
-            plan_dash_representation(&later, &later.video_representations[0].live_key)
-                .expect("the next window expands");
+        let later_plan = plan_dash_representation(&later, &later.video_representations[0].live_key)
+            .expect("the next window expands");
         let staged_name = |plan: &DashRepresentationPlan, number: u64| {
             plan.resources
                 .iter()

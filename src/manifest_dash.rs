@@ -4353,8 +4353,6 @@ mod tests {
             "publishTime is carried for stale-refresh rejection"
         );
     }
-        );
-    }
 
     #[test]
     fn direct_utc_timing_sets_the_availability_clock() {

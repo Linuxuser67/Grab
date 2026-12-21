@@ -3420,9 +3420,10 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
     if let Some(initialization) = &base.initialization {
         let (init_url, init_range) = match initialization {
             DashInitialization::Template(_) => return Err(DashError::UnsupportedAddressing),
-            DashInitialization::Resource { url: Some(uri), range } => {
-                (resolve_resource(&url, uri)?, *range)
-            }
+            DashInitialization::Resource {
+                url: Some(uri),
+                range,
+            } => (resolve_resource(&url, uri)?, *range),
             DashInitialization::Resource { url: None, range } => (url.clone(), *range),
         };
         validate_media_url(&init_url)?;

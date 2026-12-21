@@ -4495,7 +4495,10 @@ async fn finalize_manifest_download(
     // A retired DASH destination part is finalized from the staged journal
     // playlists instead of the assembled track files.
     let staged_dash_video_playlist = !destination_parts
-        && matches!(&tracks, Tracks::Dash { .. } | Tracks::DashLiveOffline { .. })
+        && matches!(
+            &tracks,
+            Tracks::Dash { .. } | Tracks::DashLiveOffline { .. }
+        )
         && staged_regular_file_exists(&video_dir.join("local.m3u8")).await;
     let staged_dash_audio_playlist = !destination_parts
         && has_audio
@@ -4542,13 +4545,6 @@ async fn finalize_manifest_download(
         })
     } else {
         None
-    };
-    // The journal spans several Periods, so the current Period's timestamp
-    // offset no longer describes the whole input.
-    let (video_timestamp_offset, audio_timestamp_offset) = if staged_dash_video_playlist {
-        (None, None)
-    } else {
-        (video_timestamp_offset, audio_timestamp_offset)
     };
     // Browser captions are fetched before media transfer and retained as a
     // staged file until the selected tracks are finalized.
@@ -4733,6 +4729,13 @@ async fn finalize_manifest_download(
                 .and_then(|plan| plan.input_timestamp_offset.ffmpeg_argument()),
         ),
         _ => (None, None),
+    };
+    // The journal spans several Periods, so the current Period's timestamp
+    // offset no longer describes the whole input.
+    let (video_timestamp_offset, audio_timestamp_offset) = if staged_dash_video_playlist {
+        (None, None)
+    } else {
+        (video_timestamp_offset, audio_timestamp_offset)
     };
     // Destination parts hide their container behind a `.part` suffix, so the
     // demuxer comes from the selected tracks instead of the file name.
@@ -12786,14 +12789,14 @@ segment-2.m4s
                     filename: "dash-live-segment-0123456789abcdef0123456789abcdef.bin".to_string(),
                     period: 0,
                     period_start_ms: 0,
-                     duration_ms: 0,
+                    duration_ms: 0,
                 },
                 DashLiveSegment {
                     number: 101,
                     filename: "dash-live-segment-1123456789abcdef0123456789abcdef.bin".to_string(),
                     period: 0,
                     period_start_ms: 0,
-                     duration_ms: 0,
+                    duration_ms: 0,
                 },
             ],
         };
@@ -12850,14 +12853,14 @@ segment-2.m4s
                         filename: first.to_string(),
                         period: 0,
                         period_start_ms: 0,
-                         duration_ms: 0,
+                        duration_ms: 0,
                     },
                     DashLiveSegment {
                         number: 101,
                         filename: second.to_string(),
                         period: 0,
                         period_start_ms: 0,
-                         duration_ms: 0,
+                        duration_ms: 0,
                     },
                 ],
             },
@@ -12885,7 +12888,11 @@ segment-2.m4s
                 .expect("restore persisted dynamic DASH track");
         assert_eq!(restored.state, track.state);
         assert_eq!(
-            restored.state.resource_names().into_iter().collect::<Vec<_>>(),
+            restored
+                .state
+                .resource_names()
+                .into_iter()
+                .collect::<Vec<_>>(),
             [initialization, first, second]
         );
         assert_eq!(

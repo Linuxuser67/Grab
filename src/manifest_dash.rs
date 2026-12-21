@@ -1520,8 +1520,6 @@ pub(crate) fn plan_dash_representation(
             Err(DashError::NoAvailableSegments)
                 if matches!(&manifest.presentation, DashPresentation::Dynamic(_)) =>
             {
-                previous_period_end = period_end;
-                previous_period_duration = duration;
                 continue;
             }
             Err(error) => return Err(error),
@@ -1576,8 +1574,6 @@ pub(crate) fn plan_dash_representation(
             // A dynamic MPD slides its Period window: an expired Period has
             // no available segments and is skipped, not rejected.
             if matches!(&manifest.presentation, DashPresentation::Dynamic(_)) {
-                previous_period_end = period_end;
-                previous_period_duration = duration;
                 continue;
             }
             if sources.len() > 1 {

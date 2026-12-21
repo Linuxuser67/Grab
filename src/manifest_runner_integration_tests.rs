@@ -3001,8 +3001,7 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
     // Simulate the next Period: a new initialization generation, a
     // restarted segment numbering, and fresh media URLs.
     let mut switched = low_latency_dash_fixture_plan(124);
-    let second_initialization =
-        "dash-live-init-1123456789abcdef0123456789abcdef.bin".to_string();
+    let second_initialization = "dash-live-init-1123456789abcdef0123456789abcdef.bin".to_string();
     let period_start = Duration::from_secs(20);
     let mut media_index = 0_u32;
     for resource in &mut switched.resources {
@@ -3083,8 +3082,7 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
 
     assert!(track.state.destination_retired);
     assert_eq!(
-        track.state.segments[first_period_segments].period,
-        1,
+        track.state.segments[first_period_segments].period, 1,
         "the new Period starts a new epoch"
     );
     assert_eq!(
@@ -3156,7 +3154,7 @@ async fn low_latency_dash_restores_legacy_policy_key_as_stable_identity() {
         filename: first_segment.filename.clone(),
         period: 0,
         period_start_ms: 0,
-         duration_ms: 0,
+        duration_ms: 0,
     });
     let legacy_bytes =
         serde_json::to_vec(&legacy_state).expect("serialize previous live DASH state");

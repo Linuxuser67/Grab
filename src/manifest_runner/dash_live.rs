@@ -380,28 +380,33 @@ async fn append_live_dash_destination_part(
 async fn retire_live_dash_destination_part(
     track: &mut DashLiveTrack,
     candidate: &mut DashLiveState,
-) {
+) -> Result<(), ManifestRunError> {
     candidate.destination_retired = true;
-    let Some(destination_part) = track.destination_part.take() else {
-        return;
-    };
-    let staging = track.directory.parent().unwrap_or(&track.directory);
-    if let Err(error) = crate::manifest_writer::cleanup_destination_part(
-        staging,
-        &track.directory,
-        &destination_part.destination,
-        destination_part.item_id,
-        destination_part.track,
-        track.track_filename,
-    )
-    .await
-    {
-        tracing::warn!(
-            track = ?destination_part.track,
-            error = %error,
-            "could not clean the DASH destination part; continuing via the staged journal"
-        );
+    if let Some(destination_part) = track.destination_part.take() {
+        let staging = track.directory.parent().unwrap_or(&track.directory);
+        if let Err(error) = crate::manifest_writer::cleanup_destination_part(
+            staging,
+            &track.directory,
+            &destination_part.destination,
+            destination_part.item_id,
+            destination_part.track,
+            track.track_filename,
+        )
+        .await
+        {
+            tracing::warn!(
+                track = ?destination_part.track,
+                error = %error,
+                "could not clean the DASH destination part; continuing via the staged journal"
+            );
+        }
     }
+    track.committed_resource_count = 0;
+    track.committed_bytes = 0;
+    track.state = candidate.clone();
+    // Persist the retirement before any fallible fetch: an interrupted
+    // snapshot must resume on the journal, never re-arm the part.
+    write_dash_live_state(track).await
 }
 
 /// Whether finalization muxes owned destination parts or the staged journal.
@@ -555,11 +560,7 @@ pub(super) async fn finish_live_dash_track_output(
         for track in std::iter::once(&mut video).chain(audio.as_mut()) {
             if !track.state.destination_retired {
                 let mut candidate = track.state.clone();
-                retire_live_dash_destination_part(track, &mut candidate).await;
-                track.state = candidate;
-                track.committed_resource_count = 0;
-                track.committed_bytes = 0;
-                write_dash_live_state(track).await?;
+                retire_live_dash_destination_part(track, &mut candidate).await?;
             }
             write_dash_live_playlist(track).await?;
         }
@@ -730,7 +731,11 @@ pub(super) async fn dash_live_track_bytes(
         ));
     }
     let mut total = committed_bytes;
-    for filename in state.resource_names().into_iter().skip(committed_resource_count) {
+    for filename in state
+        .resource_names()
+        .into_iter()
+        .skip(committed_resource_count)
+    {
         let metadata = tokio::fs::symlink_metadata(directory.join(filename))
             .await
             .map_err(|error| {
@@ -882,9 +887,7 @@ pub(super) async fn apply_dash_live_snapshot(
                             representation = %plan.representation.live_key,
                             "dynamic DASH initialization changed after media was captured; retiring the destination part"
                         );
-                        retire_live_dash_destination_part(track, &mut candidate).await;
-                        track.committed_resource_count = 0;
-                        track.committed_bytes = 0;
+                        retire_live_dash_destination_part(track, &mut candidate).await?;
                     }
                     active_initialization = Some(resource.filename.clone());
                     candidate.initialization = active_initialization.clone();
@@ -919,10 +922,7 @@ pub(super) async fn apply_dash_live_snapshot(
                 {
                     continue;
                 }
-                if let Some(index) = segment_indices
-                    .get(&(period_start_ms, number))
-                    .copied()
-                {
+                if let Some(index) = segment_indices.get(&(period_start_ms, number)).copied() {
                     if candidate.segments[index].filename != resource.filename {
                         tracing::warn!(
                             representation = %plan.representation.live_key,
@@ -1735,7 +1735,10 @@ mod dash_live_segment_index_tests {
         assert_eq!(indices.get(&(0, 11)), Some(&1));
         assert_eq!(indices.get(&(0, 12)), None);
         assert_eq!(indices.get(&(5_000, 10)), Some(&3));
-        assert_eq!(segments[*indices.get(&(0, 10)).unwrap()].filename, "first.bin");
+        assert_eq!(
+            segments[*indices.get(&(0, 10)).unwrap()].filename,
+            "first.bin"
+        );
     }
 
     #[test]
@@ -1763,16 +1766,14 @@ mod dash_live_segment_index_tests {
             segments: vec![
                 DashLiveSegment {
                     number: 100,
-                    filename: "dash-live-segment-0123456789abcdef0123456789abcdef.bin"
-                        .to_string(),
+                    filename: "dash-live-segment-0123456789abcdef0123456789abcdef.bin".to_string(),
                     period: 0,
                     period_start_ms: 0,
                     duration_ms: 2_000,
                 },
                 DashLiveSegment {
                     number: 101,
-                    filename: "dash-live-segment-1123456789abcdef0123456789abcdef.bin"
-                        .to_string(),
+                    filename: "dash-live-segment-1123456789abcdef0123456789abcdef.bin".to_string(),
                     period: 0,
                     period_start_ms: 0,
                     duration_ms: 2_000,
@@ -1780,8 +1781,7 @@ mod dash_live_segment_index_tests {
                 // A new Period may restart the source numbering.
                 DashLiveSegment {
                     number: 1,
-                    filename: "dash-live-segment-2123456789abcdef0123456789abcdef.bin"
-                        .to_string(),
+                    filename: "dash-live-segment-2123456789abcdef0123456789abcdef.bin".to_string(),
                     period: 1,
                     period_start_ms: 5_000,
                     duration_ms: 4_000,

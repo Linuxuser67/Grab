@@ -5970,7 +5970,8 @@ impl ManifestResourceResponse {
             Self::Emulated(response) => Box::pin(response.bytes_stream().map(|chunk| {
                 chunk.map_err(|error| {
                     ManifestRunError::Retryable(format!(
-                        "A stream segment transfer failed: {error}"
+                        "A stream segment transfer failed: {}",
+                        error.without_url()
                     ))
                 })
             })),

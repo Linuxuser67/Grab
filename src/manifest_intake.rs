@@ -2785,7 +2785,10 @@ video.m3u8
         )
         .await;
 
-        assert_eq!(resolved, server_now, "a stalled body keeps the header clock");
+        assert_eq!(
+            resolved, server_now,
+            "a stalled body keeps the header clock"
+        );
         server.abort();
     }
 

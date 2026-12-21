@@ -347,6 +347,7 @@ enum DashAddressing {
 }
 
 /// Failure of one segment-index expansion.
+#[derive(Debug)]
 pub(crate) enum SegmentIndexError {
     /// The index request failed transiently; the capture may retry.
     Fetch(String),
@@ -430,9 +431,7 @@ impl DashManifestPlan {
                 )
                 .await
                 .map_err(|_| {
-                    SegmentIndexError::Fetch(
-                        "Timed out reading the DASH segment index".to_string(),
-                    )
+                    SegmentIndexError::Fetch("Timed out reading the DASH segment index".to_string())
                 })?
                 .map_err(|error| SegmentIndexError::Fetch(error.to_string()))?;
                 base.indexed_ranges = media_ranges_from_sidx(&bytes, index_range.offset)

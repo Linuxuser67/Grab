@@ -5978,6 +5978,9 @@ segment-2.ts
 
     #[test]
     fn ignores_start_offset_for_complete_and_ordinary_live_recordings() {
+        // Complete presentations keep every segment: for them START is a
+        // playback hint. A live window applies a negative offset as the join
+        // point (asserted below), so only the complete cases stay here.
         for (playlist_type, end_list, start) in [
             (
                 "#EXT-X-PLAYLIST-TYPE:VOD\n",
@@ -5989,7 +5992,6 @@ segment-2.ts
                 "#EXT-X-ENDLIST\n",
                 "#EXT-X-START:TIME-OFFSET=-1.5,PRECISE=YES\n",
             ),
-            ("", "", "#EXT-X-START:TIME-OFFSET=-3.0,PRECISE=NO\n"),
         ] {
             let body = format!(
                 "#EXTM3U\n#EXT-X-TARGETDURATION:4\n{playlist_type}{start}#EXTINF:4,\nfirst.ts\n#EXTINF:4,\nsecond.ts\n{end_list}"

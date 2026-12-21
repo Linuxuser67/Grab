@@ -4732,10 +4732,11 @@ mod tests {
                 .expect("write index body");
         });
 
-        let body = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>http://{address}/video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#
-        );
-        let mut plan = parse_dash_manifest(BASE_URL, &body).expect("indexed SegmentBase plan");
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let mut plan = parse_dash_manifest(BASE_URL, body).expect("indexed SegmentBase plan");
+        // The parser requires HTTPS; the loopback fixture serves plain HTTP.
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("http://{address}/video.mp4")).expect("loopback base URL");
         let client = reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -4782,10 +4783,11 @@ mod tests {
             std::future::pending::<()>().await;
         });
 
-        let body = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>http://{address}/video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#
-        );
-        let mut plan = parse_dash_manifest(BASE_URL, &body).expect("indexed SegmentBase plan");
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-999"/></Representation></AdaptationSet></Period></MPD>"#;
+        let mut plan = parse_dash_manifest(BASE_URL, body).expect("indexed SegmentBase plan");
+        // The parser requires HTTPS; the loopback fixture serves plain HTTP.
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("http://{address}/video.mp4")).expect("loopback base URL");
         let client = reqwest::Client::builder()
             .no_proxy()
             .build()

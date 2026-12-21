@@ -93,6 +93,8 @@ pub(crate) struct DashRepresentation {
     pub(crate) codecs: Option<String>,
     pub(crate) language: Option<String>,
     pub(crate) label: Option<String>,
+    /// Annex I query parameters inherited from every level, already joined.
+    pub(crate) request_query: Option<String>,
     pub(crate) kind: DashTrackKind,
     pub(crate) is_default_audio: bool,
     pub(crate) is_default_subtitle: bool,
@@ -969,6 +971,33 @@ pub(crate) fn parse_dash_manifest_at(
                     stable_representation_key(identity)
                 };
 
+                // Annex I query parameters inherited from every level. Only
+                // literal query strings are applied; predefined-parameter
+                // templates and per-request header parameters are refused
+                // rather than silently dropped.
+                let mut request_query_parts: Vec<String> = Vec::new();
+                for params in [
+                    &mpd.request_params,
+                    &period.request_params,
+                    &adaptation.request_params,
+                    &representation.request_params,
+                ] {
+                    for param in params.iter() {
+                        if param.query.use_mpd_url_query
+                            && let Some(query) = mpd_base.query()
+                        {
+                            request_query_parts.push(query.to_string());
+                        }
+                        if let Some(query) = param.query.query_string.as_deref() {
+                            request_query_parts.push(query.to_string());
+                        }
+                        if param.query.query_template.is_some() || param.header.is_some() {
+                            return Err(DashError::UnsupportedPresentation);
+                        }
+                    }
+                }
+                let request_query =
+                    (!request_query_parts.is_empty()).then(|| request_query_parts.join("&"));
                 let choice = DashRepresentation {
                     key,
                     live_key,
@@ -981,6 +1010,7 @@ pub(crate) fn parse_dash_manifest_at(
                     codecs,
                     language,
                     label,
+                    request_query,
                     kind,
                     is_default_audio,
                     is_default_subtitle: kind == DashTrackKind::Subtitle && is_main,
@@ -2561,7 +2591,10 @@ fn expand_dynamic_template(
     let mut retained_bytes = 0usize;
     for (number, time) in segments {
         let uri = substitute_template(media_template, representation, number, time, true)?;
-        let url = resolve_resource(&representation.source.base_url, &uri)?;
+        let url = with_request_query(
+            resolve_resource(&representation.source.base_url, &uri)?,
+            representation.request_query.as_deref(),
+        )?;
         retained_bytes = retained_bytes
             .checked_add(url.as_str().len())
             .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
@@ -2773,6 +2806,21 @@ fn dynamic_segment_times(
     Ok(available)
 }
 
+/// Append inherited request query parameters to one resource URL.
+fn with_request_query(url: Url, query: Option<&str>) -> Result<Url, DashError> {
+    let Some(query) = query.filter(|query| !query.is_empty()) else {
+        return Ok(url);
+    };
+    let mut url = url;
+    let combined = match url.query() {
+        Some(existing) => format!("{existing}&{query}"),
+        None => query.to_string(),
+    };
+    url.set_query(Some(&combined));
+    validate_media_url(&url)?;
+    Ok(url)
+}
+
 fn expand_template(
     representation: &DashRepresentation,
     media_template: &str,
@@ -2837,6 +2885,7 @@ fn expand_template(
                 (resolved, *range)
             }
         };
+        let url = with_request_query(url, representation.request_query.as_deref())?;
         let filename = super::resource_filename("dash-init", None, &url, range);
         resources.push(DashResource {
             url,
@@ -4213,6 +4262,49 @@ mod tests {
             plan_dash_representation(&manifest, &representation.live_key).err(),
             Some(DashError::InvalidSegment),
             "an explicit start inside a positive-repeat run must be rejected"
+        );
+    }
+
+    #[test]
+    fn request_query_parameters_are_inherited() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period duration="PT4S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <RequestParam queryString="token=abc"/>
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s" initialization="init.mp4"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let plan = parse_dash_manifest(BASE_URL, body).expect("MPD with request parameters plans");
+        assert_eq!(
+            plan.video_representations[0].request_query.as_deref(),
+            Some("token=abc")
+        );
+    }
+
+    #[test]
+    fn request_query_is_appended_to_a_resource_url() {
+        let signed = Url::parse("https://cdn.example.test/path/seg.m4s?sig=1").expect("URL");
+        assert_eq!(
+            with_request_query(signed, Some("token=abc"))
+                .expect("valid query")
+                .as_str(),
+            "https://cdn.example.test/path/seg.m4s?sig=1&token=abc"
+        );
+        let plain = Url::parse("https://cdn.example.test/path/seg.m4s").expect("URL");
+        assert_eq!(
+            with_request_query(plain, Some("token=abc"))
+                .expect("valid query")
+                .query(),
+            Some("token=abc")
+        );
+        let plain = Url::parse("https://cdn.example.test/path/seg.m4s").expect("URL");
+        assert_eq!(
+            with_request_query(plain, None)
+                .expect("no query is a no-op")
+                .as_str(),
+            "https://cdn.example.test/path/seg.m4s"
         );
     }
 

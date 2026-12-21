@@ -58,6 +58,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.9" type="development" date="2026-12-21">
+      <description>
+        <ul>
+          <li>Dynamic multi-Period DASH live capture: a Period change continues the recording with an explicit discontinuity instead of ending it, and an initialization change finalizes through the staged journal.</li>
+          <li>DASH downloads support indexed SegmentBase (SIDX), pick BaseURL alternates by priority and weight, honour essential properties at every level, apply inherited request query parameters, and refresh from Location while ignoring stale publishTime values.</li>
+          <li>Manifest requests rejected by a bot filter (403/429) can be retried with a browser TLS/HTTP2 fingerprint while keeping the same cookies and headers.</li>
+          <li>Live HLS keeps its initialization map consistent (the key is awaited and the init decrypted before snapshotting), applies a negative EXT-X-START as the live join point, and embeds SCTE-35 date ranges as ad-break chapters.</li>
+          <li>An omitted rendition-report LAST-MSN is inferred from the carrying playlist instead of disabling peer-driven reload.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.8" type="development" date="2026-12-20">
       <description>
         <ul>

@@ -377,10 +377,19 @@ async fn append_live_dash_destination_part(
 /// Retire one track's destination part at a Period reset: clean its files and
 /// disarm, so finalization muxes the staged journal instead. Cleanup failure
 /// warns and continues - the journal remains authoritative either way.
+///
+/// Returns `false` without touching the part when the journal is not a
+/// complete copy of the media (states written before sources were retained).
 async fn retire_live_dash_destination_part(
     track: &mut DashLiveTrack,
     candidate: &mut DashLiveState,
-) -> Result<(), ManifestRunError> {
+) -> Result<bool, ManifestRunError> {
+    for name in candidate.resource_names() {
+        match tokio::fs::symlink_metadata(track.directory.join(name)).await {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+            _ => return Ok(false),
+        }
+    }
     candidate.destination_retired = true;
     if let Some(destination_part) = track.destination_part.take() {
         let staging = track.directory.parent().unwrap_or(&track.directory);
@@ -406,7 +415,8 @@ async fn retire_live_dash_destination_part(
     track.state = candidate.clone();
     // Persist the retirement before any fallible fetch: an interrupted
     // snapshot must resume on the journal, never re-arm the part.
-    write_dash_live_state(track).await
+    write_dash_live_state(track).await?;
+    Ok(true)
 }
 
 /// Whether finalization muxes owned destination parts or the staged journal.
@@ -426,7 +436,9 @@ pub(super) async fn write_dash_live_playlist(
     };
 
     if track.state.segments.is_empty() {
-        return Ok(());
+        return Err(ManifestRunError::Failed(
+            "The staged DASH journal has no media to finalize".to_string(),
+        ));
     }
     let mut playlist = MediaPlaylist {
         playlist_type: Some(PlaylistType::Vod),
@@ -560,7 +572,12 @@ pub(super) async fn finish_live_dash_track_output(
         for track in std::iter::once(&mut video).chain(audio.as_mut()) {
             if !track.state.destination_retired {
                 let mut candidate = track.state.clone();
-                retire_live_dash_destination_part(track, &mut candidate).await?;
+                if !retire_live_dash_destination_part(track, &mut candidate).await? {
+                    return Err(ManifestRunError::Failed(
+                        "The staged DASH journal is incomplete; the destination part was preserved"
+                            .to_string(),
+                    ));
+                }
             }
             write_dash_live_playlist(track).await?;
         }
@@ -582,7 +599,7 @@ pub(super) fn validate_dash_live_state(
     state: &DashLiveState,
     representation_key: &str,
 ) -> Result<(), ManifestRunError> {
-    if state.version != DASH_LIVE_STATE_VERSION
+    if !(1..=DASH_LIVE_STATE_VERSION).contains(&state.version)
         || state.representation_key.as_str() != representation_key
         || !representation_key
             .strip_prefix("dash-live-")
@@ -888,7 +905,13 @@ pub(super) async fn apply_dash_live_snapshot(
                             representation = %plan.representation.live_key,
                             "dynamic DASH initialization changed after media was captured; retiring the destination part"
                         );
-                        retire_live_dash_destination_part(track, &mut candidate).await?;
+                        if !retire_live_dash_destination_part(track, &mut candidate).await? {
+                            tracing::warn!(
+                                representation = %plan.representation.live_key,
+                                "the staged DASH sources are incomplete; preserving the destination part"
+                            );
+                            return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                        }
                     }
                     active_initialization = Some(resource.filename.clone());
                     candidate.initialization = active_initialization.clone();
@@ -923,6 +946,16 @@ pub(super) async fn apply_dash_live_snapshot(
                         .periods
                         .last()
                         .map_or(last.period, |entry| entry.period.max(last.period)),
+                    // A late segment from an older Period cannot be appended
+                    // without moving the playable epoch sequence backwards.
+                    Some(last) if period_start_ms < last.period_start_ms => {
+                        tracing::warn!(
+                            representation = %plan.representation.live_key,
+                            segment_number = number,
+                            "skipping a DASH segment from an expired Period"
+                        );
+                        continue;
+                    }
                     Some(last) => last.period.saturating_add(1),
                     None => 0,
                 };
@@ -1084,6 +1117,7 @@ pub(super) async fn apply_dash_live_snapshot(
 
     if candidate.segments != track.state.segments
         || candidate.initialization != track.state.initialization
+        || candidate.periods != track.state.periods
         || candidate.destination_retired != track.state.destination_retired
     {
         let next_track = DashLiveTrack {

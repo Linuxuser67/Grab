@@ -1388,6 +1388,11 @@ fn append_period_sources(
         }) else {
             // A sliding dynamic MPD may drop a representation with its Period.
             if is_dynamic {
+                tracing::warn!(
+                    adaptation_id = next.adaptation_id.as_deref().unwrap_or_default(),
+                    representation_id = next.representation_id.as_deref().unwrap_or_default(),
+                    "dynamic DASH Period no longer carries this representation; its media is not captured"
+                );
                 continue;
             }
             return Err(DashError::UnsupportedPresentation);
@@ -1527,10 +1532,28 @@ pub(crate) fn plan_dash_representation(
             Err(error) => return Err(error),
         };
 
-        if period_index > 0 {
-            // Key the prefix by the Period's presentation start: the index in
-            // the current MPD slides as Periods expire.
-            let period_prefix = format!("dash-period-{}", source.period_start.as_millis());
+        if matches!(&manifest.presentation, DashPresentation::Dynamic(_)) {
+            // A dynamic window slides: name later Periods by their stable
+            // presentation start (never by their index or window position),
+            // so one segment keeps one filename across refreshes. The prefix
+            // keeps the journal's `dash-live-segment-` identity.
+            if !source.period_start.is_zero() {
+                let period_prefix =
+                    format!("dash-live-segment-p{}", source.period_start.as_millis());
+                for resource in period_resources
+                    .iter_mut()
+                    .filter(|resource| resource.kind == DashResourceKind::Segment)
+                {
+                    resource.filename = super::resource_filename(
+                        &period_prefix,
+                        None,
+                        &resource.url,
+                        resource.range,
+                    );
+                }
+            }
+        } else if period_index > 0 {
+            let period_prefix = format!("dash-period-{period_index}");
             for (resource_index, resource) in period_resources.iter_mut().enumerate() {
                 if resource.kind == DashResourceKind::Segment {
                     resource.filename = super::resource_filename(
@@ -6154,6 +6177,34 @@ mod tests {
                 .all(|resource| resource.period_start == Duration::from_secs(20)),
             "every retained resource belongs to the current Period"
         );
+
+        // The window slid by one second: a retained Period segment must keep
+        // its staging filename so the live journal recognizes it.
+        let later = parse_dash_manifest_at(
+            BASE_URL,
+            body,
+            std::time::UNIX_EPOCH + Duration::from_secs(31),
+        )
+        .expect("the next window parses");
+        let later_plan =
+            plan_dash_representation(&later, &later.video_representations[0].live_key)
+                .expect("the next window expands");
+        let staged_name = |plan: &DashRepresentationPlan, number: u64| {
+            plan.resources
+                .iter()
+                .find(|resource| {
+                    resource.period_start == Duration::from_secs(20)
+                        && resource.segment_number == Some(number)
+                })
+                .map(|resource| resource.filename.clone())
+        };
+        for number in [1, 2] {
+            assert_eq!(
+                staged_name(&plan, number),
+                staged_name(&later_plan, number),
+                "segment {number} keeps its filename across a window slide"
+            );
+        }
     }
 
     #[test]

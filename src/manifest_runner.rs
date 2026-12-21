@@ -1035,7 +1035,7 @@ struct DashLiveState {
 impl DashLiveState {
     fn new(representation_key: &str) -> Self {
         Self {
-            version: 1,
+            version: DASH_LIVE_STATE_VERSION,
             representation_key: ManifestRepresentationKey::from(representation_key),
             initialization: None,
             segments: Vec::new(),
@@ -6443,7 +6443,9 @@ async fn hls_ts_passthrough_is_valid(
 }
 
 const DASH_LIVE_STATE_NAME: &str = "live-dash-state.json";
-const DASH_LIVE_STATE_VERSION: u32 = 1;
+/// Version 2 added Period generations, per-epoch initialization and the
+/// destination retirement flag; version 1 states still load.
+const DASH_LIVE_STATE_VERSION: u32 = 2;
 
 struct ManifestDashTrackTransfer<'a> {
     client: &'a reqwest::Client,

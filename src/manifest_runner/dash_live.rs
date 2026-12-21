@@ -135,9 +135,12 @@ async fn load_dash_live_track_inner(
 
     let resource_names = state
         .resource_names()
+        .into_iter()
         .map(str::to_string)
         .collect::<Vec<_>>();
-    let committed_resources = if let Some(destination_part) = destination_part.as_ref() {
+    let committed_resources = if state.destination_retired {
+        Vec::new()
+    } else if let Some(destination_part) = destination_part.as_ref() {
         let staging = directory.parent().unwrap_or(directory);
         let part = crate::manifest_destination::part_path_async(
             staging.to_path_buf(),
@@ -203,7 +206,7 @@ async fn load_dash_live_track_inner(
         .map(|resource| (resource.filename.as_str(), resource))
         .collect();
     let mut retained_bytes = 0_u64;
-    for (index, filename) in state.resource_names().enumerate() {
+    for (index, filename) in state.resource_names().into_iter().enumerate() {
         let expected = current_resources.get(filename).copied();
         if let Some(committed) = committed_resources.get(index) {
             if committed.length == 0
@@ -279,11 +282,15 @@ async fn load_dash_live_track_inner(
 
     let track = DashLiveTrack {
         directory: directory.to_path_buf(),
+        destination_part: if state.destination_retired {
+            None
+        } else {
+            destination_part
+        },
         state,
         track_filename,
         committed_resource_count,
         committed_bytes,
-        destination_part,
     };
     if track.state.representation_key != previous_representation_key {
         write_dash_live_state(&track).await?;
@@ -326,6 +333,7 @@ async fn append_live_dash_destination_part(
     let resources = track
         .state
         .resource_names()
+        .into_iter()
         .map(str::to_string)
         .collect::<Vec<_>>();
     if resources.is_empty() {
@@ -334,7 +342,7 @@ async fn append_live_dash_destination_part(
     let staging = track.directory.parent().unwrap_or(&track.directory);
     let resource_count = resources.len();
     let (Some(mut writer), _) =
-        crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part(
+        crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
             resources,
             &track.directory,
             staging,
@@ -366,8 +374,136 @@ async fn append_live_dash_destination_part(
     Ok(None)
 }
 
-/// Ensure a previously finished live DASH capture has owned destination-side track parts.
-pub(super) async fn ensure_live_dash_destination_parts(
+/// Retire one track's destination part at a Period reset: clean its files and
+/// disarm, so finalization muxes the staged journal instead. Cleanup failure
+/// warns and continues - the journal remains authoritative either way.
+async fn retire_live_dash_destination_part(
+    track: &mut DashLiveTrack,
+    candidate: &mut DashLiveState,
+) {
+    candidate.destination_retired = true;
+    let Some(destination_part) = track.destination_part.take() else {
+        return;
+    };
+    let staging = track.directory.parent().unwrap_or(&track.directory);
+    if let Err(error) = crate::manifest_writer::cleanup_destination_part(
+        staging,
+        &track.directory,
+        &destination_part.destination,
+        destination_part.item_id,
+        destination_part.track,
+        track.track_filename,
+    )
+    .await
+    {
+        tracing::warn!(
+            track = ?destination_part.track,
+            error = %error,
+            "could not clean the DASH destination part; continuing via the staged journal"
+        );
+    }
+}
+
+/// Whether finalization muxes owned destination parts or the staged journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DashLiveTrackOutput {
+    DestinationParts,
+    StagedJournal,
+}
+
+/// Render one live DASH journal as the HLS media playlist FFmpeg consumes
+/// when the destination part is retired.
+pub(super) async fn write_dash_live_playlist(
+    track: &DashLiveTrack,
+) -> Result<(), ManifestRunError> {
+    use broadcast_hls::{
+        DecimalSeconds, MapTag, MediaPlaylist, MediaSegment, MediaSequence, PlaylistType, SharedMap,
+    };
+
+    if track.state.segments.is_empty() {
+        return Ok(());
+    }
+    let mut playlist = MediaPlaylist {
+        playlist_type: Some(PlaylistType::Vod),
+        endlist: true,
+        msn: MediaSequence::new(track.state.segments[0].number),
+        ..MediaPlaylist::default()
+    };
+    let mut epochs = Vec::with_capacity(track.state.segments.len());
+    let mut target_duration = 1_u64;
+    for segment in &track.state.segments {
+        let period = track.state.period_entry(segment.period);
+        // EXTINF is advisory for fragmented MP4, whose fragments carry their
+        // own timestamps; keep a positive placeholder when the MPD had none.
+        let duration_ms = if segment.duration_ms > 0 {
+            segment.duration_ms
+        } else {
+            period.map_or(0, |period| period.duration_ms)
+        };
+        let duration = if duration_ms == 0 {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_millis(duration_ms)
+        };
+        let duration_secs = u64::try_from(duration.as_millis().div_ceil(1000)).unwrap_or(u64::MAX);
+        target_duration = target_duration.max(duration_secs.max(1));
+        playlist.segments.push(MediaSegment {
+            uri: segment.filename.clone(),
+            duration: DecimalSeconds::from_duration(duration),
+            map: period
+                .and_then(|period| period.initialization.as_ref())
+                .or(track.state.initialization.as_ref())
+                .map(|initialization| {
+                    SharedMap::new(MapTag {
+                        uri: initialization.to_string(),
+                        byte_range: None,
+                        extra_attrs: Vec::new(),
+                    })
+                }),
+            ..MediaSegment::default()
+        });
+        epochs.push(segment.period);
+    }
+    playlist.target_duration = u32::try_from(target_duration).unwrap_or(u32::MAX);
+    // The journal starts at the first retained epoch: no leading discontinuity.
+    playlist.discontinuity_sequence = epochs[0];
+
+    let bytes = crate::manifest::render_hls_playlist_with_epochs(&playlist, &epochs)
+        .map_err(|error| ManifestRunError::Failed(error.to_string()))?;
+    crate::staged_file::write_staged_file_atomic(
+        &track.directory,
+        "local.m3u8.next.part",
+        "local.m3u8",
+        &bytes,
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await
+    .map_err(ManifestRunError::Failed)
+}
+
+/// Finish one track: either keep appending to its owned destination part, or
+/// retire the part and render the staged journal. Returns whether the journal
+/// is now the authoritative output.
+async fn finish_dash_track(
+    track: &mut DashLiveTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<bool, ManifestRunError> {
+    if track.state.destination_retired {
+        write_dash_live_playlist(track).await?;
+        return Ok(true);
+    }
+    if let Some(_intent) = append_live_dash_destination_part(track, abort).await? {
+        return Err(ManifestRunError::Failed(
+            "The completed live DASH track was unexpectedly interrupted".to_string(),
+        ));
+    }
+    Ok(false)
+}
+
+/// Ensure a previously finished live DASH capture has a usable finalization
+/// input: owned destination parts, or staged journal playlists after a Period
+/// reset retired them.
+pub(super) async fn finish_live_dash_track_output(
     representation_key: &str,
     audio_key: Option<&str>,
     video_dir: &Path,
@@ -375,7 +511,7 @@ pub(super) async fn ensure_live_dash_destination_parts(
     destination: &Path,
     item_id: u64,
     include_audio: bool,
-) -> Result<(), ManifestRunError> {
+) -> Result<DashLiveTrackOutput, ManifestRunError> {
     let (mut video, _) = load_dash_live_track_for_destination(
         representation_key,
         video_dir,
@@ -386,41 +522,59 @@ pub(super) async fn ensure_live_dash_destination_parts(
         crate::manifest_destination::TrackKind::Video,
     )
     .await?;
-    let (_keep_alive, mut never_abort) = tokio::sync::oneshot::channel();
-    if append_live_dash_destination_part(&mut video, &mut never_abort)
-        .await?
-        .is_some()
-    {
-        return Err(ManifestRunError::Failed(
-            "The completed live DASH video track was unexpectedly interrupted".to_string(),
-        ));
-    }
-
-    if include_audio && dash_live_state_exists(audio_dir).await? {
+    let mut audio = if include_audio && dash_live_state_exists(audio_dir).await? {
         let key = match audio_key {
             Some(key) => key.to_string(),
             None => read_dash_live_representation_key(audio_dir).await?,
         };
-        let (mut audio, _) = load_dash_live_track_for_destination(
-            &key,
-            audio_dir,
-            None,
-            "audio-track.mp4",
-            destination,
-            item_id,
-            crate::manifest_destination::TrackKind::Audio,
-        )
-        .await?;
-        if append_live_dash_destination_part(&mut audio, &mut never_abort)
+        Some(
+            load_dash_live_track_for_destination(
+                &key,
+                audio_dir,
+                None,
+                "audio-track.mp4",
+                destination,
+                item_id,
+                crate::manifest_destination::TrackKind::Audio,
+            )
             .await?
-            .is_some()
-        {
-            return Err(ManifestRunError::Failed(
-                "The completed live DASH audio track was unexpectedly interrupted".to_string(),
-            ));
+            .0,
+        )
+    } else {
+        None
+    };
+
+    // A retired part on either rendition forces the journal for both: one
+    // FFmpeg invocation cannot mix a part input with a playlist input.
+    let journal = video.state.destination_retired
+        || audio
+            .as_ref()
+            .is_some_and(|track| track.state.destination_retired);
+    let (_keep_alive, mut never_abort) = tokio::sync::oneshot::channel();
+    if journal {
+        for track in std::iter::once(&mut video).chain(audio.as_mut()) {
+            if !track.state.destination_retired {
+                let mut candidate = track.state.clone();
+                retire_live_dash_destination_part(track, &mut candidate).await;
+                track.state = candidate;
+                track.committed_resource_count = 0;
+                track.committed_bytes = 0;
+                write_dash_live_state(track).await?;
+            }
+            write_dash_live_playlist(track).await?;
         }
+        return Ok(DashLiveTrackOutput::StagedJournal);
     }
-    Ok(())
+
+    if finish_dash_track(&mut video, &mut never_abort).await? {
+        return Ok(DashLiveTrackOutput::StagedJournal);
+    }
+    if let Some(audio) = audio.as_mut()
+        && finish_dash_track(audio, &mut never_abort).await?
+    {
+        return Ok(DashLiveTrackOutput::StagedJournal);
+    }
+    Ok(DashLiveTrackOutput::DestinationParts)
 }
 
 pub(super) fn validate_dash_live_state(
@@ -440,33 +594,60 @@ pub(super) fn validate_dash_live_state(
             "The saved dynamic DASH state is incompatible with this queue item".to_string(),
         ));
     }
-    if state.initialization.as_deref().is_some_and(|name| {
-        !safe_resource_filename(name)
-            || !name.starts_with("dash-live-init-")
-            || !name.ends_with(".bin")
-    }) {
+    let valid_initialization_name = |name: &str| {
+        safe_resource_filename(name)
+            && name.starts_with("dash-live-init-")
+            && name.ends_with(".bin")
+    };
+    if state
+        .initialization
+        .as_deref()
+        .is_some_and(|name| !valid_initialization_name(name))
+        || state
+            .periods
+            .iter()
+            .filter_map(|period| period.initialization.as_deref())
+            .any(|name| !valid_initialization_name(name))
+    {
         return Err(ManifestRunError::Failed(
             "The saved dynamic DASH initialization name is invalid".to_string(),
+        ));
+    }
+    let mut previous_period = None;
+    if state.periods.len() > state.segments.len().saturating_add(1)
+        || state.periods.iter().any(|period| {
+            let ordered = previous_period.is_none_or(|previous| period.period > previous);
+            previous_period = Some(period.period);
+            !ordered
+        })
+    {
+        return Err(ManifestRunError::Failed(
+            "The saved dynamic DASH Period index is invalid".to_string(),
         ));
     }
     let mut seen_names = std::collections::HashSet::new();
     if let Some(initialization) = state.initialization.as_deref() {
         seen_names.insert(initialization);
     }
-    let mut previous_number = None;
+    let mut previous: Option<(u64, u64)> = None;
     for segment in &state.segments {
+        // Segment numbers are only consecutive inside one Period: a new
+        // Period may restart its source numbering.
+        let continues_previous = previous.is_none_or(|(number, period_start_ms)| {
+            period_start_ms != segment.period_start_ms
+                || number.checked_add(1) == Some(segment.number)
+        });
         if !safe_resource_filename(&segment.filename)
             || !segment.filename.starts_with("dash-live-segment-")
             || !segment.filename.ends_with(".bin")
             || !seen_names.insert(segment.filename.as_str())
-            || previous_number
-                .is_some_and(|previous: u64| previous.checked_add(1) != Some(segment.number))
+            || !continues_previous
         {
             return Err(ManifestRunError::Failed(
                 "The saved dynamic DASH segment index is invalid".to_string(),
             ));
         }
-        previous_number = Some(segment.number);
+        previous = Some((segment.number, segment.period_start_ms));
     }
     Ok(())
 }
@@ -543,13 +724,13 @@ pub(super) async fn dash_live_track_bytes(
     committed_resource_count: usize,
     committed_bytes: u64,
 ) -> Result<u64, ManifestRunError> {
-    if committed_resource_count > state.resource_names().count() {
+    if committed_resource_count > state.resource_names().len() {
         return Err(ManifestRunError::Failed(
             "The committed dynamic DASH prefix exceeds its resource state".to_string(),
         ));
     }
     let mut total = committed_bytes;
-    for filename in state.resource_names().skip(committed_resource_count) {
+    for filename in state.resource_names().into_iter().skip(committed_resource_count) {
         let metadata = tokio::fs::symlink_metadata(directory.join(filename))
             .await
             .map_err(|error| {
@@ -650,14 +831,16 @@ async fn dash_live_resource_needs_fetch(
     }
 }
 
-/// Index existing segment numbers once so a refreshed MPD does not scan the
+/// Index existing segment identities once so a refreshed MPD does not scan the
 /// entire accumulated recording for every remote segment.
 fn dash_live_segment_indices(
     segments: &[DashLiveSegment],
-) -> std::collections::HashMap<u64, usize> {
+) -> std::collections::HashMap<(u64, u64), usize> {
     let mut indices = std::collections::HashMap::with_capacity(segments.len());
     for (index, segment) in segments.iter().enumerate() {
-        indices.entry(segment.number).or_insert(index);
+        indices
+            .entry((segment.period_start_ms, segment.number))
+            .or_insert(index);
     }
     indices
 }
@@ -678,130 +861,138 @@ pub(super) async fn apply_dash_live_snapshot(
     }
 
     let mut candidate = track.state.clone();
-    let committed_resource_names: std::collections::HashSet<&str> = track
+    let committed_resource_names: std::collections::HashSet<String> = track
         .state
         .resource_names()
+        .into_iter()
         .take(track.committed_resource_count)
+        .map(str::to_string)
         .collect();
     let mut resources_to_fetch = Vec::new();
     let mut filenames_to_fetch = std::collections::HashSet::new();
-    let initialization = plan
-        .resources
-        .iter()
-        .find(|resource| resource.kind == DashResourceKind::Initialization);
-    if let Some(initialization) = initialization {
-        match candidate.initialization.as_deref() {
-            Some(previous) if previous != initialization.filename => {
-                if !candidate.segments.is_empty() || track.committed_resource_count > 0 {
-                    tracing::warn!(
-                        representation = %plan.representation.live_key,
-                        "dynamic DASH initialization changed after media was captured"
-                    );
-                    return Ok(DashLiveUpdateOutcome::ContinuityLost);
-                }
-                candidate.initialization = Some(initialization.filename.clone());
-            }
-            None if !candidate.segments.is_empty() || track.committed_resource_count > 0 => {
-                tracing::warn!(
-                    representation = %plan.representation.live_key,
-                    "dynamic DASH introduced an initialization resource after media was captured"
-                );
-                return Ok(DashLiveUpdateOutcome::ContinuityLost);
-            }
-            None => {
-                candidate.initialization = Some(initialization.filename.clone());
-            }
-            Some(_) => {}
-        }
-        let initialization_is_committed =
-            committed_resource_names.contains(initialization.filename.as_str());
-        if !initialization_is_committed
-            && dash_live_resource_needs_fetch(&track.directory, initialization).await?
-            && filenames_to_fetch.insert(initialization.filename.clone())
-        {
-            resources_to_fetch.push(initialization.clone());
-        }
-    }
-
     let mut segment_indices = dash_live_segment_indices(&candidate.segments);
-    let mut previous_remote_number = None;
-    for resource in plan
-        .resources
-        .iter()
-        .filter(|resource| resource.kind == DashResourceKind::Segment)
-    {
-        let Some(number) = resource.segment_number else {
-            return Err(ManifestRunError::Unsupported(
-                "A dynamic DASH segment has no stable sequence number".to_string(),
-            ));
-        };
-        if previous_remote_number.is_some_and(|previous| number <= previous) {
-            return Err(ManifestRunError::Unsupported(
-                "The dynamic DASH MPD contains unordered segment numbers".to_string(),
-            ));
-        }
-        previous_remote_number = Some(number);
-
-        let first_number = candidate.segments.first().map(|segment| segment.number);
-        if first_number.is_some_and(|first| number < first) {
-            continue;
-        }
-        if let Some(index) = segment_indices.get(&number).copied() {
-            if candidate.segments[index].filename != resource.filename {
-                tracing::warn!(
-                    representation = %plan.representation.live_key,
-                    segment_number = number,
-                    "dynamic DASH changed the URL of an already captured segment"
-                );
-                return Ok(DashLiveUpdateOutcome::ContinuityLost);
+    let mut previous_remote: Option<(u64, u64)> = None;
+    let mut active_initialization = candidate.initialization.clone();
+    for resource in &plan.resources {
+        match resource.kind {
+            DashResourceKind::Initialization => {
+                if active_initialization.as_deref() != Some(resource.filename.as_str()) {
+                    if !candidate.segments.is_empty() || track.committed_resource_count > 0 {
+                        tracing::warn!(
+                            representation = %plan.representation.live_key,
+                            "dynamic DASH initialization changed after media was captured; retiring the destination part"
+                        );
+                        retire_live_dash_destination_part(track, &mut candidate).await;
+                        track.committed_resource_count = 0;
+                        track.committed_bytes = 0;
+                    }
+                    active_initialization = Some(resource.filename.clone());
+                    candidate.initialization = active_initialization.clone();
+                }
+                if !committed_resource_names.contains(resource.filename.as_str())
+                    && dash_live_resource_needs_fetch(&track.directory, resource).await?
+                    && filenames_to_fetch.insert(resource.filename.clone())
+                {
+                    resources_to_fetch.push(resource.clone());
+                }
             }
-        } else {
-            match candidate.next_number() {
-                None => {}
-                Some(next) if number == next => {}
-                Some(next) if number > next => {
-                    tracing::warn!(
-                        representation = %plan.representation.live_key,
-                        expected_segment = next,
-                        received_segment = number,
-                        "dynamic DASH MPD skipped a required segment sequence"
+            DashResourceKind::Segment => {
+                let Some(number) = resource.segment_number else {
+                    return Err(ManifestRunError::Unsupported(
+                        "A dynamic DASH segment has no stable sequence number".to_string(),
+                    ));
+                };
+                let period_start_ms =
+                    u64::try_from(resource.period_start.as_millis()).unwrap_or(u64::MAX);
+                if previous_remote.is_some_and(|(period, previous)| {
+                    period == period_start_ms && number <= previous
+                }) {
+                    return Err(ManifestRunError::Unsupported(
+                        "The dynamic DASH MPD contains unordered segment numbers".to_string(),
+                    ));
+                }
+                previous_remote = Some((period_start_ms, number));
+
+                if let Some(first) = candidate.segments.first()
+                    && (period_start_ms < first.period_start_ms
+                        || (period_start_ms == first.period_start_ms && number < first.number))
+                {
+                    continue;
+                }
+                if let Some(index) = segment_indices
+                    .get(&(period_start_ms, number))
+                    .copied()
+                {
+                    if candidate.segments[index].filename != resource.filename {
+                        tracing::warn!(
+                            representation = %plan.representation.live_key,
+                            segment_number = number,
+                            "dynamic DASH changed the URL of an already captured segment"
+                        );
+                        return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                    }
+                } else {
+                    // Source numbering may restart in a new Period, so the
+                    // sequence check only applies inside the current one.
+                    let same_period_as_last = candidate
+                        .segments
+                        .last()
+                        .is_some_and(|last| last.period_start_ms == period_start_ms);
+                    if same_period_as_last {
+                        match candidate.next_number() {
+                            None => {}
+                            Some(next) if number == next => {}
+                            Some(next) if number > next => {
+                                tracing::warn!(
+                                    representation = %plan.representation.live_key,
+                                    expected_segment = next,
+                                    received_segment = number,
+                                    "dynamic DASH MPD skipped a required segment sequence"
+                                );
+                                return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                            }
+                            Some(_) => {
+                                return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                            }
+                        }
+                    }
+                    if candidate.segments.len() >= MAX_DASH_LIVE_SEGMENTS {
+                        tracing::warn!(
+                            representation = %plan.representation.live_key,
+                            "dynamic DASH recording reached its segment limit"
+                        );
+                        return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                    }
+                    let index = candidate.segments.len();
+                    let period = match candidate.segments.last() {
+                        Some(last) if last.period_start_ms == period_start_ms => last.period,
+                        Some(last) => last.period.saturating_add(1),
+                        None => 0,
+                    };
+                    candidate.segments.push(DashLiveSegment {
+                        number,
+                        filename: resource.filename.clone(),
+                        period,
+                        period_start_ms,
+                        duration_ms: resource.duration.map_or(0, |duration| {
+                            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+                        }),
+                    });
+                    candidate.record_period(
+                        period,
+                        active_initialization.as_deref(),
+                        resource.duration,
                     );
-                    return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                    segment_indices.insert((period_start_ms, number), index);
                 }
-                Some(_) => {
-                    return Ok(DashLiveUpdateOutcome::ContinuityLost);
-                }
-            }
-            if candidate.segments.len() >= MAX_DASH_LIVE_SEGMENTS {
-                tracing::warn!(
-                    representation = %plan.representation.live_key,
-                    "dynamic DASH recording reached its segment limit"
-                );
-                return Ok(DashLiveUpdateOutcome::ContinuityLost);
-            }
-            let index = candidate.segments.len();
-            let period_start_ms =
-                u64::try_from(plan.representation.period_start().as_millis()).unwrap_or(u64::MAX);
-            let period = match candidate.segments.last() {
-                Some(last) if last.period_start_ms == period_start_ms => last.period,
-                Some(last) => last.period.saturating_add(1),
-                None => 0,
-            };
-            candidate.segments.push(DashLiveSegment {
-                number,
-                filename: resource.filename.clone(),
-                period,
-                period_start_ms,
-            });
-            segment_indices.insert(number, index);
-        }
 
-        let resource_is_committed = committed_resource_names.contains(resource.filename.as_str());
-        if !resource_is_committed
-            && dash_live_resource_needs_fetch(&track.directory, resource).await?
-            && filenames_to_fetch.insert(resource.filename.clone())
-        {
-            resources_to_fetch.push(resource.clone());
+                if !committed_resource_names.contains(resource.filename.as_str())
+                    && dash_live_resource_needs_fetch(&track.directory, resource).await?
+                    && filenames_to_fetch.insert(resource.filename.clone())
+                {
+                    resources_to_fetch.push(resource.clone());
+                }
+            }
         }
     }
 
@@ -812,6 +1003,7 @@ pub(super) async fn apply_dash_live_snapshot(
             resources_to_fetch.sort_by_key(|resource| {
                 (
                     resource.kind == DashResourceKind::Segment,
+                    resource.period_start,
                     resource.segment_number.unwrap_or_default(),
                 )
             });
@@ -874,6 +1066,7 @@ pub(super) async fn apply_dash_live_snapshot(
 
     if candidate.segments != track.state.segments
         || candidate.initialization != track.state.initialization
+        || candidate.destination_retired != track.state.destination_retired
     {
         let next_track = DashLiveTrack {
             directory: track.directory.clone(),
@@ -1006,6 +1199,7 @@ pub(super) async fn run_live_dash_tracks(
             let video_resources = video
                 .state
                 .resource_names()
+                .into_iter()
                 .map(str::to_string)
                 .collect::<Vec<_>>();
             let audio_resources = if dash_capture_drops_audio(outcome) {
@@ -1015,6 +1209,7 @@ pub(super) async fn run_live_dash_tracks(
                     track
                         .state
                         .resource_names()
+                        .into_iter()
                         .map(str::to_string)
                         .collect::<Vec<_>>()
                 })
@@ -1509,26 +1704,191 @@ mod dash_live_segment_index_tests {
                 filename: "first.bin".to_string(),
                 period: 0,
                 period_start_ms: 0,
+                duration_ms: 0,
             },
             DashLiveSegment {
                 number: 11,
                 filename: "second.bin".to_string(),
                 period: 0,
                 period_start_ms: 0,
+                duration_ms: 0,
             },
             DashLiveSegment {
                 number: 10,
                 filename: "duplicate.bin".to_string(),
                 period: 0,
                 period_start_ms: 0,
+                duration_ms: 0,
+            },
+            DashLiveSegment {
+                number: 10,
+                filename: "next-period.bin".to_string(),
+                period: 1,
+                period_start_ms: 5_000,
+                duration_ms: 0,
             },
         ];
 
         let indices = dash_live_segment_indices(&segments);
 
-        assert_eq!(indices.get(&10), Some(&0));
-        assert_eq!(indices.get(&11), Some(&1));
-        assert_eq!(indices.get(&12), None);
-        assert_eq!(segments[*indices.get(&10).unwrap()].filename, "first.bin");
+        assert_eq!(indices.get(&(0, 10)), Some(&0));
+        assert_eq!(indices.get(&(0, 11)), Some(&1));
+        assert_eq!(indices.get(&(0, 12)), None);
+        assert_eq!(indices.get(&(5_000, 10)), Some(&3));
+        assert_eq!(segments[*indices.get(&(0, 10)).unwrap()].filename, "first.bin");
+    }
+
+    #[test]
+    fn resumed_period_numbering_is_accepted_at_an_epoch_boundary() {
+        let key = "dash-live-0123456789abcdef0123456789abcdef";
+        let first_init = "dash-live-init-0123456789abcdef0123456789abcdef.bin";
+        let second_init = "dash-live-init-1123456789abcdef0123456789abcdef.bin";
+        let state = DashLiveState {
+            version: DASH_LIVE_STATE_VERSION,
+            representation_key: key.to_string().into(),
+            initialization: Some(second_init.to_string()),
+            periods: vec![
+                DashLivePeriod {
+                    period: 0,
+                    initialization: Some(first_init.to_string()),
+                    duration_ms: 2_000,
+                },
+                DashLivePeriod {
+                    period: 1,
+                    initialization: Some(second_init.to_string()),
+                    duration_ms: 4_000,
+                },
+            ],
+            destination_retired: true,
+            segments: vec![
+                DashLiveSegment {
+                    number: 100,
+                    filename: "dash-live-segment-0123456789abcdef0123456789abcdef.bin"
+                        .to_string(),
+                    period: 0,
+                    period_start_ms: 0,
+                    duration_ms: 2_000,
+                },
+                DashLiveSegment {
+                    number: 101,
+                    filename: "dash-live-segment-1123456789abcdef0123456789abcdef.bin"
+                        .to_string(),
+                    period: 0,
+                    period_start_ms: 0,
+                    duration_ms: 2_000,
+                },
+                // A new Period may restart the source numbering.
+                DashLiveSegment {
+                    number: 1,
+                    filename: "dash-live-segment-2123456789abcdef0123456789abcdef.bin"
+                        .to_string(),
+                    period: 1,
+                    period_start_ms: 5_000,
+                    duration_ms: 4_000,
+                },
+            ],
+        };
+
+        validate_dash_live_state(&state, key).expect("a Period boundary may restart numbering");
+        assert_eq!(
+            state.resource_names(),
+            [
+                second_init,
+                first_init,
+                "dash-live-segment-0123456789abcdef0123456789abcdef.bin",
+                "dash-live-segment-1123456789abcdef0123456789abcdef.bin",
+                "dash-live-segment-2123456789abcdef0123456789abcdef.bin",
+            ],
+            "the state initialization stays first for older parts, later ones are added once"
+        );
+
+        let mut gap = state.clone();
+        gap.segments[1].number = 103;
+        assert!(
+            validate_dash_live_state(&gap, key).is_err(),
+            "numbering is still consecutive inside one Period"
+        );
+
+        let mut unordered = state.clone();
+        unordered.periods.swap(0, 1);
+        assert!(
+            validate_dash_live_state(&unordered, key).is_err(),
+            "Period generations are ordered"
+        );
+    }
+
+    #[tokio::test]
+    async fn retired_journal_renders_period_discontinuities() {
+        let directory = tempfile::tempdir().expect("create staging");
+        let first_init = "dash-live-init-0123456789abcdef0123456789abcdef.bin";
+        let second_init = "dash-live-init-1123456789abcdef0123456789abcdef.bin";
+        let first = "dash-live-segment-0123456789abcdef0123456789abcdef.bin";
+        let second = "dash-live-segment-1123456789abcdef0123456789abcdef.bin";
+        let track = DashLiveTrack {
+            directory: directory.path().to_path_buf(),
+            state: DashLiveState {
+                version: DASH_LIVE_STATE_VERSION,
+                representation_key: "dash-live-0123456789abcdef0123456789abcdef"
+                    .to_string()
+                    .into(),
+                initialization: Some(second_init.to_string()),
+                periods: vec![
+                    DashLivePeriod {
+                        period: 0,
+                        initialization: Some(first_init.to_string()),
+                        duration_ms: 2_000,
+                    },
+                    DashLivePeriod {
+                        period: 1,
+                        initialization: Some(second_init.to_string()),
+                        duration_ms: 4_000,
+                    },
+                ],
+                destination_retired: true,
+                segments: vec![
+                    DashLiveSegment {
+                        number: 100,
+                        filename: first.to_string(),
+                        period: 0,
+                        period_start_ms: 0,
+                        duration_ms: 2_000,
+                    },
+                    DashLiveSegment {
+                        number: 101,
+                        filename: second.to_string(),
+                        period: 1,
+                        period_start_ms: 5_000,
+                        duration_ms: 4_000,
+                    },
+                ],
+            },
+            track_filename: "video-track.mp4",
+            committed_resource_count: 0,
+            committed_bytes: 0,
+            destination_part: None,
+        };
+
+        write_dash_live_playlist(&track)
+            .await
+            .expect("render the retired journal");
+        let playlist = tokio::fs::read_to_string(directory.path().join("local.m3u8"))
+            .await
+            .expect("read the rendered playlist");
+
+        assert_eq!(
+            playlist.matches("#EXT-X-DISCONTINUITY\n").count(),
+            1,
+            "one Period boundary renders exactly one discontinuity"
+        );
+        assert_eq!(
+            playlist.matches("#EXT-X-MAP:").count(),
+            2,
+            "each initialization generation is declared"
+        );
+        assert!(playlist.contains("#EXT-X-TARGETDURATION:4\n"));
+        assert!(playlist.contains("#EXT-X-PLAYLIST-TYPE:VOD\n"));
+        assert!(playlist.contains(&format!("#EXTINF:2.000,\n{first}\n")));
+        assert!(playlist.contains(&format!("#EXTINF:4.000,\n{second}\n")));
+        assert!(playlist.trim_end().ends_with("#EXT-X-ENDLIST"));
     }
 }

@@ -39,7 +39,7 @@ mod subtitle_metadata;
 use dash_live::{
     apply_dash_live_snapshot, dash_live_track_bytes, load_dash_live_track,
     load_dash_live_track_for_destination, read_dash_live_representation_key,
-    validate_dash_live_state, write_dash_live_state,
+    validate_dash_live_state, write_dash_live_playlist, write_dash_live_state,
 };
 use dash_live::{dash_live_state_exists, run_live_dash_tracks};
 use hls_live::{
@@ -999,6 +999,22 @@ struct DashLiveSegment {
     /// `Period@start` of the segment, in milliseconds.
     #[serde(default)]
     period_start_ms: u64,
+    /// Nominal media duration in milliseconds; 0 when the addressing had none.
+    #[serde(default)]
+    duration_ms: u64,
+}
+
+/// One initialization generation of the live journal.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DashLivePeriod {
+    /// Period epoch this generation belongs to.
+    period: u64,
+    /// Initialization resource in effect for the epoch, when the source has one.
+    #[serde(default)]
+    initialization: Option<String>,
+    /// Nominal segment duration of the epoch in milliseconds.
+    #[serde(default)]
+    duration_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1007,6 +1023,13 @@ struct DashLiveState {
     representation_key: ManifestRepresentationKey,
     initialization: Option<String>,
     segments: Vec<DashLiveSegment>,
+    /// Initialization and timing per Period epoch, oldest first.
+    #[serde(default)]
+    periods: Vec<DashLivePeriod>,
+    /// The owned destination part was retired after a Period reset; the
+    /// staged resources are the authoritative recording.
+    #[serde(default)]
+    destination_retired: bool,
 }
 
 impl DashLiveState {
@@ -1016,15 +1039,88 @@ impl DashLiveState {
             representation_key: ManifestRepresentationKey::from(representation_key),
             initialization: None,
             segments: Vec::new(),
+            periods: Vec::new(),
+            destination_retired: false,
         }
     }
 
-    fn resource_names(&self) -> impl Iterator<Item = &str> {
-        self.initialization.iter().map(String::as_str).chain(
+    /// Staged resources in capture order: the state initialization first (as
+    /// older parts were written), then each Period's initialization, then the
+    /// media segments.
+    fn resource_names(&self) -> Vec<&str> {
+        let mut names = Vec::with_capacity(
             self.segments
-                .iter()
-                .map(|segment| segment.filename.as_str()),
-        )
+                .len()
+                .saturating_add(self.periods.len())
+                .saturating_add(1),
+        );
+        let mut seen = std::collections::HashSet::new();
+        if let Some(initialization) = self.initialization.as_deref()
+            && seen.insert(initialization)
+        {
+            names.push(initialization);
+        }
+        for period in &self.periods {
+            if let Some(initialization) = period.initialization.as_deref()
+                && seen.insert(initialization)
+            {
+                names.push(initialization);
+            }
+        }
+        for segment in &self.segments {
+            if seen.insert(segment.filename.as_str()) {
+                names.push(segment.filename.as_str());
+            }
+        }
+        names
+    }
+
+    /// The initialization generation covering `period`.
+    fn period_entry(&self, period: u64) -> Option<&DashLivePeriod> {
+        self.periods
+            .iter()
+            .rev()
+            .find(|entry| entry.period <= period)
+    }
+
+    /// Record the initialization and timing observed at `period`, replacing
+    /// any later generation when a resumed journal renumbers.
+    fn record_period(
+        &mut self,
+        period: u64,
+        initialization: Option<&str>,
+        duration: Option<Duration>,
+    ) {
+        let duration_ms = duration.map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        });
+        match self.periods.last().map(|entry| entry.period) {
+            Some(last) if last == period => {
+                let entry = self
+                    .periods
+                    .last_mut()
+                    .expect("the last generation was just inspected");
+                if let Some(initialization) = initialization {
+                    entry.initialization = Some(initialization.to_string());
+                }
+                if duration_ms > 0 {
+                    entry.duration_ms = duration_ms;
+                }
+            }
+            Some(last) if last < period => self.periods.push(DashLivePeriod {
+                period,
+                initialization: initialization.map(str::to_string),
+                duration_ms,
+            }),
+            _ => {
+                self.periods.retain(|entry| entry.period < period);
+                self.periods.push(DashLivePeriod {
+                    period,
+                    initialization: initialization.map(str::to_string),
+                    duration_ms,
+                });
+            }
+        }
     }
 
     fn next_number(&self) -> Option<u64> {
@@ -2913,7 +3009,7 @@ async fn prepare_live_dash_finalization(
         })
     };
 
-    dash_live::ensure_live_dash_destination_parts(
+    let destination_parts = dash_live::finish_live_dash_track_output(
         selection.representation_key,
         selection.audio_key,
         storage.video_dir,
@@ -2922,7 +3018,8 @@ async fn prepare_live_dash_finalization(
         storage.item_id,
         has_audio,
     )
-    .await?;
+    .await?
+        == dash_live::DashLiveTrackOutput::DestinationParts;
 
     ensure_live_finish_marker(staging, transfer.downloaded.load(Ordering::Relaxed))
         .await
@@ -2932,7 +3029,7 @@ async fn prepare_live_dash_finalization(
     Ok(LiveCapturePreparation::Ready {
         has_audio,
         finish_stop_sender,
-        destination_parts: true,
+        destination_parts,
     })
 }
 
@@ -3101,7 +3198,7 @@ pub(crate) async fn run_manifest_download(
         // Older live DASH captures stored their completed tracks in XDG staging.
         // Reopen through the journal so they are migrated into destination parts.
         if live_dash {
-            dash_live::ensure_live_dash_destination_parts(
+            live_destination_parts = dash_live::finish_live_dash_track_output(
                 job.source.representation_key.as_str(),
                 job.source.audio_key.as_deref(),
                 &video_dir,
@@ -3110,7 +3207,8 @@ pub(crate) async fn run_manifest_download(
                 job.item_id,
                 has_audio,
             )
-            .await?;
+            .await?
+                == dash_live::DashLiveTrackOutput::DestinationParts;
         }
     } else if live_dash {
         let (video_plan, audio_plan) = match &tracks {
@@ -4394,6 +4492,15 @@ async fn finalize_manifest_download(
     } else {
         InputTimestampPolicy::Normalize
     };
+    // A retired DASH destination part is finalized from the staged journal
+    // playlists instead of the assembled track files.
+    let staged_dash_video_playlist = !destination_parts
+        && matches!(&tracks, Tracks::Dash { .. } | Tracks::DashLiveOffline { .. })
+        && staged_regular_file_exists(&video_dir.join("local.m3u8")).await;
+    let staged_dash_audio_playlist = !destination_parts
+        && has_audio
+        && job.source.kind == ManifestKind::Dash
+        && staged_regular_file_exists(&audio_dir.join("local.m3u8")).await;
     let video_input = if destination_parts {
         crate::manifest_destination::part_path_async(
             staging.to_path_buf(),
@@ -4406,6 +4513,9 @@ async fn finalize_manifest_download(
     } else {
         match &tracks {
             Tracks::Hls { .. } => video_dir.join("local.m3u8"),
+            Tracks::Dash { .. } | Tracks::DashLiveOffline { .. } if staged_dash_video_playlist => {
+                video_dir.join("local.m3u8")
+            }
             Tracks::Dash { .. } | Tracks::DashLiveOffline { .. } => {
                 video_dir.join(TrackKind::Video.part_filename(TrackFileFormat::Mp4))
             }
@@ -4424,6 +4534,7 @@ async fn finalize_manifest_download(
         } else {
             match job.source.kind {
                 ManifestKind::Hls => audio_dir.join("local.m3u8"),
+                ManifestKind::Dash if staged_dash_audio_playlist => audio_dir.join("local.m3u8"),
                 ManifestKind::Dash => {
                     audio_dir.join(TrackKind::Audio.part_filename(TrackFileFormat::Mp4))
                 }
@@ -4431,6 +4542,13 @@ async fn finalize_manifest_download(
         })
     } else {
         None
+    };
+    // The journal spans several Periods, so the current Period's timestamp
+    // offset no longer describes the whole input.
+    let (video_timestamp_offset, audio_timestamp_offset) = if staged_dash_video_playlist {
+        (None, None)
+    } else {
+        (video_timestamp_offset, audio_timestamp_offset)
     };
     // Browser captions are fetched before media transfer and retained as a
     // staged file until the selected tracks are finalized.
@@ -12659,18 +12777,23 @@ segment-2.m4s
             version: DASH_LIVE_STATE_VERSION,
             representation_key: key.to_string().into(),
             initialization: Some("dash-live-init-0123456789abcdef0123456789abcdef.bin".to_string()),
+            periods: Vec::new(),
+
+            destination_retired: false,
             segments: vec![
                 DashLiveSegment {
                     number: 100,
                     filename: "dash-live-segment-0123456789abcdef0123456789abcdef.bin".to_string(),
                     period: 0,
                     period_start_ms: 0,
+                     duration_ms: 0,
                 },
                 DashLiveSegment {
                     number: 101,
                     filename: "dash-live-segment-1123456789abcdef0123456789abcdef.bin".to_string(),
                     period: 0,
                     period_start_ms: 0,
+                     duration_ms: 0,
                 },
             ],
         };
@@ -12718,18 +12841,23 @@ segment-2.m4s
                 version: DASH_LIVE_STATE_VERSION,
                 representation_key: ManifestRepresentationKey::from(representation_key),
                 initialization: Some(initialization.to_string()),
+                periods: Vec::new(),
+
+                destination_retired: false,
                 segments: vec![
                     DashLiveSegment {
                         number: 100,
                         filename: first.to_string(),
                         period: 0,
                         period_start_ms: 0,
+                         duration_ms: 0,
                     },
                     DashLiveSegment {
                         number: 101,
                         filename: second.to_string(),
                         period: 0,
                         period_start_ms: 0,
+                         duration_ms: 0,
                     },
                 ],
             },
@@ -12757,7 +12885,7 @@ segment-2.m4s
                 .expect("restore persisted dynamic DASH track");
         assert_eq!(restored.state, track.state);
         assert_eq!(
-            restored.state.resource_names().collect::<Vec<_>>(),
+            restored.state.resource_names().into_iter().collect::<Vec<_>>(),
             [initialization, first, second]
         );
         assert_eq!(
@@ -12779,6 +12907,7 @@ segment-2.m4s
         let resource_names = track
             .state
             .resource_names()
+            .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();

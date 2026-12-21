@@ -2936,6 +2936,25 @@ fn write_hls_playlist_with_epochs(
     Ok(())
 }
 
+/// Render a bounded local media playlist with explicit per-segment epochs.
+///
+/// Used by the live DASH journal, which records Period epochs instead of
+/// source discontinuity tags.
+pub(crate) fn render_hls_playlist_with_epochs(
+    playlist: &MediaPlaylist,
+    epochs: &[u64],
+) -> Result<Vec<u8>, ManifestError> {
+    let mut output = BoundedPlaylistWriter::new(MAX_HLS_LOCAL_PLAYLIST_BYTES);
+    write_hls_playlist_with_epochs(playlist, epochs, &mut output).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            ManifestError::LiveCaptureLimit
+        } else {
+            ManifestError::Serialize
+        }
+    })?;
+    Ok(output.into_inner())
+}
+
 /// Compute epochs from the parser's boolean representation for tests of legacy playlists.
 #[cfg(test)]
 fn hls_discontinuity_epochs(playlist: &MediaPlaylist) -> Result<Vec<u64>, ManifestError> {

@@ -3455,6 +3455,7 @@ struct ManifestIncrementalHlsTrackFetch {
     index: usize,
     client: reqwest::Client,
     resource_retry_client: Option<reqwest::Client>,
+    emulated: Option<crate::download_emulation::EmulatedClient>,
     plan: Arc<HlsPlan>,
     directory: PathBuf,
     destination_dir: PathBuf,
@@ -3479,6 +3480,7 @@ fn spawn_incremental_hls_track_fetch(
         index,
         client,
         resource_retry_client,
+        emulated,
         plan,
         directory,
         destination_dir,
@@ -3495,7 +3497,7 @@ fn spawn_incremental_hls_track_fetch(
         let result = fetch_hls_resources_incrementally(IncrementalHlsFetch {
             client: &client,
             resource_retry_client: resource_retry_client.as_ref(),
-            emulated,
+            emulated: emulated.as_ref(),
             plan: &plan,
             directory: &directory,
             destination_dir: &destination_dir,
@@ -3704,6 +3706,7 @@ async fn run_incremental_hls_vod(
             downloaded: Arc::clone(&downloaded),
             connections,
             resource_retry_client: resource_retry_client.cloned(),
+            emulated: emulated.cloned(),
         },
     ));
     if let Some(audio_plan) = audio.as_ref() {
@@ -3722,6 +3725,7 @@ async fn run_incremental_hls_vod(
                 // themselves are fetched concurrently.
                 connections: 1,
                 resource_retry_client: resource_retry_client.cloned(),
+                emulated: emulated.cloned(),
             },
         ));
     }

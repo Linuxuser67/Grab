@@ -583,6 +583,7 @@ impl DownloadManager {
                 lock
             },
             cookies: None,
+            emulated: None,
             // If a handoff jar is accepted at attempt start, run_download also
             // applies its matching UA. Otherwise use the default with live-browser cookies.
             user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),

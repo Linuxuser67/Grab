@@ -6122,6 +6122,7 @@ fn piece_rejects_changed_file_version() {
             ..Default::default()
         },
         cookies: None,
+        emulated: None,
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
@@ -6138,6 +6139,158 @@ fn piece_rejects_changed_file_version() {
         _ => abort(&server, "correct-total piece must succeed"),
     }
     cleanup(&server, &dir);
+}
+
+/// Serve `payload` over loopback, rejecting requests that lack primp's
+/// browser-fingerprint headers with 403 so the emulated retry is observable.
+/// Serves one full or ranged GET per accepted connection, forever.
+async fn spawn_bot_filter_server(
+    payload: Vec<u8>,
+    etag: &'static str,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind bot filter fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let Ok(read) = socket.read(&mut chunk).await else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            if !text.contains("sec-ch-ua") {
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                continue;
+            }
+            let range = text.lines().find_map(|line| {
+                let value = line.strip_prefix("range:")?.trim();
+                let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
+                Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()?))
+            });
+            let (start, end, status) = match range {
+                Some((start, end)) => (
+                    start,
+                    end.min(payload.len().saturating_sub(1)),
+                    "206 Partial Content",
+                ),
+                None => (0, payload.len().saturating_sub(1), "200 OK"),
+            };
+            let body = &payload[start..=end];
+            let mut response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n",
+                body.len()
+            );
+            if range.is_some() {
+                response.push_str(&format!(
+                    "Content-Range: bytes {start}-{end}/{}\r\n",
+                    payload.len()
+                ));
+            }
+            response.push_str("\r\n");
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.write_all(body).await;
+        }
+    });
+    (address, server)
+}
+
+#[test]
+fn piece_retries_a_rejected_range_with_a_browser_fingerprint() {
+    let payload: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+    let (address, server) =
+        tokio_rt().block_on(spawn_bot_filter_server(payload.clone(), "\"session-etag\""));
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
+    let _ = if_range.set("\"session-etag\"".to_string());
+    let url = format!("http://{address}/v.bin");
+    let ctx = FetchCtx {
+        referer: None,
+        guarded_client: guarded_test_client(&url),
+        url,
+        dest: std::env::temp_dir().join(format!("grab-emulated-piece-{}", std::process::id())),
+        item_id: 0,
+        handoff_captions: Vec::new(),
+        opts: DownloadOptions::default(),
+        cookies: None,
+        emulated: Some(
+            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
+                .expect("build the emulated retry client"),
+        ),
+        user_agent: "Grab-Test-UA".to_string(),
+        timeout: Duration::from_secs(30),
+        tx,
+        if_range: if_range.clone(),
+    };
+
+    let piece = tokio_rt()
+        .block_on(fetch_piece(&ctx, 0, 1023, payload.len() as u64))
+        .expect("the emulated retry serves the piece");
+
+    assert_eq!(piece, payload[..1024].to_vec());
+    assert_eq!(
+        if_range.get().map(String::as_str),
+        Some("\"session-etag\""),
+        "the retry must not rebind the session validator"
+    );
+    server.abort();
+}
+
+#[test]
+fn single_download_retries_a_rejected_request_with_a_browser_fingerprint() {
+    let (_lock, _loop) = test_locks();
+    let payload: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    let (address, server) =
+        tokio_rt().block_on(spawn_bot_filter_server(payload.clone(), "\"server-etag\""));
+    let dir = std::env::temp_dir().join(format!("grab-emulated-download-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create download directory");
+    let url = format!("http://{address}/v.bin");
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let ctx = FetchCtx {
+        referer: None,
+        guarded_client: guarded_test_client(&url),
+        url,
+        dest: dir.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
+        opts: DownloadOptions::default(),
+        cookies: None,
+        emulated: None,
+        user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
+        timeout: Duration::from_secs(30),
+        tx,
+        if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+    };
+
+    tokio_rt().block_on(run_download(ctx, 1, StartMode::Single));
+
+    let got = std::fs::read(dir.join("v.bin")).unwrap_or_default();
+    assert_eq!(
+        got, payload,
+        "the emulated retry must deliver the full body"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    server.abort();
 }
 
 #[test]
@@ -6947,6 +7100,7 @@ fn segmented_destination_mutation_stops_download(mutation: DestinationMutation) 
             ..Default::default()
         },
         cookies: None,
+        emulated: None,
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         referer: None,
         timeout: Duration::from_secs(30),
@@ -8555,6 +8709,7 @@ fn direct_mode_ignores_proxy_env() {
             ..Default::default()
         },
         cookies: None,
+        emulated: None,
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
@@ -8649,6 +8804,7 @@ fn single_connection_skips_probe() {
             ..Default::default()
         },
         cookies: None,
+        emulated: None,
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
@@ -10849,6 +11005,7 @@ fn piece_sends_if_range_when_validator_set() {
             ..Default::default()
         },
         cookies: None,
+        emulated: None,
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
@@ -10905,6 +11062,7 @@ fn piece_rejects_200_after_if_range_mismatch() {
             ..Default::default()
         },
         cookies: None,
+        emulated: None,
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
@@ -10967,6 +11125,7 @@ fn piece_rejects_206_with_mismatched_validator() {
             ..Default::default()
         },
         cookies: None,
+        emulated: None,
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
@@ -11017,6 +11176,7 @@ fn piece_binds_first_validator_when_session_starts_empty() {
             ..Default::default()
         },
         cookies: None,
+        emulated: None,
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
@@ -11067,6 +11227,7 @@ fn probe_validator_sent_before_workers() {
             ..Default::default()
         },
         cookies: None,
+        emulated: None,
         user_agent: "grab-probe-ua-test/1.0".to_string(),
         timeout: Duration::from_secs(30),
         tx,

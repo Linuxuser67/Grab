@@ -3873,6 +3873,126 @@ mod destination_part_tests {
         );
     }
 
+    #[test]
+    fn live_destination_plan_keeps_aes128_ts_and_rejects_other_encryption() {
+        let plan = |body: &[u8]| {
+            crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+                .expect("plan encrypted live playlist")
+        };
+        let plain = plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n200.ts\n",
+        );
+        let aes128 = plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n",
+        );
+        let sample_aes = plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n",
+        );
+        let mut track = live_track_from_plan(&plain, HlsLiveAccumulator::new());
+        track.destination_part = Some(LiveHlsDestination {
+            staging: PathBuf::from("/tmp/staging"),
+            destination: PathBuf::from("/tmp/recording.ts"),
+            item_id: 91,
+            track: TrackKind::Video,
+            format: TrackFileFormat::Ts,
+            filename: "video-track.ts",
+        });
+
+        assert!(
+            live_destination_plan_eligible(&track, &plain),
+            "plain MPEG-TS stays eligible for the destination part"
+        );
+        assert!(
+            live_destination_plan_eligible(&track, &aes128),
+            "AES-128 MPEG-TS is decrypted before append, so it stays eligible"
+        );
+        assert!(
+            !live_destination_plan_eligible(&track, &sample_aes),
+            "SAMPLE-AES cannot be appended as decrypted TS"
+        );
+    }
+
+    #[tokio::test]
+    async fn encrypted_live_destination_part_retires_on_multi_component_key_uri() {
+        const KEY: [u8; 16] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
+        ];
+        const IV: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01,
+        ];
+        // The candidate check accepts any bounded key URI; append time is the
+        // last line of defense and must retire the part instead of reading
+        // outside the staged directory.
+        let body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:200\n#EXT-X-KEY:METHOD=AES-128,URI=\"sub/key.bin\",IV=0x00000000000000000000000000000001\n#EXTINF:4,\n200.ts\n";
+        let plan = crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+            .expect("plan encrypted live playlist with a nested key URI");
+        assert!(plan.is_aes128_mpegts_live_candidate());
+
+        let staging = tempfile::tempdir().expect("create live HLS staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir_all(video_dir.join("sub"))
+            .await
+            .expect("create live HLS video directory");
+        let destination_dir = tempfile::tempdir().expect("create live HLS destination");
+        let destination = destination_dir.path().join("recording.ts");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 93, false, false)
+            .expect("persist live HLS destination plan");
+
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&plan)
+            .expect("prepare nested-key live window");
+        let (_plain, staged_bytes) =
+            stage_encrypted_resources(&update.resources, &video_dir, &KEY, &IV, 1, None).await;
+        accumulator
+            .commit_update_with_budget(update, staged_bytes, 0)
+            .expect("commit nested-key live window");
+        write_live_playlist(&video_dir, &accumulator)
+            .await
+            .expect("persist nested-key local playlist");
+        assert!(
+            accumulator.aes128_mpegts_resource_names().is_some(),
+            "the accumulator still classifies the window as AES-128 TS"
+        );
+
+        let mut track = LiveHlsTrack {
+            playlist_url: plan.playlist_url.clone(),
+            inherited_variables: plan.inherited_variables.clone(),
+            independent_segments: plan.independent_segments,
+            directory: video_dir,
+            accumulator,
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: plan.source_target_duration,
+            low_latency: plan.low_latency.clone(),
+            destination_part: Some(LiveHlsDestination {
+                staging: staging.path().to_path_buf(),
+                destination,
+                item_id: 93,
+                track: TrackKind::Video,
+                format: TrackFileFormat::Ts,
+                filename: "video-track.ts",
+            }),
+        };
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+
+        assert_eq!(
+            append_live_hls_destination_part(&mut track, &mut abort)
+                .await
+                .expect("an unbuildable transform retires instead of failing"),
+            None
+        );
+        assert!(
+            track.destination_part.is_none(),
+            "a key URI outside the staged directory must retire the destination part"
+        );
+    }
+
     #[tokio::test]
     async fn encrypted_live_destination_part_uses_media_sequence_implicit_ivs() {
         const KEY: [u8; 16] = [

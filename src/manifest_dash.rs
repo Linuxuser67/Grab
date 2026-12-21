@@ -2053,6 +2053,7 @@ fn effective_addressing(
         let mut presentation_time_offset = None;
         let mut initialization = None;
         let mut index_range = None;
+        let mut index_range_exact = false;
         for base in bases.iter().flatten() {
             // An index (SIDX) or a separate Initialization resource turns the
             // single-file representation into an indexed one: fall back to
@@ -2100,11 +2101,15 @@ fn effective_addressing(
                         .ok_or(DashError::InvalidSegment)?,
                 });
             }
+            index_range_exact |= base.info.index_range_exact.is_some();
             timescale = base.info.timescale.or(timescale);
             presentation_time_offset = base
                 .info
                 .presentation_time_offset
                 .or(presentation_time_offset);
+        }
+        if index_range_exact && index_range.is_none() {
+            return Err(DashError::UnsupportedAddressing);
         }
         return Ok(DashAddressing::Base(DashBase {
             timescale: timescale.map_or(1, |timescale| u64::from(timescale.get())),
@@ -3437,6 +3442,11 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
         });
     }
     if base.indexed_ranges.is_empty() {
+        if base.index_range.is_some() {
+            // The index is expanded by the intake fetcher; without it the
+            // whole file would be fetched as one range-less resource.
+            return Err(DashError::UnsupportedAddressing);
+        }
         // Retain the whole-file path for unindexed SegmentBase representations.
         let filename = super::resource_filename("dash-segment", Some(0), &url, None);
         resources.push(DashResource {
@@ -3697,9 +3707,11 @@ mod tests {
     </AdaptationSet>
   </Period>
 </MPD>"#;
+        let plan = parse_dash_manifest(BASE_URL, body).expect("indexed SegmentBase parses");
         assert_eq!(
-            parse_dash_manifest(BASE_URL, body).err(),
-            Some(DashError::UnsupportedAddressing)
+            plan_dash_representation(&plan, &plan.video_representations[0].key).err(),
+            Some(DashError::UnsupportedAddressing),
+            "the index is expanded at intake, so planning without it fails closed"
         );
 
         let representation_index = r#"<?xml version="1.0"?>

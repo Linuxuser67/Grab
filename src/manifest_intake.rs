@@ -586,6 +586,7 @@ pub(crate) async fn lookup_with_hint(
         let lookup = lookup_preview_with_client_and_hint(
             &clients.primary,
             clients.without_source_headers.as_ref(),
+            clients.emulated.as_ref(),
             &request_url,
             manifest_hint,
         )
@@ -613,6 +614,8 @@ pub(crate) async fn lookup_with_hint(
 pub(crate) struct ManifestAttemptClients {
     pub(crate) primary: reqwest::Client,
     pub(crate) without_source_headers: Option<reqwest::Client>,
+    /// One-shot browser-fingerprint retry for a rejected manifest request.
+    pub(crate) emulated: Option<crate::download_emulation::EmulatedClient>,
 }
 
 /// Build both clients from one authentication context. The fallback exists only
@@ -625,6 +628,12 @@ pub(crate) fn build_manifest_attempt_clients(
     target_url: &str,
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_context_headers(referer_context);
+    let emulated = crate::download_emulation::EmulatedClient::new(
+        proxy,
+        jar.clone(),
+        user_agent,
+        referer_context,
+    );
     if !source_headers.is_empty() {
         let (primary, without_source_headers) =
             crate::download_net::http_clients_with_shared_dns_policy(
@@ -637,6 +646,7 @@ pub(crate) fn build_manifest_attempt_clients(
         return Ok(ManifestAttemptClients {
             primary,
             without_source_headers: Some(without_source_headers),
+            emulated,
         });
     }
 
@@ -644,6 +654,7 @@ pub(crate) fn build_manifest_attempt_clients(
     Ok(ManifestAttemptClients {
         primary,
         without_source_headers: None,
+        emulated,
     })
 }
 
@@ -922,12 +933,14 @@ async fn client_with_browser_jar(
 pub(crate) async fn lookup_with_client_and_hint(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     raw_url: &str,
     manifest_hint: crate::extension_server::ManifestHint,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
         source_header_fallback,
+        emulated,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Download,
@@ -940,12 +953,14 @@ pub(crate) async fn lookup_with_client_and_hint(
 async fn lookup_preview_with_client_and_hint(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     raw_url: &str,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
         source_header_fallback,
+        emulated,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Preview,
@@ -1127,6 +1142,7 @@ async fn resolve_network_utc_timing(
 async fn lookup_with_client_policy(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     raw_url: &str,
     transport_policy: ManifestTransportPolicy,
     fetch_mode: ManifestFetchMode,
@@ -1145,6 +1161,7 @@ async fn lookup_with_client_policy(
             fetch_bounded_preview_manifest_with_policy(
                 client,
                 source_header_fallback,
+                emulated,
                 requested_url,
                 transport_policy,
             )
@@ -1154,6 +1171,7 @@ async fn lookup_with_client_policy(
             fetch_bounded_manifest_with_policy(
                 client,
                 source_header_fallback,
+                emulated,
                 requested_url,
                 transport_policy,
             )
@@ -1589,6 +1607,7 @@ async fn lookup_with_http_fixture_client_and_fallback(
     lookup_with_client_policy(
         client,
         source_header_fallback,
+        None,
         raw_url,
         ManifestTransportPolicy::HttpFixture,
         ManifestFetchMode::Preview,
@@ -1657,6 +1676,7 @@ pub(crate) async fn lookup_hls_live_media(
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
         source_header_fallback,
+        None,
         &requested_url,
         fetch_options,
     )
@@ -1738,6 +1758,7 @@ async fn fetch_bounded_manifest(
     fetch_manifest_with_options(
         client,
         source_header_fallback,
+        None,
         requested_url,
         ManifestFetchOptions::download(ManifestTransportPolicy::HttpsOnly),
     )
@@ -1747,12 +1768,14 @@ async fn fetch_bounded_manifest(
 async fn fetch_bounded_manifest_with_policy(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: Url,
     transport_policy: ManifestTransportPolicy,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     fetch_manifest_with_options(
         client,
         source_header_fallback,
+        emulated,
         requested_url,
         ManifestFetchOptions::download(transport_policy),
     )
@@ -1762,12 +1785,14 @@ async fn fetch_bounded_manifest_with_policy(
 async fn fetch_bounded_preview_manifest_with_policy(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: Url,
     transport_policy: ManifestTransportPolicy,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     fetch_bounded_preview_manifest_with_options(
         client,
         source_header_fallback,
+        emulated,
         requested_url,
         MANIFEST_LOOKUP_BUDGET,
         ManifestFetchOptions::preview(transport_policy),
@@ -1778,13 +1803,20 @@ async fn fetch_bounded_preview_manifest_with_policy(
 async fn fetch_bounded_preview_manifest_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: Url,
     preview_budget: Duration,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     tokio::time::timeout(
         preview_budget,
-        fetch_manifest_with_options(client, source_header_fallback, requested_url, options),
+        fetch_manifest_with_options(
+            client,
+            source_header_fallback,
+            emulated,
+            requested_url,
+            options,
+        ),
     )
     .await
     .unwrap_or_else(|_| {
@@ -1798,6 +1830,7 @@ async fn fetch_bounded_preview_manifest_with_options(
 async fn fetch_manifest_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
@@ -1813,6 +1846,7 @@ async fn fetch_manifest_with_options(
         match fetch_manifest_once_with_options(
             client,
             source_header_fallback,
+            emulated,
             &requested_url,
             options,
         )
@@ -1946,6 +1980,7 @@ async fn send_manifest_request_once(
 async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: &Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
@@ -1967,6 +2002,39 @@ async fn fetch_manifest_once_with_options(
         response
     };
     let status = response.status();
+    if matches!(
+        status,
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+    ) && let Some(emulated) = emulated
+    {
+        // The origin scored the TLS/HTTP2 fingerprint as a bot. One retry
+        // through a browser profile carries the same cookies and headers.
+        tracing::debug!(
+            host = %requested_url.host_str().unwrap_or_default(),
+            status = status.as_u16(),
+            "retrying rejected manifest request with a browser fingerprint"
+        );
+        drop(response);
+        match emulated
+            .get(requested_url, options.max_bytes, options.request_timeout)
+            .await
+        {
+            Ok((emulated_status, body, server_now)) if emulated_status.is_success() => {
+                // No redirect is followed by the emulated client.
+                return Ok((requested_url.clone(), body, server_now));
+            }
+            Ok((emulated_status, _, _)) => {
+                tracing::debug!(
+                    status = emulated_status.as_u16(),
+                    "browser-fingerprint retry was rejected too"
+                );
+            }
+            Err(error) => {
+                tracing::debug!(error = %error, "browser-fingerprint retry failed");
+            }
+        }
+        return Err(manifest_status_error(status, options.mode));
+    }
     if !status.is_success() {
         return Err(manifest_status_error(status, options.mode));
     }
@@ -3424,6 +3492,7 @@ video.m3u8
         let result = fetch_manifest_with_options(
             &client,
             Some(&client),
+            None,
             url,
             ManifestFetchOptions::download(ManifestTransportPolicy::HttpFixture),
         )
@@ -3598,6 +3667,7 @@ video.m3u8
 
         let result = fetch_bounded_preview_manifest_with_options(
             &reqwest::Client::new(),
+            None,
             None,
             url,
             Duration::from_millis(20),

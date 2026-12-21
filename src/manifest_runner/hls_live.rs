@@ -3199,6 +3199,34 @@ mod destination_part_tests {
             "the source's last part indexes the peer's next part"
         );
 
+        // An inference behind the peer's pending target must not rewind it.
+        let behind = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/live/video.m3u8",
+            br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:30
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.0
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="30.0.m4s",INDEPENDENT=YES
+#EXT-X-RENDITION-REPORT:URI="audio.m3u8"
+"#,
+        )
+        .expect("source playlist one part behind");
+        source_track.accumulator = committed_part_accumulator(&behind);
+        let pending = (30, Some(5));
+        peer_track.set_blocking_reload(Some(pending));
+        let deadline = peer_track.next_poll_at;
+        assert!(!apply_rendition_report(&source_track, &mut peer_track));
+        assert_eq!(
+            peer_track.blocking_reload(),
+            Some(pending),
+            "a behind target never rewinds a pending reload"
+        );
+        assert_eq!(
+            peer_track.next_poll_at, deadline,
+            "and does not expedite the poll"
+        );
+
         // Without an inferred position the report still cannot schedule a reload.
         peer_track.set_blocking_reload(None);
         source_track.accumulator = HlsLiveAccumulator::new();

@@ -1313,15 +1313,19 @@ impl HlsRenditionReport {
     ///
     /// HLS2 allows an omitted LAST-MSN to be inferred from the playlist that
     /// carried the report: `inferred_last` is that playlist's last committed
-    /// unit. The caller still refuses a target that is not ahead of the peer,
-    /// so inference can only enable a reload, never skip media.
+    /// unit. Each attribute may be omitted independently, so an explicit
+    /// LAST-PART still applies. The caller still refuses a target that is not
+    /// ahead of the peer, so inference cannot rewind a reload.
     pub(crate) fn next_reload(
         &self,
         inferred_last: Option<(u64, Option<u64>)>,
     ) -> Option<(u64, Option<u64>)> {
         let (last_msn, last_part) = match self.last_msn {
             Some(last_msn) => (last_msn, self.last_part),
-            None => inferred_last?,
+            None => {
+                let (last_msn, last_part) = inferred_last?;
+                (last_msn, self.last_part.or(last_part))
+            }
         };
         match last_part {
             Some(part) => Some((last_msn, Some(part.checked_add(1)?))),
@@ -3790,10 +3794,11 @@ segment.ts
             assert_eq!(report.last_msn, None);
             assert_eq!(report.last_part, expected_last_part);
             assert_eq!(report.next_reload(None), None, "nothing to infer from");
+            let inferred_next_part = expected_last_part.map_or(2, |part| part + 1);
             assert_eq!(
                 report.next_reload(Some((7, Some(1)))),
-                Some((7, Some(2))),
-                "the carrying playlist's last unit wins over a partial report"
+                Some((7, Some(inferred_next_part))),
+                "the carrying playlist supplies the MSN; an explicit LAST-PART still applies"
             );
             assert!(
                 plan.resources

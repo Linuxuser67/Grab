@@ -182,10 +182,11 @@ Grab does not implement the Appendix C Age-header tune-in algorithm: the
 first plain fetch plus the first blocking successor request reconciles CDN
 staleness without it. Without CAN-BLOCK-RELOAD, LL-HLS polls run at Part
 Target cadence rather than the Section 6.4 target-duration regime.
-Rendition-report attribute omission is not inherited: an omitted LAST-MSN
-is inferred from the carrying playlist's last committed unit (HLS2 allows
-this), and the inferred target is only used when it lies ahead of the peer,
-so it can never skip media. LL-HLS delivery runs over HTTP/1.1 (the reqwest
+Rendition-report attributes follow HLS2's omission rule: an omitted LAST-MSN
+is inferred from the carrying playlist's last unit (Grab conservatively uses
+its last committed unit), an explicit LAST-PART is still honored, and an
+inferred target is only used when it is ahead of the peer's committed unit.
+LL-HLS delivery runs over HTTP/1.1 (the reqwest
 http2 feature is disabled); the Appendix B HTTP/2 priority profile is not
 required for recording.
 

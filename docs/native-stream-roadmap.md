@@ -107,8 +107,11 @@ integration fixtures cover AVC/AAC SDR, HEVC/E-AC-3 PQ and AVC/AC-3 fallback
 when the corresponding encoders are present on the test host. This matrix does
 not claim Dolby Vision, AV1, or spatial-video verification.
 
-For ordinary HLS, `EXT-X-START` is ignored during recording: all listed
-segments are retained and the playback hint is omitted from the local playlist.
+For complete HLS presentations, `EXT-X-START` is a playback hint: all listed
+segments are retained and the hint is omitted from the local playlist. In an
+ordinary live window a negative `TIME-OFFSET` is applied as the join point:
+leading window segments are skipped and the discontinuity sequence is rebased
+to the first kept segment. LL-HLS keeps the full advertised window (below).
 `EXT-X-CONTENT-STEERING` is ignored: Grab does not fetch the steering
 manifest, select a Pathway, or apply pathway-driven host or URI rewriting.
 The variants a master advertises are downloaded directly as listed, which
@@ -135,7 +138,7 @@ Deliberate RFC 8216 deviations in the native path:
   this is a deliberate credential/MITM posture, not an oversight.
 - Under-declared `EXT-X-VERSION` values are tolerated (a playlist declaring
   version 3 but carrying `EXT-X-MAP` is still planned, and the local
-  playlist is rewritten at the computed minimum version). Versions above 11
+  playlist is rewritten at the computed minimum version). Versions above 13
   are rejected by the native planner.
 - An `EXT-X-MAP` `BYTERANGE` without an explicit offset is rejected; the
   implicit-offset definition only covers media segments.
@@ -189,8 +192,11 @@ This LL-HLS profile remains deliberately bounded. The first captured part must
 be independently decodable (or covered by EXT-X-INDEPENDENT-SEGMENTS).
 CMAF part capture without a known EXT-X-MAP, unsupported encryption
 for partial/delta LL-HLS (complete segment playlists without parts can use the
-ordinary AES-128 path), incomplete continuity, GAP, unknown required
-attributes, and ad/date-range markers remain on yt-dlp fallback.
+ordinary AES-128 path), incomplete continuity, a gap parent that still carries
+parts, and unknown required attributes remain on yt-dlp fallback. GAP segments
+without parts, and GAP parts, are retained as EXT-X-GAP journal units in
+live snapshots and omitted from completed playlists. Ad-insertion markers and
+`EXT-X-DATERANGE` are inert metadata: they never remove or retime media.
 EXT-X-START is treated as a playback-position hint: LL-HLS recording retains
 the full advertised live window rather than trimming media units to that hint.
 Mapless parts are identified from playlist structure and passed to FFmpeg

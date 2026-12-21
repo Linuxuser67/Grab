@@ -2090,7 +2090,11 @@ fn effective_addressing(
 ) -> Result<DashAddressing, DashError> {
     use broadcast_dash::inherit::{SegmentInfo, resolve_segment_info};
 
-    let layers = [&period.segment, &adaptation.segment, &representation.segment];
+    let layers = [
+        &period.segment,
+        &adaptation.segment,
+        &representation.segment,
+    ];
     let has_template = layers.iter().any(|layer| layer.template.is_some());
     let has_list = layers.iter().any(|layer| layer.list.is_some());
     let has_base = layers.iter().any(|layer| layer.base.is_some());
@@ -2104,10 +2108,11 @@ fn effective_addressing(
     if is_dynamic && (has_template == has_list) {
         return Err(DashError::UnsupportedAddressing);
     }
-    if layers
-        .iter()
-        .any(|layer| layer.list.as_ref().is_some_and(|list| list.xlink.is_some()))
-    {
+    if layers.iter().any(|layer| {
+        layer.list.as_ref().is_some_and(|list| {
+            list.xlink.is_some() || list.multi.bitstream_switching.is_some()
+        })
+    }) {
         return Err(DashError::UnsupportedAddressing);
     }
 
@@ -2122,8 +2127,7 @@ fn effective_addressing(
                 broadcast_dash::inherit::effective_common(adaptation, representation).mime_type;
             if is_dynamic
                 && !mime_type.as_deref().is_some_and(|mime| {
-                    mime.eq_ignore_ascii_case("video/mp4")
-                        || mime.eq_ignore_ascii_case("audio/mp4")
+                    mime.eq_ignore_ascii_case("video/mp4") || mime.eq_ignore_ascii_case("audio/mp4")
                 })
             {
                 return Err(DashError::UnsupportedAddressing);
@@ -2265,7 +2269,7 @@ fn effective_template(
         initialization,
         start_number: multi.start_number,
         end_number: multi.end_number,
-        timescale: multi.timescale.get(),
+        timescale: u64::from(multi.timescale.get()),
         duration_ticks: multi.duration,
         timeline,
         presentation_time_offset: multi.presentation_time_offset,
@@ -2282,10 +2286,7 @@ fn effective_list(
 ) -> Result<DashList, DashError> {
     let multi = list.multi;
     let base = multi.base.clone();
-    if base.index_range.is_some()
-        || base.index_range_exact == Some(true)
-        || multi.bitstream_switching.is_some()
-    {
+    if base.index_range.is_some() || base.index_range_exact == Some(true) {
         return Err(DashError::UnsupportedAddressing);
     }
 
@@ -2329,7 +2330,7 @@ fn effective_list(
         return Err(DashError::LimitExceeded);
     }
 
-    let timescale = multi.timescale.get();
+    let timescale = u64::from(multi.timescale.get());
     let timeline = is_dynamic
         .then_some(multi.timeline)
         .flatten()
@@ -2498,7 +2499,7 @@ fn effective_base(
         return Err(DashError::UnsupportedAddressing);
     }
     Ok(DashBase {
-        timescale: base.timescale.map_or(1, |timescale| timescale.get()),
+        timescale: base.timescale.map_or(1, |timescale| u64::from(timescale.get())),
         presentation_time_offset: base.presentation_time_offset.unwrap_or(0),
         initialization,
         index_range,

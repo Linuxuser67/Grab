@@ -1155,6 +1155,19 @@ pub(super) async fn run_live_dash_tracks(
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {}
         }
 
+        // The origin may move the MPD (Location) and timestamp each
+        // publication: refresh from the advertised URL, and remember the last
+        // publication so an older MPD never replaces the current window.
+        let (refresh_url, last_publish_time) = match &current_video_plan.presentation {
+            DashPresentation::Dynamic(dynamic) => (
+                dynamic.location.as_ref().map_or_else(
+                    || source_url.to_string(),
+                    std::string::ToString::to_string,
+                ),
+                dynamic.publish_time,
+            ),
+            DashPresentation::Static => (source_url.to_string(), None),
+        };
         let lookup = tokio::select! {
             biased;
             stop = &mut *abort => {
@@ -1167,7 +1180,7 @@ pub(super) async fn run_live_dash_tracks(
             result = crate::manifest_intake::lookup_with_client_and_hint(
                 client,
                 transfer.resource_retry_client,
-                source_url,
+                &refresh_url,
                 crate::extension_server::ManifestHint::Dash,
             ) => result,
         };
@@ -1266,6 +1279,18 @@ pub(super) async fn run_live_dash_tracks(
             }
             Err(error) => return Err(error),
         };
+        let refreshed_publish_time = match &refreshed.0.presentation {
+            DashPresentation::Dynamic(dynamic) => dynamic.publish_time,
+            DashPresentation::Static => None,
+        };
+        if let (Some(previous), Some(current)) = (last_publish_time, refreshed_publish_time)
+            && current <= previous
+        {
+            // An older MPD than the planned one: keep the window and retry.
+            tracing::debug!("stale DASH MPD refresh ignored");
+            next_refresh_at = dash_next_refresh_deadline(&current_video_plan.presentation)?;
+            continue;
+        }
         current_video_plan = refreshed.0;
         current_audio_plan = refreshed.1;
         next_refresh_at = dash_next_refresh_deadline(&current_video_plan.presentation)?;

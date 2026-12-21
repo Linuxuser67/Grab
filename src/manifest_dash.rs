@@ -263,6 +263,8 @@ struct DashRepresentationSource {
     base_url: Url,
     addressing: DashAddressing,
     period_start: Duration,
+    /// Declared length of the Period; zero when the MPD does not say.
+    period_duration: Duration,
 }
 
 impl DashRepresentationSource {
@@ -1176,6 +1178,7 @@ pub(crate) fn parse_dash_manifest_at(
                         base_url: representation_base,
                         addressing,
                         period_start,
+                        period_duration: duration,
                     },
                     additional_sources: Vec::new(),
                 };
@@ -2788,11 +2791,11 @@ fn expand_dynamic_template(
     // its media is either already captured or gone. A period with a known
     // duration also bounds segment generation so an MPD that still lists it
     // cannot advertise phantom segments past its end.
-    let period_end_ticks = if template.period_duration.is_zero() {
+    let period_end_ticks = if representation.source.period_duration.is_zero() {
         None
     } else {
         Some(duration_to_ticks(
-            template.period_duration,
+            representation.source.period_duration,
             template.timescale,
         )?)
     };

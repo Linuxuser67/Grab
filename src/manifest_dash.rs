@@ -1052,8 +1052,8 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = common.width.map(u64::from);
-                let height = common.height.map(u64::from);
+                let width = common.width;
+                let height = common.height;
                 let codecs = common.codecs.clone();
                 let language = adaptation.lang.clone();
                 let label_for_language = |labels: &[broadcast_dash::Label]| {
@@ -1081,8 +1081,8 @@ pub(crate) fn parse_dash_manifest_at(
                     id: Some(representation_id.as_str()),
                     kind,
                     bandwidth: Some(bandwidth),
-                    width: width.map(u64::from),
-                    height: height.map(u64::from),
+                    width,
+                    height,
                     mime_type: mime_type.as_deref(),
                     codecs: codecs.as_deref(),
                     language: language.as_deref(),
@@ -1132,8 +1132,8 @@ pub(crate) fn parse_dash_manifest_at(
                     legacy_live_key,
                     representation_id: Some(representation_id),
                     bandwidth: Some(bandwidth),
-                    width: width.map(u64::from),
-                    height: height.map(u64::from),
+                    width,
+                    height,
                     mime_type,
                     codecs,
                     language,

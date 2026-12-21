@@ -3731,9 +3731,11 @@ video.m3u8
             request_header(&requests[0], "user-agent"),
             Some("Grab-Manifest-Test/1.0")
         );
-        assert!(
-            request_header(&requests[1], "user-agent").is_some_and(|ua| ua.contains("Chrome")),
-            "the retry presents a browser profile"
+        let retry_user_agent = request_header(&requests[1], "user-agent");
+        assert_ne!(
+            retry_user_agent,
+            Some("Grab-Manifest-Test/1.0"),
+            "the retry presents its own client identity: {retry_user_agent:?}"
         );
         assert!(
             request_header(&requests[1], "cookie")

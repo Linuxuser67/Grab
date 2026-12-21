@@ -432,6 +432,22 @@ fn dash_parse_limits() -> broadcast_dash::limits::Limits {
 
 #[cfg(test)]
 /// Test-facing wrapper around `parse_dash_manifest_at` using the current time.
+/// The first network-based `UTCTiming` entry Grab can resolve, if any.
+///
+/// `direct` is applied by the planner itself; HTTP schemes are fetched by the
+/// intake, which owns the guarded client and its clock.
+pub(crate) fn network_utc_timing(body: &str) -> Option<broadcast_dash::UtcTiming> {
+    let mpd = broadcast_dash::Mpd::parse_with(body.as_bytes(), &dash_parse_limits()).ok()?;
+    mpd.utc_timings.into_iter().find(|timing| {
+        matches!(
+            timing.scheme,
+            broadcast_dash::utc_timing::UtcScheme::HttpHead
+                | broadcast_dash::utc_timing::UtcScheme::HttpIso
+                | broadcast_dash::utc_timing::UtcScheme::HttpXsdate
+        )
+    })
+}
+
 pub(crate) fn parse_dash_manifest(
     manifest_url: &str,
     body: &str,
@@ -459,7 +475,7 @@ pub(crate) fn parse_dash_manifest(
 ///
 /// The `server_now` argument is the availability clock derived from the HTTP Date header.
 /// Convert a jiff wall-clock instant into the std type the planner uses.
-fn system_time_from_timestamp(timestamp: jiff::Timestamp) -> Option<SystemTime> {
+pub(crate) fn system_time_from_timestamp(timestamp: jiff::Timestamp) -> Option<SystemTime> {
     let total_nanos = i128::from(timestamp.as_second())
         .checked_mul(1_000_000_000)?
         .checked_add(i128::from(timestamp.subsec_nanosecond()))?;

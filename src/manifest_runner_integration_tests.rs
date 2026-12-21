@@ -6476,6 +6476,7 @@ async fn unreadable_manifest_resource_target_reports_the_inspection_error() {
     let result = fetch_resource_once(
         &client,
         None,
+        None,
         &resource,
         &staging,
         &tx,

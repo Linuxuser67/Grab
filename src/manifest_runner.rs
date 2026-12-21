@@ -3165,7 +3165,7 @@ pub(crate) async fn run_manifest_download(
             downloaded,
             connections,
             client: &client,
-            emulated,
+            emulated: emulated.as_ref(),
         })
         .await;
         if matches!(&result, Err(ManifestRunError::Unsupported(_))) {
@@ -3630,6 +3630,7 @@ async fn run_incremental_hls_vod(
         connections,
         client,
         resource_retry_client,
+        emulated,
     } = context;
     tx.send(EngineMsg::Phase("Downloading HLS VOD…".to_string()))
         .ok();
@@ -6050,6 +6051,7 @@ async fn send_emulated_resource_request(
     emulated
         .send(request, &resource.url, RESOURCE_IDLE_TIMEOUT)
         .await
+        .map_err(ManifestRunError::Failed)
 }
 
 /// Fetch one manifest resource and publish the rolled-back progress on failure.
@@ -6829,12 +6831,7 @@ async fn fetch_hls_resource_to_writer(
             let Some(chunk) = next else {
                 break;
             };
-            let chunk = chunk.map_err(|error| {
-                ManifestRunError::Retryable(format!(
-                    "An HLS fragment transfer failed: {}",
-                    error.without_url()
-                ))
-            })?;
+            let chunk = chunk?;
             let chunk_len = u64::try_from(chunk.len()).map_err(|_| {
                 ManifestRunError::Failed("An HLS fragment exceeds the size limit".to_string())
             })?;
@@ -12456,6 +12453,7 @@ segment-2.m4s
         let result = fetch_resource(
             &client,
             None,
+            None,
             resource.clone(),
             &directory,
             &tx,
@@ -12521,6 +12519,7 @@ segment-2.m4s
         let downloaded = AtomicU64::new(0);
         let result = fetch_resource(
             &client,
+            None,
             None,
             resource.clone(),
             &directory,
@@ -12591,6 +12590,7 @@ segment-2.m4s
         let result = fetch_resource_once(
             &client,
             None,
+            None,
             &resource,
             &directory,
             &tx,
@@ -12659,6 +12659,7 @@ segment-2.m4s
         let downloaded = AtomicU64::new(0);
         let result = fetch_resource_once(
             &client,
+            None,
             None,
             &resource,
             &directory,
@@ -12828,6 +12829,7 @@ segment-2.m4s
         let downloaded = AtomicU64::new(0);
         let result = fetch_resource(
             &client,
+            None,
             None,
             resource.clone(),
             &directory,

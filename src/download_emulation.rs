@@ -84,11 +84,7 @@ impl EmulatedClient {
     }
 
     /// Start one GET with the attempt's source headers and cookies.
-    pub(crate) fn request(
-        &self,
-        url: &Url,
-        include_source_headers: bool,
-    ) -> primp::RequestBuilder {
+    pub(crate) fn request(&self, url: &Url, include_source_headers: bool) -> primp::RequestBuilder {
         let mut request = self.client.get(url.as_str());
         for (name, value) in &self.headers {
             if !include_source_headers && matches!(name.as_str(), "referer" | "origin") {

@@ -1629,14 +1629,13 @@ pub(crate) async fn lookup_hls_media_with_variables(
 ) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
-    let (mut final_url, body, _) =
-        fetch_bounded_manifest(
-            client,
-            source_header_fallback,
-            emulated,
-            requested_url.clone(),
-        )
-        .await?;
+    let (mut final_url, body, _) = fetch_bounded_manifest(
+        client,
+        source_header_fallback,
+        emulated,
+        requested_url.clone(),
+    )
+    .await?;
     let playlist_received_at = Instant::now();
     crate::manifest::inherit_query_parameters_same_origin_on_redirect(
         &requested_url,

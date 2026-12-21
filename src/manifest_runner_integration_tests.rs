@@ -1543,7 +1543,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
 }
 
 #[tokio::test]
-async fn incompatible_live_hls_discontinuity_timelines_preserve_video_only() {
+async fn incompatible_live_hls_discontinuity_timelines_preserve_both_tracks() {
     let root = TempRoot::new("live-discontinuity-mismatch");
     let video_dir = root.path().join("video");
     let audio_dir = root.path().join("audio");
@@ -1654,34 +1654,33 @@ async fn incompatible_live_hls_discontinuity_timelines_preserve_video_only() {
 
     let result = validate_live_hls_finalization_timeline(LiveHlsFinalizationTimelineContext {
         source_url: "https://origin.example.test/master.m3u8",
-        staging: root.path(),
-        destination: &destination,
-        item_id: 0,
         video_dir: &video_dir,
         audio_dir: &audio_dir,
     })
     .await;
+    let error = result
+        .expect_err("an audio/video discontinuity mismatch must not silently finalize video only");
     assert!(
-        result.is_ok(),
-        "incompatible audio epochs must fall back to video-only finalization"
+        matches!(error, ManifestRunError::Unsupported(_)),
+        "the mismatch should be surfaced as an unsupported finalization: {error:?}"
     );
     assert!(
         tokio::fs::try_exists(&video_part)
             .await
             .expect("inspect video part"),
-        "the valid video destination part must survive an audio-only timeline mismatch"
+        "the valid video destination part must survive for retry"
     );
     assert!(
-        !tokio::fs::try_exists(&audio_part)
+        tokio::fs::try_exists(&audio_part)
             .await
             .expect("inspect audio part"),
-        "the incompatible audio destination part must not survive video-only finalization"
+        "the incompatible audio destination part must be preserved rather than deleted"
     );
     assert!(
-        !tokio::fs::try_exists(&audio_dir.join("local.m3u8"))
+        tokio::fs::try_exists(&audio_dir.join("local.m3u8"))
             .await
             .expect("inspect audio playlist"),
-        "the incompatible audio playlist must be retired before finalization"
+        "the incompatible audio playlist must be preserved for diagnosis or retry"
     );
 }
 

@@ -2583,9 +2583,6 @@ async fn cleanup_static_destination_parts_after_fallback(
 
 struct LiveHlsFinalizationTimelineContext<'a> {
     source_url: &'a str,
-    staging: &'a Path,
-    destination: &'a Path,
-    item_id: u64,
     video_dir: &'a Path,
     audio_dir: &'a Path,
 }
@@ -2602,21 +2599,11 @@ async fn validate_live_hls_finalization_timeline(
         (video_capture.as_ref(), audio_capture.as_ref())
         && !video_capture.has_compatible_live_discontinuity_epochs(audio_capture)
     {
-        // The video rendition remains independently usable. Retire only
-        // the incompatible audio part and playlist so the finalizer publishes
-        // the valid video capture without attempting to combine mismatched epochs.
-        cleanup_manifest_destination_part_if_present(
-            context.staging,
-            context.destination,
-            context.item_id,
-            context.audio_dir,
-            TrackKind::Audio,
-            TrackKind::Audio.part_filename(TrackFileFormat::Ts),
-        )
-        .await?;
-        remove_regular_file_if_present(&context.audio_dir.join("local.m3u8"))
-            .await
-            .map_err(ManifestRunError::Failed)?;
+        // Combining renditions from different discontinuity epochs would
+        // produce an invalid timeline. Preserve both staged tracks for retry.
+        return Err(ManifestRunError::Unsupported(gettextrs::gettext(
+            "The live HLS audio and video renditions have incompatible discontinuity timelines; both staged tracks were preserved.",
+        )));
     }
     Ok(())
 }
@@ -2740,9 +2727,6 @@ async fn prepare_live_hls_finalization(
     if has_audio {
         validate_live_hls_finalization_timeline(LiveHlsFinalizationTimelineContext {
             source_url,
-            staging,
-            destination,
-            item_id,
             video_dir,
             audio_dir,
         })

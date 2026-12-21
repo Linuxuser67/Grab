@@ -1664,6 +1664,9 @@ pub(crate) struct LivePlaylistReload {
     pub(crate) can_skip_until: Option<Duration>,
 }
 
+// One live reload carries every HLS directive it needs; grouping them would
+// only move the same fields into a struct at each call site.
+#[expect(clippy::too_many_arguments)]
 pub(crate) async fn lookup_hls_live_media(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,

@@ -6123,6 +6123,9 @@ fn pace_extended_deadline(
     deadline + extension
 }
 
+// One staged resource transfer carries its three optional clients and its
+// transfer limits; bundling them would only move the arguments around.
+#[expect(clippy::too_many_arguments)]
 async fn fetch_resource_once(
     client: &reqwest::Client,
     resource_retry_client: Option<&reqwest::Client>,

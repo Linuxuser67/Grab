@@ -1052,8 +1052,8 @@ pub(crate) fn parse_dash_manifest_at(
                 }
                 let representation_id = representation.id.clone();
                 let bandwidth = representation.bandwidth;
-                let width = common.width;
-                let height = common.height;
+                let width = common.width.map(u64::from);
+                let height = common.height.map(u64::from);
                 let codecs = common.codecs.clone();
                 let language = adaptation.lang.clone();
                 let label_for_language = |labels: &[broadcast_dash::Label]| {
@@ -2256,18 +2256,6 @@ fn effective_template(
         return Err(DashError::InvalidSegment);
     }
 
-    // Validate the templates with broadcast-dash's own scanner: a dynamic
-    // media template names exactly one of Number/Time, and an initialization
-    // template names neither.
-    if is_dynamic {
-        broadcast_dash::template::scan_media(&media)
-            .map_err(|_| DashError::UnsupportedAddressing)?;
-    }
-    if let Some(initialization) = initialization_template.as_deref() {
-        broadcast_dash::template::scan_initialization(initialization)
-            .map_err(|_| DashError::UnsupportedAddressing)?;
-    }
-
     let initialization = if let Some(template) = initialization_template {
         Some(DashInitialization::Template(template))
     } else if let Some(element) = initialization_element {
@@ -3318,11 +3306,12 @@ fn substitute_template(
     time: u64,
     allow_segment_tokens: bool,
 ) -> Result<String, DashError> {
-    use broadcast_dash::template::{TemplateError, TemplateFault};
+    use broadcast_dash::template::TemplateError;
 
+    let used = broadcast_dash::template::scan(template).map_err(template_fault_error)?;
     // The library substitutes the Representation ID verbatim, so validate it
     // here: it becomes a path component of every expanded resource URL.
-    let representation_id = if template.contains("$RepresentationID") {
+    let representation_id = if used.representation_id {
         representation
             .representation_id
             .as_deref()
@@ -3339,10 +3328,10 @@ fn substitute_template(
     } else {
         representation.representation_id.as_deref().unwrap_or("")
     };
-    let bandwidth = representation.bandwidth.unwrap_or(0);
-    if template.contains("$Bandwidth") && representation.bandwidth.is_none() {
+    if used.bandwidth && representation.bandwidth.is_none() {
         return Err(DashError::InvalidSegment);
     }
+    let bandwidth = representation.bandwidth.unwrap_or(0);
     let (number, time) = if allow_segment_tokens {
         (Some(number), Some(time))
     } else {
@@ -3351,17 +3340,24 @@ fn substitute_template(
     let substituted =
         broadcast_dash::template::substitute(template, representation_id, number, time, bandwidth)
             .map_err(|error| match error {
-                TemplateError::Invalid(
-                    TemplateFault::BadFormatTag
-                    | TemplateFault::WidthTooLarge
-                    | TemplateFault::UnterminatedIdentifier,
-                ) => DashError::InvalidSegment,
+                TemplateError::Invalid(fault) => template_fault_error(fault),
                 _ => DashError::UnsupportedAddressing,
             })?;
     if substituted.len() > MAX_SUBSTITUTED_TEMPLATE_BYTES {
         return Err(DashError::InvalidSegment);
     }
     Ok(substituted)
+}
+
+fn template_fault_error(fault: broadcast_dash::template::TemplateFault) -> DashError {
+    use broadcast_dash::template::TemplateFault;
+
+    match fault {
+        TemplateFault::BadFormatTag
+        | TemplateFault::WidthTooLarge
+        | TemplateFault::UnterminatedIdentifier => DashError::InvalidSegment,
+        _ => DashError::UnsupportedAddressing,
+    }
 }
 
 fn resolve_resource(base_url: &Url, raw: &str) -> Result<Url, DashError> {
@@ -3949,10 +3945,13 @@ mod tests {
             "oversized substituted segment URL must be rejected"
         );
 
-        // Repeated wide $Number$ tokens amplify a <4 KiB template past
-        // any sane URL size: also rejected.
-        let repeated = "$Number%032d$".repeat(300);
-        let body = TEMPLATE_MPD.replace("$RepresentationID$/$Number%03d$-$Time$.m4s", &repeated);
+        // A 256-byte RepresentationID repeated by the media template still
+        // exceeds the substituted URL bound.
+        let long_id = "a".repeat(MAX_ADAPTATION_ID_BYTES);
+        let repeated = "$RepresentationID$".repeat(40);
+        let body = TEMPLATE_MPD
+            .replace("id=\"v1\"", &format!("id=\"{long_id}\""))
+            .replace("$RepresentationID$/$Number%03d$-$Time$.m4s", &repeated);
         let plan = parse_dash_manifest(BASE_URL, &body).expect("MPD parses");
         let key = plan.video_representations[0].key.clone();
         assert!(

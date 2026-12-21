@@ -6911,3 +6911,180 @@ async fn static_hls_resource_403_without_source_headers_is_not_retried() {
         "a 403 without a fallback must retain today's Unsupported classification: {result:?}"
     );
 }
+
+#[tokio::test]
+async fn encrypted_hls_init_waits_for_key_resource_when_init_finishes_first() {
+    use aws_lc_rs::cipher::{
+        AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
+    };
+    use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+    use std::sync::Arc;
+    use tokio::io::AsyncWriteExt as _;
+
+    const KEY: [u8; 16] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+        0x0f,
+    ];
+    let plaintext_init = b"encrypted init fixture payload";
+
+    let playlist = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-KEY:METHOD=AES-128,URI="key-a.bin",IV=0x00000000000000000000000000000002
+#EXTINF:4,
+prefix.m4s
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+segment.m4s
+#EXT-X-ENDLIST
+"#;
+    let mut plan = crate::manifest::plan_hls_media_playlist(
+        "https://fixture.example.test/playlist.m3u8",
+        playlist,
+    )
+    .expect("plan encrypted fMP4 HLS");
+    assert_eq!(plan.encrypted_init_maps.len(), 1);
+    let init = &plan.encrypted_init_maps[0];
+    let key_resource = plan
+        .resources
+        .iter()
+        .find(|resource| resource.filename == init.key_filename)
+        .expect("the init key has a corresponding resource");
+    assert_eq!(key_resource.kind, crate::manifest::HlsResourceKind::Key);
+    let iv = init.iv;
+    let delayed_key_path = key_resource.url.path().to_string();
+    let request_count = plan.resources.len();
+    let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(
+        UnboundCipherKey::new(&AES_128, &KEY).expect("build fixture key"),
+    )
+    .expect("build fixture encryptor");
+    let mut encrypted_init = plaintext_init.to_vec();
+    encrypting
+        .less_safe_encrypt(
+            &mut encrypted_init,
+            EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&iv)),
+        )
+        .expect("encrypt fixture init");
+    let files = Arc::new(HashMap::from([
+        ("/key-a.bin".to_string(), KEY.to_vec()),
+        ("/key.bin".to_string(), KEY.to_vec()),
+        ("/init.mp4".to_string(), encrypted_init),
+        (
+            "/prefix.m4s".to_string(),
+            b"prefix segment fixture".to_vec(),
+        ),
+        ("/segment.m4s".to_string(), b"segment fixture".to_vec()),
+    ]));
+
+    // Handle requests concurrently and delay only the key response. This makes
+    // the init request complete first even though both resources are in flight.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind delayed fixture server");
+    let address = listener.local_addr().expect("read fixture server address");
+    let init_response_sent = Arc::new(tokio::sync::Notify::new());
+    let server_init_response_sent = Arc::clone(&init_response_sent);
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::with_capacity(request_count);
+        for _ in 0..request_count {
+            let (mut socket, _) = listener.accept().await.expect("accept resource request");
+            let files = Arc::clone(&files);
+            let init_response_sent = Arc::clone(&server_init_response_sent);
+            let delayed_key_path = delayed_key_path.clone();
+            requests.push(tokio::spawn(async move {
+                let request_path = read_fixture_request_path(&mut socket).await;
+                if request_path == delayed_key_path {
+                    // Do not send the MAP's key until the init response has been
+                    // sent. This deterministically puts init completion first.
+                    init_response_sent.notified().await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                let response = match files.get(&request_path) {
+                    Some(body) => {
+                        let mut response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        response.extend_from_slice(body);
+                        response
+                    }
+                    None => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    }
+                };
+                socket
+                    .write_all(&response)
+                    .await
+                    .expect("write fixture response");
+                if request_path == "/init.mp4" {
+                    init_response_sent.notify_one();
+                }
+            }));
+        }
+        for request in requests {
+            request.await.expect("serve fixture request");
+        }
+    });
+    let base_url = Url::parse(&format!("http://{address}/")).expect("build loopback URL");
+    for resource in &mut plan.resources {
+        resource.url = loopback_resource_url(&base_url, &resource.url);
+    }
+
+    let root = TempRoot::new("encrypted-init-key-race");
+    let staging = root.path().join("video");
+    tokio::fs::create_dir_all(&staging)
+        .await
+        .expect("create init staging directory");
+    let output_part = root.path().join("recording.mp4.part");
+    tokio::fs::write(&output_part, [])
+        .await
+        .expect("create output part");
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = std::sync::atomic::AtomicU64::new(0);
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let (first_segment_ready, _first_segment_rx) = tokio::sync::oneshot::channel();
+    let (complete_ready, complete_rx) = tokio::sync::oneshot::channel();
+
+    let result = fetch_hls_resources_incrementally(IncrementalHlsFetch {
+        client: &client,
+        resource_retry_client: None,
+        plan: &plan,
+        directory: &staging,
+        destination_dir: root.path(),
+        output_part: &output_part,
+        tx: &tx,
+        downloaded: &downloaded,
+        abort: &mut abort,
+        connections: 3,
+        first_segment_ready,
+        complete_ready,
+    })
+    .await;
+    assert!(
+        result.expect("the key must be staged before init decryption"),
+        "the full resource set must finish"
+    );
+    complete_rx
+        .await
+        .expect("signal completed resource transfer");
+    wait_for_fixture_server(server).await;
+
+    assert_eq!(
+        tokio::fs::read(staging.join(&init.filename))
+            .await
+            .expect("read decrypted init"),
+        plaintext_init,
+        "the init must be decrypted after its key response completes"
+    );
+    assert!(
+        tokio::fs::try_exists(staging.join(&init.filename).with_extension("bin.ct"))
+            .await
+            .expect("inspect preserved ciphertext"),
+        "the original encrypted init must remain available for retries"
+    );
+}

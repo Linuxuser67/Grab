@@ -4942,6 +4942,21 @@ fn build_hls_plan(
             (source_key_position, source_map_position),
             (Some(key), Some(map)) if key < map
         );
+        // A reset is scoped to the MAP: the last KEY line before it decides,
+        // whatever its KEYFORMAT (METHOD=NONE clears every key format).
+        let last_key_before_map_is_reset = source_map_position.is_some_and(|map_position| {
+            segment.pre_tags[..map_position]
+                .iter()
+                .rev()
+                .find(|tag| tag.starts_with("#EXT-X-KEY:"))
+                .is_some_and(|tag| {
+                    tag.strip_prefix("#EXT-X-KEY:")
+                        .and_then(|attributes| {
+                            hls_attribute_value(attributes.as_bytes(), b"METHOD")
+                        })
+                        .is_some_and(|method| method.eq_ignore_ascii_case(b"NONE"))
+                })
+        });
 
         if let Some(map) = segment.map.as_ref() {
             active_map = Some(map.clone());
@@ -5141,11 +5156,7 @@ fn build_hls_plan(
                 // leaves the init section clear, so the media key must be
                 // re-declared after the MAP even when it equals the
                 // previous one.
-                let reset_before_map = source_key_reset
-                    && segment
-                        .pre_tags
-                        .iter()
-                        .any(|tag| tag.starts_with("#EXT-X-MAP:"));
+                let reset_before_map = last_key_before_map_is_reset;
                 if !same_as_previous || reset_before_map {
                     let mut localized_key = (**key).clone();
                     localized_key.uri = Some(filename);
@@ -5182,13 +5193,11 @@ fn build_hls_plan(
             install_hls_key_pre_tag(segment, None, false, source_key_pre_tag_index);
         }
         // The key that protects this segment's MAP is the last KEY declared
-        // before it in source order, else the key carried from before.
-        // The key that protects this segment's MAP is the last KEY declared
         // before it in *source* order, else the key carried from before.
         // Install has already moved the media KEY behind the MAP, so this
         // must not be derived from the rewritten pre_tags.
         let map_key = if segment.map.is_some() {
-            if source_key_reset && key_before_map {
+            if last_key_before_map_is_reset {
                 None
             } else if key_before_map {
                 source_key.cloned()

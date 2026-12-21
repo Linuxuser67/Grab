@@ -1389,6 +1389,15 @@ async fn lookup_filtered(host: &str, public_only: bool) -> Result<Vec<SocketAddr
     filter_public_addresses(host, public_only, addrs)
 }
 
+/// Resolve one host under the guarded public-address policy for callers that
+/// bring their own transport.
+pub(crate) async fn lookup_guarded_addresses(
+    host: &str,
+    public_only: bool,
+) -> Result<Vec<SocketAddr>, String> {
+    lookup_filtered(host, public_only).await
+}
+
 /// DNS resolver used by each client. Filtering the answer that the socket
 /// then connects to leaves no check/connect gap for DNS rebinding.
 struct GuardedResolver {
@@ -1726,6 +1735,18 @@ mod tests {
 
     fn sa(s: &str) -> SocketAddr {
         s.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn guarded_transport_lookup_filters_private_addresses() {
+        let local = lookup_guarded_addresses("localhost", false)
+            .await
+            .expect("local lookup");
+        assert!(local.iter().any(|address| address.ip().is_loopback()));
+        assert!(
+            lookup_guarded_addresses("localhost", true).await.is_err(),
+            "a public-only lookup must refuse a loopback answer"
+        );
     }
 
     #[test]

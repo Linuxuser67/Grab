@@ -1554,10 +1554,10 @@ async fn resolve_manifest_tracks(
     offline_tracks: &mut Option<Tracks>,
     finish_requested: bool,
 ) -> Result<ResolvedManifestTracks, ManifestRunError> {
-    let (client, resource_retry_client, force_offline) = if finish_requested {
+    let (client, resource_retry_client, emulated, force_offline) = if finish_requested {
         // Finalizing a committed capture never polls the source, so it has no
         // network client to hand out.
-        (None, None, true)
+        (None, None, None, true)
     } else {
         match crate::manifest_intake::clients_for_manifest(
             &job.source.url,
@@ -1572,14 +1572,19 @@ async fn resolve_manifest_tracks(
         )
         .await
         {
-            Ok(clients) => (Some(clients.primary), clients.without_source_headers, false),
+            Ok(clients) => (
+                Some(clients.primary),
+                clients.without_source_headers,
+                clients.emulated,
+                false,
+            ),
             Err(error) if offline_tracks.is_some() => {
                 tracing::warn!(
                     item_id = job.item_id,
                     error = %error,
                     "live stream source is unavailable; finalizing the committed local capture"
                 );
-                (None, None, true)
+                (None, None, None, true)
             }
             Err(error) => {
                 return Err(ManifestRunError::Failed(format!(
@@ -1608,6 +1613,7 @@ async fn resolve_manifest_tracks(
         match crate::manifest_intake::lookup_with_client_and_hint(
             client,
             resource_retry_client.as_ref(),
+            emulated.as_ref(),
             &job.source.url,
             manifest_hint,
         )

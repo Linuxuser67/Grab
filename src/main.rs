@@ -11,6 +11,7 @@ mod dir_fd;
 mod direct_resource_intake;
 mod download;
 mod download_auth;
+mod download_emulation;
 mod download_fetch;
 mod download_intake;
 mod download_net;

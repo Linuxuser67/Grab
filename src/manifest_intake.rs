@@ -586,6 +586,7 @@ pub(crate) async fn lookup_with_hint(
         let lookup = lookup_preview_with_client_and_hint(
             &clients.primary,
             clients.without_source_headers.as_ref(),
+            clients.emulated.as_ref(),
             &request_url,
             manifest_hint,
         )
@@ -609,14 +610,17 @@ pub(crate) async fn lookup_with_hint(
     Ok(lookup)
 }
 
-/// Primary manifest client and its optional source-header-free alternate.
+/// The attempt's guarded manifest clients, the optional source-header-free
+/// alternate, and the optional browser-fingerprint retry.
 pub(crate) struct ManifestAttemptClients {
     pub(crate) primary: reqwest::Client,
     pub(crate) without_source_headers: Option<reqwest::Client>,
+    /// One-shot browser-fingerprint retry for a rejected manifest request.
+    pub(crate) emulated: Option<crate::download_emulation::EmulatedClient>,
 }
 
-/// Build both clients from one authentication context. The fallback exists only
-/// when the primary client would attach source-page headers.
+/// Build the attempt's clients from one authentication context. The fallback
+/// exists only when the primary client would attach source-page headers.
 pub(crate) fn build_manifest_attempt_clients(
     proxy: Option<&crate::net_types::ResolvedProxy>,
     jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
@@ -625,6 +629,12 @@ pub(crate) fn build_manifest_attempt_clients(
     target_url: &str,
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_context_headers(referer_context);
+    let emulated = crate::download_emulation::EmulatedClient::new(
+        proxy,
+        jar.clone(),
+        user_agent,
+        referer_context,
+    );
     if !source_headers.is_empty() {
         let (primary, without_source_headers) =
             crate::download_net::http_clients_with_shared_dns_policy(
@@ -637,6 +647,7 @@ pub(crate) fn build_manifest_attempt_clients(
         return Ok(ManifestAttemptClients {
             primary,
             without_source_headers: Some(without_source_headers),
+            emulated,
         });
     }
 
@@ -644,6 +655,7 @@ pub(crate) fn build_manifest_attempt_clients(
     Ok(ManifestAttemptClients {
         primary,
         without_source_headers: None,
+        emulated,
     })
 }
 
@@ -922,12 +934,14 @@ async fn client_with_browser_jar(
 pub(crate) async fn lookup_with_client_and_hint(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     raw_url: &str,
     manifest_hint: crate::extension_server::ManifestHint,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
         source_header_fallback,
+        emulated,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Download,
@@ -940,12 +954,14 @@ pub(crate) async fn lookup_with_client_and_hint(
 async fn lookup_preview_with_client_and_hint(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     raw_url: &str,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         client,
         source_header_fallback,
+        emulated,
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Preview,
@@ -1127,6 +1143,7 @@ async fn resolve_network_utc_timing(
 async fn lookup_with_client_policy(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     raw_url: &str,
     transport_policy: ManifestTransportPolicy,
     fetch_mode: ManifestFetchMode,
@@ -1145,6 +1162,7 @@ async fn lookup_with_client_policy(
             fetch_bounded_preview_manifest_with_policy(
                 client,
                 source_header_fallback,
+                emulated,
                 requested_url,
                 transport_policy,
             )
@@ -1154,6 +1172,7 @@ async fn lookup_with_client_policy(
             fetch_bounded_manifest_with_policy(
                 client,
                 source_header_fallback,
+                emulated,
                 requested_url,
                 transport_policy,
             )
@@ -1589,6 +1608,7 @@ async fn lookup_with_http_fixture_client_and_fallback(
     lookup_with_client_policy(
         client,
         source_header_fallback,
+        None,
         raw_url,
         ManifestTransportPolicy::HttpFixture,
         ManifestFetchMode::Preview,
@@ -1657,6 +1677,7 @@ pub(crate) async fn lookup_hls_live_media(
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
         source_header_fallback,
+        None,
         &requested_url,
         fetch_options,
     )
@@ -1738,6 +1759,7 @@ async fn fetch_bounded_manifest(
     fetch_manifest_with_options(
         client,
         source_header_fallback,
+        None,
         requested_url,
         ManifestFetchOptions::download(ManifestTransportPolicy::HttpsOnly),
     )
@@ -1747,12 +1769,14 @@ async fn fetch_bounded_manifest(
 async fn fetch_bounded_manifest_with_policy(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: Url,
     transport_policy: ManifestTransportPolicy,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     fetch_manifest_with_options(
         client,
         source_header_fallback,
+        emulated,
         requested_url,
         ManifestFetchOptions::download(transport_policy),
     )
@@ -1762,12 +1786,14 @@ async fn fetch_bounded_manifest_with_policy(
 async fn fetch_bounded_preview_manifest_with_policy(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: Url,
     transport_policy: ManifestTransportPolicy,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     fetch_bounded_preview_manifest_with_options(
         client,
         source_header_fallback,
+        emulated,
         requested_url,
         MANIFEST_LOOKUP_BUDGET,
         ManifestFetchOptions::preview(transport_policy),
@@ -1778,13 +1804,20 @@ async fn fetch_bounded_preview_manifest_with_policy(
 async fn fetch_bounded_preview_manifest_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: Url,
     preview_budget: Duration,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     tokio::time::timeout(
         preview_budget,
-        fetch_manifest_with_options(client, source_header_fallback, requested_url, options),
+        fetch_manifest_with_options(
+            client,
+            source_header_fallback,
+            emulated,
+            requested_url,
+            options,
+        ),
     )
     .await
     .unwrap_or_else(|_| {
@@ -1798,6 +1831,7 @@ async fn fetch_bounded_preview_manifest_with_options(
 async fn fetch_manifest_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
@@ -1813,6 +1847,7 @@ async fn fetch_manifest_with_options(
         match fetch_manifest_once_with_options(
             client,
             source_header_fallback,
+            emulated,
             &requested_url,
             options,
         )
@@ -1946,6 +1981,7 @@ async fn send_manifest_request_once(
 async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: &Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
@@ -1967,6 +2003,44 @@ async fn fetch_manifest_once_with_options(
         response
     };
     let status = response.status();
+    if matches!(
+        status,
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+    ) && let Some(emulated) = emulated
+    {
+        // The origin scored the TLS/HTTP2 fingerprint as a bot. One retry
+        // through a browser profile carries the same cookies and headers.
+        tracing::debug!(
+            host = %requested_url.host_str().unwrap_or_default(),
+            status = status.as_u16(),
+            "retrying rejected manifest request with a browser fingerprint"
+        );
+        drop(response);
+        match emulated
+            .get(
+                requested_url,
+                options.max_bytes,
+                options.request_timeout,
+                source_header_fallback.is_none(),
+            )
+            .await
+        {
+            Ok((emulated_status, body, server_now)) if emulated_status.is_success() => {
+                // No redirect is followed by the emulated client.
+                return Ok((requested_url.clone(), body, server_now));
+            }
+            Ok((emulated_status, _, _)) => {
+                tracing::debug!(
+                    status = emulated_status.as_u16(),
+                    "browser-fingerprint retry was rejected too"
+                );
+            }
+            Err(error) => {
+                tracing::debug!(error = %error, "browser-fingerprint retry failed");
+            }
+        }
+        return Err(manifest_status_error(status, options.mode));
+    }
     if !status.is_success() {
         return Err(manifest_status_error(status, options.mode));
     }
@@ -3424,6 +3498,7 @@ video.m3u8
         let result = fetch_manifest_with_options(
             &client,
             Some(&client),
+            None,
             url,
             ManifestFetchOptions::download(ManifestTransportPolicy::HttpFixture),
         )
@@ -3565,6 +3640,193 @@ video.m3u8
         }
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn manifest_request_retries_bot_rejection_with_a_browser_fingerprint_once() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let count = socket.read(&mut chunk).await.expect("read HTTP request");
+                assert_ne!(count, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    return String::from_utf8(request).expect("HTTP headers are UTF-8");
+                }
+                assert!(request.len() <= 16 * 1024, "request headers stay bounded");
+            }
+        }
+
+        fn request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+            request.lines().find_map(|line| {
+                let (header, value) = line.split_once(':')?;
+                header.eq_ignore_ascii_case(name).then_some(value.trim())
+            })
+        }
+
+        const HLS_BODY: &str =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind emulated retry fixture");
+        let port = listener.local_addr().expect("fixture address").port();
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.expect("accept first request");
+            let first_request = read_request_headers(&mut first).await;
+            first
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("deny the first request");
+            drop(first);
+
+            let (mut retry, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                .await
+                .expect("the emulated retry arrives")
+                .expect("accept emulated retry");
+            let retry_request = read_request_headers(&mut retry).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                HLS_BODY.len(),
+                HLS_BODY
+            );
+            retry
+                .write_all(response.as_bytes())
+                .await
+                .expect("serve HLS manifest to the retry");
+            vec![first_request, retry_request]
+        });
+
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/master.m3u8"))
+            .expect("fixture manifest URL");
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        jar.add_cookie_str("sid=retry; Path=/", &url);
+        let primary = reqwest::Client::builder()
+            .no_proxy()
+            .cookie_provider(std::sync::Arc::clone(&jar))
+            .user_agent("Grab-Manifest-Test/1.0")
+            .build()
+            .expect("build primary client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, Some(jar), None, None)
+            .expect("build the emulated client");
+
+        let result = fetch_manifest_once_with_options(
+            &primary,
+            None,
+            Some(&emulated),
+            &url,
+            ManifestFetchOptions {
+                transport_policy: ManifestTransportPolicy::HttpFixture,
+                request_timeout: Duration::from_secs(2),
+                max_attempts: 1,
+                mode: ManifestFetchMode::Preview,
+                max_bytes: MAX_MANIFEST_BYTES,
+            },
+        )
+        .await;
+        let requests = server.await.expect("emulated retry fixture task");
+
+        let (final_url, body, _) = result.expect("the emulated retry should succeed");
+        assert_eq!(final_url, url);
+        assert_eq!(body, HLS_BODY.as_bytes());
+        assert_eq!(requests.len(), 2, "one ordinary request and one retry");
+        assert_eq!(
+            request_header(&requests[0], "user-agent"),
+            Some("Grab-Manifest-Test/1.0")
+        );
+        assert!(
+            request_header(&requests[1], "cookie")
+                .is_some_and(|cookie| cookie.contains("sid=retry")),
+            "the retry keeps the attempt's cookies"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn manifest_bot_rejection_retries_at_most_once_and_keeps_the_original_error() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let count = socket.read(&mut chunk).await.expect("read HTTP request");
+                assert_ne!(count, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    return String::from_utf8(request).expect("HTTP headers are UTF-8");
+                }
+                assert!(request.len() <= 16 * 1024, "request headers stay bounded");
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind rejected retry fixture");
+        let port = listener.local_addr().expect("fixture address").port();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept request");
+                requests.push(read_request_headers(&mut socket).await);
+                socket
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .expect("deny request");
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                    .await
+                    .is_err(),
+                "the retry is one-shot"
+            );
+            requests
+        });
+
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/master.m3u8"))
+            .expect("fixture manifest URL");
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        jar.add_cookie_str("sid=retry; Path=/", &url);
+        let primary = reqwest::Client::builder()
+            .no_proxy()
+            .cookie_provider(std::sync::Arc::clone(&jar))
+            .user_agent("Grab-Manifest-Test/1.0")
+            .build()
+            .expect("build primary client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, Some(jar), None, None)
+            .expect("build the emulated client");
+
+        let result = fetch_manifest_once_with_options(
+            &primary,
+            None,
+            Some(&emulated),
+            &url,
+            ManifestFetchOptions {
+                transport_policy: ManifestTransportPolicy::HttpFixture,
+                request_timeout: Duration::from_secs(2),
+                max_attempts: 1,
+                mode: ManifestFetchMode::Preview,
+                max_bytes: MAX_MANIFEST_BYTES,
+            },
+        )
+        .await;
+        let requests = server.await.expect("rejected retry fixture task");
+
+        assert!(matches!(
+            result,
+            Err(ManifestIntakeError::HttpStatus(403, _))
+        ));
+        assert_eq!(requests.len(), 2, "one ordinary request and one retry");
+        assert!(
+            requests[1].to_ascii_lowercase().contains("sid=retry"),
+            "the retry keeps the attempt's cookies"
+        );
+    }
+
     #[test]
     fn manifest_transport_classifies_reset_and_refused_causes() {
         let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
@@ -3598,6 +3860,7 @@ video.m3u8
 
         let result = fetch_bounded_preview_manifest_with_options(
             &reqwest::Client::new(),
+            None,
             None,
             url,
             Duration::from_millis(20),

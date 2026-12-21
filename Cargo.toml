@@ -67,6 +67,11 @@ tokio = { version = "~1.54.1", default-features = false, features = ["rt", "rt-m
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "socks", "cookies", "gzip", "brotli", "deflate"] }
+# Browser-fingerprint retry for bot-filtered (403/429) requests. primp is
+# hyper/rustls (aws-lc-rs) based with a published rustls fork, so it adds no
+# BoringSSL build, and it exposes the DNS resolver and retry hooks Grab's
+# network policy needs. Only the retry client uses it (download_emulation).
+primp = { version = "2.0.2", default-features = false, features = ["stream", "gzip", "brotli", "deflate", "zstd"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 # Torrent engine (magnet links). No default features: default-tls would pull

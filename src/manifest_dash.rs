@@ -430,8 +430,6 @@ fn dash_parse_limits() -> broadcast_dash::limits::Limits {
         .with_max_timeline_entries(200_000)
 }
 
-#[cfg(test)]
-/// Test-facing wrapper around `parse_dash_manifest_at` using the current time.
 /// The first network-based `UTCTiming` entry Grab can resolve, if any.
 ///
 /// `direct` is applied by the planner itself; HTTP schemes are fetched by the
@@ -448,6 +446,8 @@ pub(crate) fn network_utc_timing(body: &str) -> Option<broadcast_dash::UtcTiming
     })
 }
 
+#[cfg(test)]
+/// Test-facing wrapper around `parse_dash_manifest_at` using the current time.
 pub(crate) fn parse_dash_manifest(
     manifest_url: &str,
     body: &str,

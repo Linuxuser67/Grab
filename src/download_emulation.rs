@@ -89,8 +89,9 @@ impl EmulatedClient {
         }
         if let Some(jar) = self.jar.as_ref()
             && let Some(cookie) = jar.cookies(url)
+            && let Ok(cookie) = primp::header::HeaderValue::from_bytes(cookie.as_bytes())
         {
-            request = request.header(primp::header::COOKIE, cookie.as_bytes());
+            request = request.header(primp::header::COOKIE, cookie);
         }
         let response = request.send().await.map_err(|error| error.to_string())?;
         let status = response.status();
@@ -133,9 +134,15 @@ impl primp::dns::Resolve for EmulatedResolver {
         let host = name.as_str().to_owned();
         Box::pin(async move {
             let public_only = !crate::download_net::is_local_or_private_host(&host);
-            let addrs = crate::download_net::lookup_guarded_addresses(&host, public_only)
+            let addrs = match crate::download_net::lookup_guarded_addresses(&host, public_only)
                 .await
-                .map_err(std::io::Error::other)?;
+            {
+                Ok(addrs) => addrs,
+                Err(error) => {
+                    return Err(Box::new(std::io::Error::other(error))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+            };
             Ok(Box::new(addrs.into_iter()) as primp::dns::Addrs)
         })
     }

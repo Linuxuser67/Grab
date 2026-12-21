@@ -2773,8 +2773,7 @@ fn dynamic_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan {
         .expect("plan dynamic DASH fixture segments")
 }
 
-fn low_latency_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan {
-    let body = r#"<?xml version="1.0"?>
+fn low_latency_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan {    let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
      type="dynamic"
      availabilityStartTime="1970-01-01T00:00:00Z"
@@ -2803,6 +2802,36 @@ fn low_latency_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan 
         .expect("low-latency DASH video representation");
     crate::manifest::dash::plan_dash_representation(&manifest, &representation.live_key)
         .expect("plan low-latency DASH fixture resources")
+}
+
+/// Rewrite one planned Period as a new initialization generation with fresh
+/// media URLs, keeping each resource's Period start.
+fn rewrite_dash_period(
+    plan: &mut DashRepresentationPlan,
+    fixture_dir: &Path,
+    period_start: Duration,
+    initialization: &str,
+    media_prefix: &str,
+) {
+    let mut media_index = 0_u32;
+    for resource in &mut plan.resources {
+        resource.period_start = period_start;
+        match resource.kind {
+            DashResourceKind::Initialization => {
+                resource.filename = initialization.to_string();
+            }
+            DashResourceKind::Segment => {
+                let name = format!("{media_prefix}-{media_index}.m4s");
+                resource.url.set_path(&name);
+                resource.filename = format!("dash-live-segment-{media_prefix}-{media_index:02}.bin");
+                resource.segment_number = Some(u64::from(media_index) + 1);
+                std::fs::write(fixture_dir.join(&name), format!("media-{name}"))
+                    .expect("write Period fixture resource");
+                media_index += 1;
+            }
+        }
+    }
+    assert!(media_index > 0, "the rewritten Period has media");
 }
 
 #[tokio::test]
@@ -2998,43 +3027,43 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
             .expect("write DASH fixture resource");
     }
 
-    // Simulate the next Period: a new initialization generation, a
-    // restarted segment numbering, and fresh media URLs.
+    // The next Period: a new initialization generation, restarted segment
+    // numbering and fresh media URLs.
+    let second_initialization = "dash-live-init-1123456789abcdef0123456789abcdef.bin";
     let mut switched = low_latency_dash_fixture_plan(124);
-    let second_initialization = "dash-live-init-1123456789abcdef0123456789abcdef.bin".to_string();
-    let period_start = Duration::from_secs(20);
-    let mut media_index = 0_u32;
-    for resource in &mut switched.resources {
-        resource.period_start = period_start;
-        match resource.kind {
-            DashResourceKind::Initialization => {
-                resource.filename.clone_from(&second_initialization);
-            }
-            DashResourceKind::Segment => {
-                let name = format!("p2-seg-{media_index}.m4s");
-                resource.url.set_path(&name);
-                resource.filename = format!("dash-live-segment-p2-{media_index:02}.bin");
-                resource.segment_number = Some(u64::from(media_index) + 1);
-                std::fs::write(fixture_dir.join(&name), format!("media-{name}"))
-                    .expect("write next-Period fixture resource");
-                media_index += 1;
-            }
-        }
-    }
-    assert!(media_index > 0, "the next Period has media");
+    rewrite_dash_period(
+        &mut switched,
+        &fixture_dir,
+        Duration::from_secs(20),
+        second_initialization,
+        "p2",
+    );
+    // The same Period resets its initialization again: the epoch must still
+    // advance even though Period@start did not change.
+    let third_initialization = "dash-live-init-2123456789abcdef0123456789abcdef.bin";
+    let mut reset = low_latency_dash_fixture_plan(128);
+    rewrite_dash_period(
+        &mut reset,
+        &fixture_dir,
+        Duration::from_secs(20),
+        third_initialization,
+        "p3",
+    );
 
     let mut urls = initial
         .resources
         .iter()
         .chain(switched.resources.iter())
+        .chain(reset.resources.iter())
         .map(|resource| resource.url.clone())
         .collect::<Vec<_>>();
     urls.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     urls.dedup_by(|left, right| left.as_str() == right.as_str());
-    let expected_requests = initial.resources.len() + switched.resources.len();
+    let expected_requests =
+        initial.resources.len() + switched.resources.len() + reset.resources.len();
     let files = fixture_files(&fixture_dir, &urls);
     let (fixture_base, server) = spawn_fixture_server(files, expected_requests).await;
-    for plan in [&mut initial, &mut switched] {
+    for plan in [&mut initial, &mut switched, &mut reset] {
         for resource in plan.resources.iter_mut() {
             resource.url = loopback_resource_url(&fixture_base, &resource.url);
         }
@@ -3078,8 +3107,7 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
         DashLiveUpdateOutcome::Committed,
         "a changed initialization retires the part instead of ending the capture"
     );
-    wait_for_fixture_server(server).await;
-
+    let after_switch = track.state.segments.len();
     assert!(track.state.destination_retired);
     assert_eq!(
         track.state.segments[first_period_segments].period, 1,
@@ -3090,7 +3118,7 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
             .state
             .period_entry(1)
             .and_then(|period| period.initialization.as_deref()),
-        Some(second_initialization.as_str())
+        Some(second_initialization)
     );
     assert_eq!(
         track
@@ -3099,6 +3127,26 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
             .and_then(|period| period.initialization.as_deref()),
         Some(first_initialization.as_str()),
         "the first Period keeps its own initialization generation"
+    );
+
+    assert_eq!(
+        apply_dash_live_snapshot(&transfer, &reset, &mut track, &mut abort, 0)
+            .await
+            .expect("continue after an in-Period initialization reset"),
+        DashLiveUpdateOutcome::Committed
+    );
+    wait_for_fixture_server(server).await;
+
+    assert_eq!(
+        track.state.segments[after_switch].period, 2,
+        "an init change under the same Period@start still starts an epoch"
+    );
+    assert_eq!(
+        track
+            .state
+            .period_entry(2)
+            .and_then(|period| period.initialization.as_deref()),
+        Some(third_initialization)
     );
     validate_dash_live_state(&track.state, &representation_key)
         .expect("the multi-Period journal is valid");
@@ -3111,13 +3159,13 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
         .expect("read the rendered playlist");
     assert_eq!(
         playlist.matches("#EXT-X-DISCONTINUITY\n").count(),
-        1,
-        "one Period boundary renders exactly one discontinuity"
+        2,
+        "each epoch change renders one discontinuity"
     );
     assert_eq!(
         playlist.matches("#EXT-X-MAP:").count(),
-        2,
-        "both initialization generations are declared"
+        3,
+        "every initialization generation is declared"
     );
 }
 

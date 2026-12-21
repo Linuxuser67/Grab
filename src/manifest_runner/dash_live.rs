@@ -844,7 +844,7 @@ fn dash_live_segment_indices(
     let mut indices = std::collections::HashMap::with_capacity(segments.len());
     for (index, segment) in segments.iter().enumerate() {
         indices
-            .entry((segment.period_start_ms, segment.number))
+            .entry((segment.period, segment.number))
             .or_insert(index);
     }
     indices
@@ -891,6 +891,15 @@ pub(super) async fn apply_dash_live_snapshot(
                     }
                     active_initialization = Some(resource.filename.clone());
                     candidate.initialization = active_initialization.clone();
+                    if let Some(last) = candidate.segments.last() {
+                        // The initialization is part of the generation: even
+                        // under one Period@start, a new init starts an epoch.
+                        candidate.record_period(
+                            last.period.saturating_add(1),
+                            active_initialization.as_deref(),
+                            None,
+                        );
+                    }
                 }
                 if !committed_resource_names.contains(resource.filename.as_str())
                     && dash_live_resource_needs_fetch(&track.directory, resource).await?
@@ -907,22 +916,34 @@ pub(super) async fn apply_dash_live_snapshot(
                 };
                 let period_start_ms =
                     u64::try_from(resource.period_start.as_millis()).unwrap_or(u64::MAX);
-                if previous_remote.is_some_and(|(period, previous)| {
-                    period == period_start_ms && number <= previous
+
+                let period = match candidate.segments.last() {
+                    Some(last) if last.period_start_ms == period_start_ms => candidate
+                        .periods
+                        .last()
+                        .map_or(last.period, |entry| entry.period.max(last.period)),
+                    Some(last) => last.period.saturating_add(1),
+                    None => 0,
+                };
+                if previous_remote.is_some_and(|(previous_period, previous_number)| {
+                    previous_period == period && number <= previous_number
                 }) {
                     return Err(ManifestRunError::Unsupported(
                         "The dynamic DASH MPD contains unordered segment numbers".to_string(),
                     ));
                 }
-                previous_remote = Some((period_start_ms, number));
-
+                previous_remote = Some((period, number));
+                // Segments older than the journal's first one were already
+                // outside the captured window; a new generation is never old.
                 if let Some(first) = candidate.segments.first()
                     && (period_start_ms < first.period_start_ms
-                        || (period_start_ms == first.period_start_ms && number < first.number))
+                        || (period_start_ms == first.period_start_ms
+                            && period <= first.period
+                            && number < first.number))
                 {
                     continue;
                 }
-                if let Some(index) = segment_indices.get(&(period_start_ms, number)).copied() {
+                if let Some(index) = segment_indices.get(&(period, number)).copied() {
                     if candidate.segments[index].filename != resource.filename {
                         tracing::warn!(
                             representation = %plan.representation.live_key,
@@ -932,13 +953,14 @@ pub(super) async fn apply_dash_live_snapshot(
                         return Ok(DashLiveUpdateOutcome::ContinuityLost);
                     }
                 } else {
-                    // Source numbering may restart in a new Period, so the
-                    // sequence check only applies inside the current one.
-                    let same_period_as_last = candidate
+                    // Source numbering may restart in a new Period or
+                    // initialization generation, so the sequence check only
+                    // applies inside the current generation.
+                    let same_generation_as_last = candidate
                         .segments
                         .last()
-                        .is_some_and(|last| last.period_start_ms == period_start_ms);
-                    if same_period_as_last {
+                        .is_some_and(|last| last.period == period);
+                    if same_generation_as_last {
                         match candidate.next_number() {
                             None => {}
                             Some(next) if number == next => {}
@@ -964,11 +986,6 @@ pub(super) async fn apply_dash_live_snapshot(
                         return Ok(DashLiveUpdateOutcome::ContinuityLost);
                     }
                     let index = candidate.segments.len();
-                    let period = match candidate.segments.last() {
-                        Some(last) if last.period_start_ms == period_start_ms => last.period,
-                        Some(last) => last.period.saturating_add(1),
-                        None => 0,
-                    };
                     candidate.segments.push(DashLiveSegment {
                         number,
                         filename: resource.filename.clone(),
@@ -983,7 +1000,7 @@ pub(super) async fn apply_dash_live_snapshot(
                         active_initialization.as_deref(),
                         resource.duration,
                     );
-                    segment_indices.insert((period_start_ms, number), index);
+                    segment_indices.insert((period, number), index);
                 }
 
                 if !committed_resource_names.contains(resource.filename.as_str())
@@ -1734,7 +1751,7 @@ mod dash_live_segment_index_tests {
         assert_eq!(indices.get(&(0, 10)), Some(&0));
         assert_eq!(indices.get(&(0, 11)), Some(&1));
         assert_eq!(indices.get(&(0, 12)), None);
-        assert_eq!(indices.get(&(5_000, 10)), Some(&3));
+        assert_eq!(indices.get(&(1, 10)), Some(&3));
         assert_eq!(
             segments[*indices.get(&(0, 10)).unwrap()].filename,
             "first.bin"

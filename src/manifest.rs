@@ -5177,7 +5177,11 @@ fn build_hls_plan(
         };
         // Init sections under an AES-128 key are decrypted once fetched;
         // record each one with the key active at its MAP.
-        if let Some(map) = segment.map.as_ref()
+        if segment
+            .pre_tags
+            .iter()
+            .any(|tag| tag.starts_with("#EXT-X-MAP:"))
+            && let Some(map) = segment.map.as_ref()
             && let Some(key) = map_key.as_ref()
             && key.method == EncryptionMethod::Aes128
             && let Some(iv) = key.iv
@@ -9690,6 +9694,29 @@ third.m4s
         assert_eq!(first_map, second_map);
         assert_eq!(second_map, third_map);
         assert!(first_map.is_some_and(|uri| uri.starts_with("init-")));
+    }
+
+    #[test]
+    fn carried_clear_map_is_not_recorded_as_encrypted_after_explicit_iv_key() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MAP:URI="init-clear.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+first.m4s
+#EXTINF:4,
+second.m4s
+#EXT-X-ENDLIST
+"#;
+        let plan = plan_hls_media_playlist(BASE_URL, body)
+            .expect("a clear init map remains clear after a media key is enabled");
+
+        assert!(
+            plan.encrypted_init_maps.is_empty(),
+            "a carried clear MAP must not be scheduled for AES decryption"
+        );
     }
 
     #[test]

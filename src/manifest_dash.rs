@@ -2110,18 +2110,39 @@ fn effective_addressing(
     }
     if layers.iter().any(|layer| {
         layer
-            .list
+            .template
             .as_ref()
-            .is_some_and(|list| list.xlink.is_some() || list.multi.bitstream_switching.is_some())
+            .is_some_and(|template| template.multi.bitstream_switching.is_some())
+            || layer.list.as_ref().is_some_and(|list| {
+                list.xlink.is_some() || list.multi.bitstream_switching.is_some()
+            })
     }) {
         return Err(DashError::UnsupportedAddressing);
     }
+    // The library takes the lowest level that declares SegmentURLs; the
+    // native profile requires one unambiguous list.
+    if layers
+        .iter()
+        .filter(|layer| layer.list.as_ref().is_some_and(|list| !list.urls.is_empty()))
+        .count()
+        > 1
+    {
+        return Err(DashError::UnsupportedAddressing);
+    }
 
+    // Both inherit errors (TemplateAndList, DurationAndTimeline) are outside
+    // the native profile: fail closed instead of guessing.
     let info = resolve_segment_info(period, adaptation, representation)
         .map_err(|_| DashError::UnsupportedAddressing)?;
     let addressing = match info {
         SegmentInfo::Template(template) => {
             let template = effective_template(template, period_duration, is_dynamic)?;
+            if is_dynamic
+                && !broadcast_dash::template::scan(&template.media)
+                    .is_ok_and(|used| used.number || used.time)
+            {
+                return Err(DashError::UnsupportedAddressing);
+            }
             if is_dynamic && template.presentation_time_offset != 0 {
                 return Err(DashError::UnsupportedAddressing);
             }
@@ -2190,8 +2211,9 @@ fn effective_template(
     {
         return Err(DashError::InvalidSegment);
     }
-    // Inherited strings/timeline are cloned into every representation of
-    // the adaptation: bound them before that materialization.
+    // resolve_segment_info already cloned the inherited strings and timeline
+    // into the resolved model: bound Grab's retained copy before it is
+    // materialized per representation.
     if media.len() > MAX_TEMPLATE_STRING_BYTES
         || initialization_template
             .as_deref()
@@ -2253,6 +2275,9 @@ fn effective_template(
                 .map(Vec::into_boxed_slice)
         })
         .transpose()?;
+    if multi.duration == Some(0) {
+        return Err(DashError::InvalidSegment);
+    }
     if timeline.is_none() && multi.duration.is_none() {
         return Err(DashError::UnsupportedAddressing);
     }
@@ -2513,6 +2538,7 @@ fn effective_base(
         indexed_ranges: Vec::new(),
     })
 }
+
 /// Parse DASH's inclusive first-last byte-range syntax.
 fn parse_byte_range(raw: &str) -> Result<ManifestByteRange, DashError> {
     let (first, last) = raw.split_once('-').ok_or(DashError::InvalidSegment)?;
@@ -5735,6 +5761,74 @@ mod tests {
             Some(DashError::UnsupportedAddressing)
         );
     }
+
+    #[test]
+    fn dynamic_template_without_a_number_or_time_placeholder_is_rejected() {
+        let body = dynamic_mpd(
+            r#"<SegmentTemplate timescale="1" startNumber="1" duration="4" media="seg.m4s"/>"#,
+            r#"timeShiftBufferDepth="PT20S""#,
+        );
+        assert_eq!(
+            parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(10)).err(),
+            Some(DashError::UnsupportedAddressing)
+        );
+    }
+
+    #[test]
+    fn rejects_duration_and_timeline_in_one_effective_addressing() {
+        // Same element.
+        let body = dynamic_mpd(
+            r#"<SegmentTemplate timescale="1" startNumber="1" duration="4" media="seg-$Number$.m4s">
+  <SegmentTimeline><S t="0" d="4" r="-1"/></SegmentTimeline>
+</SegmentTemplate>"#,
+            r#"timeShiftBufferDepth="PT20S""#,
+        );
+        assert_eq!(
+            parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(10)).err(),
+            Some(DashError::UnsupportedAddressing)
+        );
+
+        // Parent duration, child timeline: the effective template still has both.
+        let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT4S"
+     timeShiftBufferDepth="PT20S">
+  <Period start="PT0S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000">
+        <SegmentTemplate>
+          <SegmentTimeline><S t="0" d="4" r="-1"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        assert_eq!(
+            parse_dash_manifest_at(BASE_URL, body, dynamic_test_clock(10)).err(),
+            Some(DashError::UnsupportedAddressing)
+        );
+    }
+
+    #[test]
+    fn rejects_segment_urls_declared_at_more_than_one_level() {
+        let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period duration="PT4S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentList timescale="1"><SegmentURL media="a-1.m4s"/></SegmentList>
+      <Representation id="v1" bandwidth="1000">
+        <SegmentList><SegmentURL media="a-2.m4s"/></SegmentList>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, body).err(),
+            Some(DashError::UnsupportedAddressing)
+        );
+    }
+
 
     #[test]
     fn rejects_negative_template_presentation_time_offset() {

@@ -83,10 +83,10 @@ gettext-rs = "0.9"
 # metadata cache; Grab scopes entries to the full extraction identity.
 # 2.11.1 forces typed-builder 0.24, whose derive output breaks the 1.98 MSRV gate;
 # re-open this cap only when the MSRV toolchain accepts it.
-yt-dlp = { version = ">=2.10.1, <2.11.1", default-features = false, features = ["rustls", "cache-memory", "cache-redb"] }
+yt-dlp = { version = ">=2.10.1, <2.11.2", default-features = false, features = ["rustls", "cache-memory", "cache-redb"] }
 libc = "0.2"
 # Keep the PSL snapshot explicit: its rules change cookie-domain validation.
-psl = "=2.1.280"
+psl = "=2.1.281"
 # Safe wrappers for Linux no-replace renameat2 operations.
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 thiserror = "2"

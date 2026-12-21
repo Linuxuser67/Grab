@@ -780,10 +780,9 @@ pub(super) async fn apply_dash_live_snapshot(
                 return Ok(DashLiveUpdateOutcome::ContinuityLost);
             }
             let index = candidate.segments.len();
-            let period_start_ms = u64::try_from(
-                plan.representation.source.period_start.as_millis(),
-            )
-            .unwrap_or(u64::MAX);
+            let period_start_ms =
+                u64::try_from(plan.representation.period_start().as_millis())
+                    .unwrap_or(u64::MAX);
             let period = match candidate.segments.last() {
                 Some(last) if last.period_start_ms == period_start_ms => last.period,
                 Some(last) => last.period.saturating_add(1),
@@ -1509,14 +1508,20 @@ mod dash_live_segment_index_tests {
             DashLiveSegment {
                 number: 10,
                 filename: "first.bin".to_string(),
+                period: 0,
+                period_start_ms: 0,
             },
             DashLiveSegment {
                 number: 11,
                 filename: "second.bin".to_string(),
+                period: 0,
+                period_start_ms: 0,
             },
             DashLiveSegment {
                 number: 10,
                 filename: "duplicate.bin".to_string(),
+                period: 0,
+                period_start_ms: 0,
             },
         ];
 

@@ -110,6 +110,11 @@ impl DashRepresentation {
         self.key == key || self.live_key == key || self.legacy_live_key.as_deref() == Some(key)
     }
 
+    /// `Period@start` this representation was selected from.
+    pub(crate) fn period_start(&self) -> Duration {
+        self.source.period_start
+    }
+
     fn has_query_resource_urls(&self) -> bool {
         self.source.has_query_resource_urls()
             || self

@@ -12663,10 +12663,14 @@ segment-2.m4s
                 DashLiveSegment {
                     number: 100,
                     filename: "dash-live-segment-0123456789abcdef0123456789abcdef.bin".to_string(),
+                    period: 0,
+                    period_start_ms: 0,
                 },
                 DashLiveSegment {
                     number: 101,
                     filename: "dash-live-segment-1123456789abcdef0123456789abcdef.bin".to_string(),
+                    period: 0,
+                    period_start_ms: 0,
                 },
             ],
         };
@@ -12718,10 +12722,14 @@ segment-2.m4s
                     DashLiveSegment {
                         number: 100,
                         filename: first.to_string(),
+                        period: 0,
+                        period_start_ms: 0,
                     },
                     DashLiveSegment {
                         number: 101,
                         filename: second.to_string(),
+                        period: 0,
+                        period_start_ms: 0,
                     },
                 ],
             },

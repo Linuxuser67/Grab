@@ -3000,6 +3000,8 @@ async fn low_latency_dash_restores_legacy_policy_key_as_stable_identity() {
     legacy_state.segments.push(DashLiveSegment {
         number: first_segment.segment_number.expect("media segment number"),
         filename: first_segment.filename.clone(),
+        period: 0,
+        period_start_ms: 0,
     });
     let legacy_bytes =
         serde_json::to_vec(&legacy_state).expect("serialize previous live DASH state");

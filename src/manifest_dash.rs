@@ -1652,8 +1652,8 @@ fn is_single_file_media_url(url: &Url, manifest_url: &Url) -> bool {
 }
 
 /// Resolve one BaseURL at each inheritance level, choosing among CDN
-/// alternates by the declared `@priority` (lower first) and `@weight`
-/// (higher first), with document order as the final tie-break.
+/// alternates by the declared `dvb:priority` (lower first) and
+/// `dvb:weight` (higher first), with document order as the final tie-break.
 fn resolve_base_url(
     base_url: Url,
     candidates: &[broadcast_dash::BaseUrl],
@@ -4235,10 +4235,10 @@ mod tests {
 
     #[test]
     fn base_url_alternates_are_ordered_by_priority_and_weight() {
-        let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
-  <BaseURL priority="5">low/</BaseURL>
-  <BaseURL priority="1">high/</BaseURL>
-  <BaseURL priority="1" weight="9">heavy/</BaseURL>
+        let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:dvb="urn:dvb:dash:profile:dvb-dash:2014" type="static" mediaPresentationDuration="PT2S">
+  <BaseURL dvb:priority="5">low/</BaseURL>
+  <BaseURL dvb:priority="1">high/</BaseURL>
+  <BaseURL dvb:priority="1" dvb:weight="9">heavy/</BaseURL>
   <Period duration="PT2S"/>
 </MPD>"#;
         let parsed = broadcast_dash::Mpd::parse_with(

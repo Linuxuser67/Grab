@@ -1105,9 +1105,7 @@ async fn resolve_network_utc_timing(
             .and_then(|value| httpdate::parse_http_date(value).ok())
             .unwrap_or(server_now);
     }
-    let Ok(bytes) =
-        read_bounded_response_with_limit(response, 1024, "UTC timing").await
-    else {
+    let Ok(bytes) = read_bounded_response_with_limit(response, 1024, "UTC timing").await else {
         return server_now;
     };
     let Ok(text) = std::str::from_utf8(&bytes) else {

@@ -1208,13 +1208,23 @@ async fn lookup_with_client_policy(
                 ))
             })?;
             let server_now = resolve_network_utc_timing(client, body, server_now).await;
-            let plan =
+            let mut plan =
                 crate::manifest::dash::parse_dash_manifest_at(final_url.as_str(), body, server_now)
                     .map_err(|error| {
                         ManifestIntakeError::Unsupported(format!(
                             "The DASH presentation is not supported: {error}"
                         ))
                     })?;
+            plan.expand_segment_indexes(client)
+                .await
+                .map_err(|error| match error {
+                    crate::manifest::dash::SegmentIndexError::Fetch(message) => {
+                        ManifestIntakeError::Retryable(message)
+                    }
+                    crate::manifest::dash::SegmentIndexError::Unsupported(message) => {
+                        ManifestIntakeError::Unsupported(message)
+                    }
+                })?;
             NativeManifest::Dash(plan)
         }
     };
@@ -2043,7 +2053,7 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
     video_key_is_valid && audio_key_is_valid && subtitle_key_is_valid
 }
 
-async fn read_bounded_response_with_limit(
+pub(crate) async fn read_bounded_response_with_limit(
     mut response: reqwest::Response,
     max_bytes: usize,
     context: &str,

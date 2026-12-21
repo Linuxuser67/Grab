@@ -957,16 +957,13 @@ fn apply_rendition_report(source: &LiveHlsTrack, peer: &mut LiveHlsTrack) -> boo
     };
     // HLS2 allows an omitted LAST-MSN to be inferred from this playlist's
     // last committed unit; the ahead checks below keep the inference safe.
-    let inferred_last = source
-        .accumulator
-        .last_ll_unit()
-        .map(|unit| match unit {
-            crate::manifest::hls_ll::HlsLiveUnitId::Segment(sequence) => (*sequence, None),
-            crate::manifest::hls_ll::HlsLiveUnitId::Part {
-                media_sequence,
-                part_index,
-            } => (*media_sequence, Some(u64::from(*part_index))),
-        });
+    let inferred_last = source.accumulator.last_ll_unit().map(|unit| match unit {
+        crate::manifest::hls_ll::HlsLiveUnitId::Segment(sequence) => (*sequence, None),
+        crate::manifest::hls_ll::HlsLiveUnitId::Part {
+            media_sequence,
+            part_index,
+        } => (*media_sequence, Some(u64::from(*part_index))),
+    });
     let Some(target) = report.next_reload(inferred_last) else {
         return false;
     };

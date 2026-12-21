@@ -27,6 +27,11 @@ const SCHEMA_NAME: &str = "io.github.linuxuser67.Grab";
 /// its value is this origin string.
 pub fn origin_key(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url.trim()).ok()?;
+    // Non-special schemes have an opaque origin, which serializes as "null"
+    // for every URL: two unrelated sites would share one credential key.
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
     if parsed.host_str().is_none_or(|host| host.is_empty()) {
         return None;
     }
@@ -301,6 +306,9 @@ mod tests {
             origin_key("https://example.com:8443/watch"),
             Some("https://example.com:8443".to_string())
         );
+        // Opaque origins all serialize as "null": never share a key.
+        assert_eq!(origin_key("ftp://example.com/file"), None);
+        assert_eq!(origin_key("custom-scheme://example.com/file"), None);
         assert_eq!(origin_key(""), None);
         assert_eq!(origin_key("   "), None);
     }

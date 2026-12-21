@@ -648,8 +648,10 @@ pub(crate) fn parse_dash_manifest_at(
     for (period_index, (period, period_metadata)) in
         mpd.periods.iter().zip(&role_metadata.periods).enumerate()
     {
-        if skips_unsupported_property(&period.essential_properties, &period.supplemental_properties)
-        {
+        if skips_unsupported_property(
+            &period.essential_properties,
+            &period.supplemental_properties,
+        ) {
             return Err(DashError::UnsupportedPresentation);
         }
         if period.xlink.is_some()

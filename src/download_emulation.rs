@@ -134,15 +134,14 @@ impl primp::dns::Resolve for EmulatedResolver {
         let host = name.as_str().to_owned();
         Box::pin(async move {
             let public_only = !crate::download_net::is_local_or_private_host(&host);
-            let addrs = match crate::download_net::lookup_guarded_addresses(&host, public_only)
-                .await
-            {
-                Ok(addrs) => addrs,
-                Err(error) => {
-                    return Err(Box::new(std::io::Error::other(error))
-                        as Box<dyn std::error::Error + Send + Sync>);
-                }
-            };
+            let addrs =
+                match crate::download_net::lookup_guarded_addresses(&host, public_only).await {
+                    Ok(addrs) => addrs,
+                    Err(error) => {
+                        return Err(Box::new(std::io::Error::other(error))
+                            as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                };
             Ok(Box::new(addrs.into_iter()) as primp::dns::Addrs)
         })
     }
@@ -160,11 +159,6 @@ mod tests {
         };
         let client = EmulatedClient::new(None, None, Some("Grab-Test/1"), Some(context))
             .expect("the emulated client builds without a proxy");
-        assert!(
-            client
-                .headers
-                .iter()
-                .any(|(name, _)| name == "user-agent")
-        );
+        assert!(client.headers.iter().any(|(name, _)| name == "user-agent"));
     }
 }

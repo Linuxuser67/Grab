@@ -3739,6 +3739,7 @@ async fn run_incremental_hls_vod(
         subtitle_fetcher.spawn(hls_subtitle::fetch(
             client.clone(),
             resource_retry_client.cloned(),
+            emulated.cloned(),
             Arc::clone(subtitle_plan),
             staging.to_path_buf(),
             tx.clone(),
@@ -5979,8 +5980,8 @@ impl ManifestResourceResponse {
     }
 }
 
-/// Retry once only when the source-header resource request receives HTTP 403.
-/// Building again from Resource preserves its exact URL and Range.
+/// Retry once only when the source-header resource request receives HTTP 403
+/// or 429. Building again from Resource preserves its exact URL and Range.
 async fn send_manifest_resource_request(
     client: &reqwest::Client,
     resource_retry_client: Option<&reqwest::Client>,
@@ -12498,6 +12499,86 @@ segment-2.m4s
             !directory
                 .join("segment-000001-0123456789abcdef0123456789abcdef.bin.part")
                 .exists()
+        );
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+    #[tokio::test]
+    async fn browser_fingerprint_retry_serves_a_rejected_resource() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let directory = std::env::temp_dir().join(format!(
+            "grab-manifest-emulated-retry-{}",
+            std::process::id()
+        ));
+        let _ = tokio::fs::remove_dir_all(&directory).await;
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .expect("create resource staging directory");
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind HTTP test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept rejected request");
+            let mut request = [0_u8; 1024];
+            let _ = socket
+                .read(&mut request)
+                .await
+                .expect("read rejected request");
+            socket
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write rejection");
+            let (mut socket, _) = listener.accept().await.expect("accept retried request");
+            let mut request = [0_u8; 1024];
+            let _ = socket
+                .read(&mut request)
+                .await
+                .expect("read retried request");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata")
+                .await
+                .expect("write retried response");
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build direct HTTP test client");
+        let emulated =
+            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
+                .expect("build the emulated retry client");
+        let resource = Resource {
+            url: Url::parse(&format!("http://{address}/segment.m4s")).expect("resource URL"),
+            range: None,
+            filename: "retried-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
+            key: false,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = AtomicU64::new(0);
+        let result = fetch_resource(
+            &client,
+            None,
+            Some(&emulated),
+            resource.clone(),
+            &directory,
+            &tx,
+            &downloaded,
+        )
+        .await;
+
+        server.await.expect("HTTP test server task");
+        result.expect("the emulated retry must serve the resource");
+        assert_eq!(downloaded.load(Ordering::Relaxed), 4);
+        assert_eq!(
+            tokio::fs::read(directory.join(&resource.filename))
+                .await
+                .expect("read staged resource"),
+            b"data"
         );
         let _ = tokio::fs::remove_dir_all(directory).await;
     }

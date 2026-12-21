@@ -12523,18 +12523,24 @@ segment-2.m4s
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept rejected request");
             let mut request = [0_u8; 1024];
-            let _ = socket.read(&mut request).await.expect("read rejected request");
+            let _ = socket
+                .read(&mut request)
+                .await
+                .expect("read rejected request");
             socket
-                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
                 .await
                 .expect("write rejection");
             let (mut socket, _) = listener.accept().await.expect("accept retried request");
             let mut request = [0_u8; 1024];
-            let _ = socket.read(&mut request).await.expect("read retried request");
+            let _ = socket
+                .read(&mut request)
+                .await
+                .expect("read retried request");
             socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata",
-                )
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata")
                 .await
                 .expect("write retried response");
         });
@@ -12543,13 +12549,9 @@ segment-2.m4s
             .no_proxy()
             .build()
             .expect("build direct HTTP test client");
-        let emulated = crate::download_emulation::EmulatedClient::new(
-            None,
-            None,
-            Some("Grab-Test-UA"),
-            None,
-        )
-        .expect("build the emulated retry client");
+        let emulated =
+            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
+                .expect("build the emulated retry client");
         let resource = Resource {
             url: Url::parse(&format!("http://{address}/segment.m4s")).expect("resource URL"),
             range: None,

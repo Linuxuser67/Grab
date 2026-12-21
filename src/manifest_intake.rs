@@ -1622,14 +1622,20 @@ async fn lookup_with_http_fixture_client_and_fallback(
 pub(crate) async fn lookup_hls_media_with_variables(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     raw_url: &str,
     inherited_variables: &[(String, String)],
     independent_segments: bool,
 ) -> Result<HlsPlan, ManifestIntakeError> {
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
-    let (mut final_url, body, _) =
-        fetch_bounded_manifest(client, source_header_fallback, requested_url.clone()).await?;
+    let (mut final_url, body, _) = fetch_bounded_manifest(
+        client,
+        source_header_fallback,
+        emulated,
+        requested_url.clone(),
+    )
+    .await?;
     let playlist_received_at = Instant::now();
     crate::manifest::inherit_query_parameters_same_origin_on_redirect(
         &requested_url,
@@ -1658,9 +1664,13 @@ pub(crate) struct LivePlaylistReload {
     pub(crate) can_skip_until: Option<Duration>,
 }
 
+// One live reload carries every HLS directive it needs; grouping them would
+// only move the same fields into a struct at each call site.
+#[expect(clippy::too_many_arguments)]
 pub(crate) async fn lookup_hls_live_media(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     raw_url: &str,
     reload: LivePlaylistReload,
     inherited_variables: &[(String, String)],
@@ -1677,7 +1687,7 @@ pub(crate) async fn lookup_hls_live_media(
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
         source_header_fallback,
-        None,
+        emulated,
         &requested_url,
         fetch_options,
     )
@@ -1754,12 +1764,13 @@ fn strip_hls_blocking_reload_query(url: &Url) -> Url {
 async fn fetch_bounded_manifest(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: Url,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     fetch_manifest_with_options(
         client,
         source_header_fallback,
-        None,
+        emulated,
         requested_url,
         ManifestFetchOptions::download(ManifestTransportPolicy::HttpsOnly),
     )
@@ -2017,7 +2028,7 @@ async fn fetch_manifest_once_with_options(
         );
         drop(response);
         match emulated
-            .get(
+            .get_bytes(
                 requested_url,
                 options.max_bytes,
                 options.request_timeout,

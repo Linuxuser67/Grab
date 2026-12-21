@@ -1437,7 +1437,7 @@ pub(super) async fn run_live_dash_tracks(
             result = crate::manifest_intake::lookup_with_client_and_hint(
                 client,
                 transfer.resource_retry_client,
-                None,
+                transfer.emulated,
                 &refresh_url,
                 crate::extension_server::ManifestHint::Dash,
             ) => result,

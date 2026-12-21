@@ -6029,9 +6029,27 @@ async fn send_manifest_resource_request(
             resource = description,
             "retrying rejected manifest resource with a browser fingerprint"
         );
-        match send_emulated_resource_request(emulated, resource).await {
-            Ok(emulated_response) => {
+        match send_emulated_resource_request(
+            emulated,
+            resource,
+            description,
+            resource_retry_client.is_none(),
+        )
+        .await
+        {
+            Ok(emulated_response)
+                if emulated_response.status().is_success()
+                    || is_retryable_resource_status(emulated_response.status()) =>
+            {
                 return Ok(ManifestResourceResponse::Emulated(emulated_response));
+            }
+            Ok(emulated_response) => {
+                // Never replace the guarded attempt's response with a worse
+                // one: the emulated client does not follow redirects.
+                tracing::debug!(
+                    status = emulated_response.status().as_u16(),
+                    "browser-fingerprint resource retry was rejected too"
+                );
             }
             Err(error) => {
                 tracing::debug!(error = %error, "browser-fingerprint resource retry failed");
@@ -6044,12 +6062,14 @@ async fn send_manifest_resource_request(
 async fn send_emulated_resource_request(
     emulated: &crate::download_emulation::EmulatedClient,
     resource: &Resource,
+    description: &str,
+    include_source_headers: bool,
 ) -> Result<primp::Response, ManifestRunError> {
-    let mut request = emulated.request(&resource.url, true);
+    let mut request = emulated.request(&resource.url, include_source_headers);
     if let Some(range) = resource.range {
         request = request.header(
             primp::header::RANGE,
-            resource_range_header(range, "stream segment")?,
+            resource_range_header(range, description)?,
         );
     }
     emulated

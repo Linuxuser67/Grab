@@ -5183,22 +5183,20 @@ fn build_hls_plan(
         }
         // The key that protects this segment's MAP is the last KEY declared
         // before it in source order, else the key carried from before.
-        let map_key = match segment
-            .pre_tags
-            .iter()
-            .take_while(|tag| !tag.starts_with("#EXT-X-MAP:"))
-            .filter(|tag| tag.starts_with("#EXT-X-KEY:"))
-            .last()
-        {
-            Some(tag)
-                if tag.strip_prefix("#EXT-X-KEY:").is_some_and(|attributes| {
-                    hls_attribute_value(attributes.as_bytes(), b"METHOD") == Some(&b"NONE"[..])
-                }) =>
-            {
+        // The key that protects this segment's MAP is the last KEY declared
+        // before it in *source* order, else the key carried from before.
+        // Install has already moved the media KEY behind the MAP, so this
+        // must not be derived from the rewritten pre_tags.
+        let map_key = if segment.map.is_some() {
+            if source_key_reset && key_before_map {
                 None
+            } else if key_before_map {
+                source_key.cloned()
+            } else {
+                carried_source_key.clone()
             }
-            Some(_) => source_key.cloned(),
-            None => carried_source_key.clone(),
+        } else {
+            None
         };
         // Init sections under an AES-128 key are decrypted once fetched;
         // record each one with the key active at its MAP.
@@ -9866,14 +9864,31 @@ segment-b.m4s
                 .expect("serialize the rotated-key playlist"),
         )
         .expect("localized playlist is UTF-8");
-        let rotated_key_line = rotated_local
-            .lines()
-            .find(|line| line.starts_with("#EXT-X-KEY:"))
-            .expect("the rotated media key is kept");
+        let key_b_filename = rotated
+            .resources
+            .iter()
+            .find(|resource| {
+                resource.kind == HlsResourceKind::Key
+                    && resource.url.path().ends_with("key-b.bin")
+            })
+            .expect("the rotated key is staged")
+            .filename
+            .clone();
         assert_eq!(rotated.encrypted_init_maps.len(), 1);
-        assert!(
-            rotated_key_line.contains(&rotated.encrypted_init_maps[0].key_filename),
+        assert_eq!(
+            rotated.encrypted_init_maps[0].key_filename, key_b_filename,
             "the init is decrypted with the key active at its MAP (key-b), not key-a"
+        );
+        let map_line = rotated_local
+            .lines()
+            .position(|line| line.starts_with("#EXT-X-MAP:"))
+            .expect("the MAP is localized");
+        assert!(
+            rotated_local
+                .lines()
+                .skip(map_line)
+                .any(|line| line.starts_with("#EXT-X-KEY:") && line.contains(&key_b_filename)),
+            "the media key follows the MAP it protects"
         );
 
         let map_before_key_rotation = br#"#EXTM3U
@@ -9973,6 +9988,11 @@ segment.m4s
 "#;
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("an encrypted init section with an explicit IV is supported");
+        assert_eq!(
+            plan.encrypted_init_maps.len(),
+            1,
+            "the first segment's MAP is recorded for decryption"
+        );
         let local = plan
             .local_playlist_bytes()
             .expect("serialize the localized playlist");

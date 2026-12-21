@@ -804,13 +804,23 @@ async fn apply_live_hls_snapshot_step(
         track.last_full_resource_verification = Instant::now();
     }
     if let Some(destination) = track.destination_part.as_ref() {
+        // An AES-128 MPEG-TS destination part is assembled from decrypted
+        // media: its KEY resources are fetched but never appended, and
+        // ranged ciphertext is a supported layout.
+        let encrypted_ts = destination.format == TrackFileFormat::Ts
+            && track.accumulator.aes128_mpegts_resource_names().is_some();
         for resource in &newly_accounted_resources {
             // The single fMP4 init resource is part of the destination
             // layout (written first); every other resource must be a
-            // plain segment/part slice.
+            // plain segment/part slice, or an encrypted-TS key.
             let is_init = destination.format == TrackFileFormat::Mp4
                 && resource.kind == HlsResourceKind::InitMap;
-            if !is_init && (resource.kind != HlsResourceKind::Segment || resource.range.is_some()) {
+            let is_key = encrypted_ts && resource.kind == HlsResourceKind::Key;
+            if !is_init
+                && !is_key
+                && (resource.kind != HlsResourceKind::Segment
+                    || (resource.range.is_some() && !encrypted_ts))
+            {
                 if track.accumulator.segment_count() > 0 {
                     return Ok(LiveHlsApplyOutcome::Snapshot(
                         LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
@@ -828,8 +838,10 @@ async fn apply_live_hls_snapshot_step(
 
             // Keep FFmpeg responsible for container validation, but do not append
             // obvious HTML/XML, JSON, or playlist responses to a long-running TS part.
-            if fetched_resource_is_obvious_text_error(&track.directory.join(&resource.filename))
-                .await?
+            // A key is binary by nature and never appended.
+            if resource.kind != HlsResourceKind::Key
+                && fetched_resource_is_obvious_text_error(&track.directory.join(&resource.filename))
+                    .await?
             {
                 let error = ManifestRunError::Unsupported(
                     "A live HLS segment response contains a text error body".to_string(),
@@ -1127,12 +1139,21 @@ fn aes128_segment_transform(
     let keys = crate::manifest::resolved_hls_segment_keys(playlist).ok()?;
     let mut params: std::collections::HashMap<String, (String, [u8; 16])> =
         std::collections::HashMap::new();
+    let mut clear: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (index, (segment, key)) in playlist.segments.iter().zip(&keys).enumerate() {
         let Some(key) = key.as_ref() else {
+            clear.insert(segment.uri.clone());
             continue;
         };
-        if key.method != broadcast_hls::EncryptionMethod::Aes128 {
-            continue;
+        match key.method {
+            broadcast_hls::EncryptionMethod::None => {
+                clear.insert(segment.uri.clone());
+                continue;
+            }
+            broadcast_hls::EncryptionMethod::Aes128 => {}
+            // Any other method cannot be decrypted here: refuse the track
+            // instead of appending ciphertext as plaintext.
+            _ => return None,
         }
         let uri = key.uri.as_deref()?;
         if !crate::file_names::is_single_component(uri) {
@@ -1151,7 +1172,10 @@ fn aes128_segment_transform(
     Some(std::sync::Arc::new(
         move |name: &str, ciphertext: Vec<u8>| -> Result<Vec<u8>, String> {
             let Some((key_uri, iv)) = params.get(name) else {
-                return Ok(ciphertext);
+                if clear.contains(name) {
+                    return Ok(ciphertext);
+                }
+                return Err(format!("unmapped HLS segment {name}"));
             };
             let key = {
                 let mut cache = key_cache

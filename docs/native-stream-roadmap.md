@@ -210,10 +210,10 @@ is never silently skipped.
 
 ## Native Low-Latency DASH supported profile
 
-The LL-DASH path reuses dash-mpd-core for typed MPD parsing and Grab's existing
+The LL-DASH path reuses broadcast-dash for typed MPD parsing and Grab's existing
 dynamic SegmentTemplate planner, guarded HTTP client, streamed resource writer,
 staging, live journal, recovery, and FFmpeg finalization. No separate DASH
-downloader or new parser dependency is introduced.
+downloader is introduced.
 
 The supported profile is a single-period dynamic MPD with HTTPS SegmentTemplate
 addressing, an explicit MP4 audio/video MIME type, and an initialization

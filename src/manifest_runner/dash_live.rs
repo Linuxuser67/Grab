@@ -780,9 +780,20 @@ pub(super) async fn apply_dash_live_snapshot(
                 return Ok(DashLiveUpdateOutcome::ContinuityLost);
             }
             let index = candidate.segments.len();
+            let period_start_ms = u64::try_from(
+                plan.representation.source.period_start.as_millis(),
+            )
+            .unwrap_or(u64::MAX);
+            let period = match candidate.segments.last() {
+                Some(last) if last.period_start_ms == period_start_ms => last.period,
+                Some(last) => last.period.saturating_add(1),
+                None => 0,
+            };
             candidate.segments.push(DashLiveSegment {
                 number,
                 filename: resource.filename.clone(),
+                period,
+                period_start_ms,
             });
             segment_indices.insert(number, index);
         }

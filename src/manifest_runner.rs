@@ -992,6 +992,13 @@ enum LiveHlsApplyOutcome {
 struct DashLiveSegment {
     number: u64,
     filename: String,
+    /// Period epoch: increments when the presentation crosses into another
+    /// DASH Period, so finalization can break the timeline there.
+    #[serde(default)]
+    period: u64,
+    /// `Period@start` of the segment, in milliseconds.
+    #[serde(default)]
+    period_start_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

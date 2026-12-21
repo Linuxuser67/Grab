@@ -1160,10 +1160,10 @@ pub(super) async fn run_live_dash_tracks(
         // publication so an older MPD never replaces the current window.
         let (refresh_url, last_publish_time) = match &current_video_plan.presentation {
             DashPresentation::Dynamic(dynamic) => (
-                dynamic.location.as_ref().map_or_else(
-                    || source_url.to_string(),
-                    std::string::ToString::to_string,
-                ),
+                dynamic
+                    .location
+                    .as_ref()
+                    .map_or_else(|| source_url.to_string(), std::string::ToString::to_string),
                 dynamic.publish_time,
             ),
             DashPresentation::Static => (source_url.to_string(), None),

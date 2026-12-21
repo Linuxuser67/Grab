@@ -2805,6 +2805,37 @@ fn low_latency_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan 
         .expect("plan low-latency DASH fixture resources")
 }
 
+/// Rewrite one planned Period as a new initialization generation with fresh
+/// media URLs, keeping each resource's Period start.
+fn rewrite_dash_period(
+    plan: &mut DashRepresentationPlan,
+    fixture_dir: &Path,
+    period_start: Duration,
+    initialization: &str,
+    media_prefix: &str,
+) {
+    let mut media_index = 0_u32;
+    for resource in &mut plan.resources {
+        resource.period_start = period_start;
+        match resource.kind {
+            DashResourceKind::Initialization => {
+                resource.filename = initialization.to_string();
+            }
+            DashResourceKind::Segment => {
+                let name = format!("{media_prefix}-{media_index}.m4s");
+                resource.url.set_path(&name);
+                resource.filename =
+                    format!("dash-live-segment-{media_prefix}-{media_index:02}.bin");
+                resource.segment_number = Some(u64::from(media_index) + 1);
+                std::fs::write(fixture_dir.join(&name), format!("media-{name}"))
+                    .expect("write Period fixture resource");
+                media_index += 1;
+            }
+        }
+    }
+    assert!(media_index > 0, "the rewritten Period has media");
+}
+
 #[tokio::test]
 async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_segment() {
     let root = TempRoot::new("dynamic-dash-resume");
@@ -2970,6 +3001,189 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
 }
 
 #[tokio::test]
+async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() {
+    let root = TempRoot::new("dynamic-dash-period-reset");
+    let fixture_dir = root.path().join("fixture");
+    let video_dir = root.path().join("video");
+    std::fs::create_dir_all(&fixture_dir).expect("create DASH fixture files");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create dynamic DASH staging");
+
+    let mut initial = low_latency_dash_fixture_plan(120);
+    let first_initialization = initial
+        .resources
+        .iter()
+        .find(|resource| resource.kind == DashResourceKind::Initialization)
+        .expect("initial plan has an initialization")
+        .filename
+        .clone();
+    for resource in &initial.resources {
+        let name = resource
+            .url
+            .path()
+            .rsplit('/')
+            .next()
+            .expect("planned resource has a filename");
+        std::fs::write(fixture_dir.join(name), format!("media-{name}"))
+            .expect("write DASH fixture resource");
+    }
+
+    // The next Period: a new initialization generation, restarted segment
+    // numbering and fresh media URLs.
+    let second_initialization = "dash-live-init-1123456789abcdef0123456789abcdef.bin";
+    let mut switched = low_latency_dash_fixture_plan(124);
+    rewrite_dash_period(
+        &mut switched,
+        &fixture_dir,
+        Duration::from_secs(20),
+        second_initialization,
+        "p2",
+    );
+    // The same Period resets its initialization again: the epoch must still
+    // advance even though Period@start did not change.
+    let third_initialization = "dash-live-init-2123456789abcdef0123456789abcdef.bin";
+    let mut reset = low_latency_dash_fixture_plan(128);
+    rewrite_dash_period(
+        &mut reset,
+        &fixture_dir,
+        Duration::from_secs(20),
+        third_initialization,
+        "p3",
+    );
+
+    let mut urls = initial
+        .resources
+        .iter()
+        .chain(switched.resources.iter())
+        .chain(reset.resources.iter())
+        .map(|resource| resource.url.clone())
+        .collect::<Vec<_>>();
+    urls.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    urls.dedup_by(|left, right| left.as_str() == right.as_str());
+    let expected_requests =
+        initial.resources.len() + switched.resources.len() + reset.resources.len();
+    let files = fixture_files(&fixture_dir, &urls);
+    let (fixture_base, server) = spawn_fixture_server(files, expected_requests).await;
+    for plan in [&mut initial, &mut switched, &mut reset] {
+        for resource in plan.resources.iter_mut() {
+            resource.url = loopback_resource_url(&fixture_base, &resource.url);
+        }
+    }
+
+    let representation_key = initial.representation.live_key.clone();
+    let (mut track, _) = load_dash_live_track(
+        &representation_key,
+        &video_dir,
+        Some(&initial),
+        "video-track.mp4",
+    )
+    .await
+    .expect("create dynamic DASH capture state");
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let transfer = LiveManifestTransfer {
+        client: &client,
+        resource_retry_client: None,
+        concurrency: 3,
+        tx: &tx,
+        downloaded: &downloaded,
+    };
+
+    assert_eq!(
+        apply_dash_live_snapshot(&transfer, &initial, &mut track, &mut abort, 0)
+            .await
+            .expect("commit the first Period"),
+        DashLiveUpdateOutcome::Committed
+    );
+    let first_period_segments = track.state.segments.len();
+    assert!(first_period_segments > 0);
+    assert!(!track.state.destination_retired);
+
+    assert_eq!(
+        apply_dash_live_snapshot(&transfer, &switched, &mut track, &mut abort, 0)
+            .await
+            .expect("continue across the Period reset"),
+        DashLiveUpdateOutcome::Committed,
+        "a changed initialization retires the part instead of ending the capture"
+    );
+    let after_switch = track.state.segments.len();
+    assert!(track.state.destination_retired);
+    assert_eq!(
+        track.state.segments[first_period_segments].period, 1,
+        "the new Period starts a new epoch"
+    );
+    assert_eq!(
+        track
+            .state
+            .period_entry(1)
+            .and_then(|period| period.initialization.as_deref()),
+        Some(second_initialization)
+    );
+    assert_eq!(
+        track
+            .state
+            .period_entry(0)
+            .and_then(|period| period.initialization.as_deref()),
+        Some(first_initialization.as_str()),
+        "the first Period keeps its own initialization generation"
+    );
+
+    // Resume the retired capture from disk before the next Period arrives.
+    let (mut track, _) = load_dash_live_track(
+        &representation_key,
+        &video_dir,
+        Some(&reset),
+        "video-track.mp4",
+    )
+    .await
+    .expect("restore the retired journal across a Period boundary");
+    assert!(track.state.destination_retired);
+    assert_eq!(track.state.segments.len(), after_switch);
+
+    assert_eq!(
+        apply_dash_live_snapshot(&transfer, &reset, &mut track, &mut abort, 0)
+            .await
+            .expect("continue after an in-Period initialization reset"),
+        DashLiveUpdateOutcome::Committed
+    );
+    wait_for_fixture_server(server).await;
+
+    assert_eq!(
+        track.state.segments[after_switch].period, 2,
+        "an init change under the same Period@start still starts an epoch"
+    );
+    assert_eq!(
+        track
+            .state
+            .period_entry(2)
+            .and_then(|period| period.initialization.as_deref()),
+        Some(third_initialization)
+    );
+    validate_dash_live_state(&track.state, &representation_key)
+        .expect("the multi-Period journal is valid");
+
+    write_dash_live_playlist(&track)
+        .await
+        .expect("render the multi-Period journal");
+    let playlist = tokio::fs::read_to_string(video_dir.join("local.m3u8"))
+        .await
+        .expect("read the rendered playlist");
+    assert_eq!(
+        playlist.matches("#EXT-X-DISCONTINUITY\n").count(),
+        2,
+        "each epoch change renders one discontinuity"
+    );
+    assert_eq!(
+        playlist.matches("#EXT-X-MAP:").count(),
+        3,
+        "every initialization generation is declared"
+    );
+}
+
+#[tokio::test]
 async fn low_latency_dash_restores_legacy_policy_key_as_stable_identity() {
     let root = TempRoot::new("lldash-legacy-key");
     let video_dir = root.path().join("video");
@@ -3000,6 +3214,9 @@ async fn low_latency_dash_restores_legacy_policy_key_as_stable_identity() {
     legacy_state.segments.push(DashLiveSegment {
         number: first_segment.segment_number.expect("media segment number"),
         filename: first_segment.filename.clone(),
+        period: 0,
+        period_start_ms: 0,
+        duration_ms: 0,
     });
     let legacy_bytes =
         serde_json::to_vec(&legacy_state).expect("serialize previous live DASH state");

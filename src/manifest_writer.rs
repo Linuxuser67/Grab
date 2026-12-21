@@ -134,6 +134,7 @@ enum WriterMode {
     #[cfg(test)]
     StagedRetainingCheckpoint,
     DestinationPart(DestinationPart),
+    #[cfg(test)]
     AppendableDestinationPart(DestinationPart),
     AppendableDestinationPartRetainingSources(DestinationPart),
 }
@@ -148,6 +149,7 @@ impl WriterMode {
             Self::DestinationPart(part) => {
                 (CheckpointPolicy::RetainAfterPublish, Some(part), false)
             }
+            #[cfg(test)]
             Self::AppendableDestinationPart(part) => {
                 (CheckpointPolicy::RetainAfterPublish, Some(part), true)
             }
@@ -292,6 +294,7 @@ impl OrderedTrackWriter {
     /// # Errors
     ///
     /// Returns an error if the destination part, checkpoint, or committed prefix is invalid.
+    #[cfg(test)]
     pub(crate) async fn open_appendable_destination_part(
         resources: Vec<String>,
         directory: &Path,

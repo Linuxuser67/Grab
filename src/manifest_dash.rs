@@ -193,6 +193,10 @@ pub(crate) struct DashResource {
     pub(crate) kind: DashResourceKind,
     /// SegmentTemplate Number, SegmentList index, or 0 for a single-file SegmentBase; initialization resources use None.
     pub(crate) segment_number: Option<u64>,
+    /// `Period@start` of the Period this resource was expanded from.
+    pub(crate) period_start: Duration,
+    /// Nominal media duration declared by the addressing, when known.
+    pub(crate) duration: Option<Duration>,
 }
 
 /// A signed nanosecond offset applied to one representation before muxing.
@@ -259,6 +263,8 @@ struct DashRepresentationSource {
     base_url: Url,
     addressing: DashAddressing,
     period_start: Duration,
+    /// Declared length of the Period; zero when the MPD does not say.
+    period_duration: Duration,
 }
 
 impl DashRepresentationSource {
@@ -719,7 +725,6 @@ pub(crate) fn parse_dash_manifest_at(
         // The typed MPD model has no MPD-level ContentProtection field, so
         // any such element anywhere fails closed at the byte level.
         || has_content_protection_tag(body.as_bytes())
-        || (is_dynamic && mpd.periods.len() != 1)
     {
         return Err(DashError::UnsupportedPresentation);
     }
@@ -813,27 +818,36 @@ pub(crate) fn parse_dash_manifest_at(
         }
         if period.xlink.is_some()
             || !period.preselections.is_empty()
-            || (mpd.periods.len() > 1 && period.adaptation_sets.is_empty())
+            || (!is_dynamic && mpd.periods.len() > 1 && period.adaptation_sets.is_empty())
         {
             return Err(DashError::UnsupportedPresentation);
         }
 
         if mpd.periods.len() > 1
-            && (period.id.as_deref().is_none_or(str::is_empty)
-                || mpd.periods[..period_index]
-                    .iter()
-                    .any(|previous| previous.id == period.id))
+            && ((!is_dynamic && period.id.as_deref().is_none_or(str::is_empty))
+                || period.id.as_deref().is_some_and(|id| {
+                    mpd.periods[..period_index]
+                        .iter()
+                        .any(|previous| previous.id.as_deref() == Some(id))
+                }))
         {
             return Err(DashError::UnsupportedPresentation);
         }
         let period_start = period.start.unwrap_or(previous_period_end);
         // Live DASH finish/resume restores track files without a retained
         // representation plan, so it cannot apply a non-zero Period offset.
-        if mpd.periods.len() > 1
-            && ((period_index == 0 && period_start != Duration::ZERO)
-                || period_start != previous_period_end)
-        {
-            return Err(DashError::UnsupportedPresentation);
+        // A dynamic MPD slides its window: the first retained Period may start
+        // late and expired Periods leave gaps, but Periods may never overlap.
+        if mpd.periods.len() > 1 {
+            let discontinuous = if is_dynamic {
+                period_index > 0 && period_start < previous_period_end
+            } else {
+                (period_index == 0 && period_start != Duration::ZERO)
+                    || period_start != previous_period_end
+            };
+            if discontinuous {
+                return Err(DashError::UnsupportedPresentation);
+            }
         }
         let next_period_start = mpd
             .periods
@@ -867,7 +881,7 @@ pub(crate) fn parse_dash_manifest_at(
             .checked_add(duration)
             .ok_or(DashError::LimitExceeded)?;
 
-        if period_index > 0 {
+        if period_index > 0 && !is_dynamic {
             let previous_period = &mpd.periods[period_index - 1];
             let previous_id = previous_period
                 .id
@@ -1164,6 +1178,7 @@ pub(crate) fn parse_dash_manifest_at(
                         base_url: representation_base,
                         addressing,
                         period_start,
+                        period_duration: duration,
                     },
                     additional_sources: Vec::new(),
                 };
@@ -1191,16 +1206,19 @@ pub(crate) fn parse_dash_manifest_at(
                 &mut video_representations,
                 period_video,
                 previous_period_duration,
+                is_dynamic,
             )?;
             append_period_sources(
                 &mut audio_representations,
                 period_audio,
                 previous_period_duration,
+                is_dynamic,
             )?;
             append_period_sources(
                 &mut subtitle_representations,
                 period_subtitles,
                 previous_period_duration,
+                is_dynamic,
             )?;
         }
 
@@ -1347,8 +1365,9 @@ fn append_period_sources(
     existing: &mut [DashRepresentation],
     incoming: Vec<DashRepresentation>,
     previous_period_duration: Duration,
+    is_dynamic: bool,
 ) -> Result<(), DashError> {
-    if existing.len() != incoming.len() {
+    if existing.len() != incoming.len() && !is_dynamic {
         return Err(DashError::UnsupportedPresentation);
     }
 
@@ -1363,13 +1382,21 @@ fn append_period_sources(
     }
 
     for next in incoming {
-        let current = existing
-            .iter_mut()
-            .find(|candidate| {
-                candidate.adaptation_id == next.adaptation_id
-                    && candidate.representation_id == next.representation_id
-            })
-            .ok_or(DashError::UnsupportedPresentation)?;
+        let Some(current) = existing.iter_mut().find(|candidate| {
+            candidate.adaptation_id == next.adaptation_id
+                && candidate.representation_id == next.representation_id
+        }) else {
+            // A sliding dynamic MPD may drop a representation with its Period.
+            if is_dynamic {
+                tracing::warn!(
+                    adaptation_id = next.adaptation_id.as_deref().unwrap_or_default(),
+                    representation_id = next.representation_id.as_deref().unwrap_or_default(),
+                    "dynamic DASH Period no longer carries this representation; its media is not captured"
+                );
+                continue;
+            }
+            return Err(DashError::UnsupportedPresentation);
+        };
 
         if current.kind != next.kind
             || current.mime_type != next.mime_type
@@ -1381,28 +1408,33 @@ fn append_period_sources(
             return Err(DashError::UnsupportedPresentation);
         }
 
-        let previous_source = current.additional_sources.last().unwrap_or(&current.source);
-        let (DashAddressing::Template(previous_template), DashAddressing::Template(next_template)) =
-            (&previous_source.addressing, &next.source.addressing)
-        else {
-            return Err(DashError::UnsupportedAddressing);
-        };
-        if source_timestamp_offset(previous_source)? != source_timestamp_offset(&next.source)? {
-            return Err(DashError::UnsupportedPresentation);
-        }
-        if previous_template.timescale != next_template.timescale
-            || previous_template.initialization.is_some() != next_template.initialization.is_some()
-        {
-            return Err(DashError::UnsupportedPresentation);
-        }
-        let period_ticks =
-            period_duration_to_ticks(previous_period_duration, previous_template.timescale)?;
-        let expected_presentation_time_offset = previous_template
-            .presentation_time_offset
-            .checked_add(period_ticks)
-            .ok_or(DashError::UnsupportedPresentation)?;
-        if next_template.presentation_time_offset != expected_presentation_time_offset {
-            return Err(DashError::UnsupportedPresentation);
+        if !is_dynamic {
+            let previous_source = current.additional_sources.last().unwrap_or(&current.source);
+            let (
+                DashAddressing::Template(previous_template),
+                DashAddressing::Template(next_template),
+            ) = (&previous_source.addressing, &next.source.addressing)
+            else {
+                return Err(DashError::UnsupportedAddressing);
+            };
+            if source_timestamp_offset(previous_source)? != source_timestamp_offset(&next.source)? {
+                return Err(DashError::UnsupportedPresentation);
+            }
+            if previous_template.timescale != next_template.timescale
+                || previous_template.initialization.is_some()
+                    != next_template.initialization.is_some()
+            {
+                return Err(DashError::UnsupportedPresentation);
+            }
+            let period_ticks =
+                period_duration_to_ticks(previous_period_duration, previous_template.timescale)?;
+            let expected_presentation_time_offset = previous_template
+                .presentation_time_offset
+                .checked_add(period_ticks)
+                .ok_or(DashError::UnsupportedPresentation)?;
+            if next_template.presentation_time_offset != expected_presentation_time_offset {
+                return Err(DashError::UnsupportedPresentation);
+            }
         }
         current.additional_sources.push(next.source);
     }
@@ -1454,18 +1486,18 @@ pub(crate) fn plan_dash_representation(
     for (period_index, source) in sources.iter().enumerate() {
         let mut period_representation = representation.clone();
         period_representation.source = source.clone();
-        let mut period_resources = match (&manifest.presentation, &source.addressing) {
+        let expanded = match (&manifest.presentation, &source.addressing) {
             (DashPresentation::Dynamic(dynamic), DashAddressing::Template(template)) => {
-                expand_dynamic_template(&period_representation, &template.media, template, dynamic)?
+                expand_dynamic_template(&period_representation, &template.media, template, dynamic)
             }
             (DashPresentation::Dynamic(dynamic), DashAddressing::List(list)) => {
-                expand_dynamic_list(&period_representation, list, dynamic)?
+                expand_dynamic_list(&period_representation, list, dynamic)
             }
             (DashPresentation::Dynamic(_), DashAddressing::Base(_)) => {
                 return Err(DashError::UnsupportedAddressing);
             }
             (DashPresentation::Static, DashAddressing::Base(_)) => {
-                expand_base(&period_representation)?
+                expand_base(&period_representation)
             }
             (DashPresentation::Static, DashAddressing::Template(template)) if live_selection => {
                 expand_static_live_template(
@@ -1473,23 +1505,54 @@ pub(crate) fn plan_dash_representation(
                     &template.media,
                     template,
                     sources.len() > 1,
-                )?
+                )
             }
             (DashPresentation::Static, DashAddressing::Template(template)) => expand_template(
                 &period_representation,
                 &template.media,
                 template,
                 sources.len() > 1,
-            )?,
+            ),
             (DashPresentation::Static, DashAddressing::List(_)) if live_selection => {
                 return Err(DashError::UnsupportedAddressing);
             }
             (DashPresentation::Static, DashAddressing::List(list)) => {
-                expand_list(&period_representation, list)?
+                expand_list(&period_representation, list)
             }
         };
+        let mut period_resources = match expanded {
+            Ok(resources) => resources,
+            // A Period whose segments already left the live window has
+            // nothing to contribute; the next Period may still have data.
+            Err(DashError::NoAvailableSegments)
+                if matches!(&manifest.presentation, DashPresentation::Dynamic(_)) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
 
-        if period_index > 0 {
+        if matches!(&manifest.presentation, DashPresentation::Dynamic(_)) {
+            // A dynamic window slides: name later Periods by their stable
+            // presentation start (never by their index or window position),
+            // so one segment keeps one filename across refreshes. The prefix
+            // keeps the journal's `dash-live-segment-` identity.
+            if !source.period_start.is_zero() {
+                let period_prefix =
+                    format!("dash-live-segment-p{}", source.period_start.as_millis());
+                for resource in period_resources
+                    .iter_mut()
+                    .filter(|resource| resource.kind == DashResourceKind::Segment)
+                {
+                    resource.filename = super::resource_filename(
+                        &period_prefix,
+                        None,
+                        &resource.url,
+                        resource.range,
+                    );
+                }
+            }
+        } else if period_index > 0 {
             let period_prefix = format!("dash-period-{period_index}");
             for (resource_index, resource) in period_resources.iter_mut().enumerate() {
                 if resource.kind == DashResourceKind::Segment {
@@ -1503,21 +1566,27 @@ pub(crate) fn plan_dash_representation(
             }
         }
 
+        let mut initialization_matches = true;
         if period_index > 0 {
             let previous_initialization = resources
                 .iter()
+                .rev()
                 .find(|resource| resource.kind == DashResourceKind::Initialization);
             let period_initialization = period_resources
                 .iter()
                 .find(|resource| resource.kind == DashResourceKind::Initialization);
-            let initialization_matches = match (previous_initialization, period_initialization) {
+            initialization_matches = match (previous_initialization, period_initialization) {
                 (Some(previous), Some(current)) => {
                     previous.url == current.url && previous.range == current.range
                 }
                 (None, None) => true,
                 _ => false,
             };
-            if !initialization_matches {
+            // A dynamic presentation may reset a Period under the same
+            // representation key; the live journal records the epoch switch.
+            if !initialization_matches
+                && !matches!(&manifest.presentation, DashPresentation::Dynamic(_))
+            {
                 return Err(DashError::UnsupportedPresentation);
             }
         }
@@ -1526,15 +1595,28 @@ pub(crate) fn plan_dash_representation(
             .iter()
             .filter(|resource| resource.kind == DashResourceKind::Segment)
             .count();
-        if sources.len() > 1 && period_segment_count == 0 {
-            return Err(DashError::InvalidSegment);
+        if period_segment_count == 0 {
+            // A dynamic MPD slides its Period window: an expired Period has
+            // no available segments and is skipped, not rejected.
+            if matches!(&manifest.presentation, DashPresentation::Dynamic(_)) {
+                continue;
+            }
+            if sources.len() > 1 {
+                return Err(DashError::InvalidSegment);
+            }
         }
         segment_count = segment_count
             .checked_add(period_segment_count)
             .filter(|count| *count <= MAX_SEGMENTS)
             .ok_or(DashError::LimitExceeded)?;
         for resource in period_resources {
-            if period_index > 0 && resource.kind == DashResourceKind::Initialization {
+            // A repeated initialization is already at the head of the plan;
+            // a changed one stays in place so the live journal can see the
+            // epoch reset.
+            if period_index > 0
+                && initialization_matches
+                && resource.kind == DashResourceKind::Initialization
+            {
                 continue;
             }
             resources.push(resource);
@@ -2574,7 +2656,7 @@ fn expand_dynamic_list(
     let elapsed = clock
         .duration_since(dynamic.availability_start_time)
         .ok()
-        .and_then(|elapsed| elapsed.checked_sub(dynamic.period_start))
+        .and_then(|elapsed| elapsed.checked_sub(representation.source.period_start))
         .ok_or(DashError::NoAvailableSegments)?;
 
     let timing = list
@@ -2612,6 +2694,8 @@ fn expand_dynamic_list(
         filename: initialization_filename,
         kind: DashResourceKind::Initialization,
         segment_number: None,
+        period_start: representation.source.period_start,
+        duration: None,
     });
 
     let mut whole_resources = HashSet::new();
@@ -2665,6 +2749,8 @@ fn expand_dynamic_list(
             filename,
             kind: DashResourceKind::Segment,
             segment_number: Some(number),
+            period_start: representation.source.period_start,
+            duration: Some(ticks_to_duration(duration, list.timescale)?),
         });
     }
     for ranges in ranged_resources.values_mut() {
@@ -2694,7 +2780,7 @@ fn expand_dynamic_template(
     let elapsed = clock
         .duration_since(dynamic.availability_start_time)
         .ok()
-        .and_then(|elapsed| elapsed.checked_sub(dynamic.period_start))
+        .and_then(|elapsed| elapsed.checked_sub(representation.source.period_start))
         .ok_or(DashError::NoAvailableSegments)?;
     let available_elapsed = elapsed
         .checked_add(template.availability_time_offset)
@@ -2724,6 +2810,25 @@ fn expand_dynamic_template(
     };
     let window_start_ticks =
         duration_to_ticks(elapsed.saturating_sub(window_depth), template.timescale)?;
+    // A Period that ended before the live window opened contributes nothing;
+    // its media is either already captured or gone. A period with a known
+    // duration also bounds segment generation so an MPD that still lists it
+    // cannot advertise phantom segments past its end.
+    let period_end_ticks = if representation.source.period_duration.is_zero() {
+        None
+    } else {
+        Some(duration_to_ticks(
+            representation.source.period_duration,
+            template.timescale,
+        )?)
+    };
+    if period_end_ticks.is_some_and(|end| window_start_ticks >= end) {
+        return Err(DashError::NoAvailableSegments);
+    }
+    let elapsed_ticks = match period_end_ticks {
+        Some(end) => elapsed_ticks.min(end),
+        None => elapsed_ticks,
+    };
     let segments = dynamic_segment_times(template, elapsed_ticks, window_start_ticks)?;
 
     let mut resources =
@@ -2758,11 +2863,13 @@ fn expand_dynamic_template(
             filename,
             kind: DashResourceKind::Initialization,
             segment_number: None,
+            period_start: representation.source.period_start,
+            duration: None,
         });
     }
 
     let mut retained_bytes = 0usize;
-    for (number, time) in segments {
+    for (number, time, segment_ticks) in segments {
         let uri = substitute_template(media_template, representation, number, time, true)?;
         let url = with_request_query(
             resolve_resource(&representation.source.base_url, &uri)?,
@@ -2781,6 +2888,8 @@ fn expand_dynamic_template(
             filename,
             kind: DashResourceKind::Segment,
             segment_number: Some(number),
+            period_start: representation.source.period_start,
+            duration: Some(ticks_to_duration(segment_ticks, template.timescale)?),
         });
     }
     Ok(resources)
@@ -2838,7 +2947,7 @@ fn dynamic_segment_times(
     template: &DashTemplate,
     elapsed_ticks: u64,
     window_start_ticks: u64,
-) -> Result<Vec<(u64, u64)>, DashError> {
+) -> Result<Vec<(u64, u64, u64)>, DashError> {
     let mut available = Vec::new();
     let mut number = template.start_number;
 
@@ -2921,7 +3030,7 @@ fn dynamic_segment_times(
                             .ok_or(DashError::InvalidSegment)?,
                     )
                     .ok_or(DashError::InvalidSegment)?;
-                available.push((number, time));
+                available.push((number, time, entry.duration));
                 if available.len() > MAX_SEGMENTS {
                     return Err(DashError::LimitExceeded);
                 }
@@ -2971,6 +3080,7 @@ fn dynamic_segment_times(
                     .checked_add(index - start_index)
                     .ok_or(DashError::InvalidSegment)?,
                 time,
+                duration,
             ));
             index += 1;
         }
@@ -3066,11 +3176,13 @@ fn expand_template(
             filename,
             kind: DashResourceKind::Initialization,
             segment_number: None,
+            period_start: representation.source.period_start,
+            duration: None,
         });
     }
 
     let mut retained_bytes = 0usize;
-    for (index, (number, time, _duration)) in segments.into_iter().enumerate() {
+    for (index, (number, time, segment_ticks)) in segments.into_iter().enumerate() {
         let uri = substitute_template(media_template, representation, number, time, true)?;
         let url = resolve_resource(&representation.source.base_url, &uri)?;
         retained_bytes = retained_bytes
@@ -3084,6 +3196,8 @@ fn expand_template(
             filename,
             kind: DashResourceKind::Segment,
             segment_number: Some(number),
+            period_start: representation.source.period_start,
+            duration: Some(ticks_to_duration(segment_ticks, template.timescale)?),
         });
     }
 
@@ -3439,6 +3553,8 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
             filename,
             kind: DashResourceKind::Initialization,
             segment_number: None,
+            period_start: representation.source.period_start,
+            duration: None,
         });
     }
     if base.indexed_ranges.is_empty() {
@@ -3455,6 +3571,8 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
             filename,
             kind: DashResourceKind::Segment,
             segment_number: Some(0),
+            period_start: representation.source.period_start,
+            duration: None,
         });
         return Ok(resources);
     }
@@ -3471,6 +3589,8 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
             filename,
             kind: DashResourceKind::Segment,
             segment_number: Some(u64::try_from(index).map_err(|_| DashError::InvalidSegment)?),
+            period_start: representation.source.period_start,
+            duration: None,
         });
     }
     Ok(resources)
@@ -3520,6 +3640,8 @@ fn expand_list(
             filename,
             kind: DashResourceKind::Initialization,
             segment_number: None,
+            period_start: representation.source.period_start,
+            duration: None,
         });
     }
 
@@ -3536,6 +3658,8 @@ fn expand_list(
             filename,
             kind: DashResourceKind::Segment,
             segment_number: Some(u64::try_from(index).map_err(|_| DashError::LimitExceeded)?),
+            period_start: representation.source.period_start,
+            duration: None,
         });
     }
 
@@ -5946,6 +6070,138 @@ mod tests {
             assert!(
                 parse_dash_manifest(BASE_URL, body).is_err(),
                 "unsupported MPD should not enter native path: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn plans_a_sliding_dynamic_multi_period_window() {
+        let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT4S" timeShiftBufferDepth="PT20S">
+  <Period id="p1" start="PT0S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init1.mp4" media="v1-$Number$.m4s"/>
+      <Representation id="v1" width="1280" height="720" bandwidth="1000"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="p2" start="PT20S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init2.mp4" media="v2-$Number$.m4s"/>
+      <Representation id="v1" width="1280" height="720" bandwidth="1000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let manifest = parse_dash_manifest_at(
+            BASE_URL,
+            body,
+            std::time::UNIX_EPOCH + Duration::from_secs(30),
+        )
+        .expect("a sliding multi-Period dynamic MPD should parse");
+        assert_eq!(manifest.video_representations.len(), 1);
+        let representation = &manifest.video_representations[0];
+        assert_eq!(representation.additional_sources.len(), 1);
+
+        let plan = plan_dash_representation(&manifest, &representation.live_key)
+            .expect("both live Periods should expand");
+        let initializations = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Initialization)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            initializations.len(),
+            2,
+            "each Period keeps its own initialization generation"
+        );
+        assert_eq!(
+            initializations[0].period_start,
+            Duration::ZERO,
+            "the first Period expands from its own start"
+        );
+        assert_eq!(
+            initializations[1].period_start,
+            Duration::from_secs(20),
+            "the second Period expands from its own start"
+        );
+        let segments = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .collect::<Vec<_>>();
+        assert!(
+            segments
+                .iter()
+                .any(|segment| segment.period_start == Duration::ZERO)
+                && segments
+                    .iter()
+                    .any(|segment| segment.period_start == Duration::from_secs(20)),
+            "the window spans both Periods"
+        );
+        assert_eq!(
+            segments
+                .iter()
+                .find(|segment| segment.period_start == Duration::from_secs(20))
+                .and_then(|segment| segment.duration),
+            Some(Duration::from_secs(4)),
+            "resources carry their nominal duration"
+        );
+
+        // Once the first Period leaves the live window, only the retained
+        // Period contributes, and it never generates segments past its end.
+        let expired = parse_dash_manifest_at(
+            BASE_URL,
+            body,
+            std::time::UNIX_EPOCH + Duration::from_secs(60),
+        )
+        .expect("an expired Period stays parseable");
+        let expired_plan =
+            plan_dash_representation(&expired, &expired.video_representations[0].live_key)
+                .expect("only the retained Period expands");
+        assert_eq!(
+            expired_plan
+                .resources
+                .iter()
+                .filter(|resource| resource.kind == DashResourceKind::Initialization)
+                .count(),
+            1,
+            "an expired Period contributes no initialization"
+        );
+        assert!(
+            expired_plan
+                .resources
+                .iter()
+                .all(|resource| resource.period_start == Duration::from_secs(20)),
+            "every retained resource belongs to the current Period"
+        );
+
+        // The window slid by one second: a retained Period segment must keep
+        // its staging filename so the live journal recognizes it.
+        let later = parse_dash_manifest_at(
+            BASE_URL,
+            body,
+            std::time::UNIX_EPOCH + Duration::from_secs(31),
+        )
+        .expect("the next window parses");
+        let later_plan = plan_dash_representation(&later, &later.video_representations[0].live_key)
+            .expect("the next window expands");
+        let staged_name = |plan: &DashRepresentationPlan, number: u64| {
+            plan.resources
+                .iter()
+                .find(|resource| {
+                    resource.period_start == Duration::from_secs(20)
+                        && resource.segment_number == Some(number)
+                })
+                .map(|resource| resource.filename.clone())
+        };
+        for number in [1, 2] {
+            assert_eq!(
+                staged_name(&plan, number),
+                staged_name(&later_plan, number),
+                "segment {number} keeps its filename across a window slide"
             );
         }
     }

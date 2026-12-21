@@ -4228,6 +4228,49 @@ mod tests {
     }
 
     #[test]
+    fn request_query_parameters_are_inherited() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period duration="PT4S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <RequestParam queryString="token=abc"/>
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s" initialization="init.mp4"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let plan = parse_dash_manifest(BASE_URL, body).expect("MPD with request parameters plans");
+        assert_eq!(
+            plan.video_representations[0].request_query.as_deref(),
+            Some("token=abc")
+        );
+    }
+
+    #[test]
+    fn request_query_is_appended_to_a_resource_url() {
+        let signed = Url::parse("https://cdn.example.test/path/seg.m4s?sig=1").expect("URL");
+        assert_eq!(
+            with_request_query(signed, Some("token=abc"))
+                .expect("valid query")
+                .as_str(),
+            "https://cdn.example.test/path/seg.m4s?sig=1&token=abc"
+        );
+        let plain = Url::parse("https://cdn.example.test/path/seg.m4s").expect("URL");
+        assert_eq!(
+            with_request_query(plain, Some("token=abc"))
+                .expect("valid query")
+                .query(),
+            Some("token=abc")
+        );
+        let plain = Url::parse("https://cdn.example.test/path/seg.m4s").expect("URL");
+        assert_eq!(
+            with_request_query(plain, None)
+                .expect("no query is a no-op")
+                .as_str(),
+            "https://cdn.example.test/path/seg.m4s"
+        );
+    }
+
+    #[test]
     fn direct_utc_timing_sets_the_availability_clock() {
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
      type="dynamic"

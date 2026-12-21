@@ -6280,12 +6280,9 @@ mod tests {
     </AdaptationSet>
   </Period>
 </MPD>"#;
-        let manifest = parse_dash_manifest(BASE_URL, body)
-            .expect("content steering is ignored, not rejected");
-        let video = manifest
-            .video_representations
-            .first()
-            .expect("video track");
+        let manifest =
+            parse_dash_manifest(BASE_URL, body).expect("content steering is ignored, not rejected");
+        let video = manifest.video_representations.first().expect("video track");
         let plan = plan_dash_representation(&manifest, &video.key)
             .expect("expand segment URLs from the manifest BaseURL");
         let segments: Vec<&str> = plan

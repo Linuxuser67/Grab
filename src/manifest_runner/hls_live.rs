@@ -955,7 +955,19 @@ fn apply_rendition_report(source: &LiveHlsTrack, peer: &mut LiveHlsTrack) -> boo
     else {
         return false;
     };
-    let Some(target) = report.next_reload() else {
+    // HLS2 allows an omitted LAST-MSN to be inferred from this playlist's
+    // last committed unit; the ahead checks below keep the inference safe.
+    let inferred_last = source
+        .accumulator
+        .last_ll_unit()
+        .map(|unit| match unit {
+            crate::manifest::hls_ll::HlsLiveUnitId::Segment(sequence) => (*sequence, None),
+            crate::manifest::hls_ll::HlsLiveUnitId::Part {
+                media_sequence,
+                part_index,
+            } => (*media_sequence, Some(u64::from(*part_index))),
+        });
+    let Some(target) = report.next_reload(inferred_last) else {
         return false;
     };
     if peer
@@ -3143,6 +3155,57 @@ mod destination_part_tests {
         peer_track.set_blocking_reload(Some((31, Some(1))));
         assert!(!apply_rendition_report(&source_track, &mut peer_track));
         assert_eq!(peer_track.blocking_reload(), Some((31, Some(1))));
+    }
+
+    #[test]
+    fn omitted_rendition_report_last_msn_enables_peer_reload_from_the_source() {
+        let source = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/live/video.m3u8",
+            br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:30
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=0.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="30.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="30.1.m4s"
+#EXT-X-RENDITION-REPORT:URI="audio.m3u8"
+"#,
+        )
+        .expect("source playlist with an omitted report LAST-MSN");
+        let peer = crate::manifest::plan_hls_media_playlist(
+            "https://cdn.example.test/live/audio.m3u8",
+            br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:30
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=0.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="30.0.m4s",INDEPENDENT=YES
+"#,
+        )
+        .expect("peer LL-HLS playlist");
+        let mut source_track = live_track_from_plan(&source, committed_part_accumulator(&source));
+        let mut peer_track = live_track_from_plan(&peer, committed_part_accumulator(&peer));
+        assert_eq!(
+            source_track.accumulator.last_ll_unit(),
+            Some(&crate::manifest::hls_ll::HlsLiveUnitId::Part {
+                media_sequence: 30,
+                part_index: 1,
+            }),
+            "the source's last committed unit is the inference input"
+        );
+
+        assert!(apply_rendition_report(&source_track, &mut peer_track));
+        assert_eq!(
+            peer_track.blocking_reload(),
+            Some((30, Some(2))),
+            "the source's last part indexes the peer's next part"
+        );
+
+        // Without an inferred position the report still cannot schedule a reload.
+        peer_track.set_blocking_reload(None);
+        source_track.accumulator = HlsLiveAccumulator::new();
+        assert!(!apply_rendition_report(&source_track, &mut peer_track));
     }
 
     #[test]

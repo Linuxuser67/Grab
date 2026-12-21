@@ -1311,12 +1311,19 @@ impl HlsRenditionReport {
     /// LAST-PART identifies the last available partial segment, so request its
     /// successor; otherwise request the next media sequence.
     ///
-    /// HLS2 allows an omitted LAST-MSN to be inferred from the current playlist.
-    /// Grab deliberately does not infer it, so a missing value disables peer
-    /// reload scheduling rather than synthesizing a potentially misaligned request.
-    pub(crate) fn next_reload(&self) -> Option<(u64, Option<u64>)> {
-        let last_msn = self.last_msn?;
-        match self.last_part {
+    /// HLS2 allows an omitted LAST-MSN to be inferred from the playlist that
+    /// carried the report: `inferred_last` is that playlist's last committed
+    /// unit. The caller still refuses a target that is not ahead of the peer,
+    /// so inference can only enable a reload, never skip media.
+    pub(crate) fn next_reload(
+        &self,
+        inferred_last: Option<(u64, Option<u64>)>,
+    ) -> Option<(u64, Option<u64>)> {
+        let (last_msn, last_part) = match self.last_msn {
+            Some(last_msn) => (last_msn, self.last_part),
+            None => inferred_last?,
+        };
+        match last_part {
             Some(part) => Some((last_msn, Some(part.checked_add(1)?))),
             None => Some((last_msn.checked_add(1)?, None)),
         }
@@ -3727,7 +3734,7 @@ segment.ts
             "https://cdn.example.test/live/audio/track.m3u8"
         );
         assert_eq!(report.last_msn, Some(31));
-        assert_eq!(report.next_reload(), Some((31, Some(3))));
+        assert_eq!(report.next_reload(None), Some((31, Some(3))));
 
         let without_part = br#"#EXTM3U
 #EXT-X-TARGETDURATION:2
@@ -3745,13 +3752,13 @@ segment.ts
                 .as_ref()
                 .expect("LL metadata")
                 .rendition_reports[0]
-                .next_reload(),
+                .next_reload(None),
             Some((32, None))
         );
     }
 
     #[test]
-    fn omitted_rendition_report_last_msn_does_not_reject_parts_or_schedule_peer_reload() {
+    fn omitted_rendition_report_last_msn_is_inferred_without_rejecting_parts() {
         for (report_attributes, expected_last_part) in [
             (r#"URI="audio/track.m3u8""#, None),
             (
@@ -3782,7 +3789,12 @@ segment.ts
 
             assert_eq!(report.last_msn, None);
             assert_eq!(report.last_part, expected_last_part);
-            assert_eq!(report.next_reload(), None);
+            assert_eq!(report.next_reload(None), None, "nothing to infer from");
+            assert_eq!(
+                report.next_reload(Some((7, Some(1)))),
+                Some((7, Some(2))),
+                "the carrying playlist's last unit wins over a partial report"
+            );
             assert!(
                 plan.resources
                     .iter()
@@ -3818,13 +3830,18 @@ segment.ts
             "https://cdn.example.test/live/audio/omitted.m3u8"
         );
         assert_eq!(reports[0].last_msn, None);
-        assert_eq!(reports[0].next_reload(), None);
+        assert_eq!(reports[0].next_reload(None), None);
+        assert_eq!(
+            reports[0].next_reload(Some((20, None))),
+            Some((21, None)),
+            "the omitted report infers from the carrying playlist"
+        );
         assert_eq!(
             reports[1].playlist_url.as_str(),
             "https://cdn.example.test/live/audio/explicit.m3u8"
         );
         assert_eq!(reports[1].last_msn, Some(31));
-        assert_eq!(reports[1].next_reload(), Some((31, Some(3))));
+        assert_eq!(reports[1].next_reload(None), Some((31, Some(3))));
     }
 
     #[test]

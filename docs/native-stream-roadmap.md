@@ -183,8 +183,9 @@ first plain fetch plus the first blocking successor request reconciles CDN
 staleness without it. Without CAN-BLOCK-RELOAD, LL-HLS polls run at Part
 Target cadence rather than the Section 6.4 target-duration regime.
 Rendition-report attribute omission is not inherited: an omitted LAST-MSN
-disables peer-driven reload for that report instead of being inferred from
-the receiving playlist. LL-HLS delivery runs over HTTP/1.1 (the reqwest
+is inferred from the carrying playlist's last committed unit (HLS2 allows
+this), and the inferred target is only used when it lies ahead of the peer,
+so it can never skip media. LL-HLS delivery runs over HTTP/1.1 (the reqwest
 http2 feature is disabled); the Appendix B HTTP/2 priority profile is not
 required for recording.
 

@@ -1079,6 +1079,9 @@ fn inherit_hls_master_query_parameters(
     }
 }
 
+/// How long resolving a network `UTCTiming` value may take, body read included.
+const UTC_TIMING_BUDGET: Duration = Duration::from_secs(3);
+
 /// Resolve the first network `UTCTiming` entry so the live edge uses the
 /// origin's clock instead of the HTTP Date header.
 ///
@@ -1089,6 +1092,15 @@ async fn resolve_network_utc_timing(
     client: &reqwest::Client,
     body: &str,
     server_now: SystemTime,
+) -> SystemTime {
+    resolve_network_utc_timing_within(client, body, server_now, UTC_TIMING_BUDGET).await
+}
+
+async fn resolve_network_utc_timing_within(
+    client: &reqwest::Client,
+    body: &str,
+    server_now: SystemTime,
+    budget: Duration,
 ) -> SystemTime {
     use broadcast_dash::utc_timing::UtcScheme;
 
@@ -1109,7 +1121,8 @@ async fn resolve_network_utc_timing(
         UtcScheme::HttpHead => client.head(url),
         _ => client.get(url),
     };
-    let response = match tokio::time::timeout(Duration::from_secs(3), request.send()).await {
+    let deadline = tokio::time::Instant::now() + budget;
+    let response = match tokio::time::timeout_at(deadline, request.send()).await {
         Ok(Ok(response)) if response.status().is_success() => response,
         _ => return server_now,
     };
@@ -1121,7 +1134,12 @@ async fn resolve_network_utc_timing(
             .and_then(|value| httpdate::parse_http_date(value).ok())
             .unwrap_or(server_now);
     }
-    let Ok(bytes) = read_bounded_response_with_limit(response, 1024, "UTC timing").await else {
+    let Ok(Ok(bytes)) = tokio::time::timeout_at(
+        deadline,
+        read_bounded_response_with_limit(response, 1024, "UTC timing"),
+    )
+    .await
+    else {
         return server_now;
     };
     let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -2704,6 +2722,71 @@ video.m3u8
             plan.resources[0].url.as_str(),
             format!("https://{address}/hls/segment0.ts?token=1")
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn network_utc_timing_bounds_the_body_read() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind UTC timing fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept UTC timing request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read UTC timing request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            // Headers arrive, the body never does: the read must hit the deadline.
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 64\r\n\r\n2026-",
+                )
+                .await
+                .expect("write partial UTC timing response");
+            std::future::pending::<()>().await;
+        });
+
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="2020-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT2S"
+     timeShiftBufferDepth="PT10S">
+  <UTCTiming schemeIdUri="urn:mpeg:dash:utc:http-iso:2014" value="http://{address}/clock"/>
+  <Period>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local UTC timing client");
+        let server_now = SystemTime::UNIX_EPOCH + Duration::from_secs(42);
+        let resolved = resolve_network_utc_timing_within(
+            &client,
+            &body,
+            server_now,
+            Duration::from_millis(100),
+        )
+        .await;
+
+        assert_eq!(resolved, server_now, "a stalled body keeps the header clock");
+        server.abort();
     }
 
     #[tokio::test(flavor = "current_thread")]

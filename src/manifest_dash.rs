@@ -3348,21 +3348,16 @@ fn substitute_template(
     } else {
         (None, None)
     };
-    let substituted = broadcast_dash::template::substitute(
-        template,
-        representation_id,
-        number,
-        time,
-        bandwidth,
-    )
-    .map_err(|error| match error {
-        TemplateError::Invalid(
-            TemplateFault::BadFormatTag
-            | TemplateFault::WidthTooLarge
-            | TemplateFault::UnterminatedIdentifier,
-        ) => DashError::InvalidSegment,
-        _ => DashError::UnsupportedAddressing,
-    })?;
+    let substituted =
+        broadcast_dash::template::substitute(template, representation_id, number, time, bandwidth)
+            .map_err(|error| match error {
+                TemplateError::Invalid(
+                    TemplateFault::BadFormatTag
+                    | TemplateFault::WidthTooLarge
+                    | TemplateFault::UnterminatedIdentifier,
+                ) => DashError::InvalidSegment,
+                _ => DashError::UnsupportedAddressing,
+            })?;
     if substituted.len() > MAX_SUBSTITUTED_TEMPLATE_BYTES {
         return Err(DashError::InvalidSegment);
     }

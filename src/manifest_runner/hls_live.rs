@@ -1422,6 +1422,7 @@ async fn poll_live_hls_track(
             result = crate::manifest_intake::lookup_hls_live_media(
                 client,
                 transfer.resource_retry_client,
+                transfer.emulated,
                 track.playlist_url.as_str(),
                 crate::manifest_intake::LivePlaylistReload {
                     blocking_reload: track.blocking_reload(),
@@ -1623,8 +1624,7 @@ pub(super) async fn run_live_hls_tracks(
         guarded_child_hosts,
         abort,
     } = context;
-    let super::LiveManifestTransfer {        emulated: None,
- tx, downloaded, .. } = transfer;
+    let super::LiveManifestTransfer { tx, downloaded, .. } = transfer;
     let mut video = load_live_hls_track(video_plan, video_dir).await?;
     let mut audio = match audio_plan {
         Some(plan) => Some(load_live_hls_track(plan, audio_dir).await?),

@@ -6039,7 +6039,7 @@ async fn send_manifest_resource_request(
 async fn send_emulated_resource_request(
     emulated: &crate::download_emulation::EmulatedClient,
     resource: &Resource,
-) -> Result<primp::Response, String> {
+) -> Result<primp::Response, ManifestRunError> {
     let mut request = emulated.request(&resource.url, true);
     if let Some(range) = resource.range {
         request = request.header(
@@ -6223,12 +6223,7 @@ async fn fetch_resource_once(
         let Some(chunk) = next else {
             break;
         };
-        let chunk = chunk.map_err(|error| {
-            ManifestRunError::Retryable(format!(
-                "A stream segment transfer failed: {}",
-                error.without_url()
-            ))
-        })?;
+        let chunk = chunk?;
         if resource
             .range
             .is_some_and(|range| byte_range_chunk_exceeds(range, size, chunk.len()))
@@ -6635,6 +6630,7 @@ async fn fetch_and_write_dash_track(
     fetch_and_write_ordered_track(ManifestOrderedTrackTransfer {
         client,
         resource_retry_client,
+        emulated,
         staging,
         resources,
         directory,
@@ -6776,6 +6772,7 @@ async fn fetch_hls_resource_to_writer(
             response = send_manifest_resource_request(
                 clients.primary,
                 clients.without_source_headers,
+                clients.emulated,
                 resource,
                 "HLS fragment",
                 "Timed out while requesting an HLS fragment",
@@ -6784,10 +6781,7 @@ async fn fetch_hls_resource_to_writer(
         };
         validate_resource_response(
             response.status(),
-            response
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|value| value.to_str().ok()),
+            response.content_range(),
             response.content_length(),
             resource.range,
             "HLS fragment",
@@ -6795,7 +6789,7 @@ async fn fetch_hls_resource_to_writer(
         )?;
 
         ensure_staged_write_space(writer.directory(), response.content_length().unwrap_or(0))?;
-        let mut stream = response.bytes_stream();
+        let mut stream = response.into_body_stream();
         let mut size = 0_u64;
         let mut response_prefix = Vec::with_capacity(hls_live::LIVE_HLS_RESPONSE_PREFIX_BYTES);
         let mut response_prefix_checked = false;
@@ -6975,6 +6969,7 @@ async fn fetch_hls_resource_to_writer(
 struct ManifestOrderedTrackTransfer<'a> {
     client: &'a reqwest::Client,
     resource_retry_client: Option<&'a reqwest::Client>,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
     staging: &'a Path,
     resources: Vec<Resource>,
     directory: &'a Path,
@@ -6994,6 +6989,7 @@ async fn fetch_and_write_ordered_track(
     let ManifestOrderedTrackTransfer {
         client,
         resource_retry_client,
+        emulated,
         staging,
         resources,
         directory,
@@ -7054,6 +7050,7 @@ async fn fetch_and_write_ordered_track(
                 fetch_resource(
                     &client,
                     resource_retry_client,
+                    emulated,
                     resource,
                     &directory,
                     &tx,

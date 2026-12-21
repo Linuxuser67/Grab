@@ -135,6 +135,11 @@ pub(crate) struct DashDynamicPresentation {
     pub(crate) period_start: Duration,
     pub(crate) minimum_update_period: Duration,
     pub(crate) time_shift_buffer_depth: Option<Duration>,
+    /// `Location` the origin advertises for the next MPD refresh.
+    pub(crate) location: Option<Url>,
+    /// `publishTime` of the MPD this plan came from; a refresh older than
+    /// this is stale and must not replace the window.
+    pub(crate) publish_time: Option<SystemTime>,
 }
 
 /// Parsed static or supported dynamic DASH presentation and its representations.
@@ -568,6 +573,11 @@ pub(crate) fn parse_dash_manifest_at(
                 period_start: Duration::ZERO,
                 minimum_update_period,
                 time_shift_buffer_depth,
+                location: mpd
+                    .locations
+                    .first()
+                    .and_then(|location| Url::parse(location.url.trim()).ok()),
+                publish_time: mpd.publish_time.and_then(system_time_from_timestamp),
             })
         }
         _ => return Err(DashError::UnsupportedPresentation),
@@ -4305,6 +4315,42 @@ mod tests {
                 .expect("no query is a no-op")
                 .as_str(),
             "https://cdn.example.test/path/seg.m4s"
+        );
+    }
+
+    #[test]
+    fn dynamic_location_and_publish_time_are_carried() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="2020-01-01T00:00:00Z"
+     publishTime="2020-01-01T00:00:30Z"
+     minimumUpdatePeriod="PT2S"
+     timeShiftBufferDepth="PT10S">
+  <Location>https://cdn.example.test/live/refresh.mpd</Location>
+  <Period>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let manifest = parse_dash_manifest_at(
+            BASE_URL,
+            body,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800),
+        )
+        .expect("dynamic MPD with a Location plans");
+        let DashPresentation::Dynamic(dynamic) = &manifest.presentation else {
+            panic!("fixture is dynamic");
+        };
+        assert_eq!(
+            dynamic.location.as_ref().map(Url::as_str),
+            Some("https://cdn.example.test/live/refresh.mpd")
+        );
+        assert_eq!(
+            dynamic.publish_time,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_830)),
+            "publishTime is carried for stale-refresh rejection"
         );
     }
 

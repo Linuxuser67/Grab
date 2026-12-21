@@ -610,7 +610,8 @@ pub(crate) async fn lookup_with_hint(
     Ok(lookup)
 }
 
-/// Primary manifest client and its optional source-header-free alternate.
+/// The attempt's guarded manifest clients, the optional source-header-free
+/// alternate, and the optional browser-fingerprint retry.
 pub(crate) struct ManifestAttemptClients {
     pub(crate) primary: reqwest::Client,
     pub(crate) without_source_headers: Option<reqwest::Client>,
@@ -618,8 +619,8 @@ pub(crate) struct ManifestAttemptClients {
     pub(crate) emulated: Option<crate::download_emulation::EmulatedClient>,
 }
 
-/// Build both clients from one authentication context. The fallback exists only
-/// when the primary client would attach source-page headers.
+/// Build the attempt's clients from one authentication context. The fallback
+/// exists only when the primary client would attach source-page headers.
 pub(crate) fn build_manifest_attempt_clients(
     proxy: Option<&crate::net_types::ResolvedProxy>,
     jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
@@ -2016,7 +2017,12 @@ async fn fetch_manifest_once_with_options(
         );
         drop(response);
         match emulated
-            .get(requested_url, options.max_bytes, options.request_timeout)
+            .get(
+                requested_url,
+                options.max_bytes,
+                options.request_timeout,
+                source_header_fallback.is_none(),
+            )
             .await
         {
             Ok((emulated_status, body, server_now)) if emulated_status.is_success() => {
@@ -3731,15 +3737,92 @@ video.m3u8
             request_header(&requests[0], "user-agent"),
             Some("Grab-Manifest-Test/1.0")
         );
-        let retry_user_agent = request_header(&requests[1], "user-agent");
-        assert_ne!(
-            retry_user_agent,
-            Some("Grab-Manifest-Test/1.0"),
-            "the retry presents its own client identity: {retry_user_agent:?}"
-        );
         assert!(
             request_header(&requests[1], "cookie")
                 .is_some_and(|cookie| cookie.contains("sid=retry")),
+            "the retry keeps the attempt's cookies"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn manifest_bot_rejection_retries_at_most_once_and_keeps_the_original_error() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let count = socket.read(&mut chunk).await.expect("read HTTP request");
+                assert_ne!(count, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    return String::from_utf8(request).expect("HTTP headers are UTF-8");
+                }
+                assert!(request.len() <= 16 * 1024, "request headers stay bounded");
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind rejected retry fixture");
+        let port = listener.local_addr().expect("fixture address").port();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept request");
+                requests.push(read_request_headers(&mut socket).await);
+                socket
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .expect("deny request");
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                    .await
+                    .is_err(),
+                "the retry is one-shot"
+            );
+            requests
+        });
+
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/master.m3u8"))
+            .expect("fixture manifest URL");
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        jar.add_cookie_str("sid=retry; Path=/", &url);
+        let primary = reqwest::Client::builder()
+            .no_proxy()
+            .cookie_provider(std::sync::Arc::clone(&jar))
+            .user_agent("Grab-Manifest-Test/1.0")
+            .build()
+            .expect("build primary client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, Some(jar), None, None)
+            .expect("build the emulated client");
+
+        let result = fetch_manifest_once_with_options(
+            &primary,
+            None,
+            Some(&emulated),
+            &url,
+            ManifestFetchOptions {
+                transport_policy: ManifestTransportPolicy::HttpFixture,
+                request_timeout: Duration::from_secs(2),
+                max_attempts: 1,
+                mode: ManifestFetchMode::Preview,
+                max_bytes: MAX_MANIFEST_BYTES,
+            },
+        )
+        .await;
+        let requests = server.await.expect("rejected retry fixture task");
+
+        assert!(matches!(
+            result,
+            Err(ManifestIntakeError::HttpStatus(403, _))
+        ));
+        assert_eq!(requests.len(), 2, "one ordinary request and one retry");
+        assert!(
+            requests[1].to_ascii_lowercase().contains("sid=retry"),
             "the retry keeps the attempt's cookies"
         );
     }

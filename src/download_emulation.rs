@@ -47,11 +47,17 @@ impl EmulatedClient {
         }
         let mut builder = primp::Client::builder()
             .impersonate(IMPERSONATE)
+            // Match the platform Grab runs on instead of primp's random OS.
+            .impersonate_os(primp::ImpersonateOS::Linux)
             // The guarded client already followed and validated redirects;
             // a hop here would bypass that policy.
             .redirect(primp::redirect::Policy::none())
             // Grab has no automatic protocol retry; the caller owns retries.
             .retry(primp::retry::never())
+            // Never pick up ambient HTTP(S)_PROXY/ALL_PROXY: every other
+            // Grab client deliberately ignores them, and a proxy would
+            // resolve the destination itself, bypassing the resolver below.
+            .no_proxy()
             .dns_resolver(EmulatedResolver);
         if let Some(resolved) = proxy {
             let proxy = match primp::Proxy::all(resolved.cli_url.clone()) {
@@ -63,7 +69,13 @@ impl EmulatedClient {
             };
             builder = builder.proxy(proxy);
         }
-        let client = builder.build().ok()?;
+        let client = match builder.build() {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::debug!(error = %error, "emulated manifest retry unavailable");
+                return None;
+            }
+        };
         Some(Self {
             client,
             headers,
@@ -73,14 +85,31 @@ impl EmulatedClient {
 
     /// Send one GET. The body is read only for a success and never exceeds
     /// `max_bytes`. The server time comes from the response Date header.
+    ///
+    /// `include_source_headers` is false when the header-free fallback was the
+    /// last request shape tried: the retry should not re-add Referer/Origin.
     pub(crate) async fn get(
         &self,
         url: &Url,
         max_bytes: usize,
         timeout: Duration,
+        include_source_headers: bool,
     ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
         let mut request = self.client.get(url.as_str()).timeout(timeout);
+        // primp consults /etc/hosts before the custom resolver; re-check the
+        // guarded answer here so a hosts-file shortcut cannot bypass it.
+        if let Some(host) = url.host_str() {
+            let public_only = !crate::download_net::is_local_or_private_host(host);
+            crate::download_net::lookup_guarded_addresses(host, public_only)
+                .await
+                .map_err(|error| {
+                    format!("The emulated retry destination is not permitted: {error}")
+                })?;
+        }
         for (name, value) in &self.headers {
+            if !include_source_headers && matches!(name.as_str(), "referer" | "origin") {
+                continue;
+            }
             if let (Ok(name), Ok(value)) = (
                 primp::header::HeaderName::from_bytes(name.as_bytes()),
                 primp::header::HeaderValue::from_bytes(value),
@@ -90,11 +119,19 @@ impl EmulatedClient {
         }
         if let Some(jar) = self.jar.as_ref()
             && let Some(cookie) = jar.cookies(url)
-            && let Ok(cookie) = primp::header::HeaderValue::from_bytes(cookie.as_bytes())
         {
             request = request.header(primp::header::COOKIE, cookie);
         }
         let response = request.send().await.map_err(|error| error.to_string())?;
+        // reqwest's clients update the attempt jar automatically; the retry
+        // must not lose a rotated session cookie.
+        if let Some(jar) = self.jar.as_ref() {
+            for cookie in response.headers().get_all(primp::header::SET_COOKIE) {
+                if let Ok(cookie) = cookie.to_str() {
+                    jar.add_cookie_str(cookie, url);
+                }
+            }
+        }
         let status = response.status();
         let server_now = response
             .headers()

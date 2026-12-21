@@ -1737,6 +1737,18 @@ mod tests {
         s.parse().unwrap()
     }
 
+    #[tokio::test]
+    async fn guarded_transport_lookup_filters_private_addresses() {
+        let local = lookup_guarded_addresses("localhost", false)
+            .await
+            .expect("local lookup");
+        assert!(local.iter().any(|address| address.ip().is_loopback()));
+        assert!(
+            lookup_guarded_addresses("localhost", true).await.is_err(),
+            "a public-only lookup must refuse a loopback answer"
+        );
+    }
+
     #[test]
     fn redirect_refusal_reasons_are_explicit_variants() {
         assert!(

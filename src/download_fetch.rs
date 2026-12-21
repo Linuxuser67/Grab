@@ -28,10 +28,7 @@ pub(crate) fn backoff_delay(failures: u32) -> Duration {
 }
 
 /// Forward a parseable Last-Modified header to the pump (at most one per HTTP response).
-fn send_last_modified(
-    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
-    resp: &DirectResponse,
-) {
+fn send_last_modified(tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>, resp: &DirectResponse) {
     if let Some(v) = resp.last_modified()
         && let Ok(t) = httpdate::parse_http_date(v)
     {
@@ -1075,9 +1072,7 @@ async fn attempt_once(
                     &ctx.user_agent,
                     ctx.referer_context(),
                 );
-                if let Ok(hresp) =
-                    execute_with_timeout(ctx, hreq, ctx.timeout).await
-                {
+                if let Ok(hresp) = execute_with_timeout(ctx, hreq, ctx.timeout).await {
                     let (_, etag, last_modified) = response_validators(&hresp);
                     // HEAD responses carry no body: hyper zeroes the decoded
                     // length, so read the raw Content-Length header instead
@@ -1158,12 +1153,7 @@ async fn attempt_once(
                 )));
             }
         }
-        let total = response_total(
-            resp.content_length(),
-            resp.content_range(),
-            partial,
-            start,
-        );
+        let total = response_total(resp.content_length(), resp.content_range(), partial, start);
         if rejects_unexpected_restart(partial, start, expected_total, resp.content_length()) {
             return Err(AttemptFail::Retryable(gettext(
                 "Server returned an unexpected file size",
@@ -2409,9 +2399,7 @@ fn response_validator(resp: &DirectResponse) -> Option<String> {
 
 /// Extract both validators from a response for persistence.
 /// Returns (if_range_value, etag, last_modified).
-fn response_validators(
-    resp: &DirectResponse,
-) -> (Option<String>, Option<String>, Option<String>) {
+fn response_validators(resp: &DirectResponse) -> (Option<String>, Option<String>, Option<String>) {
     let etag = resp.etag().map(str::to_string);
     let last_modified = resp.last_modified().map(str::to_string);
     // If-Range value: strong ETag preferred, Last-Modified fallback.
@@ -2430,7 +2418,9 @@ async fn probe_ranges(
     timeout: Duration,
 ) -> Result<(u64, crate::engine_msg::ValidatorInfo), String> {
     let req = stamp_request(
-        ctx.guarded_client.get(&ctx.url).header("Range", "bytes=0-0"),
+        ctx.guarded_client
+            .get(&ctx.url)
+            .header("Range", "bytes=0-0"),
         &ctx.user_agent,
         ctx.referer_context(),
     );

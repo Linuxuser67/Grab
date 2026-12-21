@@ -6233,13 +6233,8 @@ fn piece_retries_a_rejected_range_with_a_browser_fingerprint() {
         opts: DownloadOptions::default(),
         cookies: None,
         emulated: Some(
-            crate::download_emulation::EmulatedClient::new(
-                None,
-                None,
-                Some("Grab-Test-UA"),
-                None,
-            )
-            .expect("build the emulated retry client"),
+            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
+                .expect("build the emulated retry client"),
         ),
         user_agent: "Grab-Test-UA".to_string(),
         timeout: Duration::from_secs(30),
@@ -6290,7 +6285,10 @@ fn single_download_retries_a_rejected_request_with_a_browser_fingerprint() {
     tokio_rt().block_on(run_download(ctx, 1, StartMode::Single));
 
     let got = std::fs::read(dir.join("v.bin")).unwrap_or_default();
-    assert_eq!(got, payload, "the emulated retry must deliver the full body");
+    assert_eq!(
+        got, payload,
+        "the emulated retry must deliver the full body"
+    );
     let _ = std::fs::remove_dir_all(&dir);
     server.abort();
 }

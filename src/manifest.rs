@@ -9868,8 +9868,7 @@ segment-b.m4s
             .resources
             .iter()
             .find(|resource| {
-                resource.kind == HlsResourceKind::Key
-                    && resource.url.path().ends_with("key-b.bin")
+                resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("key-b.bin")
             })
             .expect("the rotated key is staged")
             .filename

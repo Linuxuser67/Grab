@@ -2123,7 +2123,12 @@ fn effective_addressing(
     // native profile requires one unambiguous list.
     if layers
         .iter()
-        .filter(|layer| layer.list.as_ref().is_some_and(|list| !list.urls.is_empty()))
+        .filter(|layer| {
+            layer
+                .list
+                .as_ref()
+                .is_some_and(|list| !list.urls.is_empty())
+        })
         .count()
         > 1
     {
@@ -5828,7 +5833,6 @@ mod tests {
             Some(DashError::UnsupportedAddressing)
         );
     }
-
 
     #[test]
     fn rejects_negative_template_presentation_time_offset() {

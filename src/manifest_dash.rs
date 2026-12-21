@@ -1667,36 +1667,35 @@ fn is_single_file_media_url(url: &Url, manifest_url: &Url) -> bool {
         && url.path() != manifest_url.path()
 }
 
-/// Resolve exactly one BaseURL at each inheritance level. Choosing among CDNs
-/// is deliberately left to a later selection layer instead of silently guessing.
+/// Resolve one BaseURL at each inheritance level, choosing among CDN
+/// alternates by the declared `dvb:priority` (lower first) and
+/// `dvb:weight` (higher first), with document order as the final tie-break.
 fn resolve_base_url(
     base_url: Url,
     candidates: &[broadcast_dash::BaseUrl],
 ) -> Result<Url, DashError> {
-    let mut values = candidates
-        .iter()
-        .map(|candidate| candidate.url.trim())
-        .filter(|value| !value.is_empty());
-    let Some(value) = values.next() else {
-        if candidates.iter().any(|candidate| {
-            candidate.byte_range.is_some()
-                || candidate.availability_time_complete == Some(false)
-                || candidate.time_shift_buffer_depth.is_some()
-        }) {
-            return Err(DashError::UnsupportedAddressing);
-        }
-        return Ok(base_url);
-    };
-
-    if values.next().is_some()
-        || candidates.iter().any(|candidate| {
-            candidate.byte_range.is_some()
-                || candidate.availability_time_complete == Some(false)
-                || candidate.time_shift_buffer_depth.is_some()
-        })
-    {
+    if candidates.iter().any(|candidate| {
+        candidate.byte_range.is_some()
+            || candidate.availability_time_complete == Some(false)
+            || candidate.time_shift_buffer_depth.is_some()
+    }) {
         return Err(DashError::UnsupportedAddressing);
     }
+    let value = candidates
+        .iter()
+        .filter(|candidate| !candidate.url.trim().is_empty())
+        .enumerate()
+        .min_by_key(|(index, candidate)| {
+            (
+                candidate.priority.unwrap_or(1),
+                std::cmp::Reverse(candidate.weight.unwrap_or(1)),
+                *index,
+            )
+        })
+        .map(|(_, candidate)| candidate.url.trim());
+    let Some(value) = value else {
+        return Ok(base_url);
+    };
 
     let resolved = base_url
         .join(value)
@@ -4248,6 +4247,25 @@ mod tests {
             dynamic.server_now, http_date,
             "a direct value outside the bounded skew must not replace the HTTP Date clock"
         );
+    }
+
+    #[test]
+    fn base_url_alternates_are_ordered_by_priority_and_weight() {
+        let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:dvb="urn:dvb:dash:dash-extensions:2014-1" type="static" mediaPresentationDuration="PT2S">
+  <BaseURL dvb:priority="5">low/</BaseURL>
+  <BaseURL dvb:priority="1">high/</BaseURL>
+  <BaseURL dvb:priority="1" dvb:weight="9">heavy/</BaseURL>
+  <Period duration="PT2S"/>
+</MPD>"#;
+        let parsed = broadcast_dash::Mpd::parse_with(
+            mpd.as_bytes(),
+            &broadcast_dash::limits::Limits::for_profile(broadcast_core::Profile::Embedded),
+        )
+        .expect("multi-CDN MPD parses");
+        let base = Url::parse("https://origin.example.test/path/manifest.mpd").expect("base URL");
+        let resolved = resolve_base_url(base, &parsed.base_urls)
+            .expect("alternates resolve by priority and weight");
+        assert_eq!(resolved.as_str(), "https://origin.example.test/path/heavy/");
     }
 
     #[test]

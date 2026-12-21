@@ -3704,9 +3704,8 @@ video.m3u8
             .user_agent("Grab-Manifest-Test/1.0")
             .build()
             .expect("build primary client");
-        let emulated =
-            crate::download_emulation::EmulatedClient::new(None, Some(jar), None, None)
-                .expect("build the emulated client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, Some(jar), None, None)
+            .expect("build the emulated client");
 
         let result = fetch_manifest_once_with_options(
             &primary,

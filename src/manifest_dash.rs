@@ -4553,6 +4553,40 @@ mod tests {
         );
     }
 
+    fn sidx_box(first_offset: u32, entries: &[(u32, u32)]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&0u32.to_be_bytes()); // version + flags
+        payload.extend_from_slice(&1u32.to_be_bytes()); // reference_ID
+        payload.extend_from_slice(&1000u32.to_be_bytes()); // timescale
+        payload.extend_from_slice(&0u32.to_be_bytes()); // earliest_presentation_time
+        payload.extend_from_slice(&first_offset.to_be_bytes());
+        payload.extend_from_slice(&0u16.to_be_bytes()); // reserved
+        payload.extend_from_slice(&u16::try_from(entries.len()).expect("entries").to_be_bytes());
+        for (size, duration) in entries {
+            payload.extend_from_slice(&size.to_be_bytes()); // reference_type 0
+            payload.extend_from_slice(&duration.to_be_bytes());
+            payload.extend_from_slice(&0u32.to_be_bytes()); // SAP
+        }
+        let mut output = Vec::new();
+        let size = u32::try_from(8 + payload.len()).expect("box size");
+        output.extend_from_slice(&size.to_be_bytes());
+        output.extend_from_slice(b"sidx");
+        output.extend_from_slice(&payload);
+        output
+    }
+
+    #[test]
+    fn segment_index_references_become_absolute_byte_ranges() {
+        let index = sidx_box(10, &[(100, 4), (200, 4)]);
+        let index_start = 1000_u64;
+        let ranges = media_ranges_from_sidx(&index, index_start).expect("sidx expands");
+        let first = index_start + u64::try_from(index.len()).expect("len") + 10;
+        assert_eq!(ranges.len(), 2);
+        assert_eq!((ranges[0].offset, ranges[0].length), (first, 100));
+        assert_eq!((ranges[1].offset, ranges[1].length), (first + 100, 200));
+        assert!(media_ranges_from_sidx(b"not a box", 0).is_err());
+    }
+
     #[test]
     fn direct_utc_timing_sets_the_availability_clock() {
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"

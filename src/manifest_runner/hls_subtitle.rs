@@ -242,6 +242,7 @@ pub(super) fn playlist_path(staging: &Path) -> PathBuf {
 
 /// Fetch and publish a complete local subtitle playlist while media resources
 /// continue to arrive through the incremental video/audio workers.
+#[expect(clippy::too_many_arguments)]
 pub(super) async fn fetch(
     client: reqwest::Client,
     resource_retry_client: Option<reqwest::Client>,

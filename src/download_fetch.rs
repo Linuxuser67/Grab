@@ -30,11 +30,10 @@ pub(crate) fn backoff_delay(failures: u32) -> Duration {
 /// Forward a parseable Last-Modified header to the pump (at most one per HTTP response).
 fn send_last_modified(
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
-    resp: &reqwest::Response,
+    resp: &DirectResponse,
 ) {
-    if let Some(v) = resp.headers().get(reqwest::header::LAST_MODIFIED)
-        && let Ok(s) = v.to_str()
-        && let Ok(t) = httpdate::parse_http_date(s)
+    if let Some(v) = resp.last_modified()
+        && let Ok(t) = httpdate::parse_http_date(v)
     {
         tx.send(EngineMsg::LastModified(t)).ok();
     }
@@ -45,17 +44,9 @@ fn send_last_modified(
 /// response carries a new validator generation — not on 206 resume hits
 /// where the validator is already known (a mid-download change must not
 /// poison the stored value). The handler overwrites any stale validator.
-fn send_validator(tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>, resp: &reqwest::Response) {
-    let etag = resp
-        .headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    let last_modified = resp
-        .headers()
-        .get(reqwest::header::LAST_MODIFIED)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+fn send_validator(tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>, resp: &DirectResponse) {
+    let etag = resp.etag().map(str::to_string);
+    let last_modified = resp.last_modified().map(str::to_string);
     // Only report if at least one validator is present; absent headers
     // leave any stored validator alone (don't clear on a bare response).
     if etag.is_some() || last_modified.is_some() {
@@ -92,6 +83,9 @@ pub(crate) struct FetchCtx {
     pub(crate) user_agent: String,
     /// Browser-provided source page; absent for manually pasted links.
     pub(crate) referer: Option<String>,
+    /// One-shot browser-fingerprint retry for a request a bot filter rejected
+    /// (403/429). Built once the attempt's jar and UA are final.
+    pub(crate) emulated: Option<crate::download_emulation::EmulatedClient>,
     pub(crate) timeout: Duration,
     pub(crate) tx: tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     /// Session validator for If-Range: ETag preferred, Last-Modified fallback.
@@ -386,6 +380,19 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
             }
         }
     }
+    // Browser-fingerprint retry for a direct transfer a bot filter rejects.
+    // Built after the jar and UA are final so the retry carries the attempt's
+    // cookies and source context; a proxy failure just leaves the retry off.
+    let emulated = {
+        let proxy = ctx.opts.proxy_config().ok().flatten();
+        crate::download_emulation::EmulatedClient::new(
+            proxy.as_ref(),
+            ctx.cookies.clone(),
+            Some(&ctx.user_agent),
+            ctx.referer_context(),
+        )
+    };
+    ctx.emulated = emulated;
     match mode {
         StartMode::Single => {
             let mut claim = match DestinationClaim::capture(&ctx.dest).await {
@@ -408,15 +415,7 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
                 single_loop(&ctx, &mut tries, None, &mut claim).await;
                 return;
             }
-            match probe_ranges(
-                &ctx.guarded_client,
-                &ctx.url,
-                &ctx.user_agent,
-                ctx.referer_context(),
-                timeout,
-            )
-            .await
-            {
+            match probe_ranges(&ctx, timeout).await {
                 Ok((total, validator)) => {
                     // The probe captured the session validator before any worker started.
                     // Persist it for cross-session resume, and use it for If-Range.
@@ -1028,15 +1027,13 @@ async fn attempt_once(
                 req = req.header("If-Range", v);
             }
         }
-        let resp = execute_with_timeout(&ctx.guarded_client, req, ctx.timeout)
+        let resp = execute_with_timeout(ctx, req, ctx.timeout)
             .await
             .map_err(AttemptFail::Retryable)?;
         let status = resp.status();
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
             let claimed = resp
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|value| value.to_str().ok())
+                .content_range()
                 .and_then(parse_content_range)
                 .and_then(|range| match range {
                     ParsedContentRange::Unsatisfied { complete_length } => Some(complete_length),
@@ -1079,17 +1076,13 @@ async fn attempt_once(
                     ctx.referer_context(),
                 );
                 if let Ok(hresp) =
-                    execute_with_timeout(&ctx.guarded_client, hreq, ctx.timeout).await
+                    execute_with_timeout(ctx, hreq, ctx.timeout).await
                 {
                     let (_, etag, last_modified) = response_validators(&hresp);
                     // HEAD responses carry no body: hyper zeroes the decoded
                     // length, so read the raw Content-Length header instead
                     // of Response::content_length().
-                    let head_length = hresp
-                        .headers()
-                        .get(reqwest::header::CONTENT_LENGTH)
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|text| text.trim().parse::<u64>().ok());
+                    let head_length = hresp.declared_length();
                     already_complete = hresp.status().is_success()
                         && head_length == Some(start)
                         && ctx.if_range.get().is_none_or(|session| {
@@ -1158,10 +1151,7 @@ async fn attempt_once(
             }
             // A 206 must start at our requested offset; accepting another range
             // would splice unrelated bytes into the owned partial file.
-            let cr = resp
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|v| v.to_str().ok());
+            let cr = resp.content_range();
             if !accepts_content_range(cr, start, expected_total) {
                 return Err(AttemptFail::Retryable(gettext(
                     "Server returned an unexpected range",
@@ -1170,9 +1160,7 @@ async fn attempt_once(
         }
         let total = response_total(
             resp.content_length(),
-            resp.headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|v| v.to_str().ok()),
+            resp.content_range(),
             partial,
             start,
         );
@@ -1216,9 +1204,7 @@ async fn attempt_once(
 
         if !partial
             && let Some(name) = resp
-                .headers()
-                .get(reqwest::header::CONTENT_DISPOSITION)
-                .and_then(|v| v.to_str().ok())
+                .content_disposition()
                 .and_then(filename_from_content_disposition)
         {
             ctx.tx.send(EngineMsg::SuggestName(name)).ok();
@@ -1226,7 +1212,7 @@ async fn attempt_once(
         let mut downloaded = if partial { start } else { 0 };
         ctx.tx.send(progress_msg(downloaded, total)).ok();
         ensure_declared_free_space(total, downloaded, &ctx.dest)?;
-        let mut stream = resp.bytes_stream();
+        let mut stream = resp.into_body_stream();
         let mut pace_state = PaceState::new();
         let mut last_sent = Instant::now();
         let mut last_destination_check = Instant::now();
@@ -1949,12 +1935,12 @@ mod request_referer_tests {
                 target: &target,
             }),
         );
-        let response = super::execute_with_timeout(
-            &guarded_client,
-            request,
+        let response = tokio::time::timeout(
             std::time::Duration::from_secs(3),
+            guarded_client.execute(request.build().expect("build request")),
         )
         .await
+        .expect("redirect within the timeout")
         .expect("follow safe redirect");
         assert!(response.status().is_success());
 
@@ -2072,20 +2058,220 @@ pub(crate) fn stamp_request(
     req
 }
 
+/// One direct-download response from either HTTP client: the guarded reqwest
+/// attempt, or its one-shot browser-fingerprint retry.
+enum DirectResponse {
+    Reqwest(reqwest::Response),
+    Emulated(primp::Response),
+}
+
+type DirectBodyStream = futures_util::stream::BoxStream<'static, Result<bytes::Bytes, String>>;
+
+impl DirectResponse {
+    fn status(&self) -> reqwest::StatusCode {
+        match self {
+            Self::Reqwest(response) => response.status(),
+            Self::Emulated(response) => response.status(),
+        }
+    }
+
+    fn content_length(&self) -> Option<u64> {
+        match self {
+            Self::Reqwest(response) => response.content_length(),
+            Self::Emulated(response) => response.content_length(),
+        }
+    }
+
+    /// Raw `Content-Length` header: HEAD responses carry no body, so the
+    /// decoded length is zero even when the header declares the object size.
+    fn declared_length(&self) -> Option<u64> {
+        match self {
+            Self::Reqwest(response) => response
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|text| text.trim().parse::<u64>().ok()),
+            Self::Emulated(response) => response
+                .headers()
+                .get(primp::header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|text| text.trim().parse::<u64>().ok()),
+        }
+    }
+
+    fn content_range(&self) -> Option<&str> {
+        match self {
+            Self::Reqwest(response) => response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok()),
+            Self::Emulated(response) => response
+                .headers()
+                .get(primp::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok()),
+        }
+    }
+
+    fn content_disposition(&self) -> Option<&str> {
+        match self {
+            Self::Reqwest(response) => response
+                .headers()
+                .get(reqwest::header::CONTENT_DISPOSITION)
+                .and_then(|value| value.to_str().ok()),
+            Self::Emulated(response) => response
+                .headers()
+                .get(primp::header::CONTENT_DISPOSITION)
+                .and_then(|value| value.to_str().ok()),
+        }
+    }
+
+    fn etag(&self) -> Option<&str> {
+        match self {
+            Self::Reqwest(response) => response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok()),
+            Self::Emulated(response) => response
+                .headers()
+                .get(primp::header::ETAG)
+                .and_then(|value| value.to_str().ok()),
+        }
+    }
+
+    fn last_modified(&self) -> Option<&str> {
+        match self {
+            Self::Reqwest(response) => response
+                .headers()
+                .get(reqwest::header::LAST_MODIFIED)
+                .and_then(|value| value.to_str().ok()),
+            Self::Emulated(response) => response
+                .headers()
+                .get(primp::header::LAST_MODIFIED)
+                .and_then(|value| value.to_str().ok()),
+        }
+    }
+
+    fn into_body_stream(self) -> DirectBodyStream {
+        match self {
+            Self::Reqwest(response) => Box::pin(
+                response
+                    .bytes_stream()
+                    .map(|chunk| chunk.map_err(|error| error.to_string())),
+            ),
+            Self::Emulated(response) => Box::pin(
+                response
+                    .bytes_stream()
+                    .map(|chunk| chunk.map_err(|error| error.to_string())),
+            ),
+        }
+    }
+}
+
+/// The parts of a built direct request the one-shot retry must repeat exactly:
+/// URL, method, and the Range/If-Range validators.
+struct DirectRetry {
+    url: url::Url,
+    head: bool,
+    range: Option<String>,
+    if_range: Option<String>,
+}
+
+impl DirectRetry {
+    fn from_request(request: &reqwest::Request) -> Option<Self> {
+        let head = request.method() == reqwest::Method::HEAD;
+        if !head && request.method() != reqwest::Method::GET {
+            return None;
+        }
+        let header = |name: reqwest::header::HeaderName| {
+            request
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        Some(Self {
+            url: request.url().clone(),
+            head,
+            range: header(reqwest::header::RANGE),
+            if_range: header(reqwest::header::IF_RANGE),
+        })
+    }
+
+    async fn send(
+        &self,
+        emulated: &crate::download_emulation::EmulatedClient,
+        timeout: Duration,
+    ) -> Result<primp::Response, String> {
+        let mut request = if self.head {
+            emulated.head_request(&self.url, true)
+        } else {
+            emulated.request(&self.url, true)
+        };
+        if let Some(range) = &self.range {
+            request = request.header(primp::header::RANGE, range.as_str());
+        }
+        if let Some(if_range) = &self.if_range {
+            request = request.header(primp::header::IF_RANGE, if_range.as_str());
+        }
+        emulated.send(request, &self.url, timeout).await
+    }
+}
+
+/// A retryable direct status: worth adopting the emulated response so the
+/// caller's ordinary retry logic sees it instead of the rejected one.
+fn is_retryable_direct_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+}
+
 /// Execute a stamped request under a timeout, following redirects manually
 /// with the DNS policy paired in `GuardedClient`, so source headers are
-/// stripped on any origin change.
+/// stripped on any origin change. A 403/429 is retried once with a browser
+/// fingerprint (same URL, Range and If-Range, the attempt's cookies).
 async fn execute_with_timeout(
-    guarded_client: &crate::download_net::GuardedClient,
+    ctx: &FetchCtx,
     req: reqwest::RequestBuilder,
     timeout: Duration,
-) -> Result<reqwest::Response, String> {
+) -> Result<DirectResponse, String> {
     let built = req.build().map_err(|e| e.to_string())?;
-    match tokio::time::timeout(timeout, guarded_client.execute(built)).await {
-        Ok(Ok(response)) => Ok(response),
-        Ok(Err(error)) => Err(error),
-        Err(_) => Err(gettext("Connection timed out")),
+    let retry = DirectRetry::from_request(&built);
+    let response = match tokio::time::timeout(timeout, ctx.guarded_client.execute(built)).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => return Err(error),
+        Err(_) => return Err(gettext("Connection timed out")),
+    };
+    if matches!(
+        response.status(),
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+    ) && let Some(emulated) = ctx.emulated.as_ref()
+        && let Some(retry) = retry
+    {
+        tracing::debug!(
+            url = %retry.url,
+            "retrying rejected direct request with a browser fingerprint"
+        );
+        match retry.send(emulated, timeout).await {
+            Ok(emulated_response)
+                if emulated_response.status().is_success()
+                    || is_retryable_direct_status(emulated_response.status()) =>
+            {
+                return Ok(DirectResponse::Emulated(emulated_response));
+            }
+            Ok(emulated_response) => {
+                // Never replace the guarded attempt's response with a worse
+                // one: the emulated client does not follow redirects.
+                tracing::debug!(
+                    status = emulated_response.status().as_u16(),
+                    "browser-fingerprint direct retry was rejected too"
+                );
+            }
+            Err(error) => {
+                tracing::debug!(error = %error, "browser-fingerprint direct retry failed");
+            }
+        }
     }
+    Ok(DirectResponse::Reqwest(response))
 }
 
 /// True when the response proves the object changed, or cannot prove it
@@ -2217,25 +2403,17 @@ pub(crate) fn unknown_total_reserve(downloaded: u64) -> u64 {
 /// Extract the validator from a response: strong ETag preferred, Last-Modified
 /// fallback. Weak ETags are skipped (never valid for If-Range).
 /// Returns the If-Range value to send.
-fn response_validator(resp: &reqwest::Response) -> Option<String> {
+fn response_validator(resp: &DirectResponse) -> Option<String> {
     response_validators(resp).0
 }
 
 /// Extract both validators from a response for persistence.
 /// Returns (if_range_value, etag, last_modified).
 fn response_validators(
-    resp: &reqwest::Response,
+    resp: &DirectResponse,
 ) -> (Option<String>, Option<String>, Option<String>) {
-    let etag = resp
-        .headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    let last_modified = resp
-        .headers()
-        .get(reqwest::header::LAST_MODIFIED)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+    let etag = resp.etag().map(str::to_string);
+    let last_modified = resp.last_modified().map(str::to_string);
     // If-Range value: strong ETag preferred, Last-Modified fallback.
     let if_range = etag
         .as_deref()
@@ -2248,25 +2426,19 @@ fn response_validators(
 /// One `Range: bytes=0-0` round trip: proves range support AND yields the total. Any error falls back to single-stream.
 /// Returns the total and the validators for persistence.
 async fn probe_ranges(
-    guarded_client: &crate::download_net::GuardedClient,
-    url: &str,
-    user_agent: &str,
-    referer_context: Option<crate::referrer::RefererContext<'_>>,
+    ctx: &FetchCtx,
     timeout: Duration,
 ) -> Result<(u64, crate::engine_msg::ValidatorInfo), String> {
     let req = stamp_request(
-        guarded_client.get(url).header("Range", "bytes=0-0"),
-        user_agent,
-        referer_context,
+        ctx.guarded_client.get(&ctx.url).header("Range", "bytes=0-0"),
+        &ctx.user_agent,
+        ctx.referer_context(),
     );
-    let resp = execute_with_timeout(guarded_client, req, timeout).await?;
+    let resp = execute_with_timeout(ctx, req, timeout).await?;
     if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
         return Err(gettext("Range requests not supported"));
     }
-    let value = resp
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok());
+    let value = resp.content_range();
     let total = value
         .and_then(parse_content_range)
         .and_then(|range| match range {
@@ -2393,7 +2565,7 @@ pub(crate) async fn fetch_piece(
             builder = builder.header("If-Range", v);
         }
         let req = stamp_request(builder, &ctx.user_agent, ctx.referer_context());
-        let resp = match execute_with_timeout(&ctx.guarded_client, req, timeout).await {
+        let resp = match execute_with_timeout(ctx, req, timeout).await {
             Ok(r) => r,
             Err(e) => {
                 last_err = Retryable(e);
@@ -2426,10 +2598,7 @@ pub(crate) async fn fetch_piece(
                 return Err(Changed(gettext("File changed on server")));
             }
         }
-        let cr = resp
-            .headers()
-            .get(reqwest::header::CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok());
+        let cr = resp.content_range();
         match parse_content_range(cr.unwrap_or_default()) {
             Some(ParsedContentRange::Satisfied {
                 first_byte,
@@ -2462,7 +2631,7 @@ pub(crate) async fn fetch_piece(
             }
         }
         let mut body = Vec::with_capacity((end - start + 1).min(2 * piece_len(total)) as usize);
-        let mut stream = resp.bytes_stream();
+        let mut stream = resp.into_body_stream();
         // Silence deadline, not a total one: slow-but-progressing pieces survive, stalled ones fail after 10x timeout.
         let quiet_limit = timeout.saturating_mul(10);
         let mut last_progress = Instant::now();
@@ -2619,6 +2788,7 @@ mod destination_ownership_tests {
             handoff_captions: Vec::new(),
             opts: DownloadOptions::default(),
             cookies: None,
+            emulated: None,
             user_agent: DEFAULT_USER_AGENT.to_string(),
             referer: None,
             timeout: Duration::from_secs(3),
@@ -3401,6 +3571,7 @@ mod signed_query_fresh_download_tests {
                 ..Default::default()
             },
             cookies: None,
+            emulated: None,
             user_agent: "Grab-Test-UA".to_string(),
             referer: None,
             timeout: Duration::from_secs(3),

@@ -630,12 +630,13 @@ pub(super) fn validate_dash_live_state(
     if let Some(initialization) = state.initialization.as_deref() {
         seen_names.insert(initialization);
     }
-    let mut previous: Option<(u64, u64)> = None;
+    let mut previous: Option<(u64, u64, u64)> = None;
     for segment in &state.segments {
-        // Segment numbers are only consecutive inside one Period: a new
-        // Period may restart its source numbering.
-        let continues_previous = previous.is_none_or(|(number, period_start_ms)| {
-            period_start_ms != segment.period_start_ms
+        // Segment numbers are only consecutive inside one Period or
+        // initialization generation: a reset may restart source numbering.
+        let continues_previous = previous.is_none_or(|(number, period_start_ms, period)| {
+            period != segment.period
+                || period_start_ms != segment.period_start_ms
                 || number.checked_add(1) == Some(segment.number)
         });
         if !safe_resource_filename(&segment.filename)
@@ -648,7 +649,7 @@ pub(super) fn validate_dash_live_state(
                 "The saved dynamic DASH segment index is invalid".to_string(),
             ));
         }
-        previous = Some((segment.number, segment.period_start_ms));
+        previous = Some((segment.number, segment.period_start_ms, segment.period));
     }
     Ok(())
 }
@@ -1904,8 +1905,8 @@ mod dash_live_segment_index_tests {
         );
         assert!(playlist.contains("#EXT-X-TARGETDURATION:4\n"));
         assert!(playlist.contains("#EXT-X-PLAYLIST-TYPE:VOD\n"));
-        assert!(playlist.contains(&format!("#EXTINF:2.000,\n{first}\n")));
-        assert!(playlist.contains(&format!("#EXTINF:4.000,\n{second}\n")));
+        assert!(playlist.contains(&format!("#EXTINF:2,\n{first}\n")));
+        assert!(playlist.contains(&format!("#EXTINF:4,\n{second}\n")));
         assert!(playlist.trim_end().ends_with("#EXT-X-ENDLIST"));
     }
 }

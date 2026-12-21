@@ -723,7 +723,6 @@ pub(crate) fn parse_dash_manifest_at(
         // The typed MPD model has no MPD-level ContentProtection field, so
         // any such element anywhere fails closed at the byte level.
         || has_content_protection_tag(body.as_bytes())
-        || (is_dynamic && mpd.periods.len() != 1)
     {
         return Err(DashError::UnsupportedPresentation);
     }
@@ -2785,6 +2784,21 @@ fn expand_dynamic_template(
     };
     let window_start_ticks =
         duration_to_ticks(elapsed.saturating_sub(window_depth), template.timescale)?;
+    // A Period that ended before the live window opened contributes nothing;
+    // its media is either already captured or gone. A period with a known
+    // duration also bounds segment generation so an MPD that still lists it
+    // cannot advertise phantom segments past its end.
+    let period_end_ticks = if template.period_duration.is_zero() {
+        None
+    } else {
+        Some(duration_to_ticks(template.period_duration, template.timescale)?)
+    };    if period_end_ticks.is_some_and(|end| window_start_ticks >= end) {
+        return Err(DashError::NoAvailableSegments);
+    }
+    let elapsed_ticks = match period_end_ticks {
+        Some(end) => elapsed_ticks.min(end),
+        None => elapsed_ticks,
+    };
     let segments = dynamic_segment_times(template, elapsed_ticks, window_start_ticks)?;
 
     let mut resources =
@@ -6089,7 +6103,9 @@ mod tests {
             .filter(|resource| resource.kind == DashResourceKind::Segment)
             .collect::<Vec<_>>();
         assert!(
-            segments.iter().any(|segment| segment.period_start == Duration::ZERO)
+            segments
+                .iter()
+                .any(|segment| segment.period_start == Duration::ZERO)
                 && segments
                     .iter()
                     .any(|segment| segment.period_start == Duration::from_secs(20)),
@@ -6102,6 +6118,34 @@ mod tests {
                 .and_then(|segment| segment.duration),
             Some(Duration::from_secs(4)),
             "resources carry their nominal duration"
+        );
+
+        // Once the first Period leaves the live window, only the retained
+        // Period contributes, and it never generates segments past its end.
+        let expired = parse_dash_manifest_at(
+            BASE_URL,
+            body,
+            std::time::UNIX_EPOCH + Duration::from_secs(60),
+        )
+        .expect("an expired Period stays parseable");
+        let expired_plan =
+            plan_dash_representation(&expired, &expired.video_representations[0].live_key)
+                .expect("only the retained Period expands");
+        assert_eq!(
+            expired_plan
+                .resources
+                .iter()
+                .filter(|resource| resource.kind == DashResourceKind::Initialization)
+                .count(),
+            1,
+            "an expired Period contributes no initialization"
+        );
+        assert!(
+            expired_plan
+                .resources
+                .iter()
+                .all(|resource| resource.period_start == Duration::from_secs(20)),
+            "every retained resource belongs to the current Period"
         );
     }
 

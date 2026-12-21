@@ -3131,6 +3131,14 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
         "the first Period keeps its own initialization generation"
     );
 
+    // Resume the retired capture from disk before the next Period arrives.
+    let (mut track, _) =
+        load_dash_live_track(&representation_key, &video_dir, Some(&reset), "video-track.mp4")
+            .await
+            .expect("restore the retired journal across a Period boundary");
+    assert!(track.state.destination_retired);
+    assert_eq!(track.state.segments.len(), after_switch);
+
     assert_eq!(
         apply_dash_live_snapshot(&transfer, &reset, &mut track, &mut abort, 0)
             .await

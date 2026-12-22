@@ -1010,9 +1010,10 @@ pub(crate) fn parse_dash_manifest(
 /// narrowed to one byte range by `BaseURL@byteRange`. Single-file assets are
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
 /// period-continuity signaling, stable adaptation/representation IDs, and contiguous timing.
-/// Static single-Period WebM is supported. DRM, XLink, adaptation-set
-/// Subset/Preselection combinations, BaseURL-level availability signalling,
-/// and live or multi-Period WebM remain on yt-dlp fallback.
+/// Static single-Period WebM and low-latency dynamic WebM are supported. DRM,
+/// XLink, adaptation-set Subset/Preselection combinations, BaseURL-level
+/// availability signalling, and complete or multi-Period WebM remain on
+/// yt-dlp fallback.
 /// `ContentSteering` is deliberately ignored: the presentation's own BaseURL
 /// stays the only authority, matching the HLS pathway policy.
 ///
@@ -1441,15 +1442,6 @@ pub(crate) fn parse_dash_manifest_at(
 
                 let common = broadcast_dash::inherit::effective_common(adaptation, representation);
                 let mime_type = common.mime_type.clone();
-                // WebM is handled by the MP4-oriented live journal only for
-                // static single-Period presentations; keep live and
-                // multi-Period WebM on the yt-dlp fallback.
-                let unsupported_webm = is_webm_mime_type(mime_type.as_deref())
-                    && (is_dynamic || mpd.periods.len() > 1);
-                if unsupported_webm {
-                    continue;
-                }
-
                 let kind = track_kind(
                     representation.common.mime_type.as_deref(),
                     mime_type.as_deref(),
@@ -1460,6 +1452,22 @@ pub(crate) fn parse_dash_manifest_at(
                 let Some(kind) = kind else {
                     continue;
                 };
+                // WebM is handled by the live journal only for low-latency
+                // media: static single-Period WebM keeps its whole-file path,
+                // and complete or multi-Period WebM stays on the yt-dlp
+                // fallback.
+                if is_webm_mime_type(mime_type.as_deref())
+                    && (mpd.periods.len() > 1
+                        || (is_dynamic
+                            && !(matches!(kind, DashTrackKind::Video | DashTrackKind::Audio)
+                                && low_latency::template_is_low_latency(
+                                    period,
+                                    adaptation,
+                                    representation,
+                                ))))
+                {
+                    continue;
+                }
                 let is_main = representation_is_main
                     || adaptation.roles.iter().any(|role| {
                         role.scheme_id_uri == DASH_ROLE_SCHEME
@@ -1484,8 +1492,11 @@ pub(crate) fn parse_dash_manifest_at(
                         .ok_or(DashError::Parse)?
                         .segment_list_presentation_time_offset
                         .unwrap_or(0),
-                    &mut retained_addressing,
                 )?;
+                retained_addressing = retained_addressing
+                    .checked_add(retained_addressing_bytes(&addressing))
+                    .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
+                    .ok_or(DashError::LimitExceeded)?;
                 let base_url_offset = effective_base_url_availability_offset(
                     [
                         mpd.base_urls.as_slice(),
@@ -2704,7 +2715,6 @@ fn effective_addressing(
     period_duration: Duration,
     is_dynamic: bool,
     segment_list_presentation_time_offset: u64,
-    retained_total: &mut usize,
 ) -> Result<DashAddressing, DashError> {
     use broadcast_dash::inherit::{SegmentInfo, resolve_segment_info};
 
@@ -2788,10 +2798,6 @@ fn effective_addressing(
         // The enum is non-exhaustive: a future kind stays on fallback.
         _ => return Err(DashError::UnsupportedAddressing),
     };
-    *retained_total = retained_total
-        .checked_add(retained_addressing_bytes(&addressing))
-        .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
-        .ok_or(DashError::LimitExceeded)?;
     Ok(addressing)
 }
 

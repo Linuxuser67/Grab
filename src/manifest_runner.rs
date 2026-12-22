@@ -4809,7 +4809,18 @@ async fn finalize_manifest_download(
         Tracks::Dash { video, audio, .. } => (None, None, Some(video.as_ref()), audio.as_deref()),
         Tracks::DashLiveOffline { .. } => (None, None, None, None),
     };
-    let video_demuxer = if destination_parts {
+    // A resumed live-DASH finish keeps no representation plan, so the staged
+    // bytes are the only container record: Matroska starts with the EBML
+    // signature. Everything else keeps its planned or extension-based demuxer.
+    let offline_dash = matches!(&tracks, Tracks::DashLiveOffline { .. });
+    let video_offline_matroska = offline_dash && is_matroska_input(&video_input).await;
+    let audio_offline_matroska = match audio_input.as_deref() {
+        Some(path) if offline_dash => is_matroska_input(path).await,
+        _ => false,
+    };
+    let video_demuxer = if video_offline_matroska {
+        Some("matroska")
+    } else if destination_parts {
         Some(destination_part_demuxer(
             TrackKind::Video,
             video_hls_plan,
@@ -4821,6 +4832,7 @@ async fn finalize_manifest_download(
         Some(local_mux_input_demuxer(&video_input))
     };
     let audio_demuxer = match audio_input.as_deref() {
+        Some(_) if audio_offline_matroska => Some("matroska"),
         Some(_) if destination_parts => Some(destination_part_demuxer(
             TrackKind::Audio,
             audio_hls_plan,
@@ -7379,6 +7391,21 @@ fn local_mux_input_demuxer(path: &Path) -> &'static str {
     }
 }
 
+/// Whether a staged input starts with the EBML signature (Matroska/WebM).
+///
+/// A resumed live-DASH finish has no representation plan left, so the bytes
+/// are the only container record. The read is bounded to the four-byte magic.
+async fn is_matroska_input(path: &Path) -> bool {
+    const EBML_MAGIC: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
+    use tokio::io::AsyncReadExt as _;
+
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return false;
+    };
+    let mut magic = [0_u8; 4];
+    file.read_exact(&mut magic).await.is_ok() && magic == EBML_MAGIC
+}
+
 /// Append one local mux input with its demuxer pinned and only the `file`
 /// protocol allowed. FFmpeg otherwise probes the content, so hostile media
 /// detected as HLS/concat could open network URLs outside the guarded
@@ -8788,6 +8815,43 @@ printf '11.400000000\n'
         assert_eq!(
             destination_part_demuxer(TrackKind::Video, None, Some(&mp4_plan)),
             "mov"
+        );
+
+        let ll_body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT1S" timeShiftBufferDepth="PT20S"><Period start="PT0S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentTemplate timescale="1" startNumber="1" duration="4" initialization="init.webm" media="seg-$Number$.webm" availabilityTimeOffset="4" availabilityTimeComplete="false"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+        let ll_dash = crate::manifest::dash::parse_dash_manifest_at(
+            "https://cdn.example.test/manifest.mpd",
+            ll_body,
+            std::time::UNIX_EPOCH + Duration::from_secs(120),
+        )
+        .expect("LL WebM DASH should parse");
+        let ll_plan = crate::manifest::dash::plan_dash_representation(
+            &ll_dash,
+            &ll_dash.video_representations[0].live_key,
+        )
+        .expect("LL WebM representation should expand");
+        assert!(ll_plan.low_latency);
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, None, Some(&ll_plan)),
+            "matroska"
+        );
+    }
+
+    #[tokio::test]
+    async fn matroska_input_is_identified_by_its_bounded_ebml_header() {
+        let directory = tempfile::tempdir().expect("create demuxer sniff directory");
+        let webm = directory.path().join("video-part");
+        let mp4 = directory.path().join("audio-part");
+        tokio::fs::write(&webm, b"\x1a\x45\xdf\xa3\x00\x00")
+            .await
+            .expect("write an EBML header");
+        tokio::fs::write(&mp4, b"\x00\x00\x00\x18ftypiso6")
+            .await
+            .expect("write an MP4 header");
+        assert!(is_matroska_input(&webm).await);
+        assert!(!is_matroska_input(&mp4).await);
+        assert!(
+            !is_matroska_input(&directory.path().join("missing")).await,
+            "a missing part keeps the previous MP4 default"
         );
     }
 

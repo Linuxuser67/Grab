@@ -25,8 +25,8 @@ is introduced.
   network `UTCTiming`, one-shot browser-fingerprint retry for manifests,
   resources, direct transfers and the direct-resource probe, one shared lookup
   deadline, and a capped HLS probe prefix.
-- **Containers**: MP4 and MPEG-TS; static single-Period WebM is muxed as
-  Matroska.
+- **Containers**: MP4 and MPEG-TS; WebM is muxed as Matroska (static
+  single-Period presentations and low-latency live captures).
 - **Subtitles**: fragmented-MP4 WVTT and STPP extraction within their bounded
   profiles, plus bounded WebM/Matroska `S_TEXT/WEBVTT` extraction (static
   single-Period presentations; other Matroska subtitle codecs stay on fallback).

@@ -4,10 +4,10 @@ version = "6.7.1-beta.10"
 edition = "2024"
 # Keep in sync with the Flatpak SDK's rust-stable extension: release builds
 # must use an extension that ships at least this Rust. The 26.08 extension
-# ships 1.98.0, which cannot compile typed-builder 0.24 (required by
-# yt-dlp 2.11.1), so the release SDK has to move with this MSRV.
+# ships 1.98.0, which cannot compile yt-dlp 2.11 (its `!` type and
+# typed-builder 0.24 need 1.100), so the release SDK has to move with this MSRV.
 # CI compiles with both latest stable and this MSRV.
-rust-version = "1.99"
+rust-version = "1.100"
 description = "A GNOME download manager (GTK 4 / libadwaita, reqwest backend)"
 license = "GPL-3.0-only"
 
@@ -85,7 +85,7 @@ librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
 gettext-rs = "0.9"
 # Video-page extraction (YouTube etc). Use the crate's tiered Moka + Redb
 # metadata cache; Grab scopes entries to the full extraction identity.
-# 2.11.x pulls typed-builder 0.24, which the 1.99 MSRV toolchain accepts.
+# 2.11.x pulls typed-builder 0.24, which the 1.100 MSRV toolchain accepts.
 yt-dlp = { version = ">=2.10.1, <2.11.2", default-features = false, features = ["rustls", "cache-memory", "cache-redb"] }
 libc = "0.2"
 # Keep the PSL snapshot explicit: its rules change cookie-domain validation.

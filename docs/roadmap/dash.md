@@ -28,7 +28,8 @@ is introduced.
 - **Containers**: MP4 and MPEG-TS; static single-Period WebM is muxed as
   Matroska.
 - **Subtitles**: fragmented-MP4 WVTT and STPP extraction within their bounded
-  profiles.
+  profiles, plus bounded WebM/Matroska `S_TEXT/WEBVTT` extraction (static
+  single-Period presentations; other Matroska subtitle codecs stay on fallback).
 - **Content steering**: deliberately ignored. The presentation's own BaseURL is
   authoritative; steering only reprioritizes redundant pathways for playback.
 - **Bitstream switching**: deliberately ignored. `BitstreamSwitching` /

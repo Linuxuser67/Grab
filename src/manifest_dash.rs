@@ -2598,20 +2598,29 @@ fn track_kind(
     let content_type = representation_content_type.or(adaptation_content_type);
     let mime_type = representation_mime_type.or(adaptation_mime_type);
 
-    if content_type == Some("video") || mime_type.is_some_and(|mime| mime.starts_with("video/")) {
+    if content_type == Some("text") && codecs.is_some_and(has_webvtt_codec) {
+        // A WebM presentation may declare its subtitle AdaptationSet with the
+        // presentation's WebM MIME type; the text content type is explicit.
+        Some(DashTrackKind::Subtitle)
+    } else if content_type == Some("video")
+        || mime_type.is_some_and(|mime| mime.starts_with("video/"))
+    {
         Some(DashTrackKind::Video)
     } else if content_type == Some("audio")
         || mime_type.is_some_and(|mime| mime.starts_with("audio/"))
     {
         Some(DashTrackKind::Audio)
+    } else if codecs.is_some_and(has_webvtt_codec)
+        && mime_type.is_some_and(is_webvtt_subtitle_mime_type)
+    {
+        // WebVTT subtitles arrive as fragmented MP4 (wvtt) or as a WebM
+        // Matroska S_TEXT/WEBVTT track; the extractor dispatches on content.
+        Some(DashTrackKind::Subtitle)
     } else if mime_type.is_some_and(|mime| mime.eq_ignore_ascii_case("application/mp4"))
         && codecs.is_some_and(|codecs| {
             codecs.split(',').any(|codec| {
                 let codec = codec.trim().to_ascii_lowercase();
-                codec == "stpp"
-                    || codec.starts_with("stpp.")
-                    || codec == "wvtt"
-                    || codec.starts_with("wvtt.")
+                codec == "stpp" || codec.starts_with("stpp.")
             })
         })
     {
@@ -2619,6 +2628,25 @@ fn track_kind(
     } else {
         None
     }
+}
+
+/// Whether any comma-separated codec identifier names WebVTT.
+fn has_webvtt_codec(codecs: &str) -> bool {
+    codecs.split(',').any(|codec| {
+        let codec = codec.trim().to_ascii_lowercase();
+        codec == "wvtt"
+            || codec.starts_with("wvtt.")
+            || codec == "webvtt"
+            || codec == "s_text/webvtt"
+    })
+}
+
+/// MIME types that can carry a WebVTT subtitle representation.
+fn is_webvtt_subtitle_mime_type(mime_type: &str) -> bool {
+    mime_type.eq_ignore_ascii_case("application/mp4")
+        || is_webm_mime_type(Some(mime_type))
+        || mime_type.eq_ignore_ascii_case("text/vtt")
+        || mime_type.eq_ignore_ascii_case("text/webvtt")
 }
 
 /// Retained bytes one representation's addressing clones into the plan.
@@ -4889,6 +4917,62 @@ mod tests {
         let plan = plan_dash_representation(&manifest, &representation.key)
             .expect("STPP representation should be plannable");
         assert!(plan.has_zero_origin_fragmented_subtitle_timeline());
+    }
+
+    #[test]
+    fn parses_webm_webvtt_subtitle_representations_only() {
+        let body = TEMPLATE_MPD.replace(
+            "</Period>",
+            r#"
+    <AdaptationSet contentType="text" mimeType="text/vtt" lang="en">
+      <SegmentTemplate timescale="1000" duration="5000" initialization="sub-init.webm" media="sub-$Number$.webm"/>
+      <Representation id="sub-en" bandwidth="1000" codecs="wvtt"/>
+    </AdaptationSet>
+    <AdaptationSet contentType="text" mimeType="application/webm" lang="fr">
+      <SegmentTemplate timescale="1000" duration="5000" initialization="sub-fr-init.webm" media="sub-fr-$Number$.webm"/>
+      <Representation id="sub-fr" bandwidth="1000" codecs="S_TEXT/WEBVTT"/>
+    </AdaptationSet>
+    <AdaptationSet contentType="text" mimeType="video/webm" lang="es">
+      <SegmentTemplate timescale="1000" duration="5000" initialization="sub-es-init.webm" media="sub-es-$Number$.webm"/>
+      <Representation id="sub-es" bandwidth="1000" codecs="wvtt"/>
+    </AdaptationSet>
+    <AdaptationSet contentType="text" mimeType="text/vtt" lang="de">
+      <SegmentTemplate duration="5" media="sub-de-$Number$.vtt"/>
+      <Representation id="sub-de" bandwidth="1000" codecs="S_TEXT/UTF8"/>
+    </AdaptationSet>
+</Period>"#,
+        );
+        let plan =
+            parse_dash_manifest(BASE_URL, &body).expect("WebM WebVTT subtitles should parse");
+
+        assert_eq!(plan.subtitle_representations.len(), 3);
+        assert_eq!(
+            plan.subtitle_representations[0]
+                .representation_id
+                .as_deref(),
+            Some("sub-en")
+        );
+        assert_eq!(
+            plan.subtitle_representations[1]
+                .representation_id
+                .as_deref(),
+            Some("sub-fr")
+        );
+        assert_eq!(
+            plan.subtitle_representations[2]
+                .representation_id
+                .as_deref(),
+            Some("sub-es")
+        );
+        assert!(
+            plan.subtitle_representations
+                .iter()
+                .all(|subtitle| subtitle.kind == DashTrackKind::Subtitle)
+        );
+        let download = plan_dash_representation(&plan, &plan.subtitle_representations[0].key)
+            .expect("WebM subtitle representation should be plannable");
+        assert!(download.is_webm());
+        assert!(download.has_zero_origin_fragmented_subtitle_timeline());
     }
 
     #[test]

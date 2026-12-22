@@ -3,7 +3,9 @@
 //! DASH planning and resource transfer remain protocol concerns. This module
 //! consumes the already-assembled subtitle track and uses mp4box sample tables
 //! for sample offsets and presentation times, then normalizes WVTT cue boxes
-//! into WebVTT for the existing FFmpeg finalization path.
+//! into WebVTT for the existing FFmpeg finalization path. Matroska/WebM
+//! WebVTT resources share the codec declaration but are dispatched by their
+//! EBML signature to [`crate::dash_subtitle_webm`].
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
@@ -30,7 +32,7 @@ pub(super) const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 /// Bounds the nested cue boxes allocated for each sample.
 const MAX_WVTT_BOXES_PER_SAMPLE: usize = 256;
 /// Bounds the WebVTT configuration header copied from the sample entry.
-const MAX_VTT_HEADER_BYTES: usize = 16 * 1024;
+pub(super) const MAX_VTT_HEADER_BYTES: usize = 16 * 1024;
 
 /// Failure while extracting one selected DASH WVTT subtitle track.
 #[must_use]
@@ -45,12 +47,12 @@ pub(crate) enum DashSubtitleError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Cue {
-    start_ms: u64,
-    end_ms: u64,
-    identifier: Option<String>,
-    settings: Option<String>,
-    text: String,
+pub(super) struct Cue {
+    pub(super) start_ms: u64,
+    pub(super) end_ms: u64,
+    pub(super) identifier: Option<String>,
+    pub(super) settings: Option<String>,
+    pub(super) text: String,
 }
 
 /// Extract a selected DASH WVTT track to a private WebVTT staging file.
@@ -89,6 +91,25 @@ pub(crate) fn extract_to_vtt(
         return Err(DashSubtitleError::Unsupported(
             "The staged DASH subtitle track is empty or exceeds the 64 MiB extraction limit",
         ));
+    }
+
+    // WebM/Matroska WebVTT shares the wvtt codec declaration but uses an EBML
+    // container. Dispatch on the signature before parsing ISO BMFF boxes.
+    if track_bytes >= 4 {
+        let mut magic = [0_u8; 4];
+        file.read_exact(&mut magic).map_err(|error| {
+            DashSubtitleError::Failed(format!(
+                "Could not read the staged DASH subtitle track: {error}"
+            ))
+        })?;
+        if magic == crate::dash_subtitle_webm::EBML_MAGIC {
+            return crate::dash_subtitle_webm::extract_to_vtt(file, track_bytes, destination);
+        }
+        file.seek(SeekFrom::Start(0)).map_err(|error| {
+            DashSubtitleError::Failed(format!(
+                "Could not rewind the staged DASH subtitle track: {error}"
+            ))
+        })?;
     }
 
     // Inspect fragment run counts before asking the sample-table API to
@@ -238,7 +259,10 @@ pub(crate) fn is_wvtt_codec(codecs: &str) -> bool {
     !codecs.is_empty()
         && codecs.split(',').all(|codec| {
             let codec = codec.trim().to_ascii_lowercase();
-            codec == "wvtt" || codec.starts_with("wvtt.")
+            codec == "wvtt"
+                || codec.starts_with("wvtt.")
+                || codec == "webvtt"
+                || codec == "s_text/webvtt"
         })
 }
 
@@ -574,7 +598,7 @@ pub(super) fn units_to_millis(units: u64, timescale: u32) -> Result<u64, DashSub
         .map_err(|_| DashSubtitleError::Unsupported("A DASH subtitle timestamp is out of range"))
 }
 
-fn add_cue(
+pub(super) fn add_cue(
     cue: Cue,
     cues: &mut Vec<Cue>,
     cue_text_bytes: &mut usize,
@@ -628,7 +652,7 @@ fn add_cue(
     Ok(())
 }
 
-fn serialize_vtt(header: &str, cues: &[Cue]) -> Result<String, DashSubtitleError> {
+pub(super) fn serialize_vtt(header: &str, cues: &[Cue]) -> Result<String, DashSubtitleError> {
     use std::fmt::Write as _;
     let mut output = String::with_capacity(header.len().saturating_add(cues.len() * 64));
     output.push_str(header);
@@ -983,6 +1007,8 @@ mod tests {
         assert!(is_wvtt_codec("wvtt"));
         assert!(is_wvtt_codec("wvtt.00.00.00"));
         assert!(is_wvtt_codec("wvtt, wvtt.00.00.00"));
+        assert!(is_wvtt_codec("webvtt"));
+        assert!(is_wvtt_codec("S_TEXT/WEBVTT"));
         assert!(!is_wvtt_codec("stpp.ttml.im1t"));
         assert!(!is_wvtt_codec(""));
     }

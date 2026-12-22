@@ -1,4 +1,4 @@
-//! LL-DASH availability-attribute policy.
+//! LL-DASH availability-attribute policy shared by every addressing mode.
 
 use std::time::Duration;
 
@@ -89,7 +89,7 @@ pub(super) fn parse_availability_time_offset(
     })
 }
 
-pub(super) fn validate_template_availability(
+pub(super) fn validate_availability(
     is_dynamic: bool,
     availability_time_offset: AvailabilityTimeOffset,
     availability_time_complete: bool,
@@ -111,7 +111,7 @@ pub(super) fn validate_template_availability(
 /// incomplete segments, and fMP4 media carries its track setup in-band. This
 /// also keeps MPEG-TS (or an undeclared MIME) on fallback when the
 /// representation has no Initialization element.
-pub(super) fn validate_template_mime(
+pub(super) fn validate_mime(
     is_low_latency: bool,
     mime_type: Option<&str>,
 ) -> Result<(), DashError> {

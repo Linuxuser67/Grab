@@ -2286,6 +2286,30 @@ pub(crate) fn validator_changed(
 /// different, or no validator of the session's kind present at all. The
 /// 416 completion path needs the third state separately: absence there
 /// means "arbitrate with HEAD", not "changed" (bare 416s are common).
+#[cfg(test)]
+mod direct_retry_origin_tests {
+    use url::Url;
+
+    #[test]
+    fn browser_retry_drops_source_headers_after_an_origin_change() {
+        let requested = Url::parse("https://media.example.test/watch").expect("requested URL");
+        let redirected =
+            Url::parse("https://media.example.test:8443/file").expect("redirected URL");
+        assert!(
+            !super::include_source_headers_for_retry(&requested, &redirected),
+            "a redirected response on another port has a different origin"
+        );
+    }
+
+    #[test]
+    fn browser_retry_keeps_source_headers_when_origin_is_unchanged() {
+        let requested = Url::parse("https://media.example.test/watch").expect("requested URL");
+        let redirected =
+            Url::parse("https://media.example.test/file").expect("redirected URL");
+        assert!(super::include_source_headers_for_retry(&requested, &redirected));
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ValidatorMatch {
     Unchanged,

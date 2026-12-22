@@ -587,6 +587,23 @@ impl Tracks {
     }
 }
 
+/// Whether the selected DASH tracks are WebM while the destination is not
+/// Matroska. WebM cannot be represented faithfully in MP4 or MPEG-TS.
+fn dash_tracks_require_mkv(tracks: &Tracks, output: ManifestContainer) -> bool {
+    if output == ManifestContainer::Mkv {
+        return false;
+    }
+    match tracks {
+        Tracks::Dash { video, audio, .. } => {
+            video.is_webm()
+                || audio
+                    .as_deref()
+                    .is_some_and(DashRepresentationPlan::is_webm)
+        }
+        Tracks::Hls { .. } | Tracks::DashLiveOffline { .. } => false,
+    }
+}
+
 /// Clear a selected optional HLS subtitle when its timestamp provenance is
 /// untrusted. Keep the video and audio tracks intact.
 fn clear_untrusted_optional_hls_subtitle(
@@ -1461,6 +1478,13 @@ async fn prepare_manifest_attempt(
         has_audio,
         skipped_external_subtitles,
     } = resolved;
+    // WebM is Matroska-only: an MP4 or TS destination would either fail late
+    // in FFmpeg or silently change the container. Fall back before transfer.
+    if dash_tracks_require_mkv(&tracks, output_container) {
+        return Err(ManifestRunError::Unsupported(
+            "WebM DASH streams require an MKV destination".to_string(),
+        ));
+    }
     // Offline finalization resolves no network client, but the live-finalization
     // helpers still take one by reference. Materialize the shared guarded client
     // here; that path never issues a request through it.
@@ -4780,21 +4804,28 @@ async fn finalize_manifest_download(
     };
     // Destination parts hide their container behind a `.part` suffix, so the
     // demuxer comes from the selected tracks instead of the file name.
-    let (video_hls_plan, audio_hls_plan) = match &tracks {
-        Tracks::Hls { video, audio, .. } => (Some(video.as_ref()), audio.as_deref()),
-        _ => (None, None),
+    let (video_hls_plan, audio_hls_plan, video_dash_plan, audio_dash_plan) = match &tracks {
+        Tracks::Hls { video, audio, .. } => (Some(video.as_ref()), audio.as_deref(), None, None),
+        Tracks::Dash { video, audio, .. } => (None, None, Some(video.as_ref()), audio.as_deref()),
+        Tracks::DashLiveOffline { .. } => (None, None, None, None),
     };
     let video_demuxer = if destination_parts {
-        Some(destination_part_demuxer(TrackKind::Video, video_hls_plan))
+        Some(destination_part_demuxer(
+            TrackKind::Video,
+            video_hls_plan,
+            video_dash_plan,
+        ))
     } else if is_hls_playlist_input(&video_input) {
         None
     } else {
         Some(local_mux_input_demuxer(&video_input))
     };
     let audio_demuxer = match audio_input.as_deref() {
-        Some(_) if destination_parts => {
-            Some(destination_part_demuxer(TrackKind::Audio, audio_hls_plan))
-        }
+        Some(_) if destination_parts => Some(destination_part_demuxer(
+            TrackKind::Audio,
+            audio_hls_plan,
+            audio_dash_plan,
+        )),
         Some(path) if is_hls_playlist_input(path) => None,
         Some(path) => Some(local_mux_input_demuxer(path)),
         None => None,
@@ -7224,12 +7255,29 @@ fn is_hls_playlist_input(input: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("m3u8"))
 }
 
-/// Demuxer for an assembled destination part. DASH parts are MP4; HLS parts
-/// hold the source presentation, so their container comes from the plan.
-/// Packed audio without a container hint falls back to its codec, while a
-/// video part assembled from plain MPEG-TS stays MPEG-TS even when opaque
-/// segment URIs prevent the container hint.
-fn destination_part_demuxer(track: TrackKind, hls_plan: Option<&HlsPlan>) -> &'static str {
+/// Demuxer for an assembled destination part. DASH parts follow the selected
+/// representation's container (WebM is Matroska); HLS parts hold the source
+/// presentation, so their container comes from the plan. Packed audio without
+/// a container hint falls back to its codec, while a video part assembled from
+/// plain MPEG-TS stays MPEG-TS even when opaque segment URIs prevent the
+/// container hint.
+fn destination_part_demuxer(
+    track: TrackKind,
+    hls_plan: Option<&HlsPlan>,
+    dash_plan: Option<&DashRepresentationPlan>,
+) -> &'static str {
+    if let Some(plan) = dash_plan {
+        if plan.is_webm() {
+            return "matroska";
+        }
+        return match crate::manifest_plan::dash_output_container(
+            plan.representation.mime_type.as_deref(),
+        ) {
+            Some(ManifestContainer::Ts) => "mpegts",
+            Some(ManifestContainer::Mkv) => "matroska",
+            Some(ManifestContainer::Mp4) | None => "mov",
+        };
+    }
     let Some(plan) = hls_plan else {
         return "mov";
     };
@@ -8646,34 +8694,112 @@ printf '11.400000000\n'
         assert_eq!(plain_ts.output_container(), Some(ManifestContainer::Ts));
         assert_eq!(fmp4.output_container(), Some(ManifestContainer::Mp4));
         assert_eq!(packed_aac.output_container(), None);
-        assert_eq!(destination_part_demuxer(TrackKind::Video, None), "mov");
-        assert_eq!(destination_part_demuxer(TrackKind::Audio, None), "mov");
         assert_eq!(
-            destination_part_demuxer(TrackKind::Video, Some(&plain_ts)),
-            "mpegts"
-        );
-        assert_eq!(
-            destination_part_demuxer(TrackKind::Video, Some(&fmp4)),
+            destination_part_demuxer(TrackKind::Video, None, None),
             "mov"
         );
         assert_eq!(
-            destination_part_demuxer(TrackKind::Audio, Some(&packed_aac)),
+            destination_part_demuxer(TrackKind::Audio, None, None),
+            "mov"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, Some(&plain_ts), None),
+            "mpegts"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, Some(&fmp4), None),
+            "mov"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Audio, Some(&packed_aac), None),
             "aac"
         );
         assert_eq!(
-            destination_part_demuxer(TrackKind::Audio, Some(&packed_mp3)),
+            destination_part_demuxer(TrackKind::Audio, Some(&packed_mp3), None),
             "mp3"
         );
         // Opaque segment URIs defeat the container hint, but a video track is
         // still plain MPEG-TS; packed audio stays fail-closed.
         assert_eq!(
-            destination_part_demuxer(TrackKind::Video, Some(&opaque)),
+            destination_part_demuxer(TrackKind::Video, Some(&opaque), None),
             "mpegts"
         );
         assert_eq!(
-            destination_part_demuxer(TrackKind::Audio, Some(&opaque)),
+            destination_part_demuxer(TrackKind::Audio, Some(&opaque), None),
             "data"
         );
+    }
+
+    #[test]
+    fn destination_part_demuxer_follows_a_dash_webm_plan() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentTemplate duration="1" media="v-$Number$.webm"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+        let dash = crate::manifest::dash::parse_dash_manifest(
+            "https://cdn.example.test/manifest.mpd",
+            body,
+        )
+        .expect("static WebM DASH should parse");
+        let plan = crate::manifest::dash::plan_dash_representation(
+            &dash,
+            &dash.video_representations[0].key,
+        )
+        .expect("WebM representation should expand");
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, None, Some(&plan)),
+            "matroska"
+        );
+
+        let mp4_body = body
+            .replace("video/webm", "video/mp4")
+            .replace(".webm", ".m4s");
+        let mp4_dash = crate::manifest::dash::parse_dash_manifest(
+            "https://cdn.example.test/manifest.mpd",
+            &mp4_body,
+        )
+        .expect("static MP4 DASH should parse");
+        let mp4_plan = crate::manifest::dash::plan_dash_representation(
+            &mp4_dash,
+            &mp4_dash.video_representations[0].key,
+        )
+        .expect("MP4 representation should expand");
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, None, Some(&mp4_plan)),
+            "mov"
+        );
+    }
+
+    #[test]
+    fn dash_webm_tracks_require_an_mkv_destination() {
+        let tracks = |body: &str| {
+            let dash = crate::manifest::dash::parse_dash_manifest(
+                "https://cdn.example.test/manifest.mpd",
+                body,
+            )
+            .expect("static DASH should parse");
+            let video = crate::manifest::dash::plan_dash_representation(
+                &dash,
+                &dash.video_representations[0].key,
+            )
+            .expect("video representation should expand");
+            Tracks::Dash {
+                video: Box::new(video),
+                audio: None,
+                subtitle: None,
+                subtitle_language: None,
+                subtitle_metadata: None,
+            }
+        };
+        let webm = tracks(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentTemplate duration="1" media="v-$Number$.webm"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#,
+        );
+        assert!(dash_tracks_require_mkv(&webm, ManifestContainer::Mp4));
+        assert!(dash_tracks_require_mkv(&webm, ManifestContainer::Ts));
+        assert!(!dash_tracks_require_mkv(&webm, ManifestContainer::Mkv));
+
+        let mp4 = tracks(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="v-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#,
+        );
+        assert!(!dash_tracks_require_mkv(&mp4, ManifestContainer::Mp4));
+        assert!(!dash_tracks_require_mkv(&mp4, ManifestContainer::Mkv));
     }
 
     #[cfg(unix)]
@@ -11608,7 +11734,7 @@ segment-2.m4s
         );
         assert_eq!(
             crate::manifest_plan::dash_output_container(Some("video/webm")),
-            None
+            Some(crate::media_types::ManifestContainer::Mkv)
         );
         assert_eq!(crate::manifest_plan::dash_output_container(None), None);
     }

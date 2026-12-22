@@ -462,6 +462,8 @@ struct DashBase {
     initialization: Option<DashInitialization>,
     /// `indexRange` of the segment index inside the single media file.
     index_range: Option<ManifestByteRange>,
+    /// `BaseURL@byteRange` narrowing the single whole-file media resource.
+    byte_range: Option<ManifestByteRange>,
     /// Media byte ranges expanded from the index at intake.
     indexed_ranges: Vec<ManifestByteRange>,
 }
@@ -831,7 +833,8 @@ pub(crate) fn parse_dash_manifest(
 /// Dynamic support is limited to HTTPS SegmentTemplate presentations with a
 /// finite MPD update interval. The bounded LL-DASH profile also accepts
 /// SegmentTemplate availability offsets and chunked, incomplete media responses.
-/// Static SegmentBase supports a single-file download without an index.
+/// Static SegmentBase supports a single-file download without an index,
+/// optionally narrowed to one byte range by `BaseURL@byteRange`.
 /// Indexed SegmentBase (`indexRange`, `Initialization` children, and
 /// `RepresentationIndex`) remains on yt-dlp fallback. Single-file assets are
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
@@ -1237,6 +1240,17 @@ pub(crate) fn parse_dash_manifest_at(
                     ],
                     is_dynamic,
                 )?;
+                let base_url_byte_range = effective_base_url_byte_range([
+                    mpd.base_urls.as_slice(),
+                    period.base_urls.as_slice(),
+                    adaptation.base_urls.as_slice(),
+                    representation.base_urls.as_slice(),
+                ])?;
+                if base_url_byte_range.is_some()
+                    && !matches!(&addressing, DashAddressing::Base(_))
+                {
+                    return Err(DashError::UnsupportedAddressing);
+                }
                 match &mut addressing {
                     DashAddressing::Template(template) => {
                         template.availability_time_offset = template
@@ -1273,10 +1287,20 @@ pub(crate) fn parse_dash_manifest_at(
                             .and_then(|offset| offset.checked_add(base_url_offset))
                             .ok_or(DashError::UnsupportedAddressing)?;
                     }
-                    _ if !base_url_offset.is_zero() => {
-                        return Err(DashError::UnsupportedAddressing);
+                    DashAddressing::Base(base) => {
+                        if !base_url_offset.is_zero() {
+                            return Err(DashError::UnsupportedAddressing);
+                        }
+                        if let Some(range) = base_url_byte_range {
+                            // One whole-file resource only: an index or a
+                            // separate initialization range would make the
+                            // BaseURL range's offsets ambiguous.
+                            if base.index_range.is_some() || base.initialization.is_some() {
+                                return Err(DashError::UnsupportedAddressing);
+                            }
+                            base.byte_range = Some(range);
+                        }
                     }
-                    _ => {}
                 }
                 if matches!(&addressing, DashAddressing::Base(_))
                     && !is_single_file_media_url(&representation_base, &manifest_url)
@@ -1983,9 +2007,7 @@ fn stable_representation_key(identity: RepresentationIdentity<'_>) -> String {
                 }
             }
         }
-        DashAddressing::Base(_) => {
-            hasher.update(b"base");
-        }
+        DashAddressing::Base(base) => hash_base_identity(&mut hasher, base),
     }
 
     let digest = hasher.finalize();
@@ -2086,9 +2108,7 @@ fn live_representation_key(
                 None => hasher.update(b"no-init"),
             }
         }
-        DashAddressing::Base(_) => {
-            hasher.update(b"base");
-        }
+        DashAddressing::Base(base) => hash_base_identity(&mut hasher, base),
     }
     let digest = hasher.finalize();
     let fingerprint: String = digest[..16]
@@ -2143,6 +2163,17 @@ fn hash_optional_range(hasher: &mut Sha256, range: Option<ManifestByteRange>) {
     }
 }
 
+/// Hash a SegmentBase identity. The byte range is appended only when present so
+/// existing whole-file representation keys stay stable across upgrades.
+fn hash_base_identity(hasher: &mut Sha256, base: &DashBase) {
+    hasher.update(b"base");
+    if let Some(range) = base.byte_range {
+        hasher.update(b"base-range");
+        hasher.update(range.offset.to_le_bytes());
+        hasher.update(range.length.to_le_bytes());
+    }
+}
+
 /// A `SegmentBase` BaseURL must name a media file, not the MPD itself or a
 /// directory; otherwise the resolved URL cannot be the whole media resource.
 fn is_single_file_media_url(url: &Url, manifest_url: &Url) -> bool {
@@ -2155,13 +2186,16 @@ fn is_single_file_media_url(url: &Url, manifest_url: &Url) -> bool {
 /// Resolve one BaseURL at each inheritance level, choosing among CDN
 /// alternates by the declared `dvb:priority` (lower first) and
 /// `dvb:weight` (higher first), with document order as the final tie-break.
+///
+/// `BaseURL@byteRange` is not resolved here: the representation plan accepts it
+/// only for a single whole-file `SegmentBase` resource, see
+/// [`effective_base_url_byte_range`].
 fn resolve_base_url(
     base_url: Url,
     candidates: &[broadcast_dash::BaseUrl],
 ) -> Result<Url, DashError> {
     if candidates.iter().any(|candidate| {
-        candidate.byte_range.is_some()
-            || candidate.availability_time_complete == Some(false)
+        candidate.availability_time_complete == Some(false)
             || candidate.time_shift_buffer_depth.is_some()
     }) {
         return Err(DashError::UnsupportedAddressing);
@@ -2207,6 +2241,60 @@ fn effective_base_url_availability_offset<'a>(
             .ok_or(DashError::UnsupportedAddressing)?;
     }
     Ok(total)
+}
+
+/// Parse one BaseURL level's `byteRange`.
+///
+/// Every alternate must agree: the selected CDN URL and its byte range are
+/// chosen independently otherwise. Only a literal `first-last` range is a range
+/// of this resource; Annex E's `$base$-$first$-$last$` form constructs an
+/// alternate URL, which Grab does not use.
+fn base_url_level_byte_range(
+    candidates: &[broadcast_dash::BaseUrl],
+) -> Result<Option<ManifestByteRange>, DashError> {
+    let mut declared = None;
+    for candidate in candidates {
+        // An empty BaseURL names the inherited resource; its range still applies.
+        if candidate.url.trim().is_empty() && candidate.byte_range.is_none() {
+            continue;
+        }
+        let byte_range = candidate.byte_range.as_deref();
+        if declared.is_some_and(|previous| previous != byte_range) {
+            return Err(DashError::UnsupportedAddressing);
+        }
+        declared = Some(byte_range);
+    }
+    match declared.flatten() {
+        Some(raw) if raw.contains('$') => Err(DashError::UnsupportedAddressing),
+        Some(raw) => parse_byte_range(raw).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Collect the `BaseURL@byteRange` narrowing one representation's resource.
+///
+/// `levels` runs from the least to the most specific BaseURL. A range is kept
+/// only when no more specific level names a resource and no other level carries
+/// one: ranges at two levels would nest offsets, and an upper-level range cannot
+/// address a lower-level URL.
+fn effective_base_url_byte_range<'a>(
+    levels: impl IntoIterator<Item = &'a [broadcast_dash::BaseUrl]>,
+) -> Result<Option<ManifestByteRange>, DashError> {
+    let levels: Vec<&[broadcast_dash::BaseUrl]> = levels.into_iter().collect();
+    let mut effective = None;
+    let mut lower_level_names_resource = false;
+    for candidates in levels.iter().rev() {
+        if let Some(range) = base_url_level_byte_range(candidates)? {
+            if effective.is_some() || lower_level_names_resource {
+                return Err(DashError::UnsupportedAddressing);
+            }
+            effective = Some(range);
+        }
+        lower_level_names_resource |= candidates
+            .iter()
+            .any(|candidate| !candidate.url.trim().is_empty());
+    }
+    Ok(effective)
 }
 
 fn has_trick_mode_properties(
@@ -2832,6 +2920,7 @@ fn effective_base(
         presentation_time_offset: base.presentation_time_offset.unwrap_or(0),
         initialization,
         index_range,
+        byte_range: None,
         indexed_ranges: Vec::new(),
     })
 }
@@ -3737,10 +3826,12 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
             return Err(DashError::UnsupportedAddressing);
         }
         // Retain the whole-file path for unindexed SegmentBase representations.
-        let filename = super::resource_filename("dash-segment", Some(0), &url, None);
+        // A BaseURL@byteRange narrows it to one ranged resource; the downloader
+        // still validates the server's Content-Range for that range.
+        let filename = super::resource_filename("dash-segment", Some(0), &url, base.byte_range);
         resources.push(DashResource {
             url,
-            range: None,
+            range: base.byte_range,
             filename,
             kind: DashResourceKind::Segment,
             segment_number: Some(0),
@@ -3986,6 +4077,107 @@ mod tests {
         assert_eq!(
             parse_dash_manifest(BASE_URL, body).err(),
             Some(DashError::UnsupportedAddressing)
+        );
+    }
+
+    #[test]
+    fn plans_base_url_byte_range_for_a_plain_segment_base() {
+        let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+  <Period duration="PT2S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v1" bandwidth="1000">
+        <BaseURL byteRange="100-199">video.mp4</BaseURL>
+        <SegmentBase timescale="1000"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let manifest = parse_dash_manifest(BASE_URL, body).expect("ranged SegmentBase parses");
+        let video = manifest.video_representations.first().expect("video track");
+        let plan = plan_dash_representation(&manifest, &video.key)
+            .expect("a whole-file byte range is one ranged resource");
+
+        assert_eq!(plan.resources.len(), 1);
+        assert_eq!(plan.resources[0].kind, DashResourceKind::Segment);
+        assert_eq!(
+            plan.resources[0].url.as_str(),
+            "https://cdn.example.test/path/video.mp4"
+        );
+        assert_eq!(
+            plan.resources[0].range,
+            Some(ManifestByteRange {
+                offset: 100,
+                length: 100
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_base_url_byte_range() {
+        let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+  <Period duration="PT2S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v1" bandwidth="1000">
+        <BaseURL byteRange="9-2">video.mp4</BaseURL>
+        <SegmentBase timescale="1000"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, body).err(),
+            Some(DashError::InvalidSegment)
+        );
+    }
+
+    #[test]
+    fn base_url_byte_range_stays_on_fallback_for_fragmented_or_indexed_addressing() {
+        for addressing in [
+            r#"<SegmentTemplate duration="2" media="s-$Number$.m4s"/>"#,
+            r#"<SegmentList><SegmentURL media="a.mp4"/></SegmentList>"#,
+            r#"<SegmentBase indexRange="100-143"/>"#,
+        ] {
+            let body = format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL byteRange="0-99">video.mp4</BaseURL>{addressing}</Representation></AdaptationSet></Period></MPD>"#
+            );
+            assert_eq!(
+                parse_dash_manifest(BASE_URL, &body).err(),
+                Some(DashError::UnsupportedAddressing),
+                "{addressing}"
+            );
+        }
+    }
+
+    #[test]
+    fn base_url_alternates_with_different_byte_ranges_stay_on_fallback() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL byteRange="0-99">a.mp4</BaseURL><BaseURL byteRange="100-199">b.mp4</BaseURL><SegmentBase/></Representation></AdaptationSet></Period></MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, body).err(),
+            Some(DashError::UnsupportedAddressing)
+        );
+    }
+
+    #[test]
+    fn byte_range_applies_only_to_the_most_specific_base_url() {
+        let inherited = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><BaseURL byteRange="10-19">clip.mp4</BaseURL><Representation id="v1" bandwidth="1000"><SegmentBase/></Representation></AdaptationSet></Period></MPD>"#;
+        let manifest = parse_dash_manifest(BASE_URL, inherited).expect("inherited range parses");
+        let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].key)
+            .expect("the inherited BaseURL range is planned");
+        assert_eq!(
+            plan.resources[0].range,
+            Some(ManifestByteRange {
+                offset: 10,
+                length: 10
+            })
+        );
+
+        let shadowed = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><BaseURL byteRange="10-19">clip.mp4</BaseURL><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase/></Representation></AdaptationSet></Period></MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, shadowed).err(),
+            Some(DashError::UnsupportedAddressing),
+            "an upper-level range cannot address a lower-level URL"
         );
     }
 

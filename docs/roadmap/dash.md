@@ -11,7 +11,7 @@ is introduced.
 
 - **Presentation shapes**: static single- and multi-Period, dynamic single- and
   multi-Period live capture, Period continuity, and initialization changes at
-  Period boundaries.
+  Period boundaries or within a Period.
 - **Addressing**: `SegmentTemplate` (static, dynamic and LL-DASH with
   availability offsets), `SegmentList` (static; dynamic with
   `SegmentTimeline`, `@duration`, `@startNumber`, `presentationTimeOffset` and

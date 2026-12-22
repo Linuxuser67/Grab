@@ -2,7 +2,10 @@
 
 use std::time::{Duration, SystemTime};
 
-use super::{DashError, parse_dash_manifest_at, plan_dash_representation};
+use super::{
+    DashError, DashRepresentationPlan, DashResourceKind, parse_dash_manifest_at,
+    plan_dash_representation,
+};
 
 const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
 
@@ -309,5 +312,145 @@ fn dynamic_segment_template_inherits_and_bounds_availability_attributes() {
         .err(),
         Some(DashError::UnsupportedAddressing),
         "chunked CMAF segments require an initialization resource"
+    );
+}
+
+/// Two-Period dynamic MPD: `second_period` is the extra `Period` attribute
+/// (an explicit `start` or empty for the inferred start), and each
+/// `*_policy` is spliced into that Period's `SegmentTemplate`.
+fn multi_period_mpd(second_period: &str, first_policy: &str, second_policy: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT4S"
+     timeShiftBufferDepth="PT20S">
+  <Period id="p1" start="PT0S" duration="PT20S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init1.mp4" media="v1-$Number$.m4s"
+                       {first_policy}/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="p2" {second_period} duration="PT20S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init2.mp4" media="v2-$Number$.m4s"
+                       {second_policy}/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+    )
+}
+
+#[test]
+fn multi_period_low_latency_window_keeps_stable_segment_identity() {
+    let body = multi_period_mpd(
+        r#"start="PT20S""#,
+        r#"availabilityTimeOffset="4" availabilityTimeComplete="false""#,
+        r#"availabilityTimeOffset="4" availabilityTimeComplete="false""#,
+    );
+    let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(30))
+        .expect("a multi-Period LL-DASH MPD should parse");
+    assert_eq!(manifest.video_representations.len(), 1);
+    let representation = &manifest.video_representations[0];
+    assert_eq!(
+        representation.additional_sources.len(),
+        1,
+        "the second Period is merged into the same representation"
+    );
+    let plan = plan_dash_representation(&manifest, &representation.live_key)
+        .expect("both LL-DASH Periods should expand");
+    assert!(plan.low_latency);
+    let initializations = plan
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == DashResourceKind::Initialization)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        initializations.len(),
+        2,
+        "each Period keeps its own initialization generation"
+    );
+    assert_eq!(initializations[0].period_start, Duration::ZERO);
+    assert_eq!(initializations[1].period_start, Duration::from_secs(20));
+    let second_period_segment = plan
+        .resources
+        .iter()
+        .find(|resource| {
+            resource.kind == DashResourceKind::Segment
+                && resource.period_start == Duration::from_secs(20)
+                && resource.segment_number == Some(2)
+        })
+        .expect("the second Period contributes segment 2");
+    assert!(
+        second_period_segment.filename.starts_with("dash-live-segment-p20000-"),
+        "later Periods are named by their stable presentation start: {}",
+        second_period_segment.filename
+    );
+
+    let later = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(34))
+        .expect("the next LL-DASH window parses");
+    let later_plan = plan_dash_representation(&later, &later.video_representations[0].live_key)
+        .expect("the next LL-DASH window expands");
+    let staged_name = |plan: &DashRepresentationPlan, period_start: Duration, number: u64| {
+        plan.resources
+            .iter()
+            .find(|resource| {
+                resource.kind == DashResourceKind::Segment
+                    && resource.period_start == period_start
+                    && resource.segment_number == Some(number)
+            })
+            .map(|resource| resource.filename.clone())
+    };
+    let second_period_name = staged_name(&plan, Duration::from_secs(20), 2);
+    assert!(second_period_name.is_some());
+    assert_eq!(
+        second_period_name,
+        staged_name(&later_plan, Duration::from_secs(20), 2),
+        "a retained Period segment keeps its staging filename across a window slide"
+    );
+    let first_period_name = staged_name(&plan, Duration::ZERO, 5);
+    assert!(first_period_name.is_some());
+    assert_eq!(
+        first_period_name,
+        staged_name(&later_plan, Duration::ZERO, 5),
+        "the first Period keeps its filename while it remains in the window"
+    );
+}
+
+#[test]
+fn multi_period_low_latency_uses_the_chunked_policy_of_any_period() {
+    let body = multi_period_mpd(
+        r#"start="PT20S""#,
+        "",
+        r#"availabilityTimeOffset="4" availabilityTimeComplete="false""#,
+    );
+    let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(30))
+        .expect("a mixed availability multi-Period MPD should parse");
+    let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].live_key)
+        .expect("the mixed availability window expands");
+    assert!(
+        plan.low_latency,
+        "one chunked Period keeps the whole plan on the low-latency fetch policy"
+    );
+}
+
+#[test]
+fn multi_period_low_latency_rejects_overlapping_periods_but_allows_a_gap() {
+    let overlapping = multi_period_mpd(r#"start="PT10S""#, "", "");
+    assert_eq!(
+        parse_dash_manifest_at(BASE_URL, &overlapping, dynamic_test_clock(30)).err(),
+        Some(DashError::UnsupportedPresentation),
+        "a Period starting inside the previous one is rejected"
+    );
+
+    let gapped = multi_period_mpd(r#"start="PT25S""#, "", "");
+    assert!(
+        parse_dash_manifest_at(BASE_URL, &gapped, dynamic_test_clock(30)).is_ok(),
+        "a sliding live window may have expired Periods and a gap"
     );
 }

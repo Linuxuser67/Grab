@@ -225,18 +225,20 @@ dynamic SegmentTemplate planner, guarded HTTP client, streamed resource writer,
 staging, live journal, recovery, and FFmpeg finalization. No separate DASH
 downloader is introduced.
 
-The supported profile is a single-period dynamic MPD with HTTPS SegmentTemplate
+The supported profile is a dynamic MPD with HTTPS SegmentTemplate
 addressing, an explicit MP4 audio/video MIME type, and an initialization
-resource. SegmentTemplate availability attributes use normal inheritance:
-a value on a lower-level SegmentTemplate overrides the inherited value.
-Availability offsets must be finite and non-negative; their expanded
+resource. Both single-Period and multi-Period presentations are accepted:
+a Period boundary starts a new journal epoch, and each Period keeps its own
+initialization generation. SegmentTemplate availability attributes use normal
+inheritance: a value on a lower-level SegmentTemplate overrides the inherited
+value. Availability offsets must be finite and non-negative; their expanded
 resource window is bounded by the existing DASH segment-count and recording
 byte limits. availabilityTimeComplete=false requires a positive offset, an
-initialization resource, and an explicit MP4 audio/video MIME type. The effective offset is
-evaluated against every refreshed MPD without making representation identity
-depend on the current offset or segment-duration window. Existing
-policy-sensitive live keys are accepted as migration aliases, and restored
-capture state is rewritten using the policy-independent key.
+initialization resource, and an explicit MP4 audio/video MIME type. The
+effective offset is evaluated against every refreshed MPD without making
+representation identity depend on the current offset or segment-duration
+window. Existing policy-sensitive live keys are accepted as migration aliases,
+and restored capture state is rewritten using the policy-independent key.
 
 Grab streams the HTTP response body as it arrives into its owned staging
 .part file. For LL-DASH, initialization is fetched first, then available media
@@ -261,10 +263,9 @@ resource, a zero-origin explicit SegmentTimeline containing one entry per
 SegmentURL, default startNumber, contiguous equal-duration segments, and a
 bounded live window. Sliding lists with non-default startNumber, implicit
 timeline times, repeats, gaps, variable durations, missing initialization, or
-non-MP4 tracks remain on fallback. Dynamic multi-Period MPDs, resource windows
-that exceed the planner limits, DRM, and unsupported addressing also remain on
-yt-dlp fallback. Unknown or conflicting presentation semantics are not silently
-stripped.
+non-MP4 tracks remain on fallback. Resource windows that exceed the planner
+limits, DRM, and unsupported addressing also remain on yt-dlp fallback. Unknown
+or conflicting presentation semantics are not silently stripped.
 
 ## Phases
 

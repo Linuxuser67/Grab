@@ -999,11 +999,14 @@ pub(crate) fn parse_dash_manifest(
     parse_dash_manifest_at(manifest_url, body, SystemTime::now())
 }
 
-/// Parse static period-continuous or bounded single-period dynamic DASH into selectable representations.
+/// Parse static period-continuous or bounded dynamic DASH into selectable representations.
 ///
 /// Dynamic support is limited to HTTPS SegmentTemplate presentations with a
-/// finite MPD update interval. The bounded LL-DASH profile also accepts
-/// SegmentTemplate availability offsets and chunked, incomplete media responses.
+/// finite MPD update interval. A dynamic presentation may carry multiple
+/// Periods: a sliding window may drop expired ones, but Periods may never
+/// overlap, and a changed initialization starts a new live journal epoch. The
+/// bounded LL-DASH profile also accepts SegmentTemplate availability offsets
+/// and chunked, incomplete media responses.
 /// Static SegmentBase supports whole-file downloads, an inline `indexRange`,
 /// `Initialization` children, and a separate `RepresentationIndex` resource,
 /// with SIDX indexes expanded at intake; a plain SegmentBase can also be
@@ -1952,17 +1955,23 @@ pub(crate) fn plan_dash_representation(
 
     let live_selection = representation_key == representation.live_key
         || representation.legacy_live_key.as_deref() == Some(representation_key);
-    let low_latency = matches!(
-        &representation.source.addressing,
-        DashAddressing::Template(template) if template.is_low_latency()
-    );
     let mut sources = Vec::with_capacity(1 + representation.additional_sources.len());
     sources.push(representation.source.clone());
     sources.append(&mut representation.additional_sources);
+    // Each Period may declare its own availability policy. One chunked
+    // Period makes the whole capture low-latency, so its resources stay in
+    // presentation order and one progressive request is active at a time.
+    let low_latency = sources.iter().any(|source| {
+        matches!(
+            &source.addressing,
+            DashAddressing::Template(template) if template.is_low_latency()
+        )
+    });
 
     // Concatenating independently addressed SegmentBase files would require
     // container-aware remapping. Multi-period native assembly is
-    // therefore limited to fragment-addressed resources with a shared init.
+    // therefore limited to fragment-addressed resources; a changed
+    // initialization is a journal epoch for dynamic presentations.
     if sources.len() > 1
         && sources
             .iter()

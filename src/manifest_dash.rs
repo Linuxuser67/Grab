@@ -6152,6 +6152,116 @@ mod tests {
         assert_eq!(ranges, vec![(first, 100), (first + 100, 200)]);
     }
 
+    /// Serve a ranged index request with a caller-selected status and body.
+    async fn serve_index_response(
+        index: Vec<u8>,
+        expected_range: String,
+        status: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind status index fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept index request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read index request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            assert!(
+                request.contains(&format!("range: {expected_range}")),
+                "the index request must carry {expected_range}: {request}"
+            );
+            let response = format!(
+                "HTTP/1.1 {status}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                index.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write index headers");
+            socket.write_all(&index).await.expect("write index body");
+        });
+        (format!("http://{address}/"), server)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn segment_index_expansion_rejects_a_server_that_ignores_range() {
+        let index = sidx_box(10, &[(100, 4), (200, 4)]);
+        let offset = 156_u64;
+        let last = offset
+            .checked_add(u64::try_from(index.len()).expect("index length"))
+            .and_then(|end| end.checked_sub(1))
+            .expect("range end");
+        let mut full_file = vec![0_u8; usize::try_from(offset).expect("file offset")];
+        full_file.extend_from_slice(&index);
+        full_file.resize(456, 0);
+        let (server_base, server) = serve_index_response(
+            full_file,
+            format!("bytes={offset}-{last}"),
+            "200 OK",
+        )
+        .await;
+
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="{offset}-{last}"/></Representation></AdaptationSet></Period></MPD>"#
+        );
+        let mut plan = parse_dash_manifest(BASE_URL, &body).expect("indexed SegmentBase plan");
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("{server_base}video.mp4")).expect("loopback base URL");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local index client");
+
+        let result = plan
+            .expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .await;
+        server.await.expect("ignored-range fixture task");
+
+        assert!(
+            matches!(result, Err(SegmentIndexError::Unsupported(_))),
+            "a 200 response is the whole resource, not the requested byte range: {result:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn segment_index_expansion_classifies_server_errors_as_retryable() {
+        let (server_base, server) = serve_index_response(
+            Vec::new(),
+            "bytes=0-43".to_string(),
+            "503 Service Unavailable",
+        )
+        .await;
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-43"/></Representation></AdaptationSet></Period></MPD>"#;
+        let mut plan = parse_dash_manifest(BASE_URL, body).expect("indexed SegmentBase plan");
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("{server_base}video.mp4")).expect("loopback base URL");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local index client");
+
+        let result = plan
+            .expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .await;
+        server.await.expect("transient-status fixture task");
+
+        assert!(
+            matches!(result, Err(SegmentIndexError::Fetch(_))),
+            "a 503 response must be retried by the caller: {result:?}"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn segment_index_expansion_is_bounded() {
         use tokio::io::AsyncReadExt as _;

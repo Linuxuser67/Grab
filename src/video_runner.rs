@@ -1731,6 +1731,7 @@ pub(crate) async fn run_unified_ytdlp(
                 tx.send(EngineMsg::Progress {
                     downloaded: shown,
                     total,
+                    resources: None,
                     uploaded: 0,
                     upload_bps: 0,
                 })
@@ -3241,6 +3242,7 @@ pub(crate) async fn run_live_ytdlp(
                     tx_p.send(EngineMsg::Progress {
                         downloaded: have,
                         total: None,
+                        resources: None,
                         uploaded: 0,
                         upload_bps: 0,
                     })
@@ -3712,6 +3714,7 @@ pub(crate) async fn run_hls_ytdlp(
                     tx_p.send(EngineMsg::Progress {
                         downloaded: disp.downloaded,
                         total: disp.total,
+                        resources: None,
                         uploaded: 0,
                         upload_bps: 0,
                     })

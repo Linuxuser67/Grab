@@ -7920,6 +7920,7 @@ fn phase_end_clears_phase_owned_so_zero_progress_renders() {
     tx.send(EngineMsg::Progress {
         downloaded: 0,
         total: Some(100),
+        resources: None,
         uploaded: 0,
         upload_bps: 0,
     })
@@ -7960,6 +7961,7 @@ fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
     tx.send(EngineMsg::Progress {
         downloaded: 100,
         total: Some(100),
+        resources: None,
         uploaded: 0,
         upload_bps: 0,
     })
@@ -7990,6 +7992,7 @@ fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
     tx.send(EngineMsg::Progress {
         downloaded: 100,
         total: Some(100),
+        resources: None,
         uploaded: 30,
         upload_bps: 10,
     })

@@ -255,7 +255,7 @@ pub(super) async fn fetch(
 ) -> Result<FetchOutcome, ManifestRunError> {
     let directory = staging.join("subtitles");
     ensure_track_dir(&directory).await?;
-    if !fetch_resources_with_retry(
+    if !fetch_resources_with_retry_and_counts(
         super::ManifestResourceClients {
             primary: &client,
             without_source_headers: resource_retry_client.as_ref(),

@@ -726,6 +726,7 @@ async fn apply_live_hls_snapshot_step(
             tx,
             downloaded,
             abort,
+            None,
         )
         .await
     };

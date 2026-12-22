@@ -834,11 +834,18 @@ impl DownloadManager {
                     EngineMsg::Progress {
                         downloaded,
                         total,
+                        resources,
                         uploaded,
                         upload_bps,
-                    } => {
-                        this.pump_progress(&item, &mut st, downloaded, total, uploaded, upload_bps)
-                    }
+                    } => this.pump_progress(
+                        &item,
+                        &mut st,
+                        downloaded,
+                        total,
+                        resources,
+                        uploaded,
+                        upload_bps,
+                    ),
                     EngineMsg::SeedProgress {
                         elapsed_seconds,
                         uploaded_bytes,
@@ -1068,6 +1075,7 @@ impl DownloadManager {
         st: &mut PumpState,
         downloaded: u64,
         total: Option<u64>,
+        resources: Option<(u64, u64)>,
         uploaded: u64,
         upload_bps: u64,
     ) -> PumpStep {
@@ -1142,13 +1150,32 @@ impl DownloadManager {
                 }
                 _ => {
                     if !st.phase_owned {
-                        item.set_detail(
-                            gettext("{done} • {speed}{filter}{up}")
+                        if let Some((completed, planned)) =
+                            resources.filter(|(_, planned)| *planned > 0)
+                        {
+                            item.set_progress(
+                                (completed as f64 / planned as f64).clamp(0.0, 1.0),
+                            );
+                            item.set_detail(
+                                gettext(
+                                    "{done} • {segments}/{planned} segments • {speed}{filter}{up}",
+                                )
                                 .replace("{done}", &fmt_bytes(downloaded))
+                                .replace("{segments}", &completed.to_string())
+                                .replace("{planned}", &planned.to_string())
                                 .replace("{speed}", &speed)
                                 .replace("{filter}", &st.sel_suffix)
                                 .replace("{up}", &up_suffix),
-                        );
+                            );
+                        } else {
+                            item.set_detail(
+                                gettext("{done} • {speed}{filter}{up}")
+                                    .replace("{done}", &fmt_bytes(downloaded))
+                                    .replace("{speed}", &speed)
+                                    .replace("{filter}", &st.sel_suffix)
+                                    .replace("{up}", &up_suffix),
+                            );
+                        }
                     }
                 }
             }

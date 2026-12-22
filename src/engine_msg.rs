@@ -37,6 +37,9 @@ pub(crate) enum EngineMsg {
     Progress {
         downloaded: u64,
         total: Option<u64>,
+        /// Completed/planned resources when the byte total is unknown but
+        /// the presentation is finite (manifest VOD).
+        resources: Option<(u64, u64)>,
         /// Torrent upload counters (HTTP sends zeros).
         uploaded: u64,
         upload_bps: u64,

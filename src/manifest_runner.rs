@@ -2209,7 +2209,7 @@ async fn stage_optional_hls_subtitle(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<OptionalSubtitleStage, ManifestRunError> {
     ensure_track_dir(directory).await?;
-    if !fetch_resources_with_retry(
+    if !fetch_resources_with_retry_and_counts(
         ManifestResourceClients {
             primary: context.client,
             without_source_headers: context.resource_retry_client,
@@ -2317,7 +2317,7 @@ async fn transfer_static_manifest_tracks(
                 if let Some(audio) = audio {
                     let (video_abort_sender, mut video_abort) = tokio::sync::oneshot::channel();
                     let (audio_abort_sender, mut audio_abort) = tokio::sync::oneshot::channel();
-                    let video_transfer = fetch_resources_with_retry(
+                    let video_transfer = fetch_resources_with_retry_and_counts(
                         ManifestResourceClients {
                             primary: client,
                             without_source_headers: resource_retry_client,
@@ -2330,7 +2330,7 @@ async fn transfer_static_manifest_tracks(
                         downloaded,
                         &mut video_abort,
                     );
-                    let audio_transfer = fetch_resources_with_retry(
+                    let audio_transfer = fetch_resources_with_retry_and_counts(
                         ManifestResourceClients {
                             primary: client,
                             without_source_headers: resource_retry_client,
@@ -2354,7 +2354,7 @@ async fn transfer_static_manifest_tracks(
                     {
                         return Ok(false);
                     }
-                } else if !fetch_resources_with_retry(
+                } else if !fetch_resources_with_retry_and_counts(
                     ManifestResourceClients {
                         primary: client,
                         without_source_headers: resource_retry_client,
@@ -5787,6 +5787,53 @@ async fn fetch_resources_with_retry(
     downloaded: &Arc<AtomicU64>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<bool, ManifestRunError> {
+    fetch_resources_with_retry_inner(
+        clients,
+        resources,
+        directory,
+        connections,
+        tx,
+        downloaded,
+        abort,
+        None,
+    )
+    .await
+}
+
+/// Finite VOD variant: reports completed/planned resources to the row.
+async fn fetch_resources_with_retry_and_counts(
+    clients: ManifestResourceClients<'_>,
+    resources: Vec<Resource>,
+    directory: &Path,
+    connections: usize,
+    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
+    downloaded: &Arc<AtomicU64>,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<bool, ManifestRunError> {
+    let count_total = u64::try_from(resources.len()).ok();
+    fetch_resources_with_retry_inner(
+        clients,
+        resources,
+        directory,
+        connections,
+        tx,
+        downloaded,
+        abort,
+        count_total,
+    )
+    .await
+}
+
+async fn fetch_resources_with_retry_inner(
+    clients: ManifestResourceClients<'_>,
+    resources: Vec<Resource>,
+    directory: &Path,
+    connections: usize,
+    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
+    downloaded: &Arc<AtomicU64>,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    count_total: Option<u64>,
+) -> Result<bool, ManifestRunError> {
     match fetch_resources_with_stop_and_retry(
         clients,
         resources,
@@ -5795,6 +5842,7 @@ async fn fetch_resources_with_retry(
         tx,
         downloaded,
         abort,
+        count_total,
     )
     .await?
     {
@@ -5811,12 +5859,15 @@ async fn fetch_resources_with_stop_and_retry(
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &Arc<AtomicU64>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    count_total: Option<u64>,
 ) -> Result<ResourceFetchOutcome, ManifestRunError> {
     let ManifestResourceClients {
         primary,
         without_source_headers,
         emulated,
     } = clients;
+    let count_total = count_total.filter(|total| *total > 0);
+    let completed = Arc::new(AtomicU64::new(0));
     let result = {
         let jobs = futures_util::stream::iter(resources.into_iter().map(|resource| {
             let client = primary.clone();
@@ -5824,8 +5875,9 @@ async fn fetch_resources_with_stop_and_retry(
             let directory = directory.to_path_buf();
             let tx = tx.clone();
             let downloaded = Arc::clone(downloaded);
+            let completed = Arc::clone(&completed);
             async move {
-                fetch_resource(
+                let result = fetch_resource(
                     &client,
                     resource_retry_client.as_ref(),
                     emulated,
@@ -5834,7 +5886,18 @@ async fn fetch_resources_with_stop_and_retry(
                     &tx,
                     &downloaded,
                 )
-                .await
+                .await;
+                if result.is_ok()
+                    && let Some(total) = count_total
+                {
+                    let done = completed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+                    tx.send(progress_message_with_resources(
+                        downloaded.load(Ordering::Relaxed),
+                        Some((done.min(total), total)),
+                    ))
+                    .ok();
+                }
+                result
             }
         }))
         .buffer_unordered(connections.clamp(1, MAX_RESOURCE_CONNECTIONS));
@@ -6446,9 +6509,17 @@ fn validate_resource_response(
 }
 
 fn progress_message(downloaded: u64) -> EngineMsg {
+    progress_message_with_resources(downloaded, None)
+}
+
+fn progress_message_with_resources(
+    downloaded: u64,
+    resources: Option<(u64, u64)>,
+) -> EngineMsg {
     EngineMsg::Progress {
         downloaded,
         total: None,
+        resources,
         uploaded: 0,
         upload_bps: 0,
     }

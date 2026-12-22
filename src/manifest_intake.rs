@@ -2943,11 +2943,17 @@ video.m3u8
         let declared_length = 2 * cap;
         let capped_end = offset + cap - 1;
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept ranged probe request");
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .expect("accept ranged probe request");
             let mut request = Vec::new();
             loop {
                 let mut chunk = [0_u8; 1024];
-                let read = socket.read(&mut chunk).await.expect("read ranged probe request");
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read ranged probe request");
                 assert_ne!(read, 0, "request ended before HTTP headers");
                 request.extend_from_slice(&chunk[..read]);
                 if request.windows(4).any(|window| window == b"\r\n\r\n") {

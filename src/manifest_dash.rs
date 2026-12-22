@@ -6202,8 +6202,23 @@ mod tests {
             .and_then(|end| end.checked_sub(1))
             .expect("range end");
         let mut full_file = vec![0_u8; usize::try_from(offset).expect("file offset")];
+        full_file[..4].copy_from_slice(
+            &u32::try_from(offset).expect("prefix size").to_be_bytes(),
+        );
+        full_file[4..8].copy_from_slice(b"free");
         full_file.extend_from_slice(&index);
-        full_file.resize(456, 0);
+        let trailing_size = 456_usize
+            .checked_sub(full_file.len())
+            .expect("whole file leaves room for a trailing box");
+        assert!(trailing_size >= 8, "trailing MP4 box has a valid header");
+        let mut trailing = vec![0_u8; trailing_size];
+        trailing[..4].copy_from_slice(
+            &u32::try_from(trailing_size)
+                .expect("trailing box size")
+                .to_be_bytes(),
+        );
+        trailing[4..8].copy_from_slice(b"free");
+        full_file.extend_from_slice(&trailing);
         let (server_base, server) =
             serve_index_response(full_file, format!("bytes={offset}-{last}"), "200 OK").await;
 

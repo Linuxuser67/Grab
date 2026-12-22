@@ -2347,7 +2347,10 @@ fn effective_addressing(
     if is_dynamic && (has_template == has_list) {
         return Err(DashError::UnsupportedAddressing);
     }
-    if layers.iter().any(|layer| layer.list.as_ref().is_some_and(|list| list.xlink.is_some())) {
+    if layers
+        .iter()
+        .any(|layer| layer.list.as_ref().is_some_and(|list| list.xlink.is_some()))
+    {
         return Err(DashError::UnsupportedAddressing);
     }
     // The library takes the lowest level that declares SegmentURLs; the

@@ -3,10 +3,10 @@ name = "grab"
 version = "6.7.1-beta.11"
 edition = "2024"
 # Keep in sync with the Flatpak SDK's rust-stable extension: release builds
-# must use an extension that ships at least this Rust. The 26.08 extension
-# ships 1.98.0, which cannot compile yt-dlp 2.11 (its `!` type and
-# typed-builder 0.24 need 1.100), so the release SDK has to move with this MSRV.
-# CI compiles with both latest stable and this MSRV.
+# must use an extension that ships at least this Rust. The release SDK now
+# ships 1.100.1, which can compile yt-dlp 2.11 (its `!` type and
+# typed-builder 0.24 need 1.100). CI compiles with both latest stable and
+# this MSRV.
 rust-version = "1.100"
 description = "A GNOME download manager (GTK 4 / libadwaita, reqwest backend)"
 license = "GPL-3.0-only"

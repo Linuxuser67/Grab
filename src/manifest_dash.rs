@@ -2706,7 +2706,6 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
     }
 }
 
-#[expect(clippy::too_many_arguments)]
 fn effective_addressing(
     period: &broadcast_dash::Period,
     adaptation: &broadcast_dash::AdaptationSet,

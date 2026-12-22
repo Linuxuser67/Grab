@@ -1246,8 +1246,7 @@ pub(crate) fn parse_dash_manifest_at(
                     adaptation.base_urls.as_slice(),
                     representation.base_urls.as_slice(),
                 ])?;
-                if base_url_byte_range.is_some()
-                    && !matches!(&addressing, DashAddressing::Base(_))
+                if base_url_byte_range.is_some() && !matches!(&addressing, DashAddressing::Base(_))
                 {
                     return Err(DashError::UnsupportedAddressing);
                 }

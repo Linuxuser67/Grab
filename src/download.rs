@@ -3953,7 +3953,9 @@ impl DownloadManager {
         deletion::resolve_torrent_output_folder(&dest_dir, &url, &output_dir)
     }
 
-    /// Per-piece completion for the block map: segmented bitmap, torrent haves, or a prefix fill from byte progress. Empty when nothing is known.
+    /// Per-piece completion for the block map: segmented bitmap, torrent haves,
+    /// manifest resource counts, or a prefix fill from byte progress. Empty when
+    /// nothing is known.
     pub fn piece_bitmap(&self, id: u64) -> Vec<bool> {
         if let Some(st) = self.segment_state.borrow().get(&id) {
             return st.done.clone();
@@ -3964,6 +3966,9 @@ impl DownloadManager {
         let Some(item) = self.find(id) else {
             return Vec::new();
         };
+        if let Some((completed, planned)) = item.manifest_counts() {
+            return SegmentState::from_counts(completed, planned).done;
+        }
         if crate::torrent::is_torrent(&item.url()) || item.progress() <= 0.0 {
             return Vec::new();
         }

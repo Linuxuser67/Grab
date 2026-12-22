@@ -803,6 +803,8 @@ impl DownloadManager {
         // update, so it exits.
         let weak = Rc::downgrade(self);
         let mut st = PumpState::new();
+        // Count-derived block state is attempt-scoped: a retry starts from zero.
+        item.clear_manifest_counts();
         // Row URL and file filter are fixed at intake: hoist both out of the per-tick path.
         let url = item.url().to_string();
         let spawn_selection = crate::torrent::get_selection(&url);
@@ -1148,6 +1150,8 @@ impl DownloadManager {
                         if let Some((completed, planned)) =
                             resources.filter(|(_, planned)| *planned > 0)
                         {
+                            let (completed, planned) =
+                                item.merge_manifest_counts(completed, planned);
                             item.set_progress((completed as f64 / planned as f64).clamp(0.0, 1.0));
                             item.set_detail(
                                 gettext(

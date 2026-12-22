@@ -6345,6 +6345,62 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn xlinked_bare_multiple_periods_are_wrapped_and_merged() {
+        let linked = r#"<Period id="p1" duration="PT1S"><AdaptationSet id="a1" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="one-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period><Period id="p2" duration="PT1S"><AdaptationSet id="a2" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="two-$Number$.m4s"/><Representation id="v2" bandwidth="2000"/></AdaptationSet></Period>"#;
+        let (address, server) = serve_once("200 OK", linked).await;
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period id="placeholder" duration="PT2S" xlink:href="http://{address}/periods.xml" xlink:actuate="onLoad"/></MPD>"#
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local xlink client");
+
+        let merged = resolve_xlinks(
+            &client,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("resolve bare Period fragments")
+        .expect("the xlinked periods replace the placeholder");
+        server.await.expect("bare Period fixture task");
+
+        let manifest = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
+            .expect("the merged multi-Period MPD parses");
+        assert_eq!(manifest.video_representations.len(), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xlinked_bare_adaptation_set_is_wrapped_and_merged() {
+        let linked = r#"<AdaptationSet id="a1" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet>"#;
+        let (address, server) = serve_once("200 OK", linked).await;
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT1S"><Period id="p1" duration="PT1S"><AdaptationSet xlink:href="http://{address}/adaptation.xml" xlink:actuate="onLoad"/></Period></MPD>"#
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local xlink client");
+
+        let merged = resolve_xlinks(
+            &client,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("resolve a bare AdaptationSet fragment")
+        .expect("the xlinked AdaptationSet replaces the placeholder");
+        server.await.expect("bare AdaptationSet fixture task");
+
+        let manifest = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
+            .expect("the merged AdaptationSet MPD parses");
+        assert_eq!(manifest.video_representations.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn xlink_resolve_to_zero_needs_no_merge() {
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="urn:mpeg:dash:resolve-to-zero:2013"/></MPD>"#;
         let client = reqwest::Client::builder()

@@ -12606,10 +12606,8 @@ segment-2.m4s
             String::from_utf8_lossy(&request).to_ascii_lowercase()
         }
 
-        let directory = std::env::temp_dir().join(format!(
-            "grab-manifest-retried-url-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("grab-manifest-retried-url-{}", std::process::id()));
         let _ = tokio::fs::remove_dir_all(&directory).await;
         tokio::fs::create_dir_all(&directory)
             .await
@@ -12634,7 +12632,9 @@ segment-2.m4s
             let request = read_headers(&mut socket).await;
             assert!(request.contains("/blocked"), "rejected request: {request}");
             socket
-                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
                 .await
                 .expect("write rejection");
 
@@ -12645,9 +12645,7 @@ segment-2.m4s
                 "the retry must use the URL that rejected the resource: {request}"
             );
             socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata",
-                )
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata")
                 .await
                 .expect("write retried response");
         });

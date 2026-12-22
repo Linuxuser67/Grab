@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.11" type="development" date="2026-12-22">
+      <description>
+        <ul>
+          <li>DASH support covers more of the standard: dynamic SegmentList with startNumber, presentationTimeOffset, repeats and duration-based timing; external RepresentationIndex; BaseURL byteRange for single-file SegmentBase; XLink-merged Periods and AdaptationSets; bounded MPD Patch updates; SCTE-35 EventStream chapters; static WebM presentations and WebM WebVTT subtitles; and BitstreamSwitching is ignored instead of rejected.</li>
+          <li>Finite manifest downloads now report a real fraction: completed resources over planned resources, and the block map grows from the same counts while the byte total is still unknown.</li>
+          <li>Manifest lookups share one deadline across retries, so fallback and browser-fingerprint attempts can never extend a lookup; the HLS media probe downloads a smaller capped prefix.</li>
+          <li>The browser-fingerprint retry now keeps primp's own consistent user agent, uses per-read timeouts for streamed bodies instead of a whole-transfer deadline, and retries the URL that actually rejected the request after redirects rather than the redirector.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.10" type="development" date="2026-12-22">
       <description>
         <ul>

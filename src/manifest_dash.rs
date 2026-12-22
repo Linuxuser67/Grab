@@ -481,9 +481,23 @@ impl DashManifestPlan {
                             "Could not fetch the DASH segment index: {error}"
                         ))
                     })?;
-                if !response.status().is_success() {
+                let status = response.status();
+                if !status.is_success() {
+                    let message = format!(
+                        "The DASH segment index request returned HTTP {}",
+                        status.as_u16()
+                    );
+                    if status == reqwest::StatusCode::REQUEST_TIMEOUT
+                        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        || status.is_server_error()
+                    {
+                        return Err(SegmentIndexError::Fetch(message));
+                    }
+                    return Err(SegmentIndexError::Unsupported(message));
+                }
+                if index_range.is_some() && status != reqwest::StatusCode::PARTIAL_CONTENT {
                     return Err(SegmentIndexError::Unsupported(
-                        "The DASH segment index request failed".to_string(),
+                        "The DASH segment index server ignored the requested byte range".to_string(),
                     ));
                 }
                 let bytes = tokio::time::timeout_at(

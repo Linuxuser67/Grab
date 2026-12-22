@@ -1248,7 +1248,7 @@ mod tests {
         }
     }
 
-        #[test]
+    #[test]
     fn ffmpeg_webm_and_matroska_webvtt_files_are_supported() {
         use std::process::Command;
 

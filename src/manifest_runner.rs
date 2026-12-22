@@ -5945,7 +5945,9 @@ impl<'a> ResourceByteReservation<'a> {
             },
             |reservation: Self| {
                 if reservation.reserved > 0 {
-                    reservation.downloaded.fetch_sub(reservation.reserved, Ordering::AcqRel);
+                    reservation
+                        .downloaded
+                        .fetch_sub(reservation.reserved, Ordering::AcqRel);
                 }
             },
         )

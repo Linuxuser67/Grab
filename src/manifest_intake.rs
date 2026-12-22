@@ -1274,19 +1274,39 @@ async fn lookup_with_client_policy(
                     "The DASH manifest is not valid UTF-8: {error}"
                 ))
             })?;
-            // Merge xlinked Period/AdaptationSet elements before every other
-            // pass sees the document; the header-free client keeps the source
-            // page's referer away from the linked host.
-            let body = match crate::manifest::dash::resolve_xlinks(
-                source_header_fallback.unwrap_or(client),
+            // Apply an MPD patch before every other pass: the patch updates
+            // the MPD itself, then XLink merges linked elements into it. The
+            // header-free client keeps the source page's referer away from
+            // the patch and linked hosts.
+            let patch_client = source_header_fallback.unwrap_or(client);
+            let body = match crate::manifest::dash::resolve_patch_locations(
+                patch_client,
                 transport_policy,
                 final_url.as_str(),
                 body,
             )
             .await
             {
-                Ok(Some(merged)) => merged,
+                Ok(Some(patched)) => patched,
                 Ok(None) => body.to_string(),
+                Err(error) => {
+                    return Err(ManifestIntakeError::Unsupported(format!(
+                        "The DASH presentation is not supported: {error}"
+                    )));
+                }
+            };
+            // Merge xlinked Period/AdaptationSet elements before every other
+            // pass sees the document.
+            let body = match crate::manifest::dash::resolve_xlinks(
+                patch_client,
+                transport_policy,
+                final_url.as_str(),
+                &body,
+            )
+            .await
+            {
+                Ok(Some(merged)) => merged,
+                Ok(None) => body,
                 Err(error) => {
                     return Err(ManifestIntakeError::Unsupported(format!(
                         "The DASH presentation is not supported: {error}"

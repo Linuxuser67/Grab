@@ -602,7 +602,7 @@ struct DashTemplate {
     /// Sample-timeline timestamp corresponding to the Period start, in timescale units.
     presentation_time_offset: u64,
     /// Availability offset applied to this SegmentTemplate after inheritance.
-    availability_time_offset: Duration,
+    availability_time_offset: low_latency::AvailabilityTimeOffset,
     /// Whether a media segment is complete when its adjusted availability begins.
     availability_time_complete: bool,
     period_duration: Duration,
@@ -635,8 +635,8 @@ struct DashList {
     initialization: Option<DashInitialization>,
     timescale: u64,
     presentation_time_offset: u64,
-    /// Effective finite BaseURL availability offset for dynamic presentations.
-    availability_time_offset: Duration,
+    /// Effective finite signed availability offset for dynamic presentations.
+    availability_time_offset: low_latency::AvailabilityTimeOffset,
     segments: Box<[DashListSegment]>,
     /// Present only for dynamic lists, whose segment timing is validated at parse time.
     timing: Option<DashListTiming>,
@@ -1002,8 +1002,9 @@ pub(crate) fn parse_dash_manifest(
 /// Parse static period-continuous or bounded single-period dynamic DASH into selectable representations.
 ///
 /// Dynamic support is limited to HTTPS SegmentTemplate presentations with a
-/// finite MPD update interval. The bounded LL-DASH profile also accepts
-/// SegmentTemplate availability offsets and chunked, incomplete media responses;
+/// finite MPD update interval. The bounded LL-DASH profile also accepts finite
+/// signed SegmentTemplate availability offsets and chunked, incomplete media
+/// responses, read under Grab's per-resource size and time bounds;
 /// self-describing fMP4 may omit `Initialization`, while MPEG-TS and other
 /// ambiguous shapes stay on fallback.
 /// Static SegmentBase supports whole-file downloads, an inline `indexRange`,
@@ -2482,12 +2483,12 @@ fn resolve_base_url(
     validate_https_url(resolved)
 }
 
-/// Sum finite BaseURL availability offsets across the selected URL hierarchy.
+/// Sum finite signed BaseURL availability offsets across the selected URL hierarchy.
 fn effective_base_url_availability_offset<'a>(
     levels: impl IntoIterator<Item = &'a [broadcast_dash::BaseUrl]>,
     is_dynamic: bool,
-) -> Result<Duration, DashError> {
-    let mut total = Duration::ZERO;
+) -> Result<low_latency::AvailabilityTimeOffset, DashError> {
+    let mut total = low_latency::AvailabilityTimeOffset::ZERO;
     for candidate in levels.into_iter().flatten() {
         let Some(offset) = candidate.availability_time_offset else {
             continue;
@@ -3139,7 +3140,7 @@ fn effective_list(
         initialization,
         timescale,
         presentation_time_offset,
-        availability_time_offset: Duration::ZERO,
+        availability_time_offset: low_latency::AvailabilityTimeOffset::ZERO,
         segments: segments.into_boxed_slice(),
         timing,
         start_number: multi.start_number,
@@ -3296,9 +3297,10 @@ fn expand_dynamic_list(
             .minimum_update_period
             .saturating_add(ticks_to_duration(segment_duration, list.timescale)?),
     );
-    let available_elapsed = elapsed
-        .checked_add(list.availability_time_offset)
-        .ok_or(DashError::UnsupportedPresentation)?;
+    // ISO/IEC 23009-1 5.3.9.5.3: a Segment is available at
+    // `AST + PeriodStart + MPDstart + MPDduration - ATO`, so a negative ATO
+    // delays the availability edge. The window start is not shifted.
+    let available_elapsed = list.availability_time_offset.apply(elapsed);
     let elapsed_ticks = duration_to_ticks(available_elapsed, list.timescale)?;
     let window_start_ticks =
         duration_to_ticks(elapsed.saturating_sub(window_depth), list.timescale)?;
@@ -3411,9 +3413,10 @@ fn expand_dynamic_template(
         .ok()
         .and_then(|elapsed| elapsed.checked_sub(representation.source.period_start))
         .ok_or(DashError::NoAvailableSegments)?;
-    let available_elapsed = elapsed
-        .checked_add(template.availability_time_offset)
-        .ok_or(DashError::UnsupportedPresentation)?;
+    // ISO/IEC 23009-1 5.3.9.5.3: a Segment is available at
+    // `AST + PeriodStart + MPDstart + MPDduration - ATO`, so a negative ATO
+    // delays the availability edge. The window start is not shifted.
+    let available_elapsed = template.availability_time_offset.apply(elapsed);
     let elapsed_ticks = duration_to_ticks(available_elapsed, template.timescale)?;
     let window_depth = match dynamic.time_shift_buffer_depth {
         Some(depth) => depth,
@@ -6605,26 +6608,47 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_segment_list_rejects_negative_segment_list_availability_offset() {
-        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
-            type="dynamic"
-            availabilityStartTime="1970-01-01T00:00:00Z"
-            minimumUpdatePeriod="PT2S"
-            timeShiftBufferDepth="PT10S">
-          <Period>
-            <AdaptationSet contentType="video" mimeType="video/mp4">
-              <SegmentList timescale="1" availabilityTimeOffset="-1">
-                <Initialization sourceURL="init.mp4"/>
-                <SegmentTimeline><S t="0" d="2"/></SegmentTimeline>
-                <SegmentURL media="seg-0.m4s"/>
-              </SegmentList>
-              <Representation id="v1" bandwidth="1000000"/>
-            </AdaptationSet>
-          </Period>
-        </MPD>"#;
+    fn dynamic_segment_list_applies_negative_segment_list_availability_offset() {
+        let mut urls = String::new();
+        let mut timeline = String::new();
+        for index in 0..60_u64 {
+            let time = index * 2;
+            urls.push_str(&format!(r#"<SegmentURL media="seg-{time}.m4s"/>"#));
+            timeline.push_str(&format!(r#"<S t="{time}" d="2"/>"#));
+        }
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+                type="dynamic"
+                availabilityStartTime="1970-01-01T00:00:00Z"
+                minimumUpdatePeriod="PT2S"
+                timeShiftBufferDepth="PT10S">
+              <Period>
+                <AdaptationSet contentType="video" mimeType="video/mp4">
+                  <SegmentList timescale="1" availabilityTimeOffset="-1">
+                    <Initialization sourceURL="init.mp4"/>
+                    <SegmentTimeline>{timeline}</SegmentTimeline>
+                    {urls}
+                  </SegmentList>
+                  <Representation id="v1" bandwidth="1000000"/>
+                </AdaptationSet>
+              </Period>
+            </MPD>"#
+        );
+        let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(120))
+            .expect("a finite negative SegmentList availability offset should parse");
+        let representation = &manifest.video_representations[0];
+        let plan = plan_dash_representation(&manifest, &representation.live_key)
+            .expect("dynamic SegmentList should expand");
+        let numbers = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .filter_map(|resource| resource.segment_number)
+            .collect::<Vec<_>>();
         assert_eq!(
-            parse_dash_manifest_at(BASE_URL, body, dynamic_test_clock(120)).err(),
-            Some(DashError::UnsupportedAddressing)
+            numbers,
+            vec![56, 57, 58, 59],
+            "the -1 s offset excludes the segment ending at 120 s that a zero offset retains"
         );
     }
 
@@ -6721,27 +6745,48 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_segment_list_rejects_negative_base_url_availability_offsets() {
-        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
-            type="dynamic"
-            availabilityStartTime="1970-01-01T00:00:00Z"
-            minimumUpdatePeriod="PT2S"
-            timeShiftBufferDepth="PT10S">
-          <BaseURL availabilityTimeOffset="-1">https://cdn.example.test/</BaseURL>
-          <Period>
-            <AdaptationSet contentType="video" mimeType="video/mp4">
-              <SegmentList timescale="1">
-                <Initialization sourceURL="init.mp4"/>
-                <SegmentTimeline><S t="0" d="2"/></SegmentTimeline>
-                <SegmentURL media="seg-0.m4s"/>
-              </SegmentList>
-              <Representation id="v1" bandwidth="1000000"/>
-            </AdaptationSet>
-          </Period>
-        </MPD>"#;
+    fn dynamic_segment_list_applies_negative_base_url_availability_offsets() {
+        let mut urls = String::new();
+        let mut timeline = String::new();
+        for index in 0..60_u64 {
+            let time = index * 2;
+            urls.push_str(&format!(r#"<SegmentURL media="seg-{time}.m4s"/>"#));
+            timeline.push_str(&format!(r#"<S t="{time}" d="2"/>"#));
+        }
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+                type="dynamic"
+                availabilityStartTime="1970-01-01T00:00:00Z"
+                minimumUpdatePeriod="PT2S"
+                timeShiftBufferDepth="PT10S">
+              <BaseURL availabilityTimeOffset="-1">https://cdn.example.test/</BaseURL>
+              <Period>
+                <AdaptationSet contentType="video" mimeType="video/mp4">
+                  <SegmentList timescale="1">
+                    <Initialization sourceURL="init.mp4"/>
+                    <SegmentTimeline>{timeline}</SegmentTimeline>
+                    {urls}
+                  </SegmentList>
+                  <Representation id="v1" bandwidth="1000000"/>
+                </AdaptationSet>
+              </Period>
+            </MPD>"#
+        );
+        let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(120))
+            .expect("a finite negative BaseURL availability offset should parse");
+        let representation = &manifest.video_representations[0];
+        let plan = plan_dash_representation(&manifest, &representation.live_key)
+            .expect("dynamic SegmentList should expand");
+        let numbers = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .filter_map(|resource| resource.segment_number)
+            .collect::<Vec<_>>();
         assert_eq!(
-            parse_dash_manifest_at(BASE_URL, body, dynamic_test_clock(120)).err(),
-            Some(DashError::UnsupportedAddressing)
+            numbers,
+            vec![56, 57, 58, 59],
+            "the -1 s BaseURL offset excludes the segment ending at 120 s"
         );
     }
 
@@ -7933,6 +7978,7 @@ mod tests {
     fn segment_base_rejects_unsupported_availability_and_delta_attributes() {
         let cases = [
             r#"availabilityTimeOffset="1""#,
+            r#"availabilityTimeOffset="-1""#,
             r#"availabilityTimeComplete="false""#,
             r#"eptDelta="1""#,
             r#"pdDelta="1""#,

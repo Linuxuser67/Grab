@@ -523,7 +523,7 @@ fn should_auto_add_lookup(auto_add_enabled: bool, url: &str) -> bool {
 
 /// A manifest URL must never be queued as a raw file when extraction fails.
 ///
-/// A named text endpoint is only an HLS guess unless a browser handoff
+/// A `.txt` endpoint is only an HLS guess unless a browser handoff
 /// authenticated the hint, so a plain text response there stays downloadable.
 fn plain_fallback_allowed(url: &str, authenticated_manifest_hint: bool) -> bool {
     if crate::video::is_video_page(url) || crate::video::is_stream_manifest_url(url) {
@@ -2328,7 +2328,7 @@ fn source_referer_for(step: &VideoStep, submitted_url: &str) -> Option<String> {
         .map(|(_, referer)| referer.clone())
 }
 
-/// Permit the transfer-time backend switch only for an opaque URL or named
+/// Permit the transfer-time backend switch only for an opaque URL or `.txt`
 /// text-HLS endpoint whose exact browser handoff carried an authenticated hint.
 fn should_fallback_to_ytdlp_on_retryable_failure(url: &str, authenticated_hint: bool) -> bool {
     authenticated_hint
@@ -8265,14 +8265,16 @@ mod tests {
     }
 
     #[test]
-    fn unnamed_text_endpoint_without_a_hint_keeps_the_plain_file_fallback() {
+    fn txt_endpoint_without_a_hint_keeps_the_plain_file_fallback() {
         for endpoint in [
             "https://cdn.example.test/hls/master.txt",
             "https://cdn.example.test/hls/playlist.txt",
             "https://cdn.example.test/hls/manifest.txt",
+            "https://cdn.example.test/hls/index.txt",
         ] {
-            // Without an authenticated handoff the name is only an HLS guess, so
-            // a plain text response can still be queued as a file when extraction fails.
+            // Without an authenticated handoff the extension is only an HLS
+            // guess, so a plain text response can still be queued as a file
+            // when extraction fails.
             assert!(plain_fallback_allowed(endpoint, false), "{endpoint}");
             // An authenticated hint keeps the manifest URL protected from raw queuing.
             assert!(!plain_fallback_allowed(endpoint, true), "{endpoint}");
@@ -8283,7 +8285,8 @@ mod tests {
                 "{endpoint}"
             );
         }
-        // Ordinary text URLs were never affected.
+        // Any other text URL is treated the same way: natively probed, then
+        // still downloadable as a plain file without an authenticated hint.
         assert!(plain_fallback_allowed(
             "https://cdn.example.test/notes.txt",
             false

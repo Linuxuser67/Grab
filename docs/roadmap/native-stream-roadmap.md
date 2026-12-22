@@ -229,12 +229,14 @@ The supported profile is a single-period dynamic MPD with HTTPS SegmentTemplate
 addressing, an explicit MP4 audio/video MIME type, and an initialization
 resource. SegmentTemplate availability attributes use normal inheritance:
 a value on a lower-level SegmentTemplate overrides the inherited value.
-Availability offsets must be finite and non-negative; their expanded
+Availability offsets must be finite; a negative offset moves a segment's
+availability edge later and is applied with saturating arithmetic. The expanded
 resource window is bounded by the existing DASH segment-count and recording
-byte limits. availabilityTimeComplete=false requires a positive offset and an
-explicit MP4 audio/video MIME type; the Initialization element is optional for
-self-describing fMP4 media, while MPEG-TS and other ambiguous shapes stay on
-fallback. The effective offset is
+byte limits. SegmentTemplate availabilityTimeComplete=false requires an
+explicit MP4 audio/video MIME type; without a positive offset the segments stay
+incomplete and are read with Grab's bounded streaming transfer. The
+Initialization element is optional for self-describing fMP4 media, while
+MPEG-TS and other ambiguous shapes stay on fallback. The effective offset is
 evaluated against every refreshed MPD without making representation identity
 depend on the current offset or segment-duration window. Existing
 policy-sensitive live keys are accepted as migration aliases, and restored
@@ -252,8 +254,8 @@ request again. Native transfers still have no automatic retries.
 
 Finite BaseURL availabilityTimeOffset values are summed across MPD,
 Period, AdaptationSet, and Representation levels for dynamic SegmentTemplate
-and the bounded dynamic SegmentList profile. Negative/infinite offsets, static
-offsets, BaseURL availabilityTimeComplete=false, and unsupported BaseURL
+and the bounded dynamic SegmentList profile. Infinite or overflowing offsets,
+static offsets, BaseURL availabilityTimeComplete=false, and unsupported BaseURL
 metadata remain on yt-dlp fallback. Static LL-DASH, indexed SegmentBase, and
 static SegmentList extensions beyond the existing explicit-resource profile
 also remain on fallback. Static SegmentList presentationTimeOffset is applied to the

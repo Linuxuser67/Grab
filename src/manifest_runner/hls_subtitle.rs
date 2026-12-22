@@ -11,7 +11,7 @@ use crate::manifest::HlsPlan;
 
 use super::{
     HLS_STATIC_RESOURCE_CONNECTIONS, ManifestRunError, ensure_track_dir,
-    fetch_resources_with_retry_and_counts, hls_resources, write_playlist,
+    fetch_resources_with_retry, hls_resources, write_playlist,
 };
 
 /// A subtitle playlist can join incremental VOD only when it is finite and
@@ -255,7 +255,7 @@ pub(super) async fn fetch(
 ) -> Result<FetchOutcome, ManifestRunError> {
     let directory = staging.join("subtitles");
     ensure_track_dir(&directory).await?;
-    if !fetch_resources_with_retry_and_counts(
+    if !fetch_resources_with_retry(
         super::ManifestResourceClients {
             primary: &client,
             without_source_headers: resource_retry_client.as_ref(),

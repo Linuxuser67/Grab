@@ -1063,6 +1063,7 @@ impl DownloadManager {
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn pump_progress(
         &self,
         item: &DownloadItem,

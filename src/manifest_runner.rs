@@ -2209,7 +2209,7 @@ async fn stage_optional_hls_subtitle(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<OptionalSubtitleStage, ManifestRunError> {
     ensure_track_dir(directory).await?;
-    if !fetch_resources_with_retry_and_counts(
+    if !fetch_resources_with_retry(
         ManifestResourceClients {
             primary: context.client,
             without_source_headers: context.resource_retry_client,
@@ -2317,7 +2317,7 @@ async fn transfer_static_manifest_tracks(
                 if let Some(audio) = audio {
                     let (video_abort_sender, mut video_abort) = tokio::sync::oneshot::channel();
                     let (audio_abort_sender, mut audio_abort) = tokio::sync::oneshot::channel();
-                    let video_transfer = fetch_resources_with_retry_and_counts(
+                    let video_transfer = fetch_resources_with_retry(
                         ManifestResourceClients {
                             primary: client,
                             without_source_headers: resource_retry_client,
@@ -2330,7 +2330,7 @@ async fn transfer_static_manifest_tracks(
                         downloaded,
                         &mut video_abort,
                     );
-                    let audio_transfer = fetch_resources_with_retry_and_counts(
+                    let audio_transfer = fetch_resources_with_retry(
                         ManifestResourceClients {
                             primary: client,
                             without_source_headers: resource_retry_client,
@@ -2354,7 +2354,7 @@ async fn transfer_static_manifest_tracks(
                     {
                         return Ok(false);
                     }
-                } else if !fetch_resources_with_retry_and_counts(
+                } else if !fetch_resources_with_retry(
                     ManifestResourceClients {
                         primary: client,
                         without_source_headers: resource_retry_client,
@@ -5787,53 +5787,8 @@ async fn fetch_resources_with_retry(
     downloaded: &Arc<AtomicU64>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<bool, ManifestRunError> {
-    fetch_resources_with_retry_inner(
-        clients,
-        resources,
-        directory,
-        connections,
-        tx,
-        downloaded,
-        abort,
-        None,
-    )
-    .await
-}
-
-/// Finite VOD variant: reports completed/planned resources to the row.
-async fn fetch_resources_with_retry_and_counts(
-    clients: ManifestResourceClients<'_>,
-    resources: Vec<Resource>,
-    directory: &Path,
-    connections: usize,
-    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
-    downloaded: &Arc<AtomicU64>,
-    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-) -> Result<bool, ManifestRunError> {
+    // The row gets an exact fraction while the byte total is unknown.
     let count_total = u64::try_from(resources.len()).ok();
-    fetch_resources_with_retry_inner(
-        clients,
-        resources,
-        directory,
-        connections,
-        tx,
-        downloaded,
-        abort,
-        count_total,
-    )
-    .await
-}
-
-async fn fetch_resources_with_retry_inner(
-    clients: ManifestResourceClients<'_>,
-    resources: Vec<Resource>,
-    directory: &Path,
-    connections: usize,
-    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
-    downloaded: &Arc<AtomicU64>,
-    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-    count_total: Option<u64>,
-) -> Result<bool, ManifestRunError> {
     match fetch_resources_with_stop_and_retry(
         clients,
         resources,
@@ -5851,6 +5806,7 @@ async fn fetch_resources_with_retry_inner(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn fetch_resources_with_stop_and_retry(
     clients: ManifestResourceClients<'_>,
     resources: Vec<Resource>,

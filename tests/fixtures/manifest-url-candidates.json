@@ -41,7 +41,7 @@
       "name": "ordinary text resource without a hint",
       "url": "https://cdn.example.test/notes.txt",
       "hint": null,
-      "grab_native": false,
+      "grab_native": true,
       "extension_page_candidate": true
     },
     {

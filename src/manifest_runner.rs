@@ -12287,7 +12287,6 @@ segment-2.m4s
             audio_key: None,
             subtitle_key: None,
             ..selected_source
-            hls_selection: None,
         };
         let mut automatic_hosts = crate::download_net::PublicResolutionSet::default();
         let automatic = resolve_tracks_with_fallback(

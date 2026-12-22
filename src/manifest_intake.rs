@@ -29,6 +29,15 @@ const MANIFEST_LOOKUP_BUDGET: Duration = Duration::from_secs(10);
 const MAX_PREVIEW_MANIFEST_ATTEMPTS: u32 = 2;
 const MANIFEST_RETRY_BASE_DELAY: Duration = Duration::from_millis(250);
 
+/// Per-resource cap for the HLS media probe: codec and resolution are visible
+/// well inside this, and a truncated segment just skips the measured bitrate.
+const HLS_PROBE_MAX_RESOURCE_BYTES: usize = 1024 * 1024;
+/// Total cap across the probe's init map, key and first segment.
+const HLS_PROBE_MAX_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+/// ffprobe limits matching the probe input, so it never scans more than was fetched.
+const HLS_PROBE_FFPROBE_PROBESIZE: usize = HLS_PROBE_MAX_RESOURCE_BYTES;
+const HLS_PROBE_FFPROBE_ANALYZEDURATION_US: u64 = 2_000_000;
+
 // Preview metadata is short-lived: HLS/DASH source manifests can change, and
 // query-bearing HLS resources may include opaque auth or content-selection
 // parameters. Dynamic presentations are never cached.
@@ -1332,8 +1341,6 @@ async fn probe_first_hls_segment(
     plan: &crate::manifest::HlsPlan,
 ) -> Option<crate::manifest::MediaProbeInfo> {
     const PROBE_BUDGET: Duration = Duration::from_secs(10);
-    const PROBE_MAX_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
-    const PROBE_MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
     let deadline = Instant::now().checked_add(PROBE_BUDGET)?;
     let segment = plan.local_playlist().segments.first()?;
@@ -1391,7 +1398,7 @@ async fn probe_first_hls_segment(
             transport_policy,
             resource,
             deadline,
-            PROBE_MAX_RESOURCE_BYTES,
+            HLS_PROBE_MAX_RESOURCE_BYTES,
         )
         .await?;
         if resource.kind == crate::manifest::HlsResourceKind::InitMap && !complete {
@@ -1403,7 +1410,7 @@ async fn probe_first_hls_segment(
             return None;
         }
         total_bytes = total_bytes.checked_add(bytes.len())?;
-        if total_bytes > PROBE_MAX_TOTAL_BYTES {
+        if total_bytes > HLS_PROBE_MAX_TOTAL_BYTES {
             return None;
         }
         if resource.kind == crate::manifest::HlsResourceKind::Segment {
@@ -1435,6 +1442,8 @@ async fn probe_first_hls_segment(
         .ok()?;
 
     let ffprobe = crate::video_tools::ffmpeg_binary()?.with_file_name("ffprobe");
+    let probesize = HLS_PROBE_FFPROBE_PROBESIZE.to_string();
+    let analyzeduration = HLS_PROBE_FFPROBE_ANALYZEDURATION_US.to_string();
     let remaining = deadline.checked_duration_since(Instant::now())?;
     let output = tokio::time::timeout(
         remaining,
@@ -1450,9 +1459,9 @@ async fn probe_first_hls_segment(
                 "-allowed_extensions",
                 "ALL",
                 "-probesize",
-                "4194304",
+                &probesize,
                 "-analyzeduration",
-                "5000000",
+                &analyzeduration,
                 "-max_alloc",
                 "16777216",
                 "-select_streams",
@@ -2790,6 +2799,74 @@ video.m3u8
             "retries must consume the lookup budget instead of extending it: {elapsed:?}"
         );
         server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hls_probe_requests_only_its_capped_prefix() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind probe fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept probe request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read probe request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            let expected = format!("range: bytes=0-{}", HLS_PROBE_MAX_RESOURCE_BYTES - 1);
+            assert!(
+                request.contains(&expected),
+                "the probe must request only its capped prefix: {request}"
+            );
+            socket
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/10000000\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write probe headers");
+            socket
+                .write_all(&[7_u8; 100])
+                .await
+                .expect("write probe body");
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local probe client");
+        let resource = crate::manifest::HlsResource {
+            url: Url::parse(&format!("http://{address}/segment.ts")).expect("probe URL"),
+            range: None,
+            filename: "segment.ts".to_string(),
+            kind: crate::manifest::HlsResourceKind::Segment,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let probed = fetch_hls_probe_resource(
+            &client,
+            None,
+            ManifestTransportPolicy::HttpFixture,
+            &resource,
+            deadline,
+            HLS_PROBE_MAX_RESOURCE_BYTES,
+        )
+        .await;
+
+        server.await.expect("probe fixture task");
+        let (bytes, complete) = probed.expect("capped probe prefix is accepted");
+        assert_eq!(bytes, vec![7_u8; 100]);
+        assert!(
+            !complete,
+            "a truncated segment must not report a measured bitrate"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

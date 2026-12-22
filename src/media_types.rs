@@ -158,6 +158,44 @@ pub(crate) struct ManifestSource {
     /// Normalized language of the selected native subtitle track, used for sidecar naming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) subtitle_language: Option<String>,
+    /// Preview-time HLS track identity; missing on pre-existing queue rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hls_selection: Option<HlsSelectionHint>,
+}
+
+/// Preview-time HLS attributes, persisted so a re-fetched master playlist can
+/// re-identify the same selection after live origins rotate their variant set.
+/// Signed child URLs are deliberately absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HlsSelectionHint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) width: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) height: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) codecs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) audio_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) subtitles_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) video_rendition_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) video_rendition_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) audio: Option<HlsRenditionHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) subtitle: Option<HlsRenditionHint>,
+}
+
+/// Preview-time identity of one selected HLS rendition (no signed URL).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct HlsRenditionHint {
+    pub(crate) group_id: String,
+    pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) language: Option<String>,
 }
 
 /// One selected entry owned by a single yt-dlp playlist process.
@@ -193,6 +231,9 @@ pub struct VideoPlaylistState {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+// One source per queue row, never in a hot loop: the manifest variant carries the
+// persisted selection and boxing it would add an indirection to every access.
+#[expect(clippy::large_enum_variant)]
 pub enum VideoSource {
     /// Ordinary file for the plain HTTP engine.
     Direct,

@@ -2318,6 +2318,7 @@ video.m3u8
             audio_key: None,
             subtitle_key: None,
             subtitle_language: None,
+            hls_selection: None,
         };
 
         assert!(
@@ -2625,6 +2626,7 @@ video.m3u8
             audio_key: None,
             subtitle_key: None,
             subtitle_language: None,
+            hls_selection: None,
         };
         assert!(valid_source(&source));
 
@@ -2687,6 +2689,7 @@ video.m3u8
             audio_key: None,
             subtitle_key: None,
             subtitle_language: None,
+            hls_selection: None,
         };
         assert!(valid_source(&source));
 
@@ -4678,6 +4681,7 @@ video/es.m3u8
             audio_key: Some("hls-audio-0123456789abcdef0123456789abcdef".into()),
             subtitle_key: None,
             subtitle_language: None,
+            hls_selection: None,
         };
         assert!(valid_source(&source));
         source.output_container = Some(crate::media_types::ManifestContainer::Ts);

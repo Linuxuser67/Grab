@@ -2156,6 +2156,7 @@ fn native_manifest_source_survives_queue_restore() {
         audio_key: Some("hls-audio-0123456789abcdef0123456789abcdef".into()),
         subtitle_key: Some("hls-subtitle-0123456789abcdef0123456789abcdef".into()),
         subtitle_language: Some("en".to_string()),
+        hls_selection: None,
     };
 
     let id = {
@@ -2232,6 +2233,7 @@ fn native_manifest_queue_deduplicates_repeated_requested_filenames() {
         audio_key: None,
         subtitle_key: None,
         subtitle_language: None,
+        hls_selection: None,
     };
 
     let first = manager
@@ -2281,6 +2283,7 @@ fn native_manifest_without_a_supplied_name_uses_a_title_from_the_manifest_url() 
         audio_key: None,
         subtitle_key: None,
         subtitle_language: None,
+        hls_selection: None,
     };
 
     let item = manager
@@ -2309,6 +2312,7 @@ fn native_manifest_accepts_mp4_mkv_and_ts_but_rejects_other_containers() {
         audio_key: None,
         subtitle_key: None,
         subtitle_language: None,
+        hls_selection: None,
     };
 
     let mkv = manager
@@ -2449,6 +2453,7 @@ fn invalid_native_manifest_source_is_skipped_on_restore() {
                 audio_key: None,
                 subtitle_key: None,
                 subtitle_language: None,
+                hls_selection: None,
             },
         }),
         started: None,
@@ -7832,6 +7837,7 @@ fn retryable_hinted_manifest_keeps_staging_and_retries_natively() {
                 audio_key: None,
                 subtitle_key: None,
                 subtitle_language: None,
+                hls_selection: None,
             },
         },
     );
@@ -8254,6 +8260,7 @@ fn pause_sends_a_distinct_intent_to_native_live_manifest_workers() {
                 audio_key: None,
                 subtitle_key: None,
                 subtitle_language: None,
+                hls_selection: None,
             },
         },
     );
@@ -8301,6 +8308,7 @@ fn finish_live_recording_sends_finish_without_marking_the_row_cancelled() {
                 audio_key: None,
                 subtitle_key: None,
                 subtitle_language: None,
+                hls_selection: None,
             },
         },
     );

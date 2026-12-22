@@ -6187,7 +6187,7 @@ mod tests {
                 let read = socket.read(&mut chunk).await.expect("read index request");
                 assert_ne!(read, 0, "request ended before HTTP headers");
                 request.extend_from_slice(&chunk[..read]);
-                if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
                     break;
                 }
             }
@@ -6197,7 +6197,7 @@ mod tests {
                 "the index request must carry {expected_range}: {request}"
             );
             let response = format!(
-                "HTTP/1.1 {status}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 index.len()
             );
             socket

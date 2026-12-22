@@ -1066,6 +1066,12 @@ struct XlinkBudget {
     resolved: bool,
 }
 
+#[derive(Clone, Copy)]
+enum XlinkElementKind {
+    Period,
+    AdaptationSet,
+}
+
 /// Resolve `xlink:href` on Period and AdaptationSet elements by fetching the
 /// linked MPD fragments through the guarded client and merging them into the
 /// document.
@@ -1132,9 +1138,15 @@ async fn resolve_mpd_xlinks(
         if xlink.href == XLINK_RESOLVE_TO_ZERO {
             continue;
         }
-        let mut linked =
-            fetch_xlink_document(client, transport_policy, manifest_url, &xlink.href, budget)
-                .await?;
+        let mut linked = fetch_xlink_document(
+            client,
+            transport_policy,
+            manifest_url,
+            XlinkElementKind::Period,
+            &xlink.href,
+            budget,
+        )
+        .await?;
         Box::pin(resolve_mpd_xlinks(
             client,
             transport_policy,
@@ -1163,9 +1175,15 @@ async fn resolve_mpd_xlinks(
             if xlink.href == XLINK_RESOLVE_TO_ZERO {
                 continue;
             }
-            let mut linked =
-                fetch_xlink_document(client, transport_policy, manifest_url, &xlink.href, budget)
-                    .await?;
+            let mut linked = fetch_xlink_document(
+                client,
+                transport_policy,
+                manifest_url,
+                XlinkElementKind::AdaptationSet,
+                &xlink.href,
+                budget,
+            )
+            .await?;
             Box::pin(resolve_mpd_xlinks(
                 client,
                 transport_policy,
@@ -1194,6 +1212,7 @@ async fn fetch_xlink_document(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     manifest_url: &Url,
+    element_kind: XlinkElementKind,
     href: &str,
     budget: &mut XlinkBudget,
 ) -> Result<broadcast_dash::Mpd, DashError> {
@@ -1233,7 +1252,34 @@ async fn fetch_xlink_document(
         .checked_add(bytes.len())
         .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES)
         .ok_or(DashError::LimitExceeded)?;
-    broadcast_dash::Mpd::parse_with(&bytes, &dash_parse_limits()).map_err(|_| DashError::Parse)
+    if let Ok(mpd) = broadcast_dash::Mpd::parse_with(&bytes, &dash_parse_limits()) {
+        return Ok(mpd);
+    }
+
+    let fragment = std::str::from_utf8(&bytes).map_err(|_| DashError::Parse)?;
+    let fragment = strip_xml_declaration(fragment)?;
+    let wrapped = match element_kind {
+        XlinkElementKind::Period => format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static">{fragment}</MPD>"#
+        ),
+        XlinkElementKind::AdaptationSet => format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static"><Period duration="PT1S">{fragment}</Period></MPD>"#
+        ),
+    };
+    if wrapped.len() > MAX_MANIFEST_BYTES {
+        return Err(DashError::LimitExceeded);
+    }
+    broadcast_dash::Mpd::parse_with(wrapped.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)
+}
+
+fn strip_xml_declaration(document: &str) -> Result<&str, DashError> {
+    let document = document.trim_start_matches('\u{feff}').trim_start();
+    let Some(declaration) = document.strip_prefix("<?xml") else {
+        return Ok(document);
+    };
+    let (_, remainder) = declaration.split_once("?>").ok_or(DashError::Parse)?;
+    Ok(remainder.trim_start())
 }
 
 #[cfg(test)]

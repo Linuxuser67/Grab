@@ -1573,7 +1573,9 @@ fn probe_struct_footprint_budget() {
     assert_eq!(size_of::<ProbeResult>(), 64, "ProbeResult");
     // Rare large variants stay boxed so the common values stay small.
     assert_eq!(size_of::<VideoOutcome>(), 16, "VideoOutcome");
-    assert_eq!(size_of::<crate::engine_msg::EngineMsg>(), 40, "EngineMsg");
+    // 64 since Progress carries the optional (completed, planned) resource
+    // pair for finite manifest downloads.
+    assert_eq!(size_of::<crate::engine_msg::EngineMsg>(), 64, "EngineMsg");
 }
 
 // ── tool versions ────────────────────────────────────────────────────

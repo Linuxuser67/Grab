@@ -1317,13 +1317,23 @@ caption.vtt
     #[tokio::test]
     async fn ll_hls_parts_keep_the_staged_playlist_instead_of_a_partial_sidecar() {
         let directory = tempfile::tempdir().expect("create live subtitle directory");
-        stage_cue_segment(directory.path(), "segment-ll-10-part-0.bin", "partial").await;
-        stage_cue_segment(directory.path(), "segment-ll-10-full.bin", "complete").await;
+        stage_cue_segment(
+            directory.path(),
+            "segment-ll-00000000000000000010-part-000000-0123456789abcdef0123456789abcdef.bin",
+            "partial",
+        )
+        .await;
+        stage_cue_segment(
+            directory.path(),
+            "segment-ll-00000000000000000010-full-0123456789abcdef0123456789abcdef.bin",
+            "complete",
+        )
+        .await;
         let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
             .await
             .expect("restore an empty sidecar");
         let playlist = cue_playlist(
-            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:1,\nsegment-ll-10-part-0.bin\n#EXTINF:2,\nsegment-ll-10-full.bin\n",
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:1,\nsegment-ll-00000000000000000010-part-000000-0123456789abcdef0123456789abcdef.bin\n#EXTINF:2,\nsegment-ll-00000000000000000010-full-0123456789abcdef0123456789abcdef.bin\n",
         );
         sidecar
             .append_new_segments(&playlist)

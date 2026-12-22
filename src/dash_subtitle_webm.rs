@@ -843,6 +843,21 @@ mod tests {
         panic!("test element does not fit in an EBML size");
     }
 
+    fn encode_size_with_width(value: usize, width: usize) -> Vec<u8> {
+        let value = u64::try_from(value).expect("test element size fits");
+        assert!((1..=8).contains(&width), "valid EBML size width");
+        let maximum = (1_u64 << (7 * width)) - 1;
+        assert!(value < maximum, "test element fits requested EBML width");
+        let mut encoded = value;
+        let mut bytes = vec![0_u8; width];
+        for byte in bytes.iter_mut().rev() {
+            *byte = u8::try_from(encoded & 0xFF).expect("one byte");
+            encoded >>= 8;
+        }
+        bytes[0] |= 1 << (8 - width);
+        bytes
+    }
+
     fn element(id: u32, payload: &[u8]) -> Vec<u8> {
         let mut bytes = id_bytes(id);
         bytes.extend_from_slice(&encode_size(payload.len()));
@@ -852,6 +867,14 @@ mod tests {
 
     fn master(id: u32, children: &[Vec<u8>]) -> Vec<u8> {
         element(id, &children.concat())
+    }
+
+    fn master_with_size_width(id: u32, children: &[Vec<u8>], width: usize) -> Vec<u8> {
+        let payload = children.concat();
+        let mut bytes = id_bytes(id);
+        bytes.extend_from_slice(&encode_size_with_width(payload.len(), width));
+        bytes.extend_from_slice(&payload);
+        bytes
     }
 
     fn uint_element(id: u32, value: u64) -> Vec<u8> {
@@ -1157,6 +1180,97 @@ mod tests {
             None,
         );
         assert!(parse_webm(&laced).is_err());
+    }
+
+    #[test]
+    fn webm_eight_byte_segment_size_is_parsed() {
+        let mut file = element(EBML_ID, &[]);
+        file.extend_from_slice(&master_with_size_width(
+            SEGMENT_ID,
+            &[
+                master(
+                    TRACKS_ID,
+                    &[master(
+                        TRACK_ENTRY_ID,
+                        &[
+                            uint_element(TRACK_NUMBER_ID, 1),
+                            uint_element(TRACK_TYPE_ID, SUBTITLE_TRACK_TYPE),
+                            string_element(CODEC_ID_ID, "S_TEXT/WEBVTT"),
+                        ],
+                    )],
+                ),
+                cluster(1_000, &[cue_block(0, "Eight-byte size", Some(1_000))]),
+            ],
+            8,
+        ));
+
+        let (_, cues) = parse_webm(&file).expect("parse a Segment with an eight-byte size");
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "Eight-byte size");
+    }
+
+    #[test]
+    fn webm_d_webvtt_preserves_identifier_and_settings() {
+        let file = fixture(
+            "D_WEBVTT/SUBTITLES",
+            &[],
+            &[cluster(
+                1_000,
+                &[cue_block(
+                    0,
+                    "chapter-1\nalign:start position:10%\nHello WebVTT",
+                    Some(2_000),
+                )],
+            )],
+            None,
+        );
+
+        let (_, cues) = parse_webm(&file).expect("parse D_WEBVTT cue framing");
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].identifier.as_deref(), Some("chapter-1"));
+        assert_eq!(cues[0].settings.as_deref(), Some("align:start position:10%"));
+        assert_eq!(cues[0].text, "Hello WebVTT");
+    }
+
+    #[test]
+    fn ffmpeg_webm_and_matroska_webvtt_files_are_supported() {
+        use std::process::Command;
+
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("SKIP FFmpeg WebVTT container fixtures: ffmpeg unavailable");
+            return;
+        }
+        let directory = tempfile::tempdir().expect("create FFmpeg fixture directory");
+        let input = directory.path().join("captions.vtt");
+        std::fs::write(
+            &input,
+            "WEBVTT\\n\\nfirst\\n00:00:00.000 --> 00:00:01.500 align:start position:10%\\nHello FFmpeg\\n\\nsecond\\n00:00:01.500 --> 00:00:02.000\\nWorld\\n",
+        )
+        .expect("write WebVTT source fixture");
+
+        for extension in ["webm", "mkv"] {
+            let output_path = directory.path().join(format!("captions.{extension}"));
+            let output = Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+                .arg(&input)
+                .args(["-map", "0:s:0", "-c:s", "webvtt"])
+                .arg(&output_path)
+                .output()
+                .expect("run FFmpeg to create a WebVTT container fixture");
+            assert!(
+                output.status.success(),
+                "FFmpeg failed to create {extension} WebVTT fixture: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let bytes = std::fs::read(&output_path).expect("read FFmpeg container fixture");
+            let (_, cues) = parse_webm(&bytes)
+                .unwrap_or_else(|error| panic!("parse FFmpeg {extension} WebVTT fixture: {error}"));
+            assert_eq!(
+                cues.iter().map(|cue| cue.text.as_str()).collect::<Vec<_>>(),
+                ["Hello FFmpeg", "World"],
+                "FFmpeg {extension} cues are preserved"
+            );
+        }
     }
 
     #[test]

@@ -838,13 +838,7 @@ impl DownloadManager {
                         uploaded,
                         upload_bps,
                     } => this.pump_progress(
-                        &item,
-                        &mut st,
-                        downloaded,
-                        total,
-                        resources,
-                        uploaded,
-                        upload_bps,
+                        &item, &mut st, downloaded, total, resources, uploaded, upload_bps,
                     ),
                     EngineMsg::SeedProgress {
                         elapsed_seconds,
@@ -1153,9 +1147,7 @@ impl DownloadManager {
                         if let Some((completed, planned)) =
                             resources.filter(|(_, planned)| *planned > 0)
                         {
-                            item.set_progress(
-                                (completed as f64 / planned as f64).clamp(0.0, 1.0),
-                            );
+                            item.set_progress((completed as f64 / planned as f64).clamp(0.0, 1.0));
                             item.set_detail(
                                 gettext(
                                     "{done} • {segments}/{planned} segments • {speed}{filter}{up}",

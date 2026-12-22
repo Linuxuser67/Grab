@@ -11,7 +11,7 @@ use crate::manifest::HlsPlan;
 
 use super::{
     HLS_STATIC_RESOURCE_CONNECTIONS, ManifestRunError, ensure_track_dir,
-    fetch_resources_with_retry, hls_resources, write_playlist,
+    fetch_resources_with_retry_and_counts, hls_resources, write_playlist,
 };
 
 /// A subtitle playlist can join incremental VOD only when it is finite and

@@ -6512,10 +6512,7 @@ fn progress_message(downloaded: u64) -> EngineMsg {
     progress_message_with_resources(downloaded, None)
 }
 
-fn progress_message_with_resources(
-    downloaded: u64,
-    resources: Option<(u64, u64)>,
-) -> EngineMsg {
+fn progress_message_with_resources(downloaded: u64, resources: Option<(u64, u64)>) -> EngineMsg {
     EngineMsg::Progress {
         downloaded,
         total: None,

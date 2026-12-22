@@ -36,9 +36,7 @@ pub(super) type PeriodRepresentationMetadata = Vec<Vec<RepresentationRoleMetadat
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct SegmentListCompatibility {
     pub(super) has_unsupported_segment_list_timing_attributes: bool,
-    pub(super) has_nonzero_segment_list_presentation_time_offset: bool,
     pub(super) has_invalid_segment_list_presentation_time_offset: bool,
-    pub(super) has_nondefault_segment_list_start_number: bool,
     pub(super) has_invalid_segment_list_start_number: bool,
 }
 
@@ -268,9 +266,6 @@ fn segment_list_attributes(start: &BytesStart<'_>) -> Option<SegmentListAttribut
                 let value = attribute.normalized_value(XmlVersion::Implicit1_0).ok()?;
                 match value.parse::<u64>() {
                     Ok(offset) => {
-                        attributes
-                            .compatibility
-                            .has_nonzero_segment_list_presentation_time_offset |= offset != 0;
                         if !matches!(attributes.presentation_time_offset, Err(())) {
                             attributes.presentation_time_offset = Ok(Some(offset));
                         }
@@ -295,17 +290,10 @@ fn segment_list_attributes(start: &BytesStart<'_>) -> Option<SegmentListAttribut
             }
             "startNumber" => {
                 let value = attribute.normalized_value(XmlVersion::Implicit1_0).ok()?;
-                match value.parse::<u64>() {
-                    Ok(number) => {
-                        attributes
-                            .compatibility
-                            .has_nondefault_segment_list_start_number |= number != 1;
-                    }
-                    Err(_) => {
-                        attributes
-                            .compatibility
-                            .has_invalid_segment_list_start_number = true;
-                    }
+                if value.parse::<u64>().is_err() {
+                    attributes
+                        .compatibility
+                        .has_invalid_segment_list_start_number = true;
                 }
             }
             _ => {}
@@ -318,12 +306,8 @@ impl SegmentListCompatibility {
     fn merge(&mut self, other: &Self) {
         self.has_unsupported_segment_list_timing_attributes |=
             other.has_unsupported_segment_list_timing_attributes;
-        self.has_nonzero_segment_list_presentation_time_offset |=
-            other.has_nonzero_segment_list_presentation_time_offset;
         self.has_invalid_segment_list_presentation_time_offset |=
             other.has_invalid_segment_list_presentation_time_offset;
-        self.has_nondefault_segment_list_start_number |=
-            other.has_nondefault_segment_list_start_number;
         self.has_invalid_segment_list_start_number |= other.has_invalid_segment_list_start_number;
     }
 }
@@ -526,24 +510,6 @@ mod tests {
     }
 
     #[test]
-    fn detects_nondefault_segment_list_start_numbers() {
-        let default_number = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList startNumber="1"/></AdaptationSet></Period></MPD>"#;
-        let nondefault_number = br#"<mpd:MPD xmlns:mpd="urn:mpeg:dash:schema:mpd:2011"><mpd:Period><mpd:AdaptationSet><mpd:SegmentList startNumber="42"/></mpd:AdaptationSet></mpd:Period></mpd:MPD>"#;
-        assert_eq!(
-            super::representation_metadata(default_number, 1).map(|metadata| metadata
-                .segment_list
-                .has_nondefault_segment_list_start_number),
-            Some(false)
-        );
-        assert_eq!(
-            super::representation_metadata(nondefault_number, 1).map(|metadata| metadata
-                .segment_list
-                .has_nondefault_segment_list_start_number),
-            Some(true)
-        );
-    }
-
-    #[test]
     fn maps_inherited_segment_list_timing_offsets_to_representations() {
         let body = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">
   <Period>
@@ -612,33 +578,6 @@ mod tests {
     }
 
     #[test]
-    fn detects_nonzero_segment_list_presentation_time_offsets() {
-        let nonzero = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList presentationTimeOffset="9000"/></AdaptationSet></Period></MPD>"#;
-        assert_eq!(
-            super::representation_metadata(nonzero, 1).map(|metadata| metadata
-                .segment_list
-                .has_nonzero_segment_list_presentation_time_offset),
-            Some(true)
-        );
-
-        let zero = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList presentationTimeOffset="0"/></AdaptationSet></Period></MPD>"#;
-        assert_eq!(
-            super::representation_metadata(zero, 1).map(|metadata| metadata
-                .segment_list
-                .has_nonzero_segment_list_presentation_time_offset),
-            Some(false)
-        );
-
-        let foreign = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:foreign="urn:example:foreign"><Period><AdaptationSet><foreign:SegmentList presentationTimeOffset="9000"/></AdaptationSet></Period></MPD>"#;
-        assert_eq!(
-            super::representation_metadata(foreign, 1).map(|metadata| metadata
-                .segment_list
-                .has_nonzero_segment_list_presentation_time_offset),
-            Some(false)
-        );
-    }
-
-    #[test]
     fn records_invalid_dynamic_segment_list_numbers_without_rejecting_static_metadata() {
         let invalid_offsets = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><Other><SegmentList presentationTimeOffset="invalid"/></Other></AdaptationSet></Period></MPD>"#;
         let invalid_start_number = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><Other><SegmentList startNumber="invalid"/></Other></AdaptationSet></Period></MPD>"#;
@@ -678,11 +617,9 @@ mod tests {
             super::DASH_MPD_NAMESPACE
         );
 
-        assert_eq!(
-            super::representation_metadata(nested.as_bytes(), 1).map(|metadata| metadata
-                .segment_list
-                .has_nonzero_segment_list_presentation_time_offset),
-            None
+        assert!(
+            super::representation_metadata(nested.as_bytes(), 1).is_none(),
+            "an excessively nested metadata document is rejected"
         );
     }
 

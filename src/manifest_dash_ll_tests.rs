@@ -387,7 +387,9 @@ fn multi_period_low_latency_window_keeps_stable_segment_identity() {
         })
         .expect("the second Period contributes segment 2");
     assert!(
-        second_period_segment.filename.starts_with("dash-live-segment-p20000-"),
+        second_period_segment
+            .filename
+            .starts_with("dash-live-segment-p20000-"),
         "later Periods are named by their stable presentation start: {}",
         second_period_segment.filename
     );

@@ -1,6 +1,7 @@
 //! Native HLS/DASH segment transfer, resume and container finalization.
 
 use std::fmt;
+use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -5932,16 +5933,22 @@ fn reserve_download_bytes(downloaded: &AtomicU64, bytes: u64) -> Result<u64, Str
 struct ResourceByteReservation<'a> {
     downloaded: &'a AtomicU64,
     reserved: u64,
-    committed: bool,
 }
 
 impl<'a> ResourceByteReservation<'a> {
-    fn new(downloaded: &'a AtomicU64) -> Self {
-        Self {
-            downloaded,
-            reserved: 0,
-            committed: false,
-        }
+    /// Refunds every reserved byte unless a successful commit dismisses the guard.
+    fn new(downloaded: &'a AtomicU64) -> DropGuard<Self, impl FnOnce(Self)> {
+        DropGuard::new(
+            Self {
+                downloaded,
+                reserved: 0,
+            },
+            |reservation: Self| {
+                if reservation.reserved > 0 {
+                    reservation.downloaded.fetch_sub(reservation.reserved, Ordering::AcqRel);
+                }
+            },
+        )
     }
 
     fn reserve(&mut self, bytes: u64) -> Result<u64, String> {
@@ -5952,18 +5959,6 @@ impl<'a> ResourceByteReservation<'a> {
         let total = reserve_download_bytes(self.downloaded, bytes)?;
         self.reserved = next_reserved;
         Ok(total)
-    }
-
-    fn commit(mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for ResourceByteReservation<'_> {
-    fn drop(&mut self) {
-        if !self.committed && self.reserved > 0 {
-            self.downloaded.fetch_sub(self.reserved, Ordering::AcqRel);
-        }
     }
 }
 
@@ -6395,7 +6390,7 @@ async fn fetch_resource_once(
     drop(file);
     crate::file_names::rename_noreplace(&part, &target)
         .map_err(|error| manifest_storage_error("Could not publish a stream segment", error))?;
-    reservation.commit();
+    DropGuard::dismiss(reservation);
     tx.send(progress_message(downloaded.load(Ordering::Relaxed)))
         .ok();
     Ok(size)
@@ -7066,7 +7061,7 @@ async fn fetch_hls_resource_to_writer(
                     .ok();
                 return Err(ManifestRunError::Failed(error));
             }
-            reservation.commit();
+            DropGuard::dismiss(reservation);
             tx.send(progress_message(downloaded.load(Ordering::Relaxed)))
                 .ok();
             Ok(true)
@@ -13324,7 +13319,7 @@ segment-2.m4s
         {
             let mut reservation = ResourceByteReservation::new(&downloaded);
             assert_eq!(reservation.reserve(8).expect("reserve bytes"), 8);
-            reservation.commit();
+            DropGuard::dismiss(reservation);
         }
         assert_eq!(downloaded.load(Ordering::Relaxed), 8);
     }

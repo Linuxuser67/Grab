@@ -1975,11 +1975,7 @@ mod dash_live_segment_index_tests {
         assert!(playlist.trim_end().ends_with("#EXT-X-ENDLIST"));
     }
 
-    fn test_resource(
-        kind: DashResourceKind,
-        filename: &str,
-        number: Option<u64>,
-    ) -> DashResource {
+    fn test_resource(kind: DashResourceKind, filename: &str, number: Option<u64>) -> DashResource {
         DashResource {
             url: url::Url::parse("https://cdn.example.test/media").expect("test resource URL"),
             range: None,
@@ -2003,7 +1999,10 @@ mod dash_live_segment_index_tests {
         let init = test_resource(DashResourceKind::Initialization, initialization, None);
 
         let mut state = DashLiveState::new(key);
-        assert!(journal_identity_matches_resources(&state, std::slice::from_ref(&segment)));
+        assert!(journal_identity_matches_resources(
+            &state,
+            std::slice::from_ref(&segment)
+        ));
 
         state.segments.push(DashLiveSegment {
             number: 1,

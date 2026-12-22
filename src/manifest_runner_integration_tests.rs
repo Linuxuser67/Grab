@@ -3325,9 +3325,12 @@ async fn dynamic_dash_resumes_a_self_describing_journal_from_its_segments() {
         .iter()
         .find(|resource| resource.kind == DashResourceKind::Segment)
         .expect("the plan has a media segment");
-    tokio::fs::write(video_dir.join(&first_segment.filename), b"self-describing-segment")
-        .await
-        .expect("write a staged self-describing segment");
+    tokio::fs::write(
+        video_dir.join(&first_segment.filename),
+        b"self-describing-segment",
+    )
+    .await
+    .expect("write a staged self-describing segment");
     let mut state = DashLiveState::new(&plan.representation.live_key);
     state.segments.push(DashLiveSegment {
         number: first_segment.segment_number.expect("media segment number"),
@@ -3354,7 +3357,13 @@ async fn dynamic_dash_resumes_a_self_describing_journal_from_its_segments() {
     .expect("resume identity from the staged segment journal");
 
     assert!(track.state.initialization.is_none());
-    assert!(track.state.periods.iter().all(|period| period.initialization.is_none()));
+    assert!(
+        track
+            .state
+            .periods
+            .iter()
+            .all(|period| period.initialization.is_none())
+    );
     assert_eq!(track.state.segments.len(), 1);
     assert!(retained_bytes > 0);
 }

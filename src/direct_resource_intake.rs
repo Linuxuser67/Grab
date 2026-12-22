@@ -391,6 +391,16 @@ mod tests {
     use crate::extension_server::ManifestHint;
     use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap};
 
+    fn probe_clients(
+        client: reqwest::Client,
+    ) -> crate::manifest_intake::ManifestAttemptClients {
+        crate::manifest_intake::ManifestAttemptClients {
+            primary: client,
+            without_source_headers: None,
+            emulated: None,
+        }
+    }
+
     #[test]
     fn identifies_manifest_hints_from_response_content_type() {
         assert_eq!(
@@ -805,7 +815,7 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource");
-        let result = super::inspect_response_headers(&client, &url, false)
+        let result = super::inspect_response_headers(&probe_clients(client), &url, false)
             .await
             .expect("inspect response headers");
 
@@ -871,7 +881,7 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource?token=single-use&expiry=123");
-        let result = super::inspect_response_headers(&client, &url, true)
+        let result = super::inspect_response_headers(&probe_clients(client), &url, true)
             .await
             .expect("inspect HEAD response headers");
 
@@ -944,7 +954,7 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource?X-Amz-Signature=method-bound",);
-        let result = super::inspect_response_headers(&client, &url, true)
+        let result = super::inspect_response_headers(&probe_clients(client), &url, true)
             .await
             .expect("inspect rejected HEAD response");
 

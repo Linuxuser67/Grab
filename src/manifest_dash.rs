@@ -5103,7 +5103,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn xlink_resolve_to_zero_removes_the_period() {
+    async fn xlink_resolve_to_zero_needs_no_merge() {
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="urn:mpeg:dash:resolve-to-zero:2013"/></MPD>"#;
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -5117,12 +5117,15 @@ mod tests {
             body,
         )
         .await
-        .expect("resolve-to-zero needs no request")
-        .expect("a removed period counts as resolved");
+        .expect("resolve-to-zero needs no request");
 
         assert!(
-            !merged.contains("<Period"),
-            "the placeholder period is removed: {merged}"
+            merged.is_none(),
+            "the typed parser already removes resolve-to-zero elements"
+        );
+        assert!(
+            parse_dash_manifest_at(BASE_URL, body, SystemTime::now()).is_err(),
+            "a presentation left without periods is unsupported"
         );
     }
 

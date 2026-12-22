@@ -2389,9 +2389,11 @@ mod direct_retry_origin_tests {
         let mut retry = DirectRetry::from_request(&request).expect("record retry request");
         // The guarded client has already followed a validated redirect; the
         // browser retry targets its final URL, just as execute_with_timeout does.
-        retry.url = redirected_url;
+        retry.url = redirected_url.clone();
+        let include_source_headers =
+            super::include_source_headers_for_retry(&original_url, &redirected_url);
         let response = retry
-            .send(&emulated, Duration::from_secs(3))
+            .send(&emulated, Duration::from_secs(3), include_source_headers)
             .await
             .expect("send browser retry");
         let request = server.await.expect("redirected server task");

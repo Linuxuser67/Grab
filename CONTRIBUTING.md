@@ -16,6 +16,16 @@ Threading rule: network I/O runs on a dedicated tokio runtime and only sends
 `EngineMsg` over a channel; every GTK touch happens in `glib::spawn_future_local`
 (main thread). GSettings keys live in `data/io.github.linuxuser67.Grab.gschema.xml`.
 
+## Repository layout
+
+Files are filed by purpose: `src/` (code), `tests/` (integration tests,
+fixtures, local servers), `data/` (installed assets), `po/` (translations),
+`docs/` (documentation, by question), `assets/` (README badges),
+`build-aux/` (build/release helpers), `.github/` (CI and templates).
+The full map with placement rules is in
+[`docs/guides/repository-layout.md`](docs/guides/repository-layout.md) and the
+documentation filing rules in [`docs/README.md`](docs/README.md).
+
 ## Commands
 
 ```bash

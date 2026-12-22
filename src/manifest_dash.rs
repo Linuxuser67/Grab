@@ -2347,15 +2347,7 @@ fn effective_addressing(
     if is_dynamic && (has_template == has_list) {
         return Err(DashError::UnsupportedAddressing);
     }
-    if layers.iter().any(|layer| {
-        layer
-            .template
-            .as_ref()
-            .is_some_and(|template| template.multi.bitstream_switching.is_some())
-            || layer.list.as_ref().is_some_and(|list| {
-                list.xlink.is_some() || list.multi.bitstream_switching.is_some()
-            })
-    }) {
+    if layers.iter().any(|layer| layer.list.as_ref().is_some_and(|list| list.xlink.is_some())) {
         return Err(DashError::UnsupportedAddressing);
     }
     // The library takes the lowest level that declares SegmentURLs; the
@@ -2430,7 +2422,6 @@ fn effective_template(
         || base.index_range.is_some()
         || base.index_range_exact == Some(true)
         || base.representation_index.is_some()
-        || template.bitstream_switching.is_some()
         || base.ept_delta.is_some_and(|delta| delta != 0)
         || base.pd_delta.is_some_and(|delta| delta != 0)
     {
@@ -6392,6 +6383,77 @@ mod tests {
       <Representation id="v1" bandwidth="1000">
         <SegmentList><SegmentURL media="a-2.m4s"/></SegmentList>
       </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, body).err(),
+            Some(DashError::UnsupportedAddressing)
+        );
+    }
+
+    #[test]
+    fn ignores_bitstream_switching_at_every_level() {
+        let cases = [
+            (
+                "AdaptationSet@bitstreamSwitching",
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period duration="PT4S">
+    <AdaptationSet contentType="video" mimeType="video/mp4" bitstreamSwitching="true">
+      <Representation id="v1" bandwidth="1000">
+        <SegmentTemplate timescale="1" duration="2" media="seg-$Number$.m4s"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#,
+            ),
+            (
+                "SegmentTemplate@bitstreamSwitching",
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period duration="PT4S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate timescale="1" duration="2" media="seg-$Number$.m4s"
+                       bitstreamSwitching="true"/>
+      <Representation id="v1" bandwidth="1000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#,
+            ),
+            (
+                "SegmentList/BitstreamSwitching",
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period duration="PT4S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v1" bandwidth="1000">
+        <SegmentList timescale="1">
+          <BitstreamSwitching/>
+          <SegmentURL media="seg-1.m4s"/>
+          <SegmentURL media="seg-2.m4s"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#,
+            ),
+        ];
+        for (level, body) in cases {
+            let manifest = parse_dash_manifest(BASE_URL, body)
+                .unwrap_or_else(|error| panic!("{level} is a hint, not a rejection: {error}"));
+            let representation = &manifest.video_representations[0];
+            let plan = plan_dash_representation(&manifest, &representation.key)
+                .unwrap_or_else(|error| panic!("{level} plans normally: {error}"));
+            assert!(!plan.resources.is_empty(), "{level} plans its resources");
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_template_attributes_beside_bitstream_switching() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period duration="PT4S">
+    <AdaptationSet contentType="video" mimeType="video/mp4" bitstreamSwitching="true">
+      <SegmentTemplate timescale="1" duration="2" media="seg-$Number$.m4s"
+                       index="index-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000"/>
     </AdaptationSet>
   </Period>
 </MPD>"#;

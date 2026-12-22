@@ -2247,17 +2247,13 @@ async fn execute_with_timeout(
         // different origin than the one we asked for; retry the URL that
         // actually rejected us (it already passed the redirect policy).
         // Do not reintroduce source-page headers after an origin change.
-        let include_source_headers =
-            include_source_headers_for_retry(&retry.url, response.url());
+        let include_source_headers = include_source_headers_for_retry(&retry.url, response.url());
         retry.url = response.url().clone();
         tracing::debug!(
             url = %retry.url,
             "retrying rejected direct request with a browser fingerprint"
         );
-        match retry
-            .send(emulated, timeout, include_source_headers)
-            .await
-        {
+        match retry.send(emulated, timeout, include_source_headers).await {
             Ok(emulated_response)
                 if emulated_response.status().is_success()
                     || is_retryable_direct_status(emulated_response.status()) =>
@@ -2311,8 +2307,7 @@ mod direct_retry_origin_tests {
     #[test]
     fn retry_source_headers_require_an_unchanged_origin() {
         let requested = Url::parse("https://media.example.test/watch").expect("requested URL");
-        let same_origin =
-            Url::parse("https://media.example.test/file").expect("same-origin URL");
+        let same_origin = Url::parse("https://media.example.test/file").expect("same-origin URL");
         let different_port =
             Url::parse("https://media.example.test:8443/file").expect("different-port URL");
         let different_host =

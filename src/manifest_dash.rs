@@ -6152,7 +6152,7 @@ mod tests {
         assert_eq!(ranges, vec![(first, 100), (first + 100, 200)]);
     }
 
-        async fn serve_index_response(
+    async fn serve_index_response(
         index: Vec<u8>,
         expected_range: String,
         status: &'static str,
@@ -6194,10 +6194,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-
-        #[tokio::test(flavor = "current_thread")]
-
-        #[tokio::test(flavor = "current_thread")]
     async fn segment_index_expansion_rejects_a_server_that_ignores_range() {
         let index = sidx_box(10, &[(100, 4), (200, 4)]);
         let offset = 156_u64;
@@ -6234,10 +6230,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-
-        #[tokio::test(flavor = "current_thread")]
-
-        #[tokio::test(flavor = "current_thread")]
     async fn segment_index_expansion_classifies_server_errors_as_retryable() {
         let (server_base, server) = serve_index_response(
             Vec::new(),
@@ -6264,10 +6256,6 @@ mod tests {
             "a 503 response must be retried by the caller: {result:?}"
         );
     }
-
-    #[tokio::test(flavor = "current_thread")]
-
-    #[tokio::test(flavor = "current_thread")]
 
     #[tokio::test(flavor = "current_thread")]
     async fn segment_index_expansion_is_bounded() {

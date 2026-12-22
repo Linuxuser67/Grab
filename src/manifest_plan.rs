@@ -2267,6 +2267,7 @@ video/1080.m3u8
     #[test]
     fn hls_download_plan_rejects_a_genuinely_absent_audio_rendition() {
         let fresh = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Other",LANGUAGE="zz",DEFAULT=YES,AUTOSELECT=YES,URI="audio/other.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,AUDIO="audio",CODECS="avc1.640028,mp4a.40.2"
 video/1080.m3u8
 "##;
@@ -2304,6 +2305,7 @@ video/1080.m3u8
     #[test]
     fn hls_download_plan_rejects_a_genuinely_absent_subtitle_rendition() {
         let fresh = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Other",LANGUAGE="zz",DEFAULT=YES,AUTOSELECT=YES,URI="subs/other.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,SUBTITLES="subs",CODECS="avc1.640028,mp4a.40.2"
 video/1080.m3u8
 "##;

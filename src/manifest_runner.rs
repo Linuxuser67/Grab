@@ -6031,9 +6031,11 @@ async fn send_manifest_resource_request(
             resource = description,
             "retrying rejected manifest resource with a browser fingerprint"
         );
+        let rejected_url = response.url().clone();
         match send_emulated_resource_request(
             emulated,
             resource,
+            &rejected_url,
             description,
             resource_retry_client.is_none(),
         )
@@ -6064,10 +6066,13 @@ async fn send_manifest_resource_request(
 async fn send_emulated_resource_request(
     emulated: &crate::download_emulation::EmulatedClient,
     resource: &Resource,
+    url: &Url,
     description: &str,
     include_source_headers: bool,
 ) -> Result<primp::Response, ManifestRunError> {
-    let mut request = emulated.request(&resource.url, include_source_headers);
+    // Retry the URL that rejected us: the guarded client may have followed
+    // redirects before the 403, and the emulated client follows none.
+    let mut request = emulated.request(url, include_source_headers);
     if let Some(range) = resource.range {
         request = request.header(
             primp::header::RANGE,
@@ -6075,7 +6080,7 @@ async fn send_emulated_resource_request(
         );
     }
     emulated
-        .send(request, &resource.url, RESOURCE_IDLE_TIMEOUT)
+        .send(request, url, RESOURCE_IDLE_TIMEOUT)
         .await
         .map_err(ManifestRunError::Failed)
 }
@@ -12573,6 +12578,106 @@ segment-2.m4s
 
         server.await.expect("HTTP test server task");
         result.expect("the emulated retry must serve the resource");
+        assert_eq!(downloaded.load(Ordering::Relaxed), 4);
+        assert_eq!(
+            tokio::fs::read(directory.join(&resource.filename))
+                .await
+                .expect("read staged resource"),
+            b"data"
+        );
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+    #[tokio::test]
+    async fn browser_fingerprint_retry_uses_the_url_that_rejected_the_resource() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn read_headers(socket: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            String::from_utf8_lossy(&request).to_ascii_lowercase()
+        }
+
+        let directory =
+            std::env::temp_dir().join(format!("grab-manifest-retried-url-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&directory).await;
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .expect("create resource staging directory");
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind HTTP test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept start request");
+            let request = read_headers(&mut socket).await;
+            assert!(request.contains("/start"), "first request: {request}");
+            socket
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: /blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write redirect");
+
+            let (mut socket, _) = listener.accept().await.expect("accept rejected request");
+            let request = read_headers(&mut socket).await;
+            assert!(request.contains("/blocked"), "rejected request: {request}");
+            socket
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write rejection");
+
+            let (mut socket, _) = listener.accept().await.expect("accept retried request");
+            let request = read_headers(&mut socket).await;
+            assert!(
+                request.contains("/blocked"),
+                "the retry must use the URL that rejected the resource: {request}"
+            );
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata")
+                .await
+                .expect("write retried response");
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build redirecting HTTP test client");
+        let emulated =
+            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
+                .expect("build the emulated retry client");
+        let resource = Resource {
+            url: Url::parse(&format!("http://{address}/start")).expect("resource URL"),
+            range: None,
+            filename: "redirected-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
+            key: false,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = AtomicU64::new(0);
+        let result = fetch_resource(
+            &client,
+            None,
+            Some(&emulated),
+            resource.clone(),
+            &directory,
+            &tx,
+            &downloaded,
+        )
+        .await;
+
+        server.await.expect("HTTP test server task");
+        result.expect("the emulated retry must serve the redirected resource");
         assert_eq!(downloaded.load(Ordering::Relaxed), 4);
         assert_eq!(
             tokio::fs::read(directory.join(&resource.filename))

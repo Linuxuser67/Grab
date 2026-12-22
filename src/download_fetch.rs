@@ -2235,8 +2235,12 @@ async fn execute_with_timeout(
         response.status(),
         reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
     ) && let Some(emulated) = ctx.emulated.as_ref()
-        && let Some(retry) = retry
+        && let Some(mut retry) = retry
     {
+        // The guarded client follows redirects, so the 403 may come from a
+        // different origin than the one we asked for; retry the URL that
+        // actually rejected us (it already passed the redirect policy).
+        retry.url = response.url().clone();
         tracing::debug!(
             url = %retry.url,
             "retrying rejected direct request with a browser fingerprint"

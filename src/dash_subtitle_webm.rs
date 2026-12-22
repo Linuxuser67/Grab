@@ -413,7 +413,11 @@ fn parse_cluster(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubti
             return Err(unknown_size());
         }
         #[cfg(test)]
-        eprintln!("WebM cluster child id={:#x} size={}", element.id, element.payload.len());
+        eprintln!(
+            "WebM cluster child id={:#x} size={}",
+            element.id,
+            element.payload.len()
+        );
         match element.id {
             TIMESTAMP_ID => {
                 set_once(

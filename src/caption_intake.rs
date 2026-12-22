@@ -1240,7 +1240,7 @@ fn parse_timestamp_map_offset(line: &str) -> Result<i128, String> {
     .ok_or_else(|| "WebVTT X-TIMESTAMP-MAP offset overflows".to_string())
 }
 
-fn parse_webvtt_timestamp(value: &str) -> Option<i128> {
+pub(crate) fn parse_webvtt_timestamp(value: &str) -> Option<i128> {
     let (whole, fraction) = value.trim().split_once('.')?;
     if fraction.is_empty()
         || fraction.len() > 3
@@ -1276,7 +1276,7 @@ fn parse_webvtt_timestamp(value: &str) -> Option<i128> {
         .checked_add(fraction)
 }
 
-fn format_webvtt_timestamp(milliseconds: i128) -> Result<String, String> {
+pub(crate) fn format_webvtt_timestamp(milliseconds: i128) -> Result<String, String> {
     if milliseconds < 0 {
         return Err("Mapped WebVTT timestamp is negative".to_string());
     }

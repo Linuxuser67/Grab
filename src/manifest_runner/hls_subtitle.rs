@@ -1,4 +1,4 @@
-//! Bounded native HLS subtitle staging for incremental VOD muxing.
+//! Bounded native HLS subtitle staging for incremental VOD and live muxing.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicU64};
@@ -14,23 +14,37 @@ use super::{
     fetch_resources_with_retry, hls_resources, write_playlist,
 };
 
+/// Largest WebVTT segment read for timestamp-map or cue normalization.
+const MAX_WEBVTT_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+/// Append-only cue sidecar for a live external subtitle rendition.
+const LIVE_SUBTITLE_SIDECAR_NAME: &str = "live.vtt";
+/// Journal recording which live playlist units were already appended.
+const LIVE_SUBTITLE_PROGRESS_NAME: &str = "live.vtt.progress";
+const LIVE_SUBTITLE_PROGRESS_VERSION: &str = "v1";
+const MAX_LIVE_SUBTITLE_PROGRESS_BYTES: u64 = 256;
+/// Progress sentinel: the rendition is not a pure WebVTT cue track, so the
+/// staged playlist stays the subtitle input and no sidecar is built.
+const LIVE_SUBTITLE_PLAYLIST_MODE: usize = usize::MAX;
+
 /// A subtitle playlist can join incremental VOD only when it is finite and
 /// does not rely on live or low-latency reload semantics.
 pub(super) fn supports_incremental_vod(plan: &HlsPlan) -> bool {
     !plan.is_live && plan.end_list && plan.low_latency.is_none() && !plan.resources.is_empty()
 }
 
-/// Whether a separate external HLS subtitle can be fetched alongside the media tracks.
+/// Whether a selected external subtitle rendition can be captured alongside
+/// live or low-latency media.
 ///
-/// Live and low-latency media use incremental reload semantics that the external
-/// subtitle staging path does not implement. Such subtitles are optional: skip
-/// them rather than making the video/audio capture unsupported.
-pub(super) fn supports_optional_external_subtitles_for_media(
-    video: &HlsPlan,
-    audio: Option<&HlsPlan>,
-) -> bool {
-    let has_live_reload = |plan: &HlsPlan| plan.is_live || plan.low_latency.is_some();
-    !has_live_reload(video) && audio.is_none_or(|plan| !has_live_reload(plan))
+/// Only plain WebVTT segments are appended to the cue sidecar. Encrypted
+/// renditions, initialization maps (fMP4) and empty windows keep the existing
+/// optional-subtitle skip path instead of making the media capture fail.
+pub(super) fn supports_live_capture(plan: &HlsPlan) -> bool {
+    !plan.resources.is_empty()
+        && plan.output_container() != Some(crate::media_types::ManifestContainer::Mp4)
+        && plan
+            .resources
+            .iter()
+            .all(|resource| resource.kind == crate::manifest::HlsResourceKind::Segment)
 }
 
 /// Outcome of resolving an optional external subtitle selected in an HLS master.
@@ -38,7 +52,6 @@ pub(super) fn supports_optional_external_subtitles_for_media(
 pub(super) enum ExternalSubtitleSelection {
     NotSelected,
     Fetch(Url),
-    SkipForLiveMedia,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,14 +63,9 @@ pub(super) enum FetchOutcome {
 /// Classify a selected external subtitle before fetching its child playlist.
 pub(super) fn classify_external_subtitle_selection(
     selected_url: Option<Url>,
-    video: &HlsPlan,
-    audio: Option<&HlsPlan>,
 ) -> ExternalSubtitleSelection {
     match selected_url {
         None => ExternalSubtitleSelection::NotSelected,
-        Some(_) if !supports_optional_external_subtitles_for_media(video, audio) => {
-            ExternalSubtitleSelection::SkipForLiveMedia
-        }
         Some(url) => ExternalSubtitleSelection::Fetch(url),
     }
 }
@@ -160,7 +168,6 @@ pub(super) async fn map_staged_webvtt_segments(
     directory: &Path,
     plan: &HlsPlan,
 ) -> Result<Option<bool>, ManifestRunError> {
-    const MAX_WEBVTT_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
     let state_dir = directory.join(".grab-webvtt-state");
     ensure_track_dir(&state_dir).await?;
     let mut timestamp_map_applied = false;
@@ -235,6 +242,499 @@ pub(super) async fn map_staged_webvtt_segments(
     Ok(Some(timestamp_map_applied))
 }
 
+/// The normalized cue sidecar written while a live subtitle rendition is captured.
+pub(super) fn live_sidecar_path(staging: &Path) -> PathBuf {
+    staging.join("subtitles").join(LIVE_SUBTITLE_SIDECAR_NAME)
+}
+
+/// Durable progress of the live subtitle cue sidecar.
+///
+/// `segments` counts staged playlist units (LL parts and gaps included) that
+/// were already accounted for, `sidecar_bytes` is the exact appended length,
+/// `timeline_ms` is the accumulated playlist clock used for cues from segments
+/// without an X-TIMESTAMP-MAP, and `timestamp_map_applied` records whether any
+/// cue was placed on the source clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LiveSubtitleProgress {
+    segments: usize,
+    sidecar_bytes: u64,
+    timeline_ms: i128,
+    timestamp_map_applied: bool,
+}
+
+impl LiveSubtitleProgress {
+    fn encode(self) -> String {
+        format!(
+            "{} {} {} {} {}\n",
+            LIVE_SUBTITLE_PROGRESS_VERSION,
+            self.segments,
+            self.sidecar_bytes,
+            self.timeline_ms,
+            u8::from(self.timestamp_map_applied),
+        )
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(bytes).ok()?.trim();
+        let mut fields = text.split_whitespace();
+        if fields.next()? != LIVE_SUBTITLE_PROGRESS_VERSION {
+            return None;
+        }
+        let segments = fields.next()?.parse().ok()?;
+        let sidecar_bytes = fields.next()?.parse().ok()?;
+        let timeline_ms = fields.next()?.parse().ok()?;
+        let timestamp_map_applied = match fields.next()? {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        };
+        fields.next().is_none().then_some(Self {
+            segments,
+            sidecar_bytes,
+            timeline_ms,
+            timestamp_map_applied,
+        })
+    }
+}
+
+async fn read_live_subtitle_progress(
+    directory: &Path,
+) -> Result<Option<LiveSubtitleProgress>, ManifestRunError> {
+    let path = directory.join(LIVE_SUBTITLE_PROGRESS_NAME);
+    let metadata = match tokio::fs::symlink_metadata(&path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(ManifestRunError::Failed(format!(
+                "Could not inspect the live subtitle progress journal: {error}"
+            )));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(ManifestRunError::Failed(
+            "The live subtitle progress journal is not a regular file".to_string(),
+        ));
+    }
+    if metadata.len() > MAX_LIVE_SUBTITLE_PROGRESS_BYTES {
+        return Ok(None);
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not read the live subtitle progress journal: {error}"
+        ))
+    })?;
+    Ok(LiveSubtitleProgress::decode(&bytes))
+}
+
+async fn write_live_subtitle_progress(
+    directory: &Path,
+    progress: LiveSubtitleProgress,
+) -> Result<(), ManifestRunError> {
+    crate::staged_file::write_staged_file_atomic(
+        directory,
+        ".live-subtitle-progress.part",
+        LIVE_SUBTITLE_PROGRESS_NAME,
+        progress.encode().as_bytes(),
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await
+    .map_err(ManifestRunError::Failed)
+}
+
+/// Whether any cue in a live subtitle sidecar was placed on the source clock.
+/// An absent or unreadable journal reads as playback-relative cues.
+pub(super) async fn live_sidecar_timestamp_map_applied(staging: &Path) -> bool {
+    let directory = staging.join("subtitles");
+    read_live_subtitle_progress(&directory)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|progress| progress.timestamp_map_applied)
+}
+
+async fn truncate_live_subtitle_sidecar(
+    directory: &Path,
+    length: u64,
+) -> Result<(), ManifestRunError> {
+    let path = directory.join(LIVE_SUBTITLE_SIDECAR_NAME);
+    if length == 0 {
+        return match tokio::fs::remove_file(&path).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(ManifestRunError::Failed(format!(
+                "Could not reset the live subtitle cue sidecar: {error}"
+            ))),
+        };
+    }
+    let file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .await
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not repair the live subtitle cue sidecar: {error}"
+            ))
+        })?;
+    file.set_len(length).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not repair the live subtitle cue sidecar: {error}"
+        ))
+    })
+}
+
+/// Drop a failed subtitle capture's sidecar, journal and staged playlist so a
+/// later finalization or resume cannot mux a half-captured subtitle.
+pub(super) async fn discard_live_subtitle_staging(
+    directory: &Path,
+) -> Result<(), ManifestRunError> {
+    if !directory.is_dir() {
+        return Ok(());
+    }
+    truncate_live_subtitle_sidecar(directory, 0).await?;
+    match tokio::fs::remove_file(directory.join("local.m3u8")).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(ManifestRunError::Failed(format!(
+                "Could not discard the failed live subtitle staging: {error}"
+            )));
+        }
+    }
+    write_live_subtitle_progress(directory, LiveSubtitleProgress::default()).await
+}
+
+/// Append-only WebVTT cue sidecar for one live external subtitle rendition.
+pub(super) struct LiveSubtitleSidecar {
+    directory: PathBuf,
+    progress: LiveSubtitleProgress,
+}
+
+impl LiveSubtitleSidecar {
+    /// Restore the cue sidecar, discarding bytes a crash left unrecorded.
+    pub(super) async fn restore(directory: &Path) -> Result<Self, ManifestRunError> {
+        ensure_track_dir(directory).await?;
+        let mut progress = read_live_subtitle_progress(directory)
+            .await?
+            .unwrap_or_default();
+        let path = directory.join(LIVE_SUBTITLE_SIDECAR_NAME);
+        let length = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                metadata.len()
+            }
+            Ok(_) => {
+                return Err(ManifestRunError::Failed(
+                    "The live subtitle cue sidecar is not a regular file".to_string(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => {
+                return Err(ManifestRunError::Failed(format!(
+                    "Could not inspect the live subtitle cue sidecar: {error}"
+                )));
+            }
+        };
+        if length < progress.sidecar_bytes {
+            // The journal outlived its sidecar: restart both rather than
+            // skipping segments whose cues are gone.
+            progress = LiveSubtitleProgress::default();
+        }
+        if length != progress.sidecar_bytes {
+            // A crash between appending cues and recording progress leaves
+            // unrecorded bytes; drop them so every segment is appended once.
+            truncate_live_subtitle_sidecar(directory, progress.sidecar_bytes).await?;
+        }
+        Ok(Self {
+            directory: directory.to_path_buf(),
+            progress,
+        })
+    }
+
+    /// Drop a failed subtitle capture: its cue sidecar and staged playlist.
+    ///
+    /// Finalization must not mux a half-captured subtitle after a per-track
+    /// failure, because FFmpeg would fail the whole media mux on a malformed
+    /// segment. A resumed capture starts from a clean subtitle journal.
+    pub(super) async fn discard(&mut self) -> Result<(), ManifestRunError> {
+        discard_live_subtitle_staging(&self.directory).await?;
+        self.progress = LiveSubtitleProgress::default();
+        Ok(())
+    }
+
+    /// Append cue blocks for every newly committed segment of `playlist`.
+    ///
+    /// `playlist` is the accumulator's retained local journal, which only
+    /// grows: a source sliding window never removes committed units. LL-HLS
+    /// playlists are staged but never mirrored into the sidecar: a cue may
+    /// span parts, so their complete local playlist stays the subtitle input.
+    pub(super) async fn append_new_segments(
+        &mut self,
+        playlist: &broadcast_hls::MediaPlaylist,
+    ) -> Result<(), ManifestRunError> {
+        let durable = self.progress;
+        match self.append_new_segments_inner(playlist).await {
+            Ok(()) if self.progress == durable => Ok(()),
+            Ok(()) => match write_live_subtitle_progress(&self.directory, self.progress).await {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    self.progress = durable;
+                    truncate_live_subtitle_sidecar(&self.directory, durable.sidecar_bytes).await?;
+                    Err(error)
+                }
+            },
+            Err(error) => {
+                // Drop unrecorded cues so a retry never appends them twice.
+                self.progress = durable;
+                truncate_live_subtitle_sidecar(&self.directory, durable.sidecar_bytes).await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn append_new_segments_inner(
+        &mut self,
+        playlist: &broadcast_hls::MediaPlaylist,
+    ) -> Result<(), ManifestRunError> {
+        if self.progress.segments == LIVE_SUBTITLE_PLAYLIST_MODE {
+            return Ok(());
+        }
+        if playlist.segments.len() < self.progress.segments {
+            return Err(ManifestRunError::Failed(
+                "The staged live subtitle playlist no longer matches its journal".to_string(),
+            ));
+        }
+        if playlist
+            .segments
+            .iter()
+            .any(|segment| is_ll_hls_part(&segment.uri))
+        {
+            // A cue can span LL-HLS parts, so a cue sidecar would be
+            // incomplete and would shadow the complete staged playlist at
+            // finalization. Keep the playlist as the subtitle input.
+            self.keep_staged_playlist().await?;
+            return Ok(());
+        }
+        let mut cues = String::new();
+        for segment in &playlist.segments[self.progress.segments..] {
+            self.progress.segments += 1;
+            let duration_ms = segment_duration_ms(segment.duration.get());
+            if segment.gap {
+                self.progress.timeline_ms = self.progress.timeline_ms.saturating_add(duration_ms);
+                continue;
+            }
+            let path = self.directory.join(&segment.uri);
+            let metadata = tokio::fs::symlink_metadata(&path).await.map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not inspect a live subtitle segment: {error}"
+                ))
+            })?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(ManifestRunError::Failed(
+                    "A live subtitle segment is not a regular file".to_string(),
+                ));
+            }
+            if metadata.len() > MAX_WEBVTT_SEGMENT_BYTES {
+                return Err(ManifestRunError::Failed(
+                    "A live WebVTT segment exceeds the cue processing limit".to_string(),
+                ));
+            }
+            let contents = tokio::fs::read(&path).await.map_err(|error| {
+                ManifestRunError::Failed(format!("Could not read a live subtitle segment: {error}"))
+            })?;
+            if !has_webvtt_signature(&contents) {
+                // Not a pure WebVTT cue track (fMP4, IMSC, ...): keep the
+                // complete staged playlist instead of a partial sidecar.
+                self.keep_staged_playlist().await?;
+                return Ok(());
+            }
+            let normalized =
+                match apply_timestamp_map(&contents).map_err(ManifestRunError::Failed)? {
+                    Some(mapped) => {
+                        self.progress.timestamp_map_applied = true;
+                        mapped
+                    }
+                    None => shift_webvtt_cues(&contents, self.progress.timeline_ms)?,
+                };
+            for cue in webvtt_cue_blocks(&normalized)? {
+                cues.push_str(&cue);
+                cues.push_str("\n\n");
+            }
+            self.progress.timeline_ms = self.progress.timeline_ms.saturating_add(duration_ms);
+        }
+        if cues.is_empty() {
+            return Ok(());
+        }
+        let header = if self.progress.sidecar_bytes == 0 {
+            "WEBVTT\n\n"
+        } else {
+            ""
+        };
+        let appended = (header.len() + cues.len()) as u64;
+        let next_bytes = self
+            .progress
+            .sidecar_bytes
+            .checked_add(appended)
+            .filter(|bytes| *bytes <= crate::manifest::MAX_HLS_LIVE_CAPTURE_BYTES)
+            .ok_or_else(|| {
+                ManifestRunError::Failed(
+                    "The live subtitle cue sidecar exceeds its size limit".to_string(),
+                )
+            })?;
+        use tokio::io::AsyncWriteExt as _;
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.directory.join(LIVE_SUBTITLE_SIDECAR_NAME))
+            .await
+            .map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not open the live subtitle cue sidecar: {error}"
+                ))
+            })?;
+        file.write_all(header.as_bytes()).await.map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not append to the live subtitle cue sidecar: {error}"
+            ))
+        })?;
+        file.write_all(cues.as_bytes()).await.map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not append to the live subtitle cue sidecar: {error}"
+            ))
+        })?;
+        file.sync_all().await.map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not persist the live subtitle cue sidecar: {error}"
+            ))
+        })?;
+        self.progress.sidecar_bytes = next_bytes;
+        Ok(())
+    }
+
+    /// Remember that the staged playlist is authoritative and drop the sidecar.
+    async fn keep_staged_playlist(&mut self) -> Result<(), ManifestRunError> {
+        self.progress = LiveSubtitleProgress {
+            segments: LIVE_SUBTITLE_PLAYLIST_MODE,
+            ..LiveSubtitleProgress::default()
+        };
+        truncate_live_subtitle_sidecar(&self.directory, 0).await
+    }
+}
+
+fn segment_duration_ms(seconds: f64) -> i128 {
+    std::time::Duration::try_from_secs_f64(seconds)
+        .map(|duration| i128::try_from(duration.as_millis()).unwrap_or(i128::MAX))
+        .unwrap_or(0)
+}
+
+fn is_ll_hls_part(filename: &str) -> bool {
+    matches!(
+        crate::manifest::hls_ll::HlsLiveUnitId::from_staged_name(filename),
+        Some(crate::manifest::hls_ll::HlsLiveUnitId::Part { .. })
+    )
+}
+
+/// Shift every WebVTT cue timestamp by `offset_ms`, preserving cue identifiers,
+/// payloads and settings. Used when a segment has no X-TIMESTAMP-MAP, so the
+/// playlist clock accumulated from earlier segments places its cues.
+fn shift_webvtt_cues(contents: &[u8], offset_ms: i128) -> Result<Vec<u8>, ManifestRunError> {
+    if offset_ms == 0 {
+        return Ok(contents.to_vec());
+    }
+    let text = std::str::from_utf8(contents).map_err(|_| {
+        ManifestRunError::Failed("A live WebVTT segment is not valid UTF-8".to_string())
+    })?;
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut shifted = String::with_capacity(normalized.len());
+    let overflow =
+        || ManifestRunError::Failed("A shifted WebVTT cue timestamp overflowed".to_string());
+    for line in normalized.lines() {
+        let Some((start, rest)) = line.split_once("-->") else {
+            shifted.push_str(line);
+            shifted.push('\n');
+            continue;
+        };
+        let start = start.trim();
+        let (end, settings) = rest
+            .trim()
+            .split_once(char::is_whitespace)
+            .map_or((rest.trim(), ""), |(end, settings)| {
+                (end, settings.trim_start())
+            });
+        let (Some(start_ms), Some(end_ms)) = (
+            crate::caption_intake::parse_webvtt_timestamp(start),
+            crate::caption_intake::parse_webvtt_timestamp(end),
+        ) else {
+            shifted.push_str(line);
+            shifted.push('\n');
+            continue;
+        };
+        let start_ms = start_ms.checked_add(offset_ms).ok_or_else(overflow)?;
+        let end_ms = end_ms.checked_add(offset_ms).ok_or_else(overflow)?;
+        let start = crate::caption_intake::format_webvtt_timestamp(start_ms)
+            .map_err(ManifestRunError::Failed)?;
+        let end = crate::caption_intake::format_webvtt_timestamp(end_ms)
+            .map_err(ManifestRunError::Failed)?;
+        if settings.is_empty() {
+            shifted.push_str(&format!("{start} --> {end}\n"));
+        } else {
+            shifted.push_str(&format!("{start} --> {end} {settings}\n"));
+        }
+    }
+    Ok(shifted.into_bytes())
+}
+
+/// Complete cue blocks of one normalized WebVTT segment: the header and
+/// NOTE/STYLE/REGION metadata blocks are dropped, blank lines separate cues.
+fn webvtt_cue_blocks(contents: &[u8]) -> Result<Vec<String>, ManifestRunError> {
+    let text = std::str::from_utf8(contents).map_err(|_| {
+        ManifestRunError::Failed("A live WebVTT segment is not valid UTF-8".to_string())
+    })?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = normalized.lines();
+    let Some(header) = lines.find(|line| !line.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    if !header.trim_start().starts_with("WEBVTT") {
+        return Ok(Vec::new());
+    }
+    let mut blocks = Vec::new();
+    let mut block: Vec<&str> = Vec::new();
+    let mut in_header = true;
+    for line in lines {
+        if in_header {
+            if line.is_empty() {
+                in_header = false;
+            }
+            continue;
+        }
+        if line.is_empty() {
+            push_webvtt_cue_block(&mut blocks, &mut block);
+        } else {
+            block.push(line);
+        }
+    }
+    push_webvtt_cue_block(&mut blocks, &mut block);
+    Ok(blocks)
+}
+
+fn push_webvtt_cue_block(blocks: &mut Vec<String>, block: &mut Vec<&str>) {
+    if block.is_empty() {
+        return;
+    }
+    let is_metadata = block.first().is_some_and(|line| {
+        ["NOTE", "STYLE", "REGION"].iter().any(|keyword| {
+            *line == *keyword
+                || line
+                    .strip_prefix(keyword)
+                    .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('\t'))
+        })
+    });
+    if !is_metadata && block.iter().any(|line| line.contains("-->")) {
+        blocks.push(block.join("\n"));
+    }
+    block.clear();
+}
+
 /// The local subtitle playlist consumed by FFmpeg after its resources are staged.
 pub(super) fn playlist_path(staging: &Path) -> PathBuf {
     staging.join("subtitles/local.m3u8")
@@ -287,8 +787,10 @@ pub(super) async fn fetch(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::super::{SubtitleFormat, Tracks};
-    use super::{supports_incremental_vod, supports_optional_external_subtitles_for_media};
+    use super::{LiveSubtitleSidecar, supports_incremental_vod, supports_live_capture};
     use crate::manifest::{HlsPlan, plan_hls_media_playlist};
 
     const SUBTITLE_URL: &str = "https://cdn.example.test/subtitles/index.m3u8";
@@ -508,76 +1010,77 @@ caption.vtt
     }
 
     #[test]
-    fn classifies_selected_external_subtitles_for_live_media() {
+    fn selected_external_subtitles_are_fetched_for_every_media_kind() {
         use super::{ExternalSubtitleSelection, classify_external_subtitle_selection};
         use url::Url;
 
-        let live_video = plan(
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\nvideo.ts\n",
-        );
         let selected_url = Url::parse("https://cdn.example.test/subtitles/index.m3u8")
             .expect("parse selected subtitle URL");
-
         assert_eq!(
-            classify_external_subtitle_selection(Some(selected_url.clone()), &live_video, None,),
-            ExternalSubtitleSelection::SkipForLiveMedia,
-            "a live video rendition must skip the selected optional subtitle"
-        );
-
-        let vod_video = plan(FINITE_VOD);
-        assert_eq!(
-            classify_external_subtitle_selection(Some(selected_url.clone()), &vod_video, None),
+            classify_external_subtitle_selection(Some(selected_url.clone())),
             ExternalSubtitleSelection::Fetch(selected_url),
-            "finite VOD media may still fetch its selected external subtitle"
+            "live media now captures its selected external subtitle instead of skipping it"
         );
         assert_eq!(
-            classify_external_subtitle_selection(None, &vod_video, None),
+            classify_external_subtitle_selection(None),
             ExternalSubtitleSelection::NotSelected
         );
     }
 
     #[test]
-    fn optional_subtitles_are_skipped_for_ll_hls_media() {
-        let video = plan(
+    fn live_capture_accepts_live_and_ll_hls_webvtt_renditions() {
+        let live = plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\ncaption.vtt\n",
+        );
+        assert!(live.is_live);
+        assert!(
+            supports_live_capture(&live),
+            "a plain WebVTT live rendition is captured alongside live media"
+        );
+
+        let ll_hls = plan(
             br#"#EXTM3U
 #EXT-X-TARGETDURATION:2
 #EXT-X-MEDIA-SEQUENCE:10
 #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
 #EXT-X-PART-INF:PART-TARGET=0.5
-#EXT-X-PART:DURATION=0.5,URI="10.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="10.0.vtt",INDEPENDENT=YES
 "#,
         );
-        assert!(video.is_live);
-        assert!(video.low_latency.is_some());
-
+        assert!(ll_hls.low_latency.is_some());
         assert!(
-            !supports_optional_external_subtitles_for_media(&video, None),
-            "a selected external subtitle must not make a live LL-HLS recording unsupported"
+            supports_live_capture(&ll_hls),
+            "LL-HLS subtitle playlists are reloaded like their media peers"
         );
     }
 
     #[test]
-    fn optional_subtitles_are_skipped_when_separate_audio_is_live() {
-        let video = plan(FINITE_VOD);
-        let audio = plan(
+    fn live_capture_rejects_encrypted_and_fmp4_subtitle_renditions() {
+        let encrypted = plan(
             br#"#EXTM3U
 #EXT-X-TARGETDURATION:4
-#EXTINF:4.0,
-audio.ts
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:4,
+caption.vtt
 "#,
         );
-        assert!(audio.is_live);
-
         assert!(
-            !supports_optional_external_subtitles_for_media(&video, Some(&audio)),
-            "a live audio rendition must not make optional external subtitles fatal"
+            !supports_live_capture(&encrypted),
+            "encrypted subtitles stay on the existing skip path"
         );
-    }
 
-    #[test]
-    fn optional_subtitles_remain_available_for_finite_vod_media() {
-        let video = plan(FINITE_VOD);
-        assert!(supports_optional_external_subtitles_for_media(&video, None));
+        let fmp4 = plan(
+            br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+caption.m4s
+"#,
+        );
+        assert!(
+            !supports_live_capture(&fmp4),
+            "fMP4 subtitle renditions are not WebVTT cue sources"
+        );
     }
 
     #[test]
@@ -689,6 +1192,299 @@ caption.vtt
         assert!(
             !with_unsupported_subtitle.uses_incremental_hls_vod(),
             "unsupported subtitle plans must use the staged HLS fallback"
+        );
+    }
+
+    fn cue_playlist(body: &str) -> broadcast_hls::MediaPlaylist {
+        broadcast_hls::MediaPlaylist::parse(body, &crate::manifest::BROADCAST_HLS_PARSE_LIMITS)
+            .expect("parse live subtitle playlist")
+    }
+
+    async fn stage_cue_segment(directory: &Path, name: &str, cue: &str) {
+        tokio::fs::write(
+            directory.join(name),
+            format!("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n{cue}\n"),
+        )
+        .await
+        .expect("stage WebVTT cue segment");
+    }
+
+    async fn sidecar_text(directory: &Path) -> String {
+        tokio::fs::read_to_string(directory.join("live.vtt"))
+            .await
+            .expect("read live subtitle sidecar")
+    }
+
+    fn occurrences(haystack: &str, needle: &str) -> usize {
+        haystack.matches(needle).count()
+    }
+
+    #[tokio::test]
+    async fn growing_window_appends_each_cue_once() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        stage_cue_segment(directory.path(), "10.vtt", "first").await;
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        let first = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n",
+        );
+        sidecar
+            .append_new_segments(&first)
+            .await
+            .expect("append the first window");
+
+        stage_cue_segment(directory.path(), "11.vtt", "second").await;
+        let grown = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXTINF:2,\n11.vtt\n",
+        );
+        sidecar
+            .append_new_segments(&grown)
+            .await
+            .expect("append the grown window");
+
+        let text = sidecar_text(directory.path()).await;
+        assert!(text.starts_with("WEBVTT\n\n"));
+        assert_eq!(occurrences(&text, "first"), 1);
+        assert_eq!(occurrences(&text, "second"), 1);
+    }
+
+    #[tokio::test]
+    async fn sliding_source_window_does_not_duplicate_committed_cues() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        stage_cue_segment(directory.path(), "10.vtt", "ten").await;
+        stage_cue_segment(directory.path(), "11.vtt", "eleven").await;
+        stage_cue_segment(directory.path(), "12.vtt", "twelve").await;
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        let initial = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXTINF:2,\n11.vtt\n",
+        );
+        sidecar
+            .append_new_segments(&initial)
+            .await
+            .expect("append the initial window");
+
+        // The source window slid to 11..12. The local journal keeps the
+        // committed prefix and only appends the newly observed segment.
+        let slid = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXTINF:2,\n11.vtt\n#EXTINF:2,\n12.vtt\n",
+        );
+        sidecar
+            .append_new_segments(&slid)
+            .await
+            .expect("append after the window slid");
+
+        let text = sidecar_text(directory.path()).await;
+        assert_eq!(occurrences(&text, "ten"), 1);
+        assert_eq!(occurrences(&text, "eleven"), 1);
+        assert_eq!(occurrences(&text, "twelve"), 1);
+    }
+
+    #[tokio::test]
+    async fn end_list_playlist_finalizes_without_reappending_after_restore() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        stage_cue_segment(directory.path(), "10.vtt", "only").await;
+        let ended = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXT-X-ENDLIST\n",
+        );
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        sidecar
+            .append_new_segments(&ended)
+            .await
+            .expect("append the final window");
+
+        drop(sidecar);
+        let mut restored = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore the finalized sidecar");
+        restored
+            .append_new_segments(&ended)
+            .await
+            .expect("replaying the final playlist appends nothing");
+
+        let text = sidecar_text(directory.path()).await;
+        assert_eq!(
+            occurrences(&text, "only"),
+            1,
+            "a finalized playlist must not duplicate cues after a restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn ll_hls_parts_keep_the_staged_playlist_instead_of_a_partial_sidecar() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        stage_cue_segment(
+            directory.path(),
+            "segment-ll-00000000000000000010-part-000000-0123456789abcdef0123456789abcdef.bin",
+            "partial",
+        )
+        .await;
+        stage_cue_segment(
+            directory.path(),
+            "segment-ll-00000000000000000010-full-0123456789abcdef0123456789abcdef.bin",
+            "complete",
+        )
+        .await;
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        let playlist = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:1,\nsegment-ll-00000000000000000010-part-000000-0123456789abcdef0123456789abcdef.bin\n#EXTINF:2,\nsegment-ll-00000000000000000010-full-0123456789abcdef0123456789abcdef.bin\n",
+        );
+        sidecar
+            .append_new_segments(&playlist)
+            .await
+            .expect("account for an LL-HLS subtitle window");
+
+        assert!(
+            !directory.path().join("live.vtt").exists(),
+            "a cue may span LL-HLS parts, so the complete playlist stays the input"
+        );
+
+        stage_cue_segment(directory.path(), "12.vtt", "later").await;
+        let plain = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n12.vtt\n",
+        );
+        sidecar
+            .append_new_segments(&plain)
+            .await
+            .expect("keep the playlist decision for later windows");
+        assert!(
+            !directory.path().join("live.vtt").exists(),
+            "the playlist decision is durable across later WebVTT windows"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_webvtt_subtitle_segments_keep_the_staged_playlist() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        tokio::fs::write(directory.path().join("10.bin"), b"\x00\x00\x00\x18ftypiso6")
+            .await
+            .expect("stage a non-WebVTT subtitle segment");
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        let playlist = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.bin\n",
+        );
+        sidecar
+            .append_new_segments(&playlist)
+            .await
+            .expect("account for a non-WebVTT subtitle window");
+
+        assert!(
+            !directory.path().join("live.vtt").exists(),
+            "an unsupported subtitle codec falls back to the staged playlist"
+        );
+    }
+
+    #[tokio::test]
+    async fn mapped_segments_keep_the_source_clock_and_are_recorded() {
+        let staging = tempfile::tempdir().expect("create live subtitle staging");
+        let directory = staging.path().join("subtitles");
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .expect("create subtitle directory");
+        tokio::fs::write(
+            directory.join("mapped.vtt"),
+            b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\n\n00:00:00.000 --> 00:00:01.000\nMapped\n",
+        )
+        .await
+        .expect("stage mapped WebVTT segment");
+        let mut sidecar = LiveSubtitleSidecar::restore(&directory)
+            .await
+            .expect("restore an empty sidecar");
+        let playlist = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\nmapped.vtt\n",
+        );
+        sidecar
+            .append_new_segments(&playlist)
+            .await
+            .expect("append a mapped segment");
+
+        let text = sidecar_text(&directory).await;
+        assert!(text.contains("00:00:05.000 --> 00:00:06.000"));
+        assert!(
+            super::live_sidecar_timestamp_map_applied(staging.path()).await,
+            "the journal records that cues use the source clock"
+        );
+    }
+
+    #[tokio::test]
+    async fn unmapped_cues_are_shifted_by_the_accumulated_playlist_clock() {
+        let staging = tempfile::tempdir().expect("create live subtitle staging");
+        let directory = staging.path().join("subtitles");
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .expect("create subtitle directory");
+        stage_cue_segment(&directory, "10.vtt", "first").await;
+        stage_cue_segment(&directory, "11.vtt", "second").await;
+        let mut sidecar = LiveSubtitleSidecar::restore(&directory)
+            .await
+            .expect("restore an empty sidecar");
+        let playlist = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n11.vtt\n",
+        );
+        sidecar
+            .append_new_segments(&playlist)
+            .await
+            .expect("append unmapped segments across a discontinuity");
+
+        let text = sidecar_text(&directory).await;
+        assert!(text.contains("00:00:00.000 --> 00:00:01.000"));
+        assert!(
+            text.contains("00:00:02.000 --> 00:00:03.000"),
+            "the second segment is placed after the first segment's duration"
+        );
+        assert_eq!(occurrences(&text, "first"), 1);
+        assert_eq!(occurrences(&text, "second"), 1);
+        assert!(!super::live_sidecar_timestamp_map_applied(staging.path()).await);
+    }
+
+    #[tokio::test]
+    async fn malformed_cue_segment_rolls_back_unrecorded_appends() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        stage_cue_segment(directory.path(), "10.vtt", "kept").await;
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        let first = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n",
+        );
+        sidecar
+            .append_new_segments(&first)
+            .await
+            .expect("append the first segment");
+        let before = sidecar_text(directory.path()).await;
+
+        tokio::fs::write(
+            directory.path().join("11.vtt"),
+            b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:8589934592\n\n00:00:00.000 --> 00:00:01.000\nBroken\n",
+        )
+        .await
+        .expect("stage malformed WebVTT segment");
+        let broken = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXTINF:2,\n11.vtt\n",
+        );
+        assert!(sidecar.append_new_segments(&broken).await.is_err());
+        assert_eq!(
+            sidecar_text(directory.path()).await,
+            before,
+            "cues from a failed update must not survive without their journal record"
+        );
+
+        stage_cue_segment(directory.path(), "11.vtt", "fixed").await;
+        sidecar
+            .append_new_segments(&broken)
+            .await
+            .expect("append the repaired segment");
+        assert_eq!(
+            occurrences(&sidecar_text(directory.path()).await, "fixed"),
+            1
         );
     }
 }

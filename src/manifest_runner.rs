@@ -2620,6 +2620,7 @@ struct ManifestLiveHlsFinalization<'a> {
     finish_only: bool,
     video: &'a HlsPlan,
     audio: Option<&'a HlsPlan>,
+    subtitle: Option<&'a HlsPlan>,
     video_dir: &'a Path,
     audio_dir: &'a Path,
     has_audio: bool,
@@ -2789,6 +2790,7 @@ async fn prepare_live_hls_finalization(
         finish_only,
         video,
         audio,
+        subtitle,
         video_dir,
         audio_dir,
         mut has_audio,
@@ -2805,6 +2807,7 @@ async fn prepare_live_hls_finalization(
         staging,
         video_plan: video,
         audio_plan: audio,
+        subtitle_plan: subtitle,
         finish_only,
         video_dir,
         audio_dir,
@@ -3218,7 +3221,13 @@ pub(crate) async fn run_manifest_download(
     let static_destination_parts = !live_hls && !live_dash && tracks.uses_destination_parts();
     let mut live_destination_parts = live_dash;
     if live_hls {
-        let Tracks::Hls { video, audio, .. } = &mut tracks else {
+        let Tracks::Hls {
+            video,
+            audio,
+            subtitle,
+            ..
+        } = &mut tracks
+        else {
             return Err(ManifestRunError::Failed(
                 "Live HLS capture requires HLS media tracks".to_string(),
             ));
@@ -3240,6 +3249,7 @@ pub(crate) async fn run_manifest_download(
             finish_only: finish_requested,
             video: video.as_ref(),
             audio: audio.as_deref(),
+            subtitle: subtitle.as_deref(),
             video_dir: &video_dir,
             audio_dir: &audio_dir,
             has_audio,
@@ -4557,9 +4567,16 @@ async fn finalize_manifest_download(
     // Browser captions are fetched before media transfer and retained as a
     // staged file until the selected tracks are finalized.
     let external_caption = pre_staged_caption;
+    // A live external subtitle is kept as an append-only cue sidecar. It is
+    // independent of the selected plans so a finish resume, which restores no
+    // subtitle plan, still muxes the committed cues.
+    let live_subtitle_sidecar = hls_subtitle::live_sidecar_path(staging);
+    let has_live_subtitle_sidecar = staged_regular_file_exists(&live_subtitle_sidecar).await;
+    let live_subtitle_timestamp_map_applied = has_live_subtitle_sidecar
+        && hls_subtitle::live_sidecar_timestamp_map_applied(staging).await;
     let mapped_webvtt_timestamp_map_applied = match external_caption.as_ref() {
         Some(caption) => caption.timestamp_map_applied,
-        None => mapped_webvtt_timestamp_map_applied,
+        None => mapped_webvtt_timestamp_map_applied || live_subtitle_timestamp_map_applied,
     };
     // Separate HLS renditions and already-mapped WebVTT cues share the source PTS clock.
     let timestamp_policy = if has_separate_hls_audio || mapped_webvtt_timestamp_map_applied {
@@ -4625,11 +4642,20 @@ async fn finalize_manifest_download(
     // staged file until the selected tracks are finalized.
     let subtitle_input = if let Some(caption) = external_caption.as_ref() {
         Some(caption.path.clone())
+    } else if has_live_subtitle_sidecar {
+        Some(live_subtitle_sidecar)
     } else {
         match &tracks {
-            Tracks::Hls {
-                subtitle: Some(_), ..
-            } => Some(staging.join("subtitles/local.m3u8")),
+            Tracks::Hls { .. } => {
+                // The staged subtitle playlist is also the LL-HLS subtitle
+                // input, and it survives a finish resume that restores no
+                // subtitle plan. A failed live subtitle may leave no playlist;
+                // dropping it must never fail the media mux.
+                let playlist = staging.join("subtitles/local.m3u8");
+                staged_regular_file_exists(&playlist)
+                    .await
+                    .then_some(playlist)
+            }
             Tracks::Dash {
                 subtitle: Some(_), ..
             } => {
@@ -4730,8 +4756,8 @@ async fn finalize_manifest_download(
             Tracks::DashLiveOffline { .. } => None,
         });
     let subtitle_language = manifest_subtitle_language(declared_language);
-    let subtitle_format = if external_caption.is_some() {
-        // Handoff candidates are validated VTT/SRT text, never fMP4.
+    let subtitle_format = if external_caption.is_some() || has_live_subtitle_sidecar {
+        // Handoff candidates and the live cue sidecar are text, never fMP4.
         SubtitleFormat::Text
     } else {
         match &tracks {
@@ -4748,14 +4774,11 @@ async fn finalize_manifest_download(
         && subtitle_format == SubtitleFormat::Text
         && match external_caption.as_ref() {
             Some(caption) => !caption.timestamp_map_applied,
+            None if has_live_subtitle_sidecar => !live_subtitle_timestamp_map_applied,
             None => {
-                matches!(
-                    &tracks,
-                    Tracks::Hls {
-                        subtitle: Some(_),
-                        ..
-                    }
-                ) && !mapped_webvtt_timestamp_map_applied
+                matches!(&tracks, Tracks::Hls { .. })
+                    && subtitle_input.is_some()
+                    && !mapped_webvtt_timestamp_map_applied
             }
         };
     // Text WebVTT playlists can be normalized to the destination container.
@@ -5096,22 +5119,14 @@ async fn resolve_tracks_with_fallback(
                 None => None,
             };
             let mut skipped_external_subtitles = false;
-            let subtitle = match hls_subtitle::classify_external_subtitle_selection(
-                subtitle_url,
-                &video,
-                audio.as_ref(),
-            ) {
+            // Match the live-capture selection below: a completed LL playlist is
+            // finite media handled by the static path.
+            let live_media = video.is_live || audio.as_ref().is_some_and(|plan| plan.is_live);
+            let subtitle = match hls_subtitle::classify_external_subtitle_selection(subtitle_url) {
                 hls_subtitle::ExternalSubtitleSelection::NotSelected => None,
-                hls_subtitle::ExternalSubtitleSelection::SkipForLiveMedia => {
-                    skipped_external_subtitles = true;
-                    tracing::info!(
-                        "skipping selected external HLS subtitles for live or low-latency media"
-                    );
-                    None
-                }
                 hls_subtitle::ExternalSubtitleSelection::Fetch(url) => {
                     guard_manifest_child_url(&source.url, &url, guarded_child_hosts)?;
-                    let plan = crate::manifest_intake::lookup_hls_media_with_variables(
+                    match crate::manifest_intake::lookup_hls_media_with_variables(
                         client,
                         source_header_fallback,
                         emulated,
@@ -5119,16 +5134,36 @@ async fn resolve_tracks_with_fallback(
                         &inherited_variables,
                         independent_segments,
                     )
-                    .await?;
-                    if hls_subtitle::supports_incremental_vod(&plan) {
-                        guard_hls_resources(&source.url, &plan, guarded_child_hosts)?;
-                        Some(Box::new(plan))
-                    } else {
-                        skipped_external_subtitles = true;
-                        tracing::info!(
-                            "skipping selected live or low-latency external HLS subtitle rendition"
-                        );
-                        None
+                    .await
+                    {
+                        Ok(plan) => {
+                            let supported = if live_media {
+                                hls_subtitle::supports_live_capture(&plan)
+                            } else {
+                                hls_subtitle::supports_incremental_vod(&plan)
+                            };
+                            if supported {
+                                guard_hls_resources(&source.url, &plan, guarded_child_hosts)?;
+                                Some(Box::new(plan))
+                            } else {
+                                skipped_external_subtitles = true;
+                                tracing::info!(
+                                    "skipping an external HLS subtitle the capture path cannot consume"
+                                );
+                                None
+                            }
+                        }
+                        // A live subtitle is optional: an unreadable rendition
+                        // must not fail the video/audio capture.
+                        Err(error) if live_media => {
+                            skipped_external_subtitles = true;
+                            tracing::info!(
+                                error = %error,
+                                "skipping an unreadable external HLS subtitle"
+                            );
+                            None
+                        }
+                        Err(error) => return Err(error.into()),
                     }
                 }
             };

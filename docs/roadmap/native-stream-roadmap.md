@@ -56,8 +56,11 @@ treated as fMP4 regardless of their subtitle sample entry: the original
 subtitle codec is stream-copied into MP4, or kept in an MP4 sidecar when the
 selected output container cannot represent that fMP4 track. This avoids
 forcing IMSC1 text or CMAF WVTT through an SRT decoder. Live external HLS
-subtitle renditions remain unsupported; in-band closed captions are part of
-the live video stream.
+subtitle renditions are captured alongside the media: their playlist reloads
+through the same live journal, normalized WebVTT cues are appended to a
+bounded sidecar for standard playlists, and LL-HLS subtitle parts stay in the
+staged playlist consumed at finalization. In-band closed captions remain part
+of the live video stream.
 
 HLS master previews do not fetch selected child playlists a second time just
 to choose an output suffix, because child URLs may be one-shot. Instead, Grab

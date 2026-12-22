@@ -103,6 +103,9 @@ mod imp {
         pub(crate) seed_uploaded_raw: Cell<u64>,
         /// Exact language-format suffixes of browser caption sidecars published for this row.
         pub(crate) caption_sidecars: RefCell<Vec<String>>,
+        /// Session-only completed/planned resources for a finite manifest's
+        /// block map. Deliberately not a GLib property or queue state.
+        pub(crate) manifest_counts: Cell<Option<(u64, u64)>>,
     }
 
     impl DownloadItem {
@@ -172,6 +175,29 @@ impl DownloadItem {
     /// Record the exact browser caption sidecars published for this row.
     pub(crate) fn set_caption_sidecars(&self, suffixes: Vec<String>) {
         self.imp().caption_sidecars.replace(suffixes);
+    }
+
+    /// Merge one manifest resource count report into the block-map state.
+    /// Both numbers only grow: parallel track transfers report independent
+    /// totals, so a late smaller message must not shrink the displayed map.
+    /// Completed is capped at planned. Returns the merged pair.
+    pub(crate) fn merge_manifest_counts(&self, completed: u64, planned: u64) -> (u64, u64) {
+        let counts = &self.imp().manifest_counts;
+        let (old_completed, old_planned) = counts.get().unwrap_or((0, 0));
+        let planned = old_planned.max(planned);
+        let completed = old_completed.max(completed).min(planned);
+        counts.set(Some((completed, planned)));
+        (completed, planned)
+    }
+
+    /// Completed/planned resources reported for the block map, if any.
+    pub(crate) fn manifest_counts(&self) -> Option<(u64, u64)> {
+        self.imp().manifest_counts.get()
+    }
+
+    /// Forget count-derived block state when a new attempt starts.
+    pub(crate) fn clear_manifest_counts(&self) {
+        self.imp().manifest_counts.set(None);
     }
 
     /// Cumulative seeding time, uploaded bytes, and last raw engine counter.

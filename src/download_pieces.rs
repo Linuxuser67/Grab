@@ -64,6 +64,18 @@ impl SegmentState {
         }
     }
 
+    /// Display-only state for a count-known download (finite manifest VOD):
+    /// one entry per planned resource, the first `completed` marked done.
+    /// `total` is the resource count here, not bytes. Never persisted or
+    /// resumed; only the block map reads it.
+    pub(crate) fn from_counts(completed: u64, planned: u64) -> Self {
+        let completed = completed.min(planned);
+        Self {
+            total: planned,
+            done: (0..planned).map(|index| index < completed).collect(),
+        }
+    }
+
     pub(crate) fn mark(&mut self, idx: u64) {
         if let Some(slot) = self.done.get_mut(idx as usize) {
             *slot = true;

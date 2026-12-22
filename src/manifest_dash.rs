@@ -701,22 +701,17 @@ async fn resolve_mpd_xlinks(
         if xlink.href == XLINK_RESOLVE_TO_ZERO {
             continue;
         }
-        let mut linked = fetch_xlink_document(
-            client,
-            transport_policy,
-            manifest_url,
-            &xlink.href,
-            budget,
-        )
-        .await?;
-        resolve_mpd_xlinks(
+        let mut linked =
+            fetch_xlink_document(client, transport_policy, manifest_url, &xlink.href, budget)
+                .await?;
+        Box::pin(resolve_mpd_xlinks(
             client,
             transport_policy,
             manifest_url,
             &mut linked,
             depth + 1,
             budget,
-        )
+        ))
         .await?;
         if linked.periods.is_empty() {
             return Err(DashError::UnsupportedAddressing);
@@ -737,22 +732,17 @@ async fn resolve_mpd_xlinks(
             if xlink.href == XLINK_RESOLVE_TO_ZERO {
                 continue;
             }
-            let mut linked = fetch_xlink_document(
-                client,
-                transport_policy,
-                manifest_url,
-                &xlink.href,
-                budget,
-            )
-            .await?;
-            resolve_mpd_xlinks(
+            let mut linked =
+                fetch_xlink_document(client, transport_policy, manifest_url, &xlink.href, budget)
+                    .await?;
+            Box::pin(resolve_mpd_xlinks(
                 client,
                 transport_policy,
                 manifest_url,
                 &mut linked,
                 depth + 1,
                 budget,
-            )
+            ))
             .await?;
             let linked_adaptations: Vec<_> = linked
                 .periods

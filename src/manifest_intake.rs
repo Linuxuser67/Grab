@@ -2059,8 +2059,7 @@ async fn fetch_manifest_once_with_options(
     options: ManifestFetchOptions,
     deadline: LookupDeadline,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
-    let response =
-        send_manifest_request_once(client, requested_url, deadline.remaining()?).await?;
+    let response = send_manifest_request_once(client, requested_url, deadline.remaining()?).await?;
     let response = if response.status() == reqwest::StatusCode::FORBIDDEN {
         if let Some(fallback_client) = source_header_fallback {
             drop(response);
@@ -2853,13 +2852,9 @@ video.m3u8
             .build()
             .expect("build local probe client");
 
-        let probed = probe_first_hls_segment(
-            &client,
-            None,
-            ManifestTransportPolicy::HttpFixture,
-            &plan,
-        )
-        .await;
+        let probed =
+            probe_first_hls_segment(&client, None, ManifestTransportPolicy::HttpFixture, &plan)
+                .await;
 
         assert!(probed.is_none());
         server.await.expect("probe-skip fixture task");
@@ -4036,6 +4031,7 @@ video.m3u8
                 mode: ManifestFetchMode::Preview,
                 max_bytes: MAX_MANIFEST_BYTES,
             },
+            LookupDeadline::after(Duration::from_secs(2)),
         )
         .await;
         let requests = server.await.expect("emulated retry fixture task");
@@ -4123,6 +4119,7 @@ video.m3u8
                 mode: ManifestFetchMode::Preview,
                 max_bytes: MAX_MANIFEST_BYTES,
             },
+            LookupDeadline::after(Duration::from_secs(2)),
         )
         .await;
         let requests = server.await.expect("rejected retry fixture task");

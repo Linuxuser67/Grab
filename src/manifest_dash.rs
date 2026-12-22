@@ -6523,21 +6523,25 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn mpd_patch_fetch_failure_keeps_the_presentation_on_fallback() {
-        let (address, server) = serve_once("404 Not Found", "missing").await;
+    async fn mpd_patch_fetch_failure_uses_the_unpatched_full_mpd() {
+        let (address, server) = serve_once("503 Service Unavailable", "temporarily unavailable").await;
         let body = patched_source_mpd(&address);
 
-        let error = resolve_patch_locations(
+        let fallback = resolve_patch_locations(
             &loopback_patch_client(),
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
             BASE_URL,
             &body,
         )
         .await
-        .expect_err("a failed patch fetch falls back");
+        .expect("a failed patch fetch falls back to the fetched MPD")
+        .expect("the fallback MPD has PatchLocation removed");
         server.await.expect("patch fixture task");
 
-        assert_eq!(error, DashError::UnsupportedAddressing);
+        assert!(!fallback.contains("PatchLocation"));
+        let manifest = parse_dash_manifest_at(BASE_URL, &fallback, SystemTime::now())
+            .expect("the full MPD remains plannable when patch fetching fails");
+        assert_eq!(manifest.video_representations.len(), 2);
     }
 
     #[tokio::test(flavor = "current_thread")]

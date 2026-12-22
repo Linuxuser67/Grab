@@ -1280,9 +1280,9 @@ async fn fetch_xlink_document(
     if wrapped.len() > MAX_MANIFEST_BYTES {
         return Err(DashError::LimitExceeded);
     }
-    broadcast_dash::Mpd::parse_with(wrapped.as_bytes(), &dash_parse_limits()).map_err(|error| {
+    broadcast_dash::Mpd::parse_with(wrapped.as_bytes(), &dash_parse_limits()).map_err(|_error| {
         #[cfg(test)]
-        eprintln!("XLink wrapped fragment parse failed: {error:?}; document: {wrapped}");
+        eprintln!("XLink wrapped fragment parse failed: {_error:?}; document: {wrapped}");
         DashError::Parse
     })
 }

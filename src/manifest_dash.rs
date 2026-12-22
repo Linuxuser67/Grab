@@ -6202,9 +6202,7 @@ mod tests {
             .and_then(|end| end.checked_sub(1))
             .expect("range end");
         let mut full_file = vec![0_u8; usize::try_from(offset).expect("file offset")];
-        full_file[..4].copy_from_slice(
-            &u32::try_from(offset).expect("prefix size").to_be_bytes(),
-        );
+        full_file[..4].copy_from_slice(&u32::try_from(offset).expect("prefix size").to_be_bytes());
         full_file[4..8].copy_from_slice(b"free");
         full_file.extend_from_slice(&index);
         let trailing_size = 456_usize

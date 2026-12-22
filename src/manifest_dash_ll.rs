@@ -107,6 +107,10 @@ pub(super) fn validate_template_availability(
     Ok(())
 }
 
+/// A low-latency representation must be fragmented MP4: the LL profile streams
+/// incomplete segments, and fMP4 media carries its track setup in-band. This
+/// also keeps MPEG-TS (or an undeclared MIME) on fallback when the
+/// representation has no Initialization element.
 pub(super) fn validate_template_mime(
     is_low_latency: bool,
     mime_type: Option<&str>,

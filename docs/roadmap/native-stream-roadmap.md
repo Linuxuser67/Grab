@@ -235,13 +235,14 @@ value. Availability offsets must be finite; a negative offset moves a segment's
 availability edge later and is applied with saturating arithmetic. The expanded
 resource window is bounded by the existing DASH segment-count and recording
 byte limits. SegmentTemplate availabilityTimeComplete=false requires an
-initialization resource and an explicit MP4 audio/video MIME type; without a
-positive offset the segments stay incomplete and are read with Grab's bounded
-streaming transfer.
-The effective offset is evaluated against every refreshed MPD without making
-representation identity depend on the current offset or segment-duration
-window. Existing policy-sensitive live keys are accepted as migration aliases,
-and restored capture state is rewritten using the policy-independent key.
+explicit MP4 audio/video MIME type; without a positive offset the segments stay
+incomplete and are read with Grab's bounded streaming transfer. The
+Initialization element is optional for self-describing fMP4 media, while
+MPEG-TS and other ambiguous shapes stay on fallback. The effective offset is
+evaluated against every refreshed MPD without making representation identity
+depend on the current offset or segment-duration window. Existing
+policy-sensitive live keys are accepted as migration aliases, and restored
+capture state is rewritten using the policy-independent key.
 
 Grab streams the HTTP response body as it arrives into its owned staging
 .part file. For LL-DASH, initialization is fetched first, then available media

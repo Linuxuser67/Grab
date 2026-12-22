@@ -416,15 +416,44 @@ fn dynamic_segment_template_inherits_and_bounds_availability_attributes() {
     );
 
     let missing_init = inherited.replace("initialization=\"video-init.mp4\"\n", "");
+    let no_init = parse_dash_manifest_at(
+        BASE_URL,
+        &missing_init,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(6),
+    )
+    .expect("self-describing fMP4 segments need no initialization resource");
+    let plan = plan_dash_representation(&no_init, &no_init.video_representations[0].live_key)
+        .expect("a no-init LL-DASH representation should expand");
+    assert!(plan.low_latency);
+    assert!(
+        plan.resources
+            .iter()
+            .all(|resource| resource.kind == DashResourceKind::Segment),
+        "the first media segment carries its own track setup"
+    );
+
+    let missing_init_ts = missing_init.replace("mimeType=\"video/mp4\"", "mimeType=\"video/mp2t\"");
     assert_eq!(
         parse_dash_manifest_at(
             BASE_URL,
-            &missing_init,
+            &missing_init_ts,
             SystemTime::UNIX_EPOCH + Duration::from_secs(6),
         )
         .err(),
         Some(DashError::UnsupportedAddressing),
-        "chunked CMAF segments require an initialization resource"
+        "MPEG-TS without an initialization resource stays on fallback"
+    );
+
+    let missing_init_mime = missing_init.replace("mimeType=\"video/mp4\"", "");
+    assert_eq!(
+        parse_dash_manifest_at(
+            BASE_URL,
+            &missing_init_mime,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(6),
+        )
+        .err(),
+        Some(DashError::UnsupportedAddressing),
+        "an undeclared MIME is ambiguous without an initialization resource"
     );
 }
 

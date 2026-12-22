@@ -7143,6 +7143,7 @@ async fn fetch_and_write_ordered_track(
     // small reorder set until the single writer can commit the next index.
     let window_size = connections.clamp(1, MAX_RESOURCE_CONNECTIONS);
     let resource_count = resources.len();
+    let planned = u64::try_from(resource_count).unwrap_or(u64::MAX);
     let mut next_resource_index = writer.next_resource_index();
     let mut remaining_resources = resources.into_iter().enumerate().skip(next_resource_index);
     loop {
@@ -7187,7 +7188,21 @@ async fn fetch_and_write_ordered_track(
                             completed.insert(index);
                             while completed.remove(&next_resource_index) {
                                 match writer.append_next(abort).await {
-                                    Ok(true) => next_resource_index += 1,
+                                    Ok(true) => {
+                                        next_resource_index += 1;
+                                        // Report the committed index, not the
+                                        // fetched one: parallel tracks and
+                                        // resumed prefixes merge by maximum in
+                                        // the row, so counts only ever grow.
+                                        let completed = u64::try_from(next_resource_index)
+                                            .unwrap_or(u64::MAX)
+                                            .min(planned);
+                                        tx.send(progress_message_with_resources(
+                                            downloaded.load(Ordering::Relaxed),
+                                            Some((completed, planned)),
+                                        ))
+                                        .ok();
+                                    }
                                     Ok(false) => break 'window Ok(false),
                                     Err(error) => {
                                         break 'window Err(ManifestRunError::Failed(error));
@@ -12095,7 +12110,7 @@ segment-2.m4s
         let destination = destination_dir.path().join("Example.mp4");
         crate::manifest_destination::ensure_plan(staging.path(), &destination, 42, false, false)
             .expect("persist DASH destination plan");
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = Arc::new(AtomicU64::new(0));
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
 
@@ -12120,6 +12135,24 @@ segment-2.m4s
             .expect("fetch and write DASH track")
         );
         server.await.expect("DASH resource server task");
+
+        let mut count_reports = Vec::new();
+        while let Ok(message) = rx.try_recv() {
+            if let crate::engine_msg::EngineMsg::Progress {
+                total,
+                resources: Some(counts),
+                ..
+            } = message
+            {
+                assert_eq!(total, None, "count progress must not claim a byte total");
+                count_reports.push(counts);
+            }
+        }
+        assert_eq!(
+            count_reports,
+            vec![(1, 3), (2, 3), (3, 3)],
+            "the DASH ordered writer reports each committed resource monotonically"
+        );
 
         assert_eq!(maximum.load(Ordering::Relaxed), 2);
         assert_eq!(downloaded.load(Ordering::Relaxed), 10);

@@ -2991,7 +2991,7 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
     .await
     .expect("create first dynamic DASH capture state");
     let client = fixture_client();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = Arc::new(AtomicU64::new(0));
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
 
@@ -3059,6 +3059,15 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
         DashLiveUpdateOutcome::Committed
     );
     wait_for_fixture_server(server).await;
+
+    let mut live_progress = 0;
+    while let Ok(message) = rx.try_recv() {
+        if let crate::engine_msg::EngineMsg::Progress { resources, .. } = message {
+            live_progress += 1;
+            assert_eq!(resources, None, "live DASH has no finite resource total");
+        }
+    }
+    assert!(live_progress > 0, "live DASH should still report byte progress");
 
     assert_eq!(
         restored

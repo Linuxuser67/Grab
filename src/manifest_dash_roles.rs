@@ -257,7 +257,7 @@ fn segment_list_attributes(start: &BytesStart<'_>) -> Option<SegmentListAttribut
     for attribute in start.attributes() {
         let attribute = attribute.ok()?;
         match attribute.key.as_ref() {
-            "availabilityTimeComplete" | "eptDelta" | "pbDelta" => {
+            "eptDelta" | "pbDelta" => {
                 attributes
                     .compatibility
                     .has_unsupported_segment_list_timing_attributes = true;
@@ -469,12 +469,8 @@ mod tests {
 
     #[test]
     fn detects_unsupported_segment_list_timing_attributes() {
-        let supported = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList timescale="1000"/></AdaptationSet></Period></MPD>"#;
-        for attribute in [
-            r#"availabilityTimeComplete="false""#,
-            r#"eptDelta="1""#,
-            r#"pbDelta="1""#,
-        ] {
+        let supported = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList timescale="1000" availabilityTimeComplete="false"/></AdaptationSet></Period></MPD>"#;
+        for attribute in [r#"eptDelta="1""#, r#"pbDelta="1""#] {
             let body = format!(
                 r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList {attribute}/></AdaptationSet></Period></MPD>"#
             );

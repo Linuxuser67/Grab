@@ -1,4 +1,4 @@
-//! LL-DASH availability-attribute policy.
+//! LL-DASH availability-attribute policy shared by every addressing mode.
 
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ pub(super) fn parse_availability_time_offset(seconds: f64) -> Result<Duration, D
     Duration::try_from_secs_f64(seconds).map_err(|_| DashError::UnsupportedAddressing)
 }
 
-pub(super) fn validate_template_availability(
+pub(super) fn validate_availability(
     is_dynamic: bool,
     availability_time_offset: Duration,
     availability_time_complete: bool,
@@ -26,7 +26,7 @@ pub(super) fn validate_template_availability(
     Ok(())
 }
 
-pub(super) fn validate_template_mime(
+pub(super) fn validate_mime(
     is_low_latency: bool,
     mime_type: Option<&str>,
 ) -> Result<(), DashError> {

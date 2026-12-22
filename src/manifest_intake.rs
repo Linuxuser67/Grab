@@ -1529,40 +1529,53 @@ async fn fetch_hls_probe_resource(
     max_bytes: usize,
 ) -> Option<(Vec<u8>, bool)> {
     let url = transport_policy.segment_fetch_url(&resource.url);
-    let range_header = resource.range.map(|range| {
-        range
-            .inclusive_end()
-            .map(|end| format!("bytes={}-{}", range.offset, end))
+    // A declared range longer than the cap is fetched as its bounded prefix:
+    // the first frame's header sits near the start, and a truncated segment
+    // just skips the measured bitrate.
+    let prefix = resource.range.map(|range| {
+        let length =
+            usize::try_from(range.length).map_or(max_bytes, |length| length.min(max_bytes));
+        (range, length)
     });
-    let range_header = match range_header {
-        Some(Some(header)) => Some(header),
-        Some(None) => return None,
+    let range_header = match prefix {
+        Some((range, length)) => {
+            let end = range.inclusive_end()?;
+            let prefix_end = range
+                .offset
+                .saturating_add(u64::try_from(length).ok()?)
+                .saturating_sub(1);
+            Some(format!("bytes={}-{}", range.offset, end.min(prefix_end)))
+        }
         None => Some(format!("bytes=0-{}", max_bytes.saturating_sub(1))),
     };
-    if resource.range.is_some_and(|range| {
-        usize::try_from(range.length).map_or(true, |length| length > max_bytes)
-    }) {
-        return None;
-    }
+    let range_header = range_header?;
 
     let mut response =
-        send_hls_probe_request(client, &url, range_header.as_deref(), deadline).await?;
+        send_hls_probe_request(client, &url, Some(range_header.as_str()), deadline).await?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
         let fallback = source_header_fallback?;
         response =
-            send_hls_probe_request(fallback, &url, range_header.as_deref(), deadline).await?;
+            send_hls_probe_request(fallback, &url, Some(range_header.as_str()), deadline).await?;
     }
 
     if let Some(range) = resource.range {
+        let expected_length =
+            usize::try_from(range.length).map_or(max_bytes, |length| length.min(max_bytes));
+        let expected_end = range
+            .offset
+            .saturating_add(u64::try_from(expected_length).ok()?)
+            .saturating_sub(1);
         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
-            || !hls_probe_content_range_matches(&response, range)
+            || !hls_probe_content_range_matches(&response, range.offset, expected_end)
         {
             return None;
         }
-        let expected_length = usize::try_from(range.length).ok()?;
         let (bytes, complete) =
             read_hls_probe_response(response, max_bytes, Some(expected_length), deadline).await?;
-        return (complete && bytes.len() == expected_length).then_some((bytes, true));
+        let resource_complete = complete
+            && bytes.len() == expected_length
+            && u64::try_from(expected_length).ok() == Some(range.length);
+        return Some((bytes, resource_complete));
     }
 
     if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
@@ -1632,12 +1645,11 @@ fn hls_probe_content_range(response: &reqwest::Response) -> Option<(u64, u64, Op
 
 fn hls_probe_content_range_matches(
     response: &reqwest::Response,
-    expected: crate::manifest::ManifestByteRange,
+    expected_start: u64,
+    expected_end: u64,
 ) -> bool {
     hls_probe_content_range(response).is_some_and(|(start, end, total)| {
-        start == expected.offset
-            && expected.inclusive_end() == Some(end)
-            && total.is_none_or(|total| end < total)
+        start == expected_start && end == expected_end && total.is_none_or(|total| end < total)
     })
 }
 
@@ -2915,6 +2927,92 @@ video.m3u8
         assert!(
             !complete,
             "a truncated segment must not report a measured bitrate"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hls_probe_caps_a_declared_range_larger_than_its_limit() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ranged probe fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let cap = u64::try_from(HLS_PROBE_MAX_RESOURCE_BYTES).expect("probe cap fits u64");
+        let offset = 1412_u64;
+        let declared_length = 2 * cap;
+        let capped_end = offset + cap - 1;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .expect("accept ranged probe request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read ranged probe request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            let expected = format!("range: bytes={offset}-{capped_end}");
+            assert!(
+                request.contains(&expected),
+                "the probe must request only the capped prefix of a larger range: {request}"
+            );
+            let body = vec![7_u8; HLS_PROBE_MAX_RESOURCE_BYTES];
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {offset}-{capped_end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                offset + declared_length,
+                body.len()
+            );
+            socket
+                .write_all(header.as_bytes())
+                .await
+                .expect("write ranged probe headers");
+            socket
+                .write_all(&body)
+                .await
+                .expect("write ranged probe body");
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local ranged probe client");
+        let resource = crate::manifest::HlsResource {
+            url: Url::parse(&format!("http://{address}/segment.m4s")).expect("ranged probe URL"),
+            range: Some(crate::manifest::ManifestByteRange {
+                offset,
+                length: declared_length,
+            }),
+            filename: "segment.m4s".to_string(),
+            kind: crate::manifest::HlsResourceKind::Segment,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let probed = fetch_hls_probe_resource(
+            &client,
+            None,
+            ManifestTransportPolicy::HttpFixture,
+            &resource,
+            deadline,
+            HLS_PROBE_MAX_RESOURCE_BYTES,
+        )
+        .await;
+
+        let (bytes, complete) =
+            probed.expect("a declared range larger than the cap is probed by prefix");
+        server.await.expect("ranged probe fixture task");
+        assert_eq!(bytes.len(), HLS_PROBE_MAX_RESOURCE_BYTES);
+        assert!(
+            !complete,
+            "a capped prefix must not report a measured bitrate"
         );
     }
 

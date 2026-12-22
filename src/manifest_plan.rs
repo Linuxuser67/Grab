@@ -51,6 +51,9 @@ pub(crate) fn dash_output_container(mime_type: Option<&str>) -> Option<ManifestC
         || mime_type.eq_ignore_ascii_case("application/mp4")
     {
         Some(ManifestContainer::Mp4)
+    } else if crate::manifest::dash::is_webm_mime_type(Some(mime_type)) {
+        // WebM is a Matroska profile; the Matroska muxer writes both.
+        Some(ManifestContainer::Mkv)
     } else {
         None
     }
@@ -1692,8 +1695,65 @@ video/720.m3u8
             dash_output_container(Some("application/mp4; codecs=avc1")),
             Some(ManifestContainer::Mp4)
         );
-        assert_eq!(dash_output_container(Some("video/webm")), None);
+        assert_eq!(
+            dash_output_container(Some("video/webm")),
+            Some(ManifestContainer::Mkv)
+        );
+        assert_eq!(
+            dash_output_container(Some("audio/webm; codecs=opus")),
+            Some(ManifestContainer::Mkv)
+        );
         assert_eq!(dash_output_container(None), None);
+    }
+
+    #[test]
+    fn dash_webm_selection_plans_matroska_resources() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period duration="PT4S"><AdaptationSet contentType="video" mimeType="video/webm" codecs="vp9"><SegmentTemplate timescale="1" duration="2" initialization="v-init.webm" media="v-$Number$.webm"/><Representation id="v1" bandwidth="1000000" width="1280" height="720"/></AdaptationSet><AdaptationSet contentType="audio" mimeType="audio/webm" codecs="opus" lang="en"><SegmentTemplate timescale="1" duration="2" initialization="a-init.webm" media="a-$Number$.webm"/><Representation id="a1" bandwidth="128000"/></AdaptationSet></Period></MPD>"#;
+        let dash = crate::manifest::dash::parse_dash_manifest(
+            "https://cdn.example.test/manifest.mpd",
+            body,
+        )
+        .expect("static WebM DASH presentation");
+        let video_key = ManifestRepresentationKey::from(dash.video_representations[0].key.clone());
+        let audio_key = ManifestAudioKey::from(dash.audio_representations[0].key.clone());
+        let lookup = ManifestLookup {
+            source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
+            manifest: NativeManifest::Dash(dash),
+        };
+        let source = lookup
+            .selected_source(&video_key, Some(&audio_key), None)
+            .expect("WebM video and audio selection");
+        assert_eq!(source.output_container, Some(ManifestContainer::Mkv));
+
+        let plan = download_plan(lookup, &source).expect("WebM DASH download plan");
+        let ManifestDownloadPlan::Dash { video, audio, .. } = plan else {
+            panic!("expected a DASH download plan");
+        };
+        let video_segments: Vec<&str> = video
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == crate::manifest::dash::DashResourceKind::Segment)
+            .map(|resource| resource.url.as_str())
+            .collect();
+        assert_eq!(
+            video_segments,
+            [
+                "https://cdn.example.test/v-1.webm",
+                "https://cdn.example.test/v-2.webm"
+            ]
+        );
+        let audio = audio.expect("selected WebM audio");
+        assert_eq!(
+            audio
+                .resources
+                .iter()
+                .filter(|resource| {
+                    resource.kind == crate::manifest::dash::DashResourceKind::Segment
+                })
+                .count(),
+            2
+        );
     }
 
     #[test]

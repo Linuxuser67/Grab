@@ -50,14 +50,14 @@ pub(crate) async fn probe(
     let head_only = should_use_head_probe(&parsed_url);
 
     let result = tokio::time::timeout(DIRECT_RESOURCE_PROBE_BUDGET, async {
-        let client = crate::manifest_intake::client_for_direct_resource_probe(
+        let clients = crate::manifest_intake::client_for_direct_resource_probe(
             raw_url,
             proxy.as_ref(),
             referer_context,
         )
         .await?;
 
-        inspect_response_headers(&client, raw_url, head_only).await
+        inspect_response_headers(&clients, raw_url, head_only).await
     })
     .await;
 
@@ -98,13 +98,19 @@ pub(crate) async fn probe(
     }
 }
 
-/// Inspect only response headers, using HEAD for query-bearing URLs and a one-byte
-/// Range GET for queryless URLs. The response body is never consumed.
-async fn inspect_response_headers(
+/// Response parts needed to classify a direct resource without reading a body.
+struct ProbeHeaders {
+    status: reqwest::StatusCode,
+    final_url: url::Url,
+    headers: reqwest::header::HeaderMap,
+}
+
+/// One plain guarded probe (HEAD for query-bearing URLs, else a one-byte Range GET).
+async fn send_probe(
     client: &reqwest::Client,
     raw_url: &str,
     head_only: bool,
-) -> Result<DirectResourceOutcome, String> {
+) -> Result<ProbeHeaders, String> {
     let request = if head_only {
         client.head(raw_url)
     } else {
@@ -114,12 +120,83 @@ async fn inspect_response_headers(
         .send()
         .await
         .map_err(|error| error.without_url().to_string())?;
+    Ok(ProbeHeaders {
+        status: response.status(),
+        final_url: response.url().clone(),
+        headers: response.headers().clone(),
+    })
+}
 
-    if !response.status().is_success() {
+/// One browser-fingerprint probe with the same method, range and cookies.
+async fn send_emulated_probe(
+    emulated: &crate::download_emulation::EmulatedClient,
+    raw_url: &str,
+    head_only: bool,
+) -> Option<ProbeHeaders> {
+    let url = url::Url::parse(raw_url).ok()?;
+    let request = if head_only {
+        emulated.head_request(&url, true)
+    } else {
+        emulated
+            .request(&url, true)
+            .header(primp::header::RANGE, "bytes=0-0")
+    };
+    let response = emulated
+        .send(request, &url, DIRECT_RESOURCE_PROBE_BUDGET)
+        .await
+        .ok()?;
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in response.headers() {
+        if let (Ok(name), Ok(value)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()),
+            reqwest::header::HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            headers.append(name, value);
+        }
+    }
+    Some(ProbeHeaders {
+        status: response.status(),
+        final_url: response.url().clone(),
+        headers,
+    })
+}
+
+fn is_retryable_probe_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+}
+
+/// Inspect only response headers, using HEAD for query-bearing URLs and a one-byte
+/// Range GET for queryless URLs. A rejected probe walks the same retry ladder as
+/// manifest fetches (header-free alternate, then browser fingerprint) inside the
+/// one outer probe budget. The response body is never consumed.
+async fn inspect_response_headers(
+    clients: &crate::manifest_intake::ManifestAttemptClients,
+    raw_url: &str,
+    head_only: bool,
+) -> Result<DirectResourceOutcome, String> {
+    let mut probed = send_probe(&clients.primary, raw_url, head_only).await?;
+    if probed.status == reqwest::StatusCode::FORBIDDEN
+        && let Some(fallback) = clients.without_source_headers.as_ref()
+    {
+        probed = send_probe(fallback, raw_url, head_only).await?;
+    }
+    if matches!(
+        probed.status,
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+    ) && let Some(emulated) = clients.emulated.as_ref()
+        && let Some(retried) = send_emulated_probe(emulated, raw_url, head_only).await
+        && (retried.status.is_success() || is_retryable_probe_status(retried.status))
+    {
+        probed = retried;
+    }
+
+    if !probed.status.is_success() {
         return Ok(DirectResourceOutcome::Unknown);
     }
 
-    let final_url = response.url();
+    let final_url = &probed.final_url;
     if !matches!(final_url.scheme(), "http" | "https")
         || final_url.host_str().is_none()
         || !final_url.username().is_empty()
@@ -128,7 +205,7 @@ async fn inspect_response_headers(
         return Ok(DirectResourceOutcome::Unknown);
     }
 
-    let headers = response.headers();
+    let headers = &probed.headers;
     let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
@@ -314,6 +391,14 @@ mod tests {
     use crate::extension_server::ManifestHint;
     use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap};
 
+    fn probe_clients(client: reqwest::Client) -> crate::manifest_intake::ManifestAttemptClients {
+        crate::manifest_intake::ManifestAttemptClients {
+            primary: client,
+            without_source_headers: None,
+            emulated: None,
+        }
+    }
+
     #[test]
     fn identifies_manifest_hints_from_response_content_type() {
         assert_eq!(
@@ -433,13 +518,76 @@ mod tests {
             .build()
             .expect("build MIME fixture client");
         let url = format!("http://{address}/playback");
+        let clients = crate::manifest_intake::ManifestAttemptClients {
+            primary: client,
+            without_source_headers: None,
+            emulated: None,
+        };
         assert_eq!(
-            super::inspect_response_headers(&client, &url, false)
+            super::inspect_response_headers(&clients, &url, false)
                 .await
                 .expect("inspect HLS response headers"),
             DirectResourceOutcome::Manifest(ManifestHint::Hls)
         );
         server.await.expect("MIME fixture server task");
+    }
+
+    #[tokio::test]
+    async fn rejected_probe_retries_with_a_browser_fingerprint() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind retry fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().await.expect("accept retry probe");
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let read = stream.read(&mut chunk).await.expect("read retry probe");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let response: &[u8] = if attempt == 0 {
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+                };
+                stream
+                    .write_all(response)
+                    .await
+                    .expect("write retry response");
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("build retry fixture client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build the emulated retry client");
+        let clients = crate::manifest_intake::ManifestAttemptClients {
+            primary: client,
+            without_source_headers: None,
+            emulated: Some(emulated),
+        };
+        let url = format!("http://{address}/media.mp4");
+        assert_eq!(
+            super::inspect_response_headers(&clients, &url, false)
+                .await
+                .expect("inspect retried response headers"),
+            DirectResourceOutcome::DirectFile("video/mp4".to_string())
+        );
+        server.await.expect("retry fixture server task");
     }
 
     #[test]
@@ -664,7 +812,7 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource");
-        let result = super::inspect_response_headers(&client, &url, false)
+        let result = super::inspect_response_headers(&probe_clients(client), &url, false)
             .await
             .expect("inspect response headers");
 
@@ -730,7 +878,7 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource?token=single-use&expiry=123");
-        let result = super::inspect_response_headers(&client, &url, true)
+        let result = super::inspect_response_headers(&probe_clients(client), &url, true)
             .await
             .expect("inspect HEAD response headers");
 
@@ -803,7 +951,7 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource?X-Amz-Signature=method-bound",);
-        let result = super::inspect_response_headers(&client, &url, true)
+        let result = super::inspect_response_headers(&probe_clients(client), &url, true)
             .await
             .expect("inspect rejected HEAD response");
 

@@ -5264,7 +5264,10 @@ mod tests {
             let mut request = Vec::new();
             loop {
                 let mut chunk = [0_u8; 1024];
-                let read = socket.read(&mut chunk).await.expect("read loopback request");
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read loopback request");
                 assert_ne!(read, 0, "request ended before HTTP headers");
                 request.extend_from_slice(&chunk[..read]);
                 if request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -5280,7 +5283,7 @@ mod tests {
                 .await
                 .expect("write loopback response");
         });
-        (address, server)
+        (address.to_string(), server)
     }
 
     fn patched_source_mpd(address: &str) -> String {
@@ -5328,17 +5331,24 @@ mod tests {
         .expect("a patched MPD returns the patched document");
         server.await.expect("patch fixture task");
 
-        assert!(!patched.contains("PatchLocation"), "a patched MPD is not patched again");
+        assert!(
+            !patched.contains("PatchLocation"),
+            "a patched MPD is not patched again"
+        );
         let manifest = parse_dash_manifest_at(BASE_URL, &patched, SystemTime::now())
             .expect("the patched MPD plans like the equivalent full MPD");
         assert_eq!(manifest.video_representations.len(), 2);
         assert_eq!(
-            manifest.video_representations[0].representation_id.as_deref(),
+            manifest.video_representations[0]
+                .representation_id
+                .as_deref(),
             Some("v1")
         );
         assert_eq!(manifest.video_representations[0].bandwidth, Some(1500));
         assert_eq!(
-            manifest.video_representations[1].representation_id.as_deref(),
+            manifest.video_representations[1]
+                .representation_id
+                .as_deref(),
             Some("v3")
         );
     }

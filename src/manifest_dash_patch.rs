@@ -423,7 +423,10 @@ fn parse_selector(text: &str) -> Result<Selector, DashError> {
                 });
             } else {
                 let start = position;
-                while bytes.get(position).is_some_and(|byte| byte.is_ascii_digit()) {
+                while bytes
+                    .get(position)
+                    .is_some_and(|byte| byte.is_ascii_digit())
+                {
                     position += 1;
                 }
                 if start == position || bytes.get(position) != Some(&b']') {
@@ -472,9 +475,10 @@ fn parse_selector_name(
         return Err(DashError::UnsupportedAddressing);
     }
     *position += 1;
-    while bytes.get(*position).is_some_and(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'-' | b'.')
-    }) {
+    while bytes
+        .get(*position)
+        .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'-' | b'.'))
+    {
         *position += 1;
     }
     Ok(text[start..*position].to_string())
@@ -679,7 +683,7 @@ fn parse_document(body: &[u8], mode: NamespaceMode) -> Result<PatchElement, Dash
 }
 
 fn push_element(
-    stack: &mut Vec<PatchElement>,
+    stack: &mut [PatchElement],
     root: &mut Option<PatchElement>,
     element: PatchElement,
 ) -> Result<(), DashError> {
@@ -864,7 +868,10 @@ mod tests {
             "MPD/@xmlns",
             "MPD/",
         ] {
-            assert!(parse_selector(selector).is_err(), "selector must be rejected: {selector}");
+            assert!(
+                parse_selector(selector).is_err(),
+                "selector must be rejected: {selector}"
+            );
         }
     }
 
@@ -886,26 +893,38 @@ mod tests {
 
     #[test]
     fn rejects_a_patch_for_another_mpd_id() {
-        assert_eq!(apply(PATCH, Some("other")), Err(DashError::UnsupportedAddressing));
+        assert_eq!(
+            apply(PATCH, Some("other")),
+            Err(DashError::UnsupportedAddressing)
+        );
         assert_eq!(apply(PATCH, None), Err(DashError::UnsupportedAddressing));
     }
 
     #[test]
     fn rejects_removing_the_document_root() {
         let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011"><remove sel="MPD"/></Patch>"#;
-        assert_eq!(apply(patch, Some("manifest-1")), Err(DashError::UnsupportedAddressing));
+        assert_eq!(
+            apply(patch, Some("manifest-1")),
+            Err(DashError::UnsupportedAddressing)
+        );
     }
 
     #[test]
     fn rejects_a_missing_target() {
         let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011"><replace sel="MPD/Period[@id='missing']/@duration">PT1S</replace></Patch>"#;
-        assert_eq!(apply(patch, Some("manifest-1")), Err(DashError::UnsupportedAddressing));
+        assert_eq!(
+            apply(patch, Some("manifest-1")),
+            Err(DashError::UnsupportedAddressing)
+        );
     }
 
     #[test]
     fn rejects_a_payload_outside_the_dash_namespace() {
         let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011"><add sel="MPD/Period"><Other xmlns="urn:example:other"/></add></Patch>"#;
-        assert_eq!(apply(patch, Some("manifest-1")), Err(DashError::UnsupportedAddressing));
+        assert_eq!(
+            apply(patch, Some("manifest-1")),
+            Err(DashError::UnsupportedAddressing)
+        );
     }
 
     #[test]

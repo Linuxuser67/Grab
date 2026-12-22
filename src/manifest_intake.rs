@@ -371,32 +371,28 @@ fn has_manifest_endpoint_name(url: &Url) -> bool {
         })
 }
 
-fn has_text_hls_endpoint_name(url: &Url) -> bool {
+fn has_text_hls_extension(url: &Url) -> bool {
     url.path_segments()
         .and_then(|mut segments| segments.next_back())
         .is_some_and(|segment| {
-            let Some((name, extension)) = segment.rsplit_once('.') else {
-                return false;
-            };
-            extension.eq_ignore_ascii_case("txt")
-                && ["master", "playlist", "manifest"]
-                    .iter()
-                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
+            segment
+                .rsplit_once('.')
+                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("txt"))
         })
 }
 
-/// Keep named text-playlist URLs HLS-typed after their transient authenticated
+/// Keep `.txt` text-playlist URLs HLS-typed after their transient authenticated
 /// handoff hint has been discarded from the queue.
 fn effective_manifest_hint(
     url: &Url,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Option<crate::extension_server::ManifestHint> {
     manifest_hint.or_else(|| {
-        has_text_hls_endpoint_name(url).then_some(crate::extension_server::ManifestHint::Hls)
+        has_text_hls_extension(url).then_some(crate::extension_server::ManifestHint::Hls)
     })
 }
 
-/// URL shape for a named text/plain HLS candidate.
+/// URL shape for a text-HLS candidate: any HTTPS `.txt` path.
 /// This only identifies a candidate; the response body is still verified.
 pub(crate) fn is_text_hls_endpoint_url(raw_url: &str) -> bool {
     let Ok(url) = Url::parse(raw_url) else {
@@ -407,7 +403,7 @@ pub(crate) fn is_text_hls_endpoint_url(raw_url: &str) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
         && !crate::video_tools::is_youtube_url(url.as_str())
-        && has_text_hls_endpoint_name(&url)
+        && has_text_hls_extension(&url)
 }
 
 fn is_native_manifest_candidate(
@@ -423,7 +419,7 @@ fn is_native_manifest_candidate(
     manifest_kind_for_transport(url, transport_policy).is_some()
         || (transport_policy.accepts_url(url)
             && (has_manifest_endpoint_name(url)
-                || has_text_hls_endpoint_name(url)
+                || has_text_hls_extension(url)
                 || manifest_hint.is_some()))
 }
 
@@ -507,7 +503,7 @@ pub(crate) fn is_opaque_manifest_url(raw_url: &str) -> bool {
     ManifestTransportPolicy::HttpsOnly.accepts_url(&url)
         && !crate::video_tools::is_youtube_url(url.as_str())
         && manifest_kind_for_transport(&url, ManifestTransportPolicy::HttpsOnly).is_none()
-        && !has_text_hls_endpoint_name(&url)
+        && !has_text_hls_extension(&url)
 }
 
 /// Whether a URL is eligible for the native HTTPS manifest lookup.
@@ -2334,7 +2330,7 @@ video.m3u8
         source.url = "https://cdn.example.test/hls/playlist.txt?token=x".to_string();
         assert!(
             valid_source(&source),
-            "a named text-HLS endpoint remains valid without a transient hint"
+            "a text-HLS endpoint remains valid without a transient hint"
         );
 
         source.url = "https://cdn.example.test/media.m3u8?token=x".to_string();
@@ -2430,7 +2426,7 @@ video.m3u8
     }
 
     #[test]
-    fn named_txt_hls_endpoint_rejects_url_userinfo_without_a_hint() {
+    fn txt_hls_endpoint_rejects_url_userinfo_without_a_hint() {
         let credentialed = "https://u:p@cdn.example.test/hls/playlist.txt?token=x";
 
         assert!(
@@ -2444,7 +2440,7 @@ video.m3u8
     }
 
     #[test]
-    fn named_txt_endpoint_keeps_hls_expectation_without_transient_hint() {
+    fn txt_endpoint_keeps_hls_expectation_without_transient_hint() {
         let playlist =
             Url::parse("https://cdn.example.test/hls/playlist.txt?token=x").expect("playlist URL");
         let ordinary =
@@ -2652,15 +2648,15 @@ video.m3u8
             serde_json::from_value(legacy_alias).expect("read legacy evidence field alias");
         assert!(restored_alias.authenticated_manifest_hint);
 
-        // An ordinary text URL is not an unhinted native candidate. A persisted
+        // An ordinary page URL is not an unhinted native candidate. A persisted
         // source retains its previously verified protocol hint, but the response
         // signature is checked again before the body is parsed during download.
-        let mut ordinary_text = source;
-        ordinary_text.url = "https://cdn.example.test/notes.txt".to_string();
-        ordinary_text.authenticated_manifest_hint = true;
-        assert!(!supports(&ordinary_text.url));
+        let mut ordinary_page = source;
+        ordinary_page.url = "https://cdn.example.test/notes.html".to_string();
+        ordinary_page.authenticated_manifest_hint = true;
+        assert!(!supports(&ordinary_page.url));
         assert!(
-            valid_source(&ordinary_text),
+            valid_source(&ordinary_page),
             "a previously verified opaque response keeps its typed handoff hint on restore"
         );
     }
@@ -2726,6 +2722,18 @@ video.m3u8
         assert!(!supports("https://cdn.example.test/index"));
     }
 
+    #[test]
+    fn text_hls_candidates_use_the_txt_extension_only() {
+        assert!(supports("https://cdn.example.test/hls/index.txt"));
+        assert!(supports("https://cdn.example.test/hls/playlist.txt?token=x"));
+        assert!(is_text_hls_endpoint_url("https://cdn.example.test/hls/index.txt"));
+        assert!(!supports("https://cdn.example.test/hls/index.json"));
+        assert!(!supports("https://cdn.example.test/hls/index"));
+        assert!(!supports("http://cdn.example.test/hls/index.txt"));
+        assert!(!supports("https://www.youtube.com/hls/index.txt"));
+        assert!(!is_text_hls_endpoint_url("https://www.youtube.com/hls/index.txt"));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn text_plain_playlist_txt_is_parsed_as_native_hls() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -2780,7 +2788,7 @@ video.m3u8
         let lookup = lookup_with_http_fixture_client(&client, &url)
             .await
             .expect("text/plain HLS lookup")
-            .expect("named text playlist should enter native intake");
+            .expect("text playlist should enter native intake");
         server.await.expect("fixture server task");
 
         let NativeManifest::HlsMedia(plan) = lookup.manifest else {
@@ -5902,7 +5910,7 @@ mod shared_manifest_url_fixture_tests {
     }
 
     #[test]
-    fn mismatched_hint_does_not_override_named_text_hls_body_signature() {
+    fn mismatched_hint_does_not_override_text_hls_body_signature() {
         let url = "https://cdn.example.test/hls/playlist.txt?token=x";
         assert!(supports_with_hint(
             url,

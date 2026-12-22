@@ -58,6 +58,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.10" type="development" date="2026-12-22">
+      <description>
+        <ul>
+          <li>Browser-fingerprint retries (403/429) now cover every media request: manifest resources, live DASH and HLS reloads, subtitles, keys and initialization maps, and direct downloads including range pieces. The retry targets the URL that actually rejected the request after redirects, and long bodies stream under a per-read timeout instead of a 30-second whole-transfer cap.</li>
+          <li>HLS encrypted initialization maps use the key declared before them, live AES-128 key resources are handled, and a decryption failure retires only the destination part while an I/O failure fails the capture instead of being mistaken for bad media.</li>
+          <li>DASH applies inherited request query parameters to every resource, times dynamic SegmentList presentations from their duration, and explicitly ignores content steering. Manifest lookups share one deadline across retries, and the HLS media probe downloads a smaller capped prefix, so a lookup is never extended by retries or probing.</li>
+          <li>Torrent and staging files are validated through the opened descriptor (owner marker, archive sweep), and the torrent leaf path is contained.</li>
+          <li>Media filenames from URLs with a trailing slash no longer duplicate the quality stem (sd.mp4-sd.mp4).</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.9" type="development" date="2026-12-21">
       <description>
         <ul>

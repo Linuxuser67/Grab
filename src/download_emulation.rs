@@ -16,6 +16,12 @@ use url::Url;
 /// itself is unchanged. Fixed rather than random so a failure is reproducible.
 const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV158;
 
+/// primp always has a total request deadline (30 s by default) and offers no
+/// way to unset it, but the retry streams media bodies that legitimately
+/// outlive any short budget. Raise it out of reach; per-read timeouts and the
+/// callers' own deadlines still bound stalls and totals.
+const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 /// One attempt's browser-emulated client.
 #[derive(Clone)]
 pub(crate) struct EmulatedClient {
@@ -54,6 +60,8 @@ impl EmulatedClient {
             .redirect(primp::redirect::Policy::none())
             // Grab has no automatic protocol retry; the caller owns retries.
             .retry(primp::retry::never())
+            // Streamed media must not inherit primp's 30 s whole-body default.
+            .timeout(STREAM_TOTAL_TIMEOUT)
             // Never pick up ambient HTTP(S)_PROXY/ALL_PROXY: every other
             // Grab client deliberately ignores them, and a proxy would
             // resolve the destination itself, bypassing the resolver below.
@@ -140,7 +148,9 @@ impl EmulatedClient {
                     format!("The emulated retry destination is not permitted: {error}")
                 })?;
         }
-        let response = tokio::time::timeout(timeout, request.timeout(timeout).send())
+        // The outer timeout covers headers; the per-read timeout covers a
+        // stalled body without imposing a whole-transfer deadline.
+        let response = tokio::time::timeout(timeout, request.read_timeout(timeout).send())
             .await
             .map_err(|_| "The emulated retry timed out".to_string())?
             .map_err(|error| error.to_string())?;
@@ -169,7 +179,8 @@ impl EmulatedClient {
         timeout: Duration,
         include_source_headers: bool,
     ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
-        let request = self.request(url, include_source_headers);
+        // A buffered body is small, so keep a real total deadline here.
+        let request = self.request(url, include_source_headers).timeout(timeout);
         let response = self.send(request, url, timeout).await?;
         let status = response.status();
         let server_now = response
@@ -227,6 +238,59 @@ impl primp::dns::Resolve for EmulatedResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn streamed_emulated_body_outlives_the_header_timeout() {
+        use futures_util::StreamExt as _;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind stream fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept stream request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read stream request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write stream headers");
+            // Ten chunks 50 ms apart: the body takes ~500 ms, longer than the
+            // 200 ms header timeout, while no single read gap reaches it.
+            for index in 0..10_u8 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                socket.write_all(&[index]).await.expect("write stream chunk");
+            }
+        });
+
+        let client = EmulatedClient::new(None, None, Some("Grab-Test/1"), None)
+            .expect("the emulated client builds without a proxy");
+        let url = Url::parse(&format!("http://{address}/stream")).expect("stream URL");
+        let response = client
+            .send(
+                client.request(&url, true),
+                &url,
+                Duration::from_millis(200),
+            )
+            .await
+            .expect("headers arrive inside the timeout");
+        let mut body = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            body.extend_from_slice(&chunk.expect("each read stays inside the read timeout"));
+        }
+        server.await.expect("stream fixture task");
+        assert_eq!(body, (0..10_u8).collect::<Vec<_>>());
+    }
 
     #[test]
     fn emulated_client_builds_with_source_headers() {

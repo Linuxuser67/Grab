@@ -1273,9 +1273,9 @@ async fn fetch_xlink_document(
     let fragment = strip_xml_declaration(fragment)?;
     let wrapped = match element_kind {
         XlinkElementKind::Period => format!("{mpd_root}{fragment}</MPD>"),
-        XlinkElementKind::AdaptationSet => format!(
-            "{mpd_root}<Period duration=\"PT1S\">{fragment}</Period></MPD>"
-        ),
+        XlinkElementKind::AdaptationSet => {
+            format!("{mpd_root}<Period duration=\"PT1S\">{fragment}</Period></MPD>")
+        }
     };
     if wrapped.len() > MAX_MANIFEST_BYTES {
         return Err(DashError::LimitExceeded);

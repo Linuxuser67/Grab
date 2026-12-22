@@ -2342,7 +2342,7 @@ mod direct_retry_origin_tests {
             Url::parse(&format!("http://{redirected_address}/resource")).expect("redirected URL");
         assert_ne!(original_url.origin(), redirected_url.origin());
         let context = RefererContext {
-            source: "https://source.example.test/watch?token=private",
+            source: "http://source.example.test/watch?token=private",
             target: original_url.as_str(),
         };
         let emulated =

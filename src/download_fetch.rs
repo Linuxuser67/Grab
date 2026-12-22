@@ -2311,13 +2311,11 @@ mod direct_retry_origin_tests {
             .expect("redirected origin address");
 
         let server = tokio::spawn(async move {
-            let (mut socket, _) = tokio::time::timeout(
-                Duration::from_secs(3),
-                redirected_listener.accept(),
-            )
-            .await
-            .expect("browser retry arrives")
-            .expect("accept browser retry");
+            let (mut socket, _) =
+                tokio::time::timeout(Duration::from_secs(3), redirected_listener.accept())
+                    .await
+                    .expect("browser retry arrives")
+                    .expect("accept browser retry");
             let mut request = Vec::new();
             loop {
                 let mut chunk = [0_u8; 1024];
@@ -2332,9 +2330,7 @@ mod direct_retry_origin_tests {
                 }
             }
             socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await
                 .expect("write browser retry response");
             String::from_utf8(request).expect("HTTP request is UTF-8")
@@ -2349,8 +2345,8 @@ mod direct_retry_origin_tests {
             source: "https://source.example.test/watch?token=private",
             target: original_url.as_str(),
         };
-        let emulated = EmulatedClient::new(None, None, Some(context))
-            .expect("build browser-emulated client");
+        let emulated =
+            EmulatedClient::new(None, None, Some(context)).expect("build browser-emulated client");
         let request = stamp_request(
             reqwest::Client::new().get(original_url.clone()),
             "Grab-Test-UA",

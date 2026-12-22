@@ -636,8 +636,8 @@ pub(crate) fn parse_dash_manifest(
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
 /// period-continuity signaling, stable adaptation/representation IDs, and contiguous timing.
 /// DRM, XLink, adaptation-set
-/// Subset/Preselection combinations, dynamic SegmentList, indexed SegmentBase,
-/// BaseURL-level availability signalling, and WebM remain on yt-dlp fallback.
+/// Subset/Preselection combinations, BaseURL-level availability signalling,
+/// and WebM remain on yt-dlp fallback.
 /// `ContentSteering` is deliberately ignored: the presentation's own BaseURL
 /// stays the only authority, matching the HLS pathway policy.
 ///
@@ -2444,14 +2444,22 @@ fn effective_list(
     {
         return Err(DashError::UnsupportedAddressing);
     }
-    if is_dynamic
-        && !timeline.as_ref().is_some_and(|entries| {
-            entries.len() == segment_urls.len()
-                && entries.first().is_some_and(|entry| entry.start == Some(0))
-                && entries.iter().all(|entry| entry.start.is_some())
-        })
-    {
-        return Err(DashError::UnsupportedAddressing);
+    if is_dynamic {
+        match timeline.as_ref() {
+            Some(entries) => {
+                if entries.len() != segment_urls.len()
+                    || entries.first().is_none_or(|entry| entry.start != Some(0))
+                    || entries.iter().any(|entry| entry.start.is_none())
+                {
+                    return Err(DashError::UnsupportedAddressing);
+                }
+            }
+            // Without a SegmentTimeline a uniform @duration times the URLs.
+            None if multi.duration.is_none_or(|duration| duration == 0) => {
+                return Err(DashError::UnsupportedAddressing);
+            }
+            None => {}
+        }
     }
 
     let mut segments = Vec::with_capacity(segment_urls.len());
@@ -2475,12 +2483,25 @@ fn effective_list(
             .transpose()?;
 
         if is_dynamic {
-            let entry = timeline
-                .as_ref()
-                .and_then(|entries| entries.get(index))
-                .ok_or(DashError::UnsupportedAddressing)?;
-            let time = entry.start.ok_or(DashError::UnsupportedAddressing)?;
-            let duration = entry.duration;
+            let (time, duration) = match timeline.as_ref().and_then(|entries| entries.get(index)) {
+                Some(entry) => (
+                    entry.start.ok_or(DashError::UnsupportedAddressing)?,
+                    entry.duration,
+                ),
+                None => {
+                    let duration = multi
+                        .duration
+                        .filter(|duration| *duration > 0)
+                        .ok_or(DashError::UnsupportedAddressing)?;
+                    let index = u64::try_from(index).map_err(|_| DashError::InvalidSegment)?;
+                    (
+                        index
+                            .checked_mul(duration)
+                            .ok_or(DashError::InvalidSegment)?,
+                        duration,
+                    )
+                }
+            };
             if duration == 0 || time % duration != 0 {
                 return Err(DashError::UnsupportedAddressing);
             }
@@ -5217,6 +5238,37 @@ mod tests {
             .filter_map(|resource| resource.segment_number)
             .collect::<Vec<_>>();
         assert_eq!(numbers, vec![56, 57, 58, 59, 60]);
+    }
+
+    #[test]
+    fn dynamic_segment_list_uses_duration_as_uniform_segment_timing() {
+        let mut urls = String::new();
+        for index in 0..60_u64 {
+            urls.push_str(&format!(r#"<SegmentURL media="seg-{index}.m4s"/>"#));
+        }
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT2S" timeShiftBufferDepth="PT10S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList timescale="1" duration="2"><Initialization sourceURL="init.mp4"/>{urls}</SegmentList><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        let manifest = parse_dash_manifest_at(
+            BASE_URL,
+            &body,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(120),
+        )
+        .expect("dynamic SegmentList with @duration should parse");
+        let representation = &manifest.video_representations[0];
+        let plan = plan_dash_representation(&manifest, &representation.live_key)
+            .expect("duration-timed SegmentList should expand");
+        let numbers = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .filter_map(|resource| resource.segment_number)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            numbers,
+            vec![56, 57, 58, 59, 60],
+            "uniform @duration timing must match the equivalent SegmentTimeline window"
+        );
     }
 
     #[test]

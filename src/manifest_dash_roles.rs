@@ -259,7 +259,7 @@ fn segment_list_attributes(start: &BytesStart<'_>) -> Option<SegmentListAttribut
     for attribute in start.attributes() {
         let attribute = attribute.ok()?;
         match attribute.key.as_ref() {
-            "duration" | "availabilityTimeComplete" | "eptDelta" | "pbDelta" => {
+            "availabilityTimeComplete" | "eptDelta" | "pbDelta" => {
                 attributes
                     .compatibility
                     .has_unsupported_segment_list_timing_attributes = true;
@@ -487,7 +487,6 @@ mod tests {
     fn detects_unsupported_segment_list_timing_attributes() {
         let supported = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList timescale="1000"/></AdaptationSet></Period></MPD>"#;
         for attribute in [
-            r#"duration="2""#,
             r#"availabilityTimeComplete="false""#,
             r#"eptDelta="1""#,
             r#"pbDelta="1""#,
@@ -508,6 +507,14 @@ mod tests {
                 .segment_list
                 .has_unsupported_segment_list_timing_attributes),
             Some(false)
+        );
+        let duration = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList duration="2"/></AdaptationSet></Period></MPD>"#;
+        assert_eq!(
+            super::representation_metadata(duration, 1).map(|metadata| metadata
+                .segment_list
+                .has_unsupported_segment_list_timing_attributes),
+            Some(false),
+            "SegmentList@duration is a supported timing source"
         );
         let finite_availability_offset = br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><SegmentList availabilityTimeOffset="1"/></AdaptationSet></Period></MPD>"#;
         assert_eq!(

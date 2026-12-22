@@ -231,6 +231,9 @@ pub struct VideoPlaylistState {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+// One source per queue row, never in a hot loop: the manifest variant carries the
+// persisted selection and boxing it would add an indirection to every access.
+#[expect(clippy::large_enum_variant)]
 pub enum VideoSource {
     /// Ordinary file for the plain HTTP engine.
     Direct,

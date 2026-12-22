@@ -1124,6 +1124,16 @@ async fn resolve_mpd_xlinks(
     if depth > MAX_XLINK_DEPTH {
         return Err(DashError::UnsupportedAddressing);
     }
+    // Serialize once to preserve the original MPD-level context (duration,
+    // profiles, namespaces and other root attributes) when parsing a bare
+    // remote Period or AdaptationSet inside a synthetic wrapper.
+    let serialized_mpd = mpd.to_xml().map_err(|_| DashError::Parse)?;
+    let root_start = serialized_mpd.find("<MPD").ok_or(DashError::Parse)?;
+    let root_end = serialized_mpd[root_start..]
+        .find('>')
+        .and_then(|end| root_start.checked_add(end))
+        .ok_or(DashError::Parse)?;
+    let mpd_root = serialized_mpd[root_start..=root_end].to_string();
 
     // A linked Period replaces its placeholder (or disappears for
     // resolve-to-zero); linked documents may link again.
@@ -1142,6 +1152,7 @@ async fn resolve_mpd_xlinks(
             client,
             transport_policy,
             manifest_url,
+            &mpd_root,
             XlinkElementKind::Period,
             &xlink.href,
             budget,
@@ -1179,6 +1190,7 @@ async fn resolve_mpd_xlinks(
                 client,
                 transport_policy,
                 manifest_url,
+                &mpd_root,
                 XlinkElementKind::AdaptationSet,
                 &xlink.href,
                 budget,
@@ -1212,6 +1224,7 @@ async fn fetch_xlink_document(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     manifest_url: &Url,
+    mpd_root: &str,
     element_kind: XlinkElementKind,
     href: &str,
     budget: &mut XlinkBudget,
@@ -1259,21 +1272,16 @@ async fn fetch_xlink_document(
     let fragment = std::str::from_utf8(&bytes).map_err(|_| DashError::Parse)?;
     let fragment = strip_xml_declaration(fragment)?;
     let wrapped = match element_kind {
-        XlinkElementKind::Period => format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static">{fragment}</MPD>"#
-        ),
+        XlinkElementKind::Period => format!("{mpd_root}{fragment}</MPD>"),
         XlinkElementKind::AdaptationSet => format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static"><Period duration="PT1S">{fragment}</Period></MPD>"#
+            "{mpd_root}<Period duration=\"PT1S\">{fragment}</Period></MPD>"
         ),
     };
     if wrapped.len() > MAX_MANIFEST_BYTES {
         return Err(DashError::LimitExceeded);
     }
-    broadcast_dash::Mpd::parse_with(wrapped.as_bytes(), &dash_parse_limits()).map_err(|error| {
-        #[cfg(test)]
-        eprintln!("XLink wrapped fragment parse failed: {error:?}; document: {wrapped}");
-        DashError::Parse
-    })
+    broadcast_dash::Mpd::parse_with(wrapped.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)
 }
 
 fn strip_xml_declaration(document: &str) -> Result<&str, DashError> {

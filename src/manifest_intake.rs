@@ -2725,13 +2725,19 @@ video.m3u8
     #[test]
     fn text_hls_candidates_use_the_txt_extension_only() {
         assert!(supports("https://cdn.example.test/hls/index.txt"));
-        assert!(supports("https://cdn.example.test/hls/playlist.txt?token=x"));
-        assert!(is_text_hls_endpoint_url("https://cdn.example.test/hls/index.txt"));
+        assert!(supports(
+            "https://cdn.example.test/hls/playlist.txt?token=x"
+        ));
+        assert!(is_text_hls_endpoint_url(
+            "https://cdn.example.test/hls/index.txt"
+        ));
         assert!(!supports("https://cdn.example.test/hls/index.json"));
         assert!(!supports("https://cdn.example.test/hls/index"));
         assert!(!supports("http://cdn.example.test/hls/index.txt"));
         assert!(!supports("https://www.youtube.com/hls/index.txt"));
-        assert!(!is_text_hls_endpoint_url("https://www.youtube.com/hls/index.txt"));
+        assert!(!is_text_hls_endpoint_url(
+            "https://www.youtube.com/hls/index.txt"
+        ));
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -1635,9 +1635,9 @@ fn live_subtitle_poll_outcome(
             LiveSubtitlePoll::Keep
         }
         Ok(LiveHlsSnapshotOutcome::Stopped(intent)) => LiveSubtitlePoll::Stopped(intent),
-        Ok(LiveHlsSnapshotOutcome::ReloadStalled) => LiveSubtitlePoll::Disabled(
-            "the subtitle playlist stopped reloading".to_string(),
-        ),
+        Ok(LiveHlsSnapshotOutcome::ReloadStalled) => {
+            LiveSubtitlePoll::Disabled("the subtitle playlist stopped reloading".to_string())
+        }
         Ok(LiveHlsSnapshotOutcome::ContinuityLost) => LiveSubtitlePoll::Disabled(
             "the subtitle playlist timeline no longer joins the capture".to_string(),
         ),
@@ -2060,19 +2060,17 @@ pub(super) async fn run_live_hls_tracks(
             let track = subtitle.as_mut();
             let sidecar = subtitle_sidecar.as_mut();
             match (track, sidecar) {
-                (Some(track), Some(sidecar)) => {
-                    Some(
-                        apply_initial_live_subtitle(
-                            &transfer,
-                            plan,
-                            track,
-                            sidecar,
-                            abort,
-                            retained_track_bytes(&[Some(&video), audio.as_ref()]),
-                        )
-                        .await,
+                (Some(track), Some(sidecar)) => Some(
+                    apply_initial_live_subtitle(
+                        &transfer,
+                        plan,
+                        track,
+                        sidecar,
+                        abort,
+                        retained_track_bytes(&[Some(&video), audio.as_ref()]),
                     )
-                }
+                    .await,
+                ),
                 _ => None,
             }
         };
@@ -2238,7 +2236,10 @@ pub(super) async fn run_live_hls_tracks(
             apply_rendition_report(audio, &mut video);
         }
         let subtitle_due = subtitle.as_ref().is_some_and(|track| {
-            !track.ended && track.next_poll_at.is_some_and(|deadline| deadline <= Instant::now())
+            !track.ended
+                && track
+                    .next_poll_at
+                    .is_some_and(|deadline| deadline <= Instant::now())
         });
         if subtitle_due {
             let subtitle_poll = {

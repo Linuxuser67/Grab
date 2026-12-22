@@ -244,9 +244,7 @@ pub(super) async fn map_staged_webvtt_segments(
 
 /// The normalized cue sidecar written while a live subtitle rendition is captured.
 pub(super) fn live_sidecar_path(staging: &Path) -> PathBuf {
-    staging
-        .join("subtitles")
-        .join(LIVE_SUBTITLE_SIDECAR_NAME)
+    staging.join("subtitles").join(LIVE_SUBTITLE_SIDECAR_NAME)
 }
 
 /// Durable progress of the live subtitle cue sidecar.
@@ -479,8 +477,7 @@ impl LiveSubtitleSidecar {
                 Ok(()) => Ok(()),
                 Err(error) => {
                     self.progress = durable;
-                    truncate_live_subtitle_sidecar(&self.directory, durable.sidecar_bytes)
-                        .await?;
+                    truncate_live_subtitle_sidecar(&self.directory, durable.sidecar_bytes).await?;
                     Err(error)
                 }
             },
@@ -541,9 +538,7 @@ impl LiveSubtitleSidecar {
                 ));
             }
             let contents = tokio::fs::read(&path).await.map_err(|error| {
-                ManifestRunError::Failed(format!(
-                    "Could not read a live subtitle segment: {error}"
-                ))
+                ManifestRunError::Failed(format!("Could not read a live subtitle segment: {error}"))
             })?;
             if !has_webvtt_signature(&contents) {
                 // Not a pure WebVTT cue track (fMP4, IMSC, ...): keep the
@@ -649,9 +644,8 @@ fn shift_webvtt_cues(contents: &[u8], offset_ms: i128) -> Result<Vec<u8>, Manife
     })?;
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut shifted = String::with_capacity(normalized.len());
-    let overflow = || {
-        ManifestRunError::Failed("A shifted WebVTT cue timestamp overflowed".to_string())
-    };
+    let overflow =
+        || ManifestRunError::Failed("A shifted WebVTT cue timestamp overflowed".to_string());
     for line in normalized.lines() {
         let Some((start, rest)) = line.split_once("-->") else {
             shifted.push_str(line);
@@ -659,10 +653,12 @@ fn shift_webvtt_cues(contents: &[u8], offset_ms: i128) -> Result<Vec<u8>, Manife
             continue;
         };
         let start = start.trim();
-        let (end, settings) = rest.trim().split_once(char::is_whitespace).map_or(
-            (rest.trim(), ""),
-            |(end, settings)| (end, settings.trim_start()),
-        );
+        let (end, settings) = rest
+            .trim()
+            .split_once(char::is_whitespace)
+            .map_or((rest.trim(), ""), |(end, settings)| {
+                (end, settings.trim_start())
+            });
         let (Some(start_ms), Some(end_ms)) = (
             crate::caption_intake::parse_webvtt_timestamp(start),
             crate::caption_intake::parse_webvtt_timestamp(end),
@@ -1476,6 +1472,9 @@ caption.vtt
             .append_new_segments(&broken)
             .await
             .expect("append the repaired segment");
-        assert_eq!(occurrences(&sidecar_text(directory.path()).await, "fixed"), 1);
+        assert_eq!(
+            occurrences(&sidecar_text(directory.path()).await, "fixed"),
+            1
+        );
     }
 }

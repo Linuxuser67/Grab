@@ -1071,6 +1071,7 @@ pub(super) async fn apply_dash_live_snapshot(
             tx,
             downloaded,
             abort,
+            None,
         )
         .await
         {

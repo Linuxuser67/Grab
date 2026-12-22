@@ -7489,6 +7489,21 @@ fn aggregate_downsamples_by_half() {
 }
 
 #[test]
+fn count_derived_segment_state_maps_small_and_large_totals() {
+    assert_eq!(
+        SegmentState::from_counts(1, 3).done,
+        vec![true, false, false]
+    );
+    let large = SegmentState::from_counts(700, 1_000);
+    assert_eq!(large.done.len(), 1_000);
+    assert_eq!(large.done.iter().filter(|done| **done).count(), 700);
+    assert!(large.done[..700].iter().all(|done| *done));
+    assert!(large.done[700..].iter().all(|done| !*done));
+    // A count past the plan is capped, never indexing beyond the map.
+    assert_eq!(SegmentState::from_counts(12, 10).done, vec![true; 10]);
+}
+
+#[test]
 fn piece_bitmap_prefers_segment_then_torrent_then_bytes() {
     let _lock = lock_queue_file();
     let _qf = test_queue_file("piece-bitmap");
@@ -7920,6 +7935,7 @@ fn phase_end_clears_phase_owned_so_zero_progress_renders() {
     tx.send(EngineMsg::Progress {
         downloaded: 0,
         total: Some(100),
+        resources: None,
         uploaded: 0,
         upload_bps: 0,
     })
@@ -7936,6 +7952,112 @@ fn phase_end_clears_phase_owned_so_zero_progress_renders() {
         "phase-end must release phase-owned so progress renders, got: {}",
         item.detail()
     );
+}
+
+#[test]
+fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-counts");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_223_000 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Progress {
+        downloaded: 0,
+        total: None,
+        resources: Some((3, 10)),
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send byte-less resource progress");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.manifest_counts() != Some((3, 10)) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(item.manifest_counts(), Some((3, 10)));
+    assert!(
+        (item.progress() - 0.3).abs() < 1e-9,
+        "count pair must move the bar without bytes, got {}",
+        item.progress()
+    );
+    let blocks = manager.piece_bitmap(id);
+    assert_eq!(blocks.len(), 10);
+    assert_eq!(blocks.iter().filter(|done| **done).count(), 3);
+
+    // A late smaller report (the other track's plan) must not shrink the
+    // map, and a live-style None report must leave the counts untouched.
+    tx.send(EngineMsg::Progress {
+        downloaded: 0,
+        total: None,
+        resources: Some((1, 4)),
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send late smaller resource progress");
+    tx.send(EngineMsg::Progress {
+        downloaded: 0,
+        total: None,
+        resources: None,
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send live-style progress");
+    drop(tx);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !manager.pump_handles.borrow().contains_key(&id),
+        "manifest counts pump did not retire before the deadline"
+    );
+    assert_eq!(item.manifest_counts(), Some((3, 10)));
+    assert!((item.progress() - 0.3).abs() < 1e-9);
+    assert_eq!(manager.piece_bitmap(id), blocks);
+}
+
+#[test]
+fn manifest_live_progress_without_counts_stays_indeterminate() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-live-counts");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_223_500 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/live.m3u8", "live.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Progress {
+        downloaded: 0,
+        total: None,
+        resources: None,
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send live progress");
+    drop(tx);
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(item.manifest_counts(), None);
+    assert_eq!(item.progress(), 0.0);
+    assert!(manager.piece_bitmap(id).is_empty());
 }
 
 #[test]
@@ -7960,6 +8082,7 @@ fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
     tx.send(EngineMsg::Progress {
         downloaded: 100,
         total: Some(100),
+        resources: None,
         uploaded: 0,
         upload_bps: 0,
     })
@@ -7990,6 +8113,7 @@ fn torrent_seeding_phase_keeps_the_row_active_until_finished() {
     tx.send(EngineMsg::Progress {
         downloaded: 100,
         total: Some(100),
+        resources: None,
         uploaded: 30,
         upload_bps: 10,
     })

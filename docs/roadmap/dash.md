@@ -16,7 +16,8 @@ is introduced.
   availability offsets), `SegmentList` (static; dynamic with
   `SegmentTimeline`, `@duration`, `@startNumber`, `presentationTimeOffset` and
   `@r` repeats), and `SegmentBase` (plain whole-file and indexed `SIDX`
-  expansion), including byte ranges and initialization maps.
+  expansion from an inline `indexRange` or a separate `RepresentationIndex`),
+  including byte ranges and initialization maps.
 - **Selection**: video/audio/subtitle identities, roles, labels, language,
   essential properties, trick-mode filtering, default audio/subtitle flags, and
   inherited `RequestParam` query parameters.
@@ -30,6 +31,10 @@ is introduced.
   profiles.
 - **Content steering**: deliberately ignored. The presentation's own BaseURL is
   authoritative; steering only reprioritizes redundant pathways for playback.
+- **Bitstream switching**: deliberately ignored. `BitstreamSwitching` /
+  `@bitstreamSwitching` only signals that Representations in the set share an
+  initialization and can be switched; it does not change how one selected
+  Representation is downloaded.
 
 ## In review
 
@@ -49,8 +54,7 @@ guessing.
 
 ### 2. Index addressing completion
 
-- `RepresentationIndex` (`SegmentTemplate@index`, `SegmentBase@representationIndex`)
-  through the existing `SIDX` expansion.
+- `SegmentTemplate@index` through the existing `SIDX` expansion.
 - `BaseURL@byteRange` as a whole-file ranged resource.
 
 Acceptance: ranged index requests validate `Content-Range` like every other
@@ -75,8 +79,6 @@ for new ones, and fallback for unsupported layouts.
 - `Preselection`/`Subset` selection (`preselectionComponents`).
 - `SegmentURL@indexRange` / `SegmentList@indexRange`.
 - `SegmentSequenceProperties` (`@k`, `@endSubNumber`).
-- `BitstreamSwitching`: prefer ignoring the hint over rejecting the whole
-  presentation.
 
 Each item earns support only with a real-world fixture and a bounded plan;
 otherwise it stays on fallback.

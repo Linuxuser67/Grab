@@ -699,8 +699,7 @@ async fn expand_sidx_references(
                     .filter(|fetches| *fetches <= MAX_SIDX_FETCHES)
                     .ok_or_else(|| {
                         SegmentIndexError::Unsupported(
-                            "The DASH segment index references too many nested indexes"
-                                .to_string(),
+                            "The DASH segment index references too many nested indexes".to_string(),
                         )
                     })?;
                 let nested = fetch_sidx_range(client, url, range, budget, deadline).await?;
@@ -768,15 +767,14 @@ async fn fetch_sidx_range(
         .ok_or_else(|| {
             SegmentIndexError::Unsupported("The DASH nested index range is invalid".to_string())
         })?;
-    let request = client
-        .get(url.clone())
-        .header(reqwest::header::RANGE, format!("bytes={}-{end}", range.offset));
+    let request = client.get(url.clone()).header(
+        reqwest::header::RANGE,
+        format!("bytes={}-{end}", range.offset),
+    );
     let response = tokio::time::timeout_at(deadline, request.send())
         .await
         .map_err(|_| {
-            SegmentIndexError::Fetch(
-                "Timed out fetching the DASH nested segment index".to_string(),
-            )
+            SegmentIndexError::Fetch("Timed out fetching the DASH nested segment index".to_string())
         })?
         .map_err(|error| {
             SegmentIndexError::Fetch(format!(

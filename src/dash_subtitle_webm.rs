@@ -915,44 +915,6 @@ mod tests {
         bytes
     }
 
-    fn uint_element(id: u32, value: u64) -> Vec<u8> {
-        let bytes = value.to_be_bytes();
-        let first = bytes
-            .iter()
-            .position(|byte| *byte != 0)
-            .unwrap_or(bytes.len() - 1);
-        element(id, &bytes[first..])
-    }
-
-    fn string_element(id: u32, value: &str) -> Vec<u8> {
-        element(id, value.as_bytes())
-    }
-
-    fn block_payload(track: u8, relative: i16, flags: u8, text: &[u8]) -> Vec<u8> {
-        let mut payload = vec![0x80 | track];
-        payload.extend_from_slice(&relative.to_be_bytes());
-        payload.push(flags);
-        payload.extend_from_slice(text);
-        payload
-    }
-
-    fn cluster(timestamp: u64, children: &[Vec<u8>]) -> Vec<u8> {
-        let mut elements = vec![uint_element(TIMESTAMP_ID, timestamp)];
-        elements.extend_from_slice(children);
-        master(CLUSTER_ID, &elements)
-    }
-
-    fn cue_block(relative: i16, text: &str, duration: Option<u64>) -> Vec<u8> {
-        let mut children = vec![element(
-            BLOCK_ID,
-            &block_payload(1, relative, 0, text.as_bytes()),
-        )];
-        if let Some(duration) = duration {
-            children.push(uint_element(BLOCK_DURATION_ID, duration));
-        }
-        master(BLOCK_GROUP_ID, &children)
-    }
-
     fn fixture(
         codec_id: &str,
         track_extensions: &[Vec<u8>],

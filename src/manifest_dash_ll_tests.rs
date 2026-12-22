@@ -488,6 +488,125 @@ fn multi_period_mpd(second_period: &str, first_policy: &str, second_policy: &str
     )
 }
 
+const WEBM_LL_BODY: &str = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT4S"
+     timeShiftBufferDepth="PT20S">
+  <Period start="PT0S">
+    <AdaptationSet contentType="video" mimeType="video/webm">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init.webm"
+                       media="seg-$Number$.webm"
+                       availabilityTimeOffset="4"
+                       availabilityTimeComplete="false"/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+
+#[test]
+fn webm_low_latency_plan_keeps_the_availability_window() {
+    let manifest = parse_dash_manifest_at(BASE_URL, WEBM_LL_BODY, dynamic_test_clock(120))
+        .expect("LL-DASH WebM should parse");
+    let representation = &manifest.video_representations[0];
+    let plan = plan_dash_representation(&manifest, &representation.live_key)
+        .expect("LL-DASH WebM should expand");
+    assert!(plan.low_latency);
+    assert!(plan.is_webm());
+    assert!(
+        plan.resources
+            .iter()
+            .filter(|resource| resource.kind == super::DashResourceKind::Segment)
+            .all(|resource| resource.url.path().ends_with(".webm"))
+    );
+
+    let mp4_body = WEBM_LL_BODY
+        .replace("video/webm", "video/mp4")
+        .replace("init.webm", "init.mp4")
+        .replace("seg-$Number$.webm", "seg-$Number$.m4s");
+    let mp4 = parse_dash_manifest_at(BASE_URL, &mp4_body, dynamic_test_clock(120))
+        .expect("the equivalent MP4 LL-DASH should parse");
+    let mp4_plan = plan_dash_representation(&mp4, &mp4.video_representations[0].live_key)
+        .expect("MP4 LL-DASH should expand");
+    let segment_numbers = |plan: &super::DashRepresentationPlan| {
+        plan.resources
+            .iter()
+            .filter_map(|resource| resource.segment_number)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        segment_numbers(&plan),
+        segment_numbers(&mp4_plan),
+        "the container must not change LL availability windowing"
+    );
+    assert!(!mp4_plan.is_webm());
+    assert!(mp4_plan.low_latency);
+}
+
+#[test]
+fn low_latency_mime_accepts_mp4_and_webm_only() {
+    use super::low_latency::validate_mime;
+
+    assert_eq!(validate_mime(true, Some("video/mp4")), Ok(()));
+    assert_eq!(validate_mime(true, Some("audio/mp4")), Ok(()));
+    assert_eq!(validate_mime(true, Some("video/webm")), Ok(()));
+    assert_eq!(validate_mime(true, Some("audio/webm; codecs=opus")), Ok(()));
+    assert_eq!(
+        validate_mime(true, Some("video/mp2t")),
+        Err(DashError::UnsupportedAddressing)
+    );
+    assert_eq!(
+        validate_mime(true, None),
+        Err(DashError::UnsupportedAddressing)
+    );
+    assert_eq!(validate_mime(false, Some("video/mp2t")), Ok(()));
+}
+
+#[test]
+fn webm_low_latency_fails_closed_on_encryption_or_an_ambiguous_window() {
+    let encrypted = WEBM_LL_BODY.replace(
+        "<Representation",
+        r#"<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/><Representation"#,
+    );
+    assert_eq!(
+        parse_dash_manifest_at(BASE_URL, &encrypted, dynamic_test_clock(120)).err(),
+        Some(DashError::UnsupportedPresentation),
+        "encrypted WebM must not enter the live journal"
+    );
+
+    let infinite = WEBM_LL_BODY.replace(
+        r#"availabilityTimeOffset="4""#,
+        r#"availabilityTimeOffset="INF""#,
+    );
+    assert_eq!(
+        parse_dash_manifest_at(BASE_URL, &infinite, dynamic_test_clock(120)).err(),
+        Some(DashError::UnsupportedAddressing),
+        "INF must be rejected, not captured as an unbounded WebM window"
+    );
+
+    // Without an offset the window is the nominal one, read with the bounded
+    // streaming transfer, so it is no longer rejected as ambiguous.
+    let zero_offset = WEBM_LL_BODY.replace(
+        r#"availabilityTimeOffset="4""#,
+        r#"availabilityTimeOffset="0""#,
+    );
+    let manifest = parse_dash_manifest_at(BASE_URL, &zero_offset, dynamic_test_clock(120))
+        .expect("a zero offset keeps the nominal WebM window");
+    let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].live_key)
+        .expect("the bounded streaming read fetches incomplete WebM segments");
+    assert!(plan.low_latency);
+    assert!(plan.is_webm());
+
+    let no_init = WEBM_LL_BODY.replace(r#"initialization="init.webm""#, "");
+    let manifest = parse_dash_manifest_at(BASE_URL, &no_init, dynamic_test_clock(120))
+        .expect("self-describing WebM segments need no initialization resource");
+    let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].live_key)
+        .expect("a no-init LL-DASH WebM representation should expand");
+    assert!(plan.low_latency);
+    assert!(plan.is_webm());
+}
+
 /// One explicit SegmentList: `count` contiguous two-second URLs and timeline entries.
 fn segment_list_addressing(availability: &str, count: u64) -> String {
     let mut timeline = String::new();

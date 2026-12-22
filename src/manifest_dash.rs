@@ -973,14 +973,22 @@ pub(crate) async fn resolve_patch_locations(
         deadline: tokio::time::Instant::now() + PATCH_BUDGET,
         bytes: 0,
     };
-    let operations = fetch_patch_document(
+    let operations = match fetch_patch_document(
         client,
         transport_policy,
         &manifest_url,
         location.url.trim(),
         &mut budget,
     )
-    .await?;
+    .await
+    {
+        Ok(operations) => operations,
+        // PatchLocation is an optional optimization. The complete MPD was
+        // already fetched and validated, so a failed patch request should
+        // fall back to that MPD rather than terminate a live refresh.
+        Err(DashError::LimitExceeded) => return Err(DashError::LimitExceeded),
+        Err(_) => return unpatched_patch_fallback(body).map(Some),
+    };
     if operations.operation_count() > MAX_PATCH_OPERATIONS {
         return Err(DashError::LimitExceeded);
     }
@@ -999,6 +1007,21 @@ pub(crate) async fn resolve_patch_locations(
         return Err(DashError::UnsupportedPresentation);
     }
     Ok(Some(patched))
+}
+
+fn unpatched_patch_fallback(body: &str) -> Result<String, DashError> {
+    let mut document = patch::MpdDocument::parse(body)?;
+    document.remove_patch_locations();
+    let fallback = document.to_xml()?;
+    if fallback.len() > MAX_MANIFEST_BYTES {
+        return Err(DashError::LimitExceeded);
+    }
+    let mpd = broadcast_dash::Mpd::parse_with(fallback.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)?;
+    if !mpd.patch_locations.is_empty() {
+        return Err(DashError::UnsupportedPresentation);
+    }
+    Ok(fallback)
 }
 
 async fn fetch_patch_document(
@@ -6524,7 +6547,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn mpd_patch_fetch_failure_uses_the_unpatched_full_mpd() {
-        let (address, server) = serve_once("503 Service Unavailable", "temporarily unavailable").await;
+        let (address, server) =
+            serve_once("503 Service Unavailable", "temporarily unavailable").await;
         let body = patched_source_mpd(&address);
 
         let fallback = resolve_patch_locations(

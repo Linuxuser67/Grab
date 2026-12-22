@@ -4405,20 +4405,26 @@ mod tests {
     </AdaptationSet>
 </Period>"#,
         );
-        let plan = parse_dash_manifest(BASE_URL, &body)
-            .expect("WebM WebVTT subtitles should parse");
+        let plan =
+            parse_dash_manifest(BASE_URL, &body).expect("WebM WebVTT subtitles should parse");
 
         assert_eq!(plan.subtitle_representations.len(), 3);
         assert_eq!(
-            plan.subtitle_representations[0].representation_id.as_deref(),
+            plan.subtitle_representations[0]
+                .representation_id
+                .as_deref(),
             Some("sub-en")
         );
         assert_eq!(
-            plan.subtitle_representations[1].representation_id.as_deref(),
+            plan.subtitle_representations[1]
+                .representation_id
+                .as_deref(),
             Some("sub-fr")
         );
         assert_eq!(
-            plan.subtitle_representations[2].representation_id.as_deref(),
+            plan.subtitle_representations[2]
+                .representation_id
+                .as_deref(),
             Some("sub-es")
         );
         assert!(

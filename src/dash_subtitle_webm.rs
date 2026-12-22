@@ -41,7 +41,7 @@ const MAX_CODEC_ID_BYTES: usize = 64;
 const EBML_ID: u32 = 0x1A45_DFA3;
 const SEGMENT_ID: u32 = 0x1853_8067;
 const INFO_ID: u32 = 0x1549_A966;
-const TIMESTAMP_SCALE_ID: u32 = 0x2AD7_B1;
+const TIMESTAMP_SCALE_ID: u32 = 0x002A_D7B1;
 const TRACKS_ID: u32 = 0x1654_AE6B;
 const TRACK_ENTRY_ID: u32 = 0xAE;
 const TRACK_NUMBER_ID: u32 = 0xD7;
@@ -179,7 +179,9 @@ fn parse_webm(bytes: &[u8]) -> Result<(String, Vec<Cue>), DashSubtitleError> {
     let after_header = &bytes[header.consumed..];
     let segment = next_element(after_header, &mut state)?;
     if segment.id != SEGMENT_ID {
-        return Err(DashSubtitleError::Unsupported("The Matroska resource has no Segment element"));
+        return Err(DashSubtitleError::Unsupported(
+            "The Matroska resource has no Segment element",
+        ));
     }
     parse_segment(segment.payload, &mut state)?;
     // DASH assembles the initialization resource and media segments in order.
@@ -231,7 +233,9 @@ fn parse_info(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtitle
         if element.id == TIMESTAMP_SCALE_ID {
             let scale = parse_uint(element.payload)?;
             if scale == 0 {
-                return Err(DashSubtitleError::Unsupported("A Matroska timestamp scale is zero"));
+                return Err(DashSubtitleError::Unsupported(
+                    "A Matroska timestamp scale is zero",
+                ));
             }
             if state.timestamp_scale_seen {
                 return Err(DashSubtitleError::Unsupported(
@@ -273,9 +277,12 @@ fn parse_tracks(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtit
         if track_type != SUBTITLE_TRACK_TYPE {
             continue;
         }
-        let codec_id = entry.codec_id.as_deref().ok_or(DashSubtitleError::Unsupported(
-            "A Matroska subtitle track has no codec identifier",
-        ))?;
+        let codec_id = entry
+            .codec_id
+            .as_deref()
+            .ok_or(DashSubtitleError::Unsupported(
+                "A Matroska subtitle track has no codec identifier",
+            ))?;
         if codec_id != "S_TEXT/WEBVTT" {
             return Err(DashSubtitleError::Unsupported(
                 "Only Matroska S_TEXT/WEBVTT subtitle tracks are supported",
@@ -483,11 +490,15 @@ fn parse_block(
     let track_number = track_number.ok_or(DashSubtitleError::Unsupported(
         "A Matroska block track number has the unknown size",
     ))?;
-    let header = payload.get(track_length..).ok_or(DashSubtitleError::Unsupported(
-        "A Matroska block is truncated",
-    ))?;
+    let header = payload
+        .get(track_length..)
+        .ok_or(DashSubtitleError::Unsupported(
+            "A Matroska block is truncated",
+        ))?;
     if header.len() < BLOCK_HEADER_BYTES {
-        return Err(DashSubtitleError::Unsupported("A Matroska block header is truncated"));
+        return Err(DashSubtitleError::Unsupported(
+            "A Matroska block header is truncated",
+        ));
     }
     if track_number != subtitle_track_number {
         return Ok(());
@@ -532,9 +543,8 @@ fn parse_block(
     let start_ticks = u64::try_from(start).map_err(|_| {
         DashSubtitleError::Unsupported("A Matroska subtitle timestamp is out of range")
     })?;
-    let text = std::str::from_utf8(frame).map_err(|_| {
-        DashSubtitleError::Unsupported("A Matroska WebVTT cue is not valid UTF-8")
-    })?;
+    let text = std::str::from_utf8(frame)
+        .map_err(|_| DashSubtitleError::Unsupported("A Matroska WebVTT cue is not valid UTF-8"))?;
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let normalized = normalized.trim_end_matches('\n');
     if normalized.is_empty() {
@@ -554,9 +564,12 @@ fn parse_block(
 }
 
 fn finish(mut state: ParseState) -> Result<(String, Vec<Cue>), DashSubtitleError> {
-    let track = state.subtitle_track.take().ok_or(DashSubtitleError::Unsupported(
-        "The Matroska resource contains no WebVTT subtitle track",
-    ))?;
+    let track = state
+        .subtitle_track
+        .take()
+        .ok_or(DashSubtitleError::Unsupported(
+            "The Matroska resource contains no WebVTT subtitle track",
+        ))?;
     let header = normalize_header(track.codec_private.as_deref())?;
     if state.blocks.is_empty() {
         return Ok((header, Vec::new()));
@@ -574,34 +587,36 @@ fn finish(mut state: ParseState) -> Result<(String, Vec<Cue>), DashSubtitleError
             .ok_or(DashSubtitleError::Unsupported(
                 "A Matroska subtitle timestamp overflows",
             ))?;
-        let end_ns = if let Some(duration) = block.duration_ticks {
-            let end_ticks = block
-                .start_ticks
-                .checked_add(duration)
-                .ok_or(DashSubtitleError::Unsupported(
-                    "A Matroska subtitle duration overflows",
-                ))?;
-            u128::from(end_ticks).checked_mul(timestamp_scale).ok_or(
-                DashSubtitleError::Unsupported("A Matroska subtitle timestamp overflows"),
-            )?
-        } else if let Some(duration) = default_duration_ns {
-            start_ns.checked_add(duration).ok_or(DashSubtitleError::Unsupported(
-                "A Matroska subtitle timestamp overflows",
-            ))?
-        } else if let Some(next) = state.blocks.get(index + 1) {
-            if next.start_ticks <= block.start_ticks {
+        let end_ns =
+            if let Some(duration) = block.duration_ticks {
+                let end_ticks = block.start_ticks.checked_add(duration).ok_or(
+                    DashSubtitleError::Unsupported("A Matroska subtitle duration overflows"),
+                )?;
+                u128::from(end_ticks).checked_mul(timestamp_scale).ok_or(
+                    DashSubtitleError::Unsupported("A Matroska subtitle timestamp overflows"),
+                )?
+            } else if let Some(duration) = default_duration_ns {
+                start_ns
+                    .checked_add(duration)
+                    .ok_or(DashSubtitleError::Unsupported(
+                        "A Matroska subtitle timestamp overflows",
+                    ))?
+            } else if let Some(next) = state.blocks.get(index + 1) {
+                if next.start_ticks <= block.start_ticks {
+                    return Err(DashSubtitleError::Unsupported(
+                        "A Matroska subtitle cue has no positive duration",
+                    ));
+                }
+                u128::from(next.start_ticks)
+                    .checked_mul(timestamp_scale)
+                    .ok_or(DashSubtitleError::Unsupported(
+                        "A Matroska subtitle timestamp overflows",
+                    ))?
+            } else {
                 return Err(DashSubtitleError::Unsupported(
-                    "A Matroska subtitle cue has no positive duration",
+                    "The last Matroska subtitle cue has no duration",
                 ));
-            }
-            u128::from(next.start_ticks).checked_mul(timestamp_scale).ok_or(
-                DashSubtitleError::Unsupported("A Matroska subtitle timestamp overflows"),
-            )?
-        } else {
-            return Err(DashSubtitleError::Unsupported(
-                "The last Matroska subtitle cue has no duration",
-            ));
-        };
+            };
         let start_ms = nanoseconds_to_millis(start_ns)?;
         let end_ms = nanoseconds_to_millis(end_ns)?;
         if end_ms <= start_ms {
@@ -769,7 +784,9 @@ fn read_element_id(bytes: &[u8]) -> Result<(u32, usize), DashSubtitleError> {
     ))?;
     let width = first.leading_zeros() as usize + 1;
     if width > 4 || bytes.len() < width {
-        return Err(DashSubtitleError::Unsupported("A Matroska element header is truncated"));
+        return Err(DashSubtitleError::Unsupported(
+            "A Matroska element header is truncated",
+        ));
     }
     let mut id = 0_u32;
     for byte in &bytes[..width] {
@@ -782,7 +799,9 @@ fn read_vint_data(
     bytes: &[u8],
     truncated: &'static str,
 ) -> Result<(Option<u64>, usize), DashSubtitleError> {
-    let first = *bytes.first().ok_or(DashSubtitleError::Unsupported(truncated))?;
+    let first = *bytes
+        .first()
+        .ok_or(DashSubtitleError::Unsupported(truncated))?;
     let width = first.leading_zeros() as usize + 1;
     if width > 8 || bytes.len() < width {
         return Err(DashSubtitleError::Unsupported(truncated));
@@ -983,7 +1002,10 @@ mod tests {
         let file = fixture(
             "S_TEXT/WEBVTT",
             &[uint_element(DEFAULT_DURATION_ID, 750_000_000)],
-            &[cluster(1_000, &[element(SIMPLE_BLOCK_ID, &block_payload(1, 0, 0, b"Simple"))])],
+            &[cluster(
+                1_000,
+                &[element(SIMPLE_BLOCK_ID, &block_payload(1, 0, 0, b"Simple"))],
+            )],
             None,
         );
         let (_, cues) = parse_webm(&file).expect("parse SimpleBlock cue");
@@ -996,7 +1018,13 @@ mod tests {
         let file = fixture(
             "S_TEXT/WEBVTT",
             &[],
-            &[cluster(1_000, &[cue_block(0, "Open", None), cue_block(2_000, "Next", Some(500))])],
+            &[cluster(
+                1_000,
+                &[
+                    cue_block(0, "Open", None),
+                    cue_block(2_000, "Next", Some(500)),
+                ],
+            )],
             None,
         );
         let (_, cues) = parse_webm(&file).expect("parse open-ended cue");
@@ -1013,7 +1041,10 @@ mod tests {
             &[cluster(0, &[cue_block(0, &oversized, Some(1_000))])],
             None,
         );
-        assert!(parse_webm(&file).is_err(), "oversized cue text must be rejected");
+        assert!(
+            parse_webm(&file).is_err(),
+            "oversized cue text must be rejected"
+        );
 
         let valid = fixture(
             "S_TEXT/WEBVTT",

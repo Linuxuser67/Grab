@@ -282,10 +282,8 @@ fn parse_tracks(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtit
             .ok_or(DashSubtitleError::Unsupported(
                 "A Matroska subtitle track has no codec identifier",
             ))?;
-        let has_webvtt_block_headers = matches!(
-            codec_id,
-            "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS"
-        );
+        let has_webvtt_block_headers =
+            matches!(codec_id, "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS");
         if codec_id != "S_TEXT/WEBVTT" && !has_webvtt_block_headers {
             return Err(DashSubtitleError::Unsupported(
                 "Only Matroska/WebM WebVTT subtitle and caption tracks are supported",
@@ -570,10 +568,7 @@ fn parse_block(
     if cue_text.is_empty() {
         return Ok(());
     }
-    if cue_text.starts_with('\n')
-        || cue_text.contains("\n\n")
-        || cue_text.contains('\0')
-    {
+    if cue_text.starts_with('\n') || cue_text.contains("\n\n") || cue_text.contains('\0') {
         return Err(DashSubtitleError::Unsupported(
             "A Matroska WebVTT cue contains invalid text",
         ));
@@ -1226,29 +1221,34 @@ mod tests {
     }
 
     #[test]
-    fn webm_d_webvtt_preserves_identifier_and_settings() {
-        let file = fixture(
-            "D_WEBVTT/SUBTITLES",
-            &[],
-            &[cluster(
-                1_000,
-                &[cue_block(
-                    0,
-                    "chapter-1\nalign:start position:10%\nHello WebVTT",
-                    Some(2_000),
+    fn webm_d_webvtt_subtitle_and_caption_ids_preserve_cue_metadata() {
+        for codec_id in ["D_WEBVTT/SUBTITLES", "D_WEBVTT/CAPTIONS"] {
+            let file = fixture(
+                codec_id,
+                &[],
+                &[cluster(
+                    1_000,
+                    &[cue_block(
+                        0,
+                        "chapter-1\nalign:start position:10%\nHello WebVTT",
+                        Some(2_000),
+                    )],
                 )],
-            )],
-            None,
-        );
+                None,
+            );
 
-        let (_, cues) = parse_webm(&file).expect("parse D_WEBVTT cue framing");
-        assert_eq!(cues.len(), 1);
-        assert_eq!(cues[0].identifier.as_deref(), Some("chapter-1"));
-        assert_eq!(cues[0].settings.as_deref(), Some("align:start position:10%"));
-        assert_eq!(cues[0].text, "Hello WebVTT");
+            let (_, cues) = parse_webm(&file).expect("parse D_WEBVTT cue framing");
+            assert_eq!(cues.len(), 1);
+            assert_eq!(cues[0].identifier.as_deref(), Some("chapter-1"));
+            assert_eq!(
+                cues[0].settings.as_deref(),
+                Some("align:start position:10%")
+            );
+            assert_eq!(cues[0].text, "Hello WebVTT");
+        }
     }
 
-    #[test]
+        #[test]
     fn ffmpeg_webm_and_matroska_webvtt_files_are_supported() {
         use std::process::Command;
 

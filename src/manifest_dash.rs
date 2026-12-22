@@ -366,6 +366,16 @@ enum DashAddressing {
     Base(DashBase),
 }
 
+impl DashAddressing {
+    fn is_low_latency(&self) -> bool {
+        match self {
+            Self::Template(template) => template.is_low_latency(),
+            Self::List(list) => list.is_low_latency(),
+            Self::Base(base) => base.is_low_latency(),
+        }
+    }
+}
+
 /// Failure of one segment-index expansion.
 #[derive(Debug)]
 pub(crate) enum SegmentIndexError {
@@ -502,6 +512,12 @@ impl DashManifestPlan {
 struct DashBase {
     timescale: u64,
     presentation_time_offset: u64,
+    /// `@presentationDuration`, the single segment's media duration in timescale units.
+    presentation_duration: Option<u64>,
+    /// Availability offset applied to this SegmentBase after inheritance.
+    availability_time_offset: low_latency::AvailabilityTimeOffset,
+    /// Whether the single media resource is complete when its adjusted availability begins.
+    availability_time_complete: bool,
     /// Initialization resource declared by a `SegmentBase` child.
     initialization: Option<DashInitialization>,
     /// `indexRange` of the segment index inside the single media file.
@@ -512,6 +528,12 @@ struct DashBase {
     representation_index: Option<DashRepresentationIndex>,
     /// Media byte ranges expanded from the index at intake.
     indexed_ranges: Vec<ManifestByteRange>,
+}
+
+impl DashBase {
+    fn is_low_latency(&self) -> bool {
+        !self.availability_time_complete
+    }
 }
 
 /// A separate `RepresentationIndex` index resource declared by `SegmentBase`.
@@ -637,11 +659,19 @@ struct DashList {
     presentation_time_offset: u64,
     /// Effective finite signed availability offset for dynamic presentations.
     availability_time_offset: low_latency::AvailabilityTimeOffset,
+    /// Whether a media segment is complete when its adjusted availability begins.
+    availability_time_complete: bool,
     segments: Box<[DashListSegment]>,
     /// Present only for dynamic lists, whose segment timing is validated at parse time.
     timing: Option<DashListTiming>,
     /// Number of the first `SegmentURL` (default 1).
     start_number: u64,
+}
+
+impl DashList {
+    fn is_low_latency(&self) -> bool {
+        !self.availability_time_complete
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1001,12 +1031,12 @@ pub(crate) fn parse_dash_manifest(
 
 /// Parse static period-continuous or bounded single-period dynamic DASH into selectable representations.
 ///
-/// Dynamic support is limited to HTTPS SegmentTemplate presentations with a
-/// finite MPD update interval. The bounded LL-DASH profile also accepts finite
-/// signed SegmentTemplate availability offsets and chunked, incomplete media
-/// responses, read under Grab's per-resource size and time bounds;
-/// self-describing fMP4 may omit `Initialization`, while MPEG-TS and other
-/// ambiguous shapes stay on fallback.
+/// Dynamic support is limited to HTTPS SegmentTemplate, SegmentList and
+/// single-file SegmentBase presentations with a finite MPD update interval.
+/// The bounded LL-DASH profile also accepts finite signed availability offsets
+/// and chunked, incomplete media responses for each of them, read under Grab's
+/// per-resource size and time bounds; self-describing fMP4 may omit
+/// `Initialization`, while MPEG-TS and other ambiguous shapes stay on fallback.
 /// Static SegmentBase supports whole-file downloads, an inline `indexRange`,
 /// `Initialization` children, and a separate `RepresentationIndex` resource,
 /// with SIDX indexes expanded at intake; a plain SegmentBase can also be
@@ -1514,12 +1544,12 @@ pub(crate) fn parse_dash_manifest_at(
                             .availability_time_offset
                             .checked_add(base_url_offset)
                             .ok_or(DashError::UnsupportedAddressing)?;
-                        low_latency::validate_template_availability(
+                        low_latency::validate_availability(
                             is_dynamic,
                             template.availability_time_offset,
                             template.availability_time_complete,
                         )?;
-                        low_latency::validate_template_mime(
+                        low_latency::validate_mime(
                             template.is_low_latency(),
                             mime_type.as_deref(),
                         )?;
@@ -1543,12 +1573,38 @@ pub(crate) fn parse_dash_manifest_at(
                             .checked_add(segment_list_offset)
                             .and_then(|offset| offset.checked_add(base_url_offset))
                             .ok_or(DashError::UnsupportedAddressing)?;
+                        low_latency::validate_availability(
+                            is_dynamic,
+                            list.availability_time_offset,
+                            list.availability_time_complete,
+                        )?;
+                        low_latency::validate_mime(list.is_low_latency(), mime_type.as_deref())?;
                     }
                     DashAddressing::Base(base) => {
-                        if !base_url_offset.is_zero() {
+                        base.availability_time_offset = base
+                            .availability_time_offset
+                            .checked_add(base_url_offset)
+                            .ok_or(DashError::UnsupportedAddressing)?;
+                        low_latency::validate_availability(
+                            is_dynamic,
+                            base.availability_time_offset,
+                            base.availability_time_complete,
+                        )?;
+                        low_latency::validate_mime(base.is_low_latency(), mime_type.as_deref())?;
+                        if is_dynamic
+                            && base.availability_time_complete
+                            && base.availability_time_offset.is_zero()
+                        {
+                            // A complete live single file with no availability
+                            // offset has nothing to place on the LL window.
                             return Err(DashError::UnsupportedAddressing);
                         }
                         if let Some(range) = base_url_byte_range {
+                            // A live single file keeps growing: a BaseURL range
+                            // would address bytes whose availability is unknown.
+                            if is_dynamic {
+                                return Err(DashError::UnsupportedAddressing);
+                            }
                             // One whole-file resource only: an index or a
                             // separate initialization range would make the
                             // BaseURL range's offsets ambiguous.
@@ -1955,10 +2011,7 @@ pub(crate) fn plan_dash_representation(
 
     let live_selection = representation_key == representation.live_key
         || representation.legacy_live_key.as_deref() == Some(representation_key);
-    let low_latency = matches!(
-        &representation.source.addressing,
-        DashAddressing::Template(template) if template.is_low_latency()
-    );
+    let low_latency = representation.source.addressing.is_low_latency();
     let mut sources = Vec::with_capacity(1 + representation.additional_sources.len());
     sources.push(representation.source.clone());
     sources.append(&mut representation.additional_sources);
@@ -1986,8 +2039,8 @@ pub(crate) fn plan_dash_representation(
             (DashPresentation::Dynamic(dynamic), DashAddressing::List(list)) => {
                 expand_dynamic_list(&period_representation, list, dynamic)
             }
-            (DashPresentation::Dynamic(_), DashAddressing::Base(_)) => {
-                return Err(DashError::UnsupportedAddressing);
+            (DashPresentation::Dynamic(dynamic), DashAddressing::Base(base)) => {
+                expand_dynamic_base(&period_representation, base, dynamic)
             }
             (DashPresentation::Static, DashAddressing::Base(_)) => {
                 expand_base(&period_representation)
@@ -2723,10 +2776,16 @@ fn effective_addressing(
         // A plain BaseURL representation is not part of the native profile.
         return Err(DashError::UnsupportedAddressing);
     }
-    if has_base && (is_dynamic || has_template || has_list) {
+    if has_base && (has_template || has_list) {
         return Err(DashError::UnsupportedAddressing);
     }
-    if is_dynamic && (has_template == has_list) {
+    if is_dynamic
+        && [has_template, has_list, has_base]
+            .into_iter()
+            .filter(|has| *has)
+            .count()
+            != 1
+    {
         return Err(DashError::UnsupportedAddressing);
     }
     if layers
@@ -2907,7 +2966,7 @@ fn effective_template(
         .transpose()?
         .unwrap_or_default();
     let availability_time_complete = base.availability_time_complete.unwrap_or(true);
-    low_latency::validate_template_availability(
+    low_latency::validate_availability(
         is_dynamic,
         availability_time_offset,
         availability_time_complete,
@@ -3141,6 +3200,7 @@ fn effective_list(
         timescale,
         presentation_time_offset,
         availability_time_offset: low_latency::AvailabilityTimeOffset::ZERO,
+        availability_time_complete: base.availability_time_complete.unwrap_or(true),
         segments: segments.into_boxed_slice(),
         timing,
         start_number: multi.start_number,
@@ -3153,13 +3213,27 @@ fn effective_base(
     is_dynamic: bool,
     base_url: &Url,
 ) -> Result<DashBase, DashError> {
-    if is_dynamic
-        || base
-            .availability_time_offset
-            .is_some_and(|offset| offset != 0.0)
-        || base.availability_time_complete == Some(false)
-        || base.ept_delta.is_some_and(|delta| delta != 0)
+    if base.ept_delta.is_some_and(|delta| delta != 0)
         || base.pd_delta.is_some_and(|delta| delta != 0)
+    {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let availability_time_offset = base
+        .availability_time_offset
+        .map(low_latency::parse_availability_time_offset)
+        .transpose()?
+        .unwrap_or_default();
+    let availability_time_complete = base.availability_time_complete.unwrap_or(true);
+    // A live single file is planned only when it advertises availability
+    // signalling; an index's byte ranges carry no timing to place on the
+    // live window, so those shapes keep their fallback.
+    if is_dynamic
+        && (base.index_range.is_some()
+            || base.index_range_exact.is_some()
+            || base.representation_index.is_some()
+            || base
+                .presentation_time_offset
+                .is_some_and(|offset| offset != 0))
     {
         return Err(DashError::UnsupportedAddressing);
     }
@@ -3227,6 +3301,9 @@ fn effective_base(
             .timescale
             .map_or(1, |timescale| u64::from(timescale.get())),
         presentation_time_offset: base.presentation_time_offset.unwrap_or(0),
+        presentation_duration: base.presentation_duration,
+        availability_time_offset,
+        availability_time_complete,
         initialization,
         index_range,
         byte_range: None,
@@ -3395,6 +3472,70 @@ fn expand_dynamic_list(
 
     if resources.len() == 1 {
         return Err(DashError::NoAvailableSegments);
+    }
+    Ok(resources)
+}
+
+/// One single-file `SegmentBase` resource on the live edge.
+///
+/// The file is one Media Segment covering the Period: it becomes available
+/// `availabilityTimeOffset` before its end (ISO/IEC 23009-1 5.3.9.5.3) and
+/// leaves the time-shift window once its end is older than the retained depth.
+/// A Period with no declared end is progressively delivered, so the file is
+/// planned from the Period start with no duration.
+/// The byte ranges of an index are not placed here: the MPD carries no timing
+/// for them, so [`effective_base`] keeps dynamic indexed bases on fallback.
+fn expand_dynamic_base(
+    representation: &DashRepresentation,
+    base: &DashBase,
+    dynamic: &DashDynamicPresentation,
+) -> Result<Vec<DashResource>, DashError> {
+    if base.index_range.is_some()
+        || base.representation_index.is_some()
+        || !base.indexed_ranges.is_empty()
+        || base.byte_range.is_some()
+    {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let clock = dynamic
+        .server_now
+        .min(dynamic.availability_end_time.unwrap_or(dynamic.server_now));
+    let elapsed = clock
+        .duration_since(dynamic.availability_start_time)
+        .ok()
+        .and_then(|elapsed| elapsed.checked_sub(representation.source.period_start))
+        .ok_or(DashError::NoAvailableSegments)?;
+    let segment_duration = if representation.source.period_duration.is_zero() {
+        base.presentation_duration
+            .map(|ticks| ticks_to_duration(ticks, base.timescale))
+            .transpose()?
+    } else {
+        Some(representation.source.period_duration)
+    };
+    if segment_duration.is_some_and(|duration| duration.is_zero()) {
+        return Err(DashError::InvalidSegment);
+    }
+    let available_elapsed = base.availability_time_offset.apply(elapsed);
+    if let Some(segment_duration) = segment_duration {
+        let window_depth = dynamic.time_shift_buffer_depth.unwrap_or(
+            dynamic
+                .minimum_update_period
+                .saturating_add(segment_duration),
+        );
+        let window_start = elapsed.saturating_sub(window_depth);
+        if segment_duration > available_elapsed || segment_duration <= window_start {
+            return Err(DashError::NoAvailableSegments);
+        }
+    }
+    // Without a declared end the single file is progressively delivered from
+    // the Period start: there is exactly one addressable resource and no
+    // segment boundary to wait for.
+
+    let mut resources = expand_base(representation)?;
+    for resource in &mut resources {
+        if resource.kind == DashResourceKind::Segment {
+            resource.duration = segment_duration;
+        }
     }
     Ok(resources)
 }

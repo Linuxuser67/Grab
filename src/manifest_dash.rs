@@ -239,6 +239,18 @@ pub(crate) struct DashRepresentationPlan {
 }
 
 impl DashRepresentationPlan {
+    /// Whether the representation's media uses the WebM/Matroska container,
+    /// from its MIME type or, when the MPD omits one, its resource URLs.
+    #[must_use]
+    pub(crate) fn is_webm(&self) -> bool {
+        if is_webm_mime_type(self.representation.mime_type.as_deref()) {
+            return true;
+        }
+        self.resources
+            .iter()
+            .any(|resource| resource.url.path().to_ascii_lowercase().ends_with(".webm"))
+    }
+
     /// Whether MP4 subtitle sample timestamps use the MPD's zero-origin
     /// presentation timeline for a single static DASH Period.
     ///
@@ -635,9 +647,9 @@ pub(crate) fn parse_dash_manifest(
 /// `RepresentationIndex`) remains on yt-dlp fallback. Single-file assets are
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
 /// period-continuity signaling, stable adaptation/representation IDs, and contiguous timing.
-/// DRM, XLink, adaptation-set
+/// Static single-Period WebM is supported. DRM, XLink, adaptation-set
 /// Subset/Preselection combinations, BaseURL-level availability signalling,
-/// and WebM remain on yt-dlp fallback.
+/// and live or multi-Period WebM remain on yt-dlp fallback.
 /// `ContentSteering` is deliberately ignored: the presentation's own BaseURL
 /// stays the only authority, matching the HLS pathway policy.
 ///
@@ -997,10 +1009,12 @@ pub(crate) fn parse_dash_manifest_at(
 
                 let common = broadcast_dash::inherit::effective_common(adaptation, representation);
                 let mime_type = common.mime_type.clone();
-                if mime_type
-                    .as_deref()
-                    .is_some_and(|mime| mime.to_ascii_lowercase().contains("webm"))
-                {
+                // WebM is handled by the MP4-oriented live journal only for
+                // static single-Period presentations; keep live and
+                // multi-Period WebM on the yt-dlp fallback.
+                let unsupported_webm = is_webm_mime_type(mime_type.as_deref())
+                    && (is_dynamic || mpd.periods.len() > 1);
+                if unsupported_webm {
                     continue;
                 }
 
@@ -2046,6 +2060,11 @@ fn is_trick_mode_scheme(scheme_id_uri: &str) -> bool {
     DASH_TRICK_MODE_SCHEMES.contains(&scheme_id_uri)
 }
 
+/// Whether a MIME type names a WebM/Matroska track.
+pub(crate) fn is_webm_mime_type(mime_type: Option<&str>) -> bool {
+    mime_type.is_some_and(|mime| mime.to_ascii_lowercase().contains("webm"))
+}
+
 fn track_kind(
     representation_content_type: Option<&str>,
     representation_mime_type: Option<&str>,
@@ -3083,7 +3102,6 @@ fn with_request_query(url: Url, query: Option<&str>) -> Result<Url, DashError> {
         None => query.to_string(),
     };
     url.set_query(Some(&combined));
-    validate_media_url(&url)?;
     Ok(url)
 }
 
@@ -3471,16 +3489,7 @@ fn resolve_resource(base_url: &Url, raw: &str) -> Result<Url, DashError> {
     let resolved = base_url
         .join(raw)
         .map_err(|_| DashError::UnsupportedAddressing)?;
-    let resolved = validate_https_url(resolved)?;
-    validate_media_url(&resolved)?;
-    Ok(resolved)
-}
-
-fn validate_media_url(url: &Url) -> Result<(), DashError> {
-    if url.path().to_ascii_lowercase().ends_with(".webm") {
-        return Err(DashError::UnsupportedPresentation);
-    }
-    Ok(())
+    validate_https_url(resolved)
 }
 
 /// A single-file `SegmentBase` representation: the `BaseURL` is the media file.
@@ -3489,7 +3498,6 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
         return Err(DashError::UnsupportedAddressing);
     };
     let url = representation.source.base_url.clone();
-    validate_media_url(&url)?;
     let mut resources = Vec::new();
     if let Some(initialization) = &base.initialization {
         let (init_url, init_range) = match initialization {
@@ -3500,7 +3508,6 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
             } => (resolve_resource(&url, uri)?, *range),
             DashInitialization::Resource { url: None, range } => (url.clone(), *range),
         };
-        validate_media_url(&init_url)?;
         let filename = super::resource_filename("dash-init", None, &init_url, init_range);
         resources.push(DashResource {
             url: init_url,
@@ -6261,13 +6268,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_dynamic_multi_period_drm_xlink_and_webm() {
+    fn rejects_dynamic_multi_period_drm_and_xlink() {
         let rejected = [
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"><Period/></MPD>"#,
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT1S"/><Period duration="PT1S"/></MPD>"#,
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><ContentProtection schemeIdUri="urn:uuid:00000000-0000-0000-0000-000000000000"/><Period duration="PT2S"/></MPD>"#,
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="external.xml"/></MPD>"#,
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentList><SegmentURL media="v.webm"/></SegmentList><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#,
         ];
 
         for body in rejected {
@@ -6452,13 +6458,71 @@ mod tests {
     }
 
     #[test]
-    fn segment_base_rejects_webm_base_url() {
-        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="500000"><BaseURL>video.webm</BaseURL><SegmentBase/></Representation></AdaptationSet></Period></MPD>"#;
+    fn segment_base_plans_a_webm_base_url() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/webm"><Representation id="v1" bandwidth="500000"><BaseURL>video.webm</BaseURL><SegmentBase/></Representation></AdaptationSet></Period></MPD>"#;
         let plan = parse_dash_manifest(BASE_URL, body)
-            .expect("SegmentBase with WebM base URL should parse");
+            .expect("SegmentBase with a WebM base URL should parse");
+        let video = plan.video_representations.first().expect("video track");
+        let resources = plan_dash_representation(&plan, &video.key)
+            .expect("WebM SegmentBase should expand");
+        assert_eq!(resources.resources.len(), 1);
         assert_eq!(
-            plan_dash_representation(&plan, &plan.video_representations[0].key).err(),
-            Some(DashError::UnsupportedPresentation)
+            resources.resources[0].url.as_str(),
+            "https://cdn.example.test/path/video.webm"
+        );
+        assert_eq!(resources.resources[0].kind, DashResourceKind::Segment);
+    }
+
+    #[test]
+    fn segment_template_plans_webm_video_and_audio() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period duration="PT4S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentTemplate duration="2" initialization="v-init.webm" media="v-$Number$.webm"/><Representation id="v1" bandwidth="1000000"/></AdaptationSet><AdaptationSet contentType="audio" mimeType="audio/webm"><SegmentTemplate duration="2" initialization="a-init.webm" media="a-$Number$.webm"/><Representation id="a1" bandwidth="128000"/></AdaptationSet></Period></MPD>"#;
+        let plan = parse_dash_manifest(BASE_URL, body).expect("static WebM DASH should parse");
+        assert_eq!(plan.video_representations.len(), 1);
+        assert_eq!(plan.audio_representations.len(), 1);
+
+        let video = plan_dash_representation(&plan, &plan.video_representations[0].key)
+            .expect("WebM video template should expand");
+        let segments: Vec<&str> = video
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .map(|resource| resource.url.as_str())
+            .collect();
+        assert_eq!(
+            segments,
+            [
+                "https://cdn.example.test/path/v-1.webm",
+                "https://cdn.example.test/path/v-2.webm"
+            ]
+        );
+
+        let audio = plan_dash_representation(&plan, &plan.audio_representations[0].key)
+            .expect("WebM audio template should expand");
+        assert!(
+            audio
+                .resources
+                .iter()
+                .all(|resource| resource.url.path().ends_with(".webm"))
+        );
+    }
+
+    #[test]
+    fn webm_stays_on_fallback_for_live_and_multi_period_presentations() {
+        let dynamic = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT4S"><Period id="p1" start="PT0S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentTemplate timescale="1" duration="4" initialization="init.webm" media="v-$Number$.webm"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+        assert_eq!(
+            parse_dash_manifest_at(
+                BASE_URL,
+                dynamic,
+                std::time::UNIX_EPOCH + Duration::from_secs(30),
+            )
+            .err(),
+            Some(DashError::NoVideoRepresentations)
+        );
+
+        let multi_period = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period id="p1" start="PT0S" duration="PT2S"><AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/><AdaptationSet id="10" contentType="video" mimeType="video/webm"><SegmentTemplate timescale="1" startNumber="1" duration="1" initialization="init.webm" media="video-$Number$.webm"/><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period><Period id="p2" start="PT2S" duration="PT2S"><AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/><AdaptationSet id="10" contentType="video" mimeType="video/webm"><SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/><SegmentTemplate timescale="1" startNumber="3" duration="1" presentationTimeOffset="2" initialization="init.webm" media="video-$Number$.webm"/><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, multi_period).err(),
+            Some(DashError::NoVideoRepresentations)
         );
     }
 

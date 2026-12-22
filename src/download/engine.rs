@@ -1147,8 +1147,11 @@ impl DownloadManager {
                 }
                 _ => {
                     if !st.phase_owned {
-                        if let Some((completed, planned)) =
-                            resources.filter(|(_, planned)| *planned > 0)
+                        // Byte-only messages keep the last reported pair, so
+                        // the percentage does not blink between them.
+                        if let Some((completed, planned)) = resources
+                            .filter(|(_, planned)| *planned > 0)
+                            .or_else(|| item.manifest_counts().filter(|(_, planned)| *planned > 0))
                         {
                             let (completed, planned) =
                                 item.merge_manifest_counts(completed, planned);

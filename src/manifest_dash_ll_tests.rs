@@ -506,7 +506,7 @@ const WEBM_LL_BODY: &str = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
 </MPD>"#;
 
 #[test]
-fn webm_low_latency_plan_keeps_the_availability_window() {
+fn low_latency_plan_keeps_the_availability_window_across_containers() {
     let manifest = parse_dash_manifest_at(BASE_URL, WEBM_LL_BODY, dynamic_test_clock(120))
         .expect("LL-DASH WebM should parse");
     let representation = &manifest.video_representations[0];
@@ -542,6 +542,22 @@ fn webm_low_latency_plan_keeps_the_availability_window() {
     );
     assert!(!mp4_plan.is_webm());
     assert!(mp4_plan.low_latency);
+
+    let application_body = mp4_body.replace("video/mp4", "application/mp4");
+    let application = parse_dash_manifest_at(BASE_URL, &application_body, dynamic_test_clock(120))
+        .expect("the ISO BMFF application/mp4 MIME should parse");
+    let application_plan = plan_dash_representation(
+        &application,
+        &application.video_representations[0].live_key,
+    )
+    .expect("application/mp4 LL-DASH should expand");
+    assert!(!application_plan.is_webm());
+    assert!(application_plan.low_latency);
+    assert_eq!(
+        segment_numbers(&application_plan),
+        segment_numbers(&mp4_plan),
+        "application/mp4 is the same ISO BMFF container as video/mp4"
+    );
 }
 
 #[test]
@@ -550,10 +566,15 @@ fn low_latency_mime_accepts_mp4_and_webm_only() {
 
     assert_eq!(validate_mime(true, Some("video/mp4")), Ok(()));
     assert_eq!(validate_mime(true, Some("audio/mp4")), Ok(()));
+    assert_eq!(validate_mime(true, Some("application/mp4")), Ok(()));
     assert_eq!(validate_mime(true, Some("video/webm")), Ok(()));
     assert_eq!(validate_mime(true, Some("audio/webm; codecs=opus")), Ok(()));
     assert_eq!(
         validate_mime(true, Some("video/mp2t")),
+        Err(DashError::UnsupportedAddressing)
+    );
+    assert_eq!(
+        validate_mime(true, Some("application/mp2t")),
         Err(DashError::UnsupportedAddressing)
     );
     assert_eq!(

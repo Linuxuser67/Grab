@@ -3209,19 +3209,22 @@ video.m3u8
                     .is_some_and(|line| line.contains("seg0.ts"));
                 if is_segment {
                     assert!(
-                        request
-                            .lines()
-                            .any(|line| { line.eq_ignore_ascii_case("range: bytes=0-4194303") }),
+                        request.lines().any(|line| {
+                            line.eq_ignore_ascii_case(&format!(
+                                "range: bytes=0-{}",
+                                HLS_PROBE_MAX_RESOURCE_BYTES - 1
+                            ))
+                        }),
                         "un-ranged probe resources must use a bounded Range request: {request}"
                     );
                 }
                 let (status, content_type, payload, content_range): (&str, &str, Vec<u8>, String) =
                     if is_segment {
-                        let end = segment.len() - 1;
+                        let end = (HLS_PROBE_MAX_RESOURCE_BYTES - 1).min(segment.len() - 1);
                         (
                             "206 Partial Content",
                             "video/mp2t",
-                            segment.clone(),
+                            segment[..=end].to_vec(),
                             format!("Content-Range: bytes 0-{end}/{}\r\n", segment.len()),
                         )
                     } else {

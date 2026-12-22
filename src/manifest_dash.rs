@@ -9,7 +9,7 @@ use thiserror::Error;
 use url::Url;
 
 use super::dash_roles::{self, DASH_ROLE_SCHEME};
-use super::{MAX_MANIFEST_BYTES, ManifestByteRange};
+use super::{HlsChapter, MAX_MANIFEST_BYTES, ManifestByteRange};
 
 #[path = "manifest_dash_ll.rs"]
 mod low_latency;
@@ -143,13 +143,16 @@ pub(crate) struct DashDynamicPresentation {
 }
 
 /// Parsed static or supported dynamic DASH presentation and its representations.
-#[derive(Clone, Debug, PartialEq, Eq)]
+// No `Eq`: chapter times are floating point.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DashManifestPlan {
     pub(crate) duration: Duration,
     pub(crate) presentation: DashPresentation,
     pub(crate) video_representations: Box<[DashRepresentation]>,
     pub(crate) audio_representations: Box<[DashRepresentation]>,
     pub(crate) subtitle_representations: Box<[DashRepresentation]>,
+    /// Chapters derived from SCTE-35 event streams, on the presentation timeline.
+    pub(crate) chapters: Box<[HlsChapter]>,
 }
 
 impl DashManifestPlan {
@@ -867,6 +870,89 @@ fn has_content_protection_tag(body: &[u8]) -> bool {
         .any(|window| window == b"<ContentProtection")
 }
 
+/// SCTE-35 event scheme prefix, e.g. `urn:scte:scte35:2013:bin`.
+///
+/// This is the same SCTE-35 identity the DASH `emsg` classifier accepts. The
+/// colon after the prefix is required, so `urn:scte:scte35x` stays inert.
+const SCTE35_EVENT_SCHEME_PREFIX: &str = "urn:scte:scte35";
+/// Cap on events read from one `EventStream`.
+const MAX_EVENT_STREAM_EVENTS: usize = 1_024;
+/// Aggregate cap on retained chapters across every Period and `EventStream`.
+const MAX_CHAPTERS: usize = 4_096;
+
+fn is_scte35_event_scheme(scheme_id_uri: &str) -> bool {
+    scheme_id_uri
+        .strip_prefix(SCTE35_EVENT_SCHEME_PREFIX)
+        .is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// Chapters from SCTE-35 `EventStream` events, on the presentation timeline.
+///
+/// An event's `presentationTime` is media time in the stream timescale;
+/// `presentationTimeOffset` maps it onto its Period, whose start is the MPD
+/// presentation time (the previous Period's end when `@start` is absent).
+/// Only times and durations are retained: event message data is never read, so
+/// a long payload cannot amplify the already-bounded manifest. Events without
+/// a positive duration stay open markers, which [`super::chapter_metadata`]
+/// drops because a chapter needs both bounds.
+fn dash_chapters(mpd: &broadcast_dash::Mpd) -> Vec<HlsChapter> {
+    let advertisement = gettextrs::gettext("Advertisement");
+    let mut chapters: Vec<HlsChapter> = Vec::new();
+    let mut previous_period_end = Duration::ZERO;
+    for (period_index, period) in mpd.periods.iter().enumerate() {
+        let period_start = period.start.unwrap_or(previous_period_end);
+        let next_period_start = mpd
+            .periods
+            .get(period_index + 1)
+            .and_then(|next| next.start);
+        let period_duration = period
+            .duration
+            .or_else(|| {
+                next_period_start.and_then(|next_start| next_start.checked_sub(period_start))
+            })
+            .or_else(|| {
+                mpd.media_presentation_duration
+                    .and_then(|whole| whole.checked_sub(period_start))
+            })
+            .unwrap_or_default();
+        previous_period_end = period_start.saturating_add(period_duration);
+        let period_seconds = period_start.as_secs_f64();
+        for stream in &period.event_streams {
+            if !is_scte35_event_scheme(&stream.scheme_id_uri) {
+                continue;
+            }
+            let timescale = f64::from(stream.timescale.map_or(1, |timescale| timescale.get()));
+            let offset = stream.presentation_time_offset.unwrap_or(0);
+            for event in stream.events.iter().take(MAX_EVENT_STREAM_EVENTS) {
+                // An event before its own offset is malformed: it would land
+                // before the Period start.
+                let Some(start_ticks) = event.presentation_time.checked_sub(offset) else {
+                    continue;
+                };
+                chapters.push(HlsChapter {
+                    start: period_seconds + start_ticks as f64 / timescale,
+                    duration: event
+                        .duration
+                        .filter(|duration| *duration > 0)
+                        .map(|duration| duration as f64 / timescale),
+                    title: advertisement.clone(),
+                });
+                if chapters.len() >= MAX_CHAPTERS {
+                    break;
+                }
+            }
+            if chapters.len() >= MAX_CHAPTERS {
+                break;
+            }
+        }
+        if chapters.len() >= MAX_CHAPTERS {
+            break;
+        }
+    }
+    chapters.sort_by(|left, right| left.start.total_cmp(&right.start));
+    chapters
+}
+
 pub(crate) fn parse_dash_manifest_at(
     manifest_url: &str,
     body: &str,
@@ -1454,6 +1540,7 @@ pub(crate) fn parse_dash_manifest_at(
         video_representations: video_representations.into_boxed_slice(),
         audio_representations: audio_representations.into_boxed_slice(),
         subtitle_representations: subtitle_representations.into_boxed_slice(),
+        chapters: dash_chapters(&mpd).into_boxed_slice(),
     })
 }
 
@@ -7053,5 +7140,166 @@ mod tests {
                 "SCTE-35 metadata must not cause media segments to be filtered: {body}"
             );
         }
+    }
+
+    #[test]
+    fn event_stream_scte35_events_become_chapters() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">
+  <Period duration="PT30S">
+    <EventStream schemeIdUri="urn:scte:scte35:2013:bin" timescale="90000" value="Ad">
+      <Event presentationTime="2700000" duration="0"/>
+      <Event presentationTime="900000"/>
+      <Event presentationTime="180000" duration="360000" id="1"/>
+    </EventStream>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let plan = parse_dash_manifest(BASE_URL, body)
+            .expect("an MPD with an SCTE-35 event stream parses");
+        assert_eq!(plan.chapters.len(), 3);
+        assert!((plan.chapters[0].start - 2.0).abs() < 1e-9);
+        assert_eq!(plan.chapters[0].duration, Some(4.0));
+        assert_eq!(plan.chapters[0].title, gettextrs::gettext("Advertisement"));
+        assert!((plan.chapters[1].start - 10.0).abs() < 1e-9);
+        assert!((plan.chapters[2].start - 30.0).abs() < 1e-9);
+        assert!(
+            plan.chapters[1..]
+                .iter()
+                .all(|chapter| chapter.duration.is_none()),
+            "events without a positive duration stay open markers"
+        );
+    }
+
+    #[test]
+    fn event_stream_maps_presentation_time_offset_and_timescale() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S">
+  <Period duration="PT10S">
+    <EventStream schemeIdUri="urn:scte:scte35:2014:xml+bin" timescale="90000" presentationTimeOffset="90000">
+      <Event presentationTime="180000" duration="45000"/>
+      <Event presentationTime="45000"/>
+    </EventStream>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let plan = parse_dash_manifest(BASE_URL, body)
+            .expect("offset and timescale mapping parses");
+        assert_eq!(
+            plan.chapters.len(),
+            1,
+            "an event before its offset would land before the Period"
+        );
+        assert!((plan.chapters[0].start - 1.0).abs() < 1e-9);
+        assert_eq!(plan.chapters[0].duration, Some(0.5));
+    }
+
+    #[test]
+    fn event_stream_chapters_follow_period_starts() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period id="p1" start="PT0S" duration="PT2S">
+    <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
+    <EventStream schemeIdUri="urn:scte:scte35:2013:bin" timescale="1">
+      <Event presentationTime="1" duration="1"/>
+    </EventStream>
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SegmentTemplate timescale="1" startNumber="1" duration="1"
+                       initialization="init.mp4" media="video-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="p2" start="PT2S" duration="PT2S">
+    <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
+    <EventStream schemeIdUri="urn:scte:scte35:2013:bin" timescale="1">
+      <Event presentationTime="0" duration="1"/>
+    </EventStream>
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/>
+      <SegmentTemplate timescale="1" startNumber="3" duration="1" presentationTimeOffset="2"
+                       initialization="init.mp4" media="video-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let starts = |body: &str| {
+            parse_dash_manifest(BASE_URL, body)
+                .expect("period-continuous DASH parses")
+                .chapters
+                .iter()
+                .map(|chapter| chapter.start)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(starts(body), [1.0, 2.0]);
+        let implicit = body.replace(r#"<Period id="p2" start="PT2S""#, r#"<Period id="p2""#);
+        assert_eq!(
+            starts(&implicit),
+            [1.0, 2.0],
+            "a Period without @start begins at the previous Period's end"
+        );
+    }
+
+    #[test]
+    fn event_stream_unknown_schemes_stay_inert() {
+        for scheme in [
+            "urn:example:metadata",
+            "urn:scte:scte35x:2013:bin",
+            "urn:scte:scte35",
+        ] {
+            let body = format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+  <Period duration="PT2S">
+    <EventStream schemeIdUri="{scheme}" timescale="1">
+      <Event presentationTime="0" duration="1"/>
+    </EventStream>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+            );
+            let plan = parse_dash_manifest(BASE_URL, &body).expect("event metadata parses");
+            assert!(plan.chapters.is_empty(), "{scheme} is not SCTE-35");
+        }
+    }
+
+    #[test]
+    fn event_stream_chapters_are_bounded() {
+        let events = |count: usize| {
+            (0..count)
+                .map(|index| format!(r#"<Event presentationTime="{index}" duration="1"/>"#))
+                .collect::<String>()
+        };
+        let body_with = |streams: usize, events_per_stream: usize| {
+            let streams = (0..streams)
+                .map(|_| {
+                    format!(
+                        r#"<EventStream schemeIdUri="urn:scte:scte35:2013:bin" timescale="1">{}</EventStream>"#,
+                        events(events_per_stream)
+                    )
+                })
+                .collect::<String>();
+            format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+  <Period duration="PT2S">
+    {streams}
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+            )
+        };
+        let one_stream = parse_dash_manifest(BASE_URL, &body_with(1, MAX_EVENT_STREAM_EVENTS + 10))
+            .expect("bounded events parse");
+        assert_eq!(one_stream.chapters.len(), MAX_EVENT_STREAM_EVENTS);
+        let many_streams = parse_dash_manifest(BASE_URL, &body_with(5, MAX_EVENT_STREAM_EVENTS))
+            .expect("bounded events parse");
+        assert_eq!(many_streams.chapters.len(), MAX_CHAPTERS);
     }
 }

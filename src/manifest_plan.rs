@@ -673,6 +673,14 @@ pub(crate) fn download_plan(
             )))
         }
         (NativeManifest::Dash(dash), ManifestKind::Dash) => {
+            if !dash.chapters.is_empty() {
+                // Ad metadata never changes the download, but a marker is
+                // worth seeing in debug logs.
+                tracing::debug!(
+                    chapters = dash.chapters.len(),
+                    "DASH chapter markers on the source"
+                );
+            }
             let video = crate::manifest::dash::plan_dash_representation(
                 &dash,
                 source.representation_key.as_str(),

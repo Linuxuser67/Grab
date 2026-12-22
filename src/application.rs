@@ -1425,15 +1425,19 @@ mod tests {
     }
 
     #[test]
-    fn named_text_hls_endpoint_routes_to_the_add_card_not_direct_file_queue() {
-        let playlist = url::Url::parse("https://cdn.example.test/hls/playlist.txt?token=secret")
-            .expect("valid playlist URL");
-        assert!(handoff_goes_to_card(&playlist));
-        assert!(!grab_handoff_needs_confirm(&playlist));
-
+    fn text_hls_endpoint_routes_to_the_add_card_not_direct_file_queue() {
         for raw in [
+            "https://cdn.example.test/hls/playlist.txt?token=secret",
+            "https://cdn.example.test/hls/index.txt",
             "https://cdn.example.test/notes.txt",
             "https://cdn.example.test/hls/stream.txt",
+        ] {
+            let uri = url::Url::parse(raw).expect("valid fixture URL");
+            assert!(handoff_goes_to_card(&uri), "{raw}");
+            assert!(!grab_handoff_needs_confirm(&uri), "{raw}");
+        }
+
+        for raw in [
             "http://cdn.example.test/hls/playlist.txt",
             "https://user:pass@cdn.example.test/hls/playlist.txt",
         ] {

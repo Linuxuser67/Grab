@@ -9,13 +9,15 @@ use thiserror::Error;
 use url::Url;
 
 use super::dash_roles::{self, DASH_ROLE_SCHEME};
-use super::{MAX_MANIFEST_BYTES, ManifestByteRange};
+use super::{HlsChapter, MAX_MANIFEST_BYTES, ManifestByteRange};
 
 #[path = "manifest_dash_ll.rs"]
 mod low_latency;
 #[cfg(test)]
 #[path = "manifest_dash_ll_tests.rs"]
 mod low_latency_tests;
+#[path = "manifest_dash_patch.rs"]
+mod patch;
 const MAX_REPRESENTATIONS: usize = 1_024;
 const MAX_SEGMENTS: usize = crate::manifest_types::MAX_MANIFEST_SEGMENTS;
 /// Bounds for inherited Period/AdaptationSet strings cloned into every
@@ -143,13 +145,16 @@ pub(crate) struct DashDynamicPresentation {
 }
 
 /// Parsed static or supported dynamic DASH presentation and its representations.
-#[derive(Clone, Debug, PartialEq, Eq)]
+// No `Eq`: chapter times are floating point.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DashManifestPlan {
     pub(crate) duration: Duration,
     pub(crate) presentation: DashPresentation,
     pub(crate) video_representations: Box<[DashRepresentation]>,
     pub(crate) audio_representations: Box<[DashRepresentation]>,
     pub(crate) subtitle_representations: Box<[DashRepresentation]>,
+    /// Chapters derived from SCTE-35 event streams, on the presentation timeline.
+    pub(crate) chapters: Box<[HlsChapter]>,
 }
 
 impl DashManifestPlan {
@@ -501,6 +506,8 @@ struct DashBase {
     initialization: Option<DashInitialization>,
     /// `indexRange` of the segment index inside the single media file.
     index_range: Option<ManifestByteRange>,
+    /// `BaseURL@byteRange` narrowing the single whole-file media resource.
+    byte_range: Option<ManifestByteRange>,
     /// Separate `RepresentationIndex` resource carrying the segment index.
     representation_index: Option<DashRepresentationIndex>,
     /// Media byte ranges expanded from the index at intake.
@@ -679,6 +686,121 @@ pub(crate) fn network_utc_timing(body: &str) -> Option<broadcast_dash::UtcTiming
                 | broadcast_dash::utc_timing::UtcScheme::HttpXsdate
         )
     })
+}
+
+/// Aggregate budget for patching during one lookup: a patch fetch must not
+/// stall the Add card.
+const PATCH_BUDGET: Duration = Duration::from_secs(5);
+/// Maximum patch operations applied to one MPD.
+const MAX_PATCH_OPERATIONS: usize = 64;
+
+struct PatchBudget {
+    deadline: tokio::time::Instant,
+    bytes: usize,
+}
+
+/// Fetch and apply the MPD Patch document named by `PatchLocation`.
+///
+/// Returns `None` when the MPD declares no `PatchLocation` (the caller keeps
+/// the original bytes) and the patched XML otherwise. Only the first
+/// `PatchLocation` is used; `@ttl` and `@serviceLocation` describe its
+/// validity and are ignored for one lookup. One deadline, a byte cap and an
+/// operation cap bound the whole patch, and the patched document must still
+/// fit the manifest size limit; any failure keeps the presentation on
+/// fallback instead of guessing.
+pub(crate) async fn resolve_patch_locations(
+    client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    if !body.contains("PatchLocation") {
+        return Ok(None);
+    }
+    let manifest_url = parse_manifest_url(manifest_url)?;
+    let mpd = broadcast_dash::Mpd::parse_with(body.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)?;
+    let Some(location) = mpd.patch_locations.first() else {
+        return Ok(None);
+    };
+    let mut budget = PatchBudget {
+        deadline: tokio::time::Instant::now() + PATCH_BUDGET,
+        bytes: 0,
+    };
+    let operations = fetch_patch_document(
+        client,
+        transport_policy,
+        &manifest_url,
+        location.url.trim(),
+        &mut budget,
+    )
+    .await?;
+    if operations.operation_count() > MAX_PATCH_OPERATIONS {
+        return Err(DashError::LimitExceeded);
+    }
+    let mut document = patch::MpdDocument::parse(body)?;
+    document.apply(&operations, mpd.id.as_deref())?;
+    document.remove_patch_locations();
+    let patched = document.to_xml()?;
+    if patched.len() > MAX_MANIFEST_BYTES {
+        return Err(DashError::LimitExceeded);
+    }
+    // Re-parse before planning: a patch that produces something the typed
+    // parser cannot read is fallback, not a half-applied presentation.
+    let reparsed = broadcast_dash::Mpd::parse_with(patched.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)?;
+    if !reparsed.patch_locations.is_empty() {
+        return Err(DashError::UnsupportedPresentation);
+    }
+    Ok(Some(patched))
+}
+
+async fn fetch_patch_document(
+    client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    manifest_url: &Url,
+    href: &str,
+    budget: &mut PatchBudget,
+) -> Result<patch::PatchDocument, DashError> {
+    if href.is_empty() {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let url = manifest_url
+        .join(href)
+        .map_err(|_| DashError::UnsupportedAddressing)?;
+    if !transport_policy.accepts_url(&url) {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let remaining = budget
+        .deadline
+        .checked_duration_since(tokio::time::Instant::now())
+        .ok_or(DashError::UnsupportedAddressing)?;
+    let response = client
+        .get(url)
+        .timeout(remaining)
+        .send()
+        .await
+        .map_err(|_| DashError::UnsupportedAddressing)?;
+    if !response.status().is_success() {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let bytes = tokio::time::timeout_at(
+        budget.deadline,
+        crate::manifest_intake::read_bounded_response_with_limit(
+            response,
+            MAX_MANIFEST_BYTES,
+            "DASH patch",
+        ),
+    )
+    .await
+    .map_err(|_| DashError::UnsupportedAddressing)?
+    .map_err(|_| DashError::UnsupportedAddressing)?;
+    budget.bytes = budget
+        .bytes
+        .checked_add(bytes.len())
+        .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES)
+        .ok_or(DashError::LimitExceeded)?;
+    patch::PatchDocument::parse(&bytes)
 }
 
 /// Maximum xlink merge depth: a linked document may itself link.
@@ -884,7 +1006,8 @@ pub(crate) fn parse_dash_manifest(
 /// SegmentTemplate availability offsets and chunked, incomplete media responses.
 /// Static SegmentBase supports whole-file downloads, an inline `indexRange`,
 /// `Initialization` children, and a separate `RepresentationIndex` resource,
-/// with SIDX indexes expanded at intake. Single-file assets are
+/// with SIDX indexes expanded at intake; a plain SegmentBase can also be
+/// narrowed to one byte range by `BaseURL@byteRange`. Single-file assets are
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
 /// period-continuity signaling, stable adaptation/representation IDs, and contiguous timing.
 /// Static single-Period WebM is supported. DRM, XLink, adaptation-set
@@ -916,6 +1039,89 @@ pub(crate) fn system_time_from_timestamp(timestamp: jiff::Timestamp) -> Option<S
 fn has_content_protection_tag(body: &[u8]) -> bool {
     body.windows(b"<ContentProtection".len())
         .any(|window| window == b"<ContentProtection")
+}
+
+/// SCTE-35 event scheme prefix, e.g. `urn:scte:scte35:2013:bin`.
+///
+/// This is the same SCTE-35 identity the DASH `emsg` classifier accepts. The
+/// colon after the prefix is required, so `urn:scte:scte35x` stays inert.
+const SCTE35_EVENT_SCHEME_PREFIX: &str = "urn:scte:scte35";
+/// Cap on events read from one `EventStream`.
+const MAX_EVENT_STREAM_EVENTS: usize = 1_024;
+/// Aggregate cap on retained chapters across every Period and `EventStream`.
+const MAX_CHAPTERS: usize = 4_096;
+
+fn is_scte35_event_scheme(scheme_id_uri: &str) -> bool {
+    scheme_id_uri
+        .strip_prefix(SCTE35_EVENT_SCHEME_PREFIX)
+        .is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// Chapters from SCTE-35 `EventStream` events, on the presentation timeline.
+///
+/// An event's `presentationTime` is media time in the stream timescale;
+/// `presentationTimeOffset` maps it onto its Period, whose start is the MPD
+/// presentation time (the previous Period's end when `@start` is absent).
+/// Only times and durations are retained: event message data is never read, so
+/// a long payload cannot amplify the already-bounded manifest. Events without
+/// a positive duration stay open markers, which [`super::chapter_metadata`]
+/// drops because a chapter needs both bounds.
+fn dash_chapters(mpd: &broadcast_dash::Mpd) -> Vec<HlsChapter> {
+    let advertisement = gettextrs::gettext("Advertisement");
+    let mut chapters: Vec<HlsChapter> = Vec::new();
+    let mut previous_period_end = Duration::ZERO;
+    for (period_index, period) in mpd.periods.iter().enumerate() {
+        let period_start = period.start.unwrap_or(previous_period_end);
+        let next_period_start = mpd
+            .periods
+            .get(period_index + 1)
+            .and_then(|next| next.start);
+        let period_duration = period
+            .duration
+            .or_else(|| {
+                next_period_start.and_then(|next_start| next_start.checked_sub(period_start))
+            })
+            .or_else(|| {
+                mpd.media_presentation_duration
+                    .and_then(|whole| whole.checked_sub(period_start))
+            })
+            .unwrap_or_default();
+        previous_period_end = period_start.saturating_add(period_duration);
+        let period_seconds = period_start.as_secs_f64();
+        for stream in &period.event_streams {
+            if !is_scte35_event_scheme(&stream.scheme_id_uri) {
+                continue;
+            }
+            let timescale = f64::from(stream.timescale.map_or(1, |timescale| timescale.get()));
+            let offset = stream.presentation_time_offset.unwrap_or(0);
+            for event in stream.events.iter().take(MAX_EVENT_STREAM_EVENTS) {
+                // An event before its own offset is malformed: it would land
+                // before the Period start.
+                let Some(start_ticks) = event.presentation_time.checked_sub(offset) else {
+                    continue;
+                };
+                chapters.push(HlsChapter {
+                    start: period_seconds + start_ticks as f64 / timescale,
+                    duration: event
+                        .duration
+                        .filter(|duration| *duration > 0)
+                        .map(|duration| duration as f64 / timescale),
+                    title: advertisement.clone(),
+                });
+                if chapters.len() >= MAX_CHAPTERS {
+                    break;
+                }
+            }
+            if chapters.len() >= MAX_CHAPTERS {
+                break;
+            }
+        }
+        if chapters.len() >= MAX_CHAPTERS {
+            break;
+        }
+    }
+    chapters.sort_by(|left, right| left.start.total_cmp(&right.start));
+    chapters
 }
 
 pub(crate) fn parse_dash_manifest_at(
@@ -1289,6 +1495,16 @@ pub(crate) fn parse_dash_manifest_at(
                     ],
                     is_dynamic,
                 )?;
+                let base_url_byte_range = effective_base_url_byte_range([
+                    mpd.base_urls.as_slice(),
+                    period.base_urls.as_slice(),
+                    adaptation.base_urls.as_slice(),
+                    representation.base_urls.as_slice(),
+                ])?;
+                if base_url_byte_range.is_some() && !matches!(&addressing, DashAddressing::Base(_))
+                {
+                    return Err(DashError::UnsupportedAddressing);
+                }
                 match &mut addressing {
                     DashAddressing::Template(template) => {
                         template.availability_time_offset = template
@@ -1325,10 +1541,23 @@ pub(crate) fn parse_dash_manifest_at(
                             .and_then(|offset| offset.checked_add(base_url_offset))
                             .ok_or(DashError::UnsupportedAddressing)?;
                     }
-                    _ if !base_url_offset.is_zero() => {
-                        return Err(DashError::UnsupportedAddressing);
+                    DashAddressing::Base(base) => {
+                        if !base_url_offset.is_zero() {
+                            return Err(DashError::UnsupportedAddressing);
+                        }
+                        if let Some(range) = base_url_byte_range {
+                            // One whole-file resource only: an index or a
+                            // separate initialization range would make the
+                            // BaseURL range's offsets ambiguous.
+                            if base.index_range.is_some()
+                                || base.representation_index.is_some()
+                                || base.initialization.is_some()
+                            {
+                                return Err(DashError::UnsupportedAddressing);
+                            }
+                            base.byte_range = Some(range);
+                        }
                     }
-                    _ => {}
                 }
                 if matches!(&addressing, DashAddressing::Base(_))
                     && !is_single_file_media_url(&representation_base, &manifest_url)
@@ -1506,6 +1735,7 @@ pub(crate) fn parse_dash_manifest_at(
         video_representations: video_representations.into_boxed_slice(),
         audio_representations: audio_representations.into_boxed_slice(),
         subtitle_representations: subtitle_representations.into_boxed_slice(),
+        chapters: dash_chapters(&mpd).into_boxed_slice(),
     })
 }
 
@@ -2035,9 +2265,7 @@ fn stable_representation_key(identity: RepresentationIdentity<'_>) -> String {
                 }
             }
         }
-        DashAddressing::Base(_) => {
-            hasher.update(b"base");
-        }
+        DashAddressing::Base(base) => hash_base_identity(&mut hasher, base),
     }
 
     let digest = hasher.finalize();
@@ -2138,9 +2366,7 @@ fn live_representation_key(
                 None => hasher.update(b"no-init"),
             }
         }
-        DashAddressing::Base(_) => {
-            hasher.update(b"base");
-        }
+        DashAddressing::Base(base) => hash_base_identity(&mut hasher, base),
     }
     let digest = hasher.finalize();
     let fingerprint: String = digest[..16]
@@ -2195,6 +2421,17 @@ fn hash_optional_range(hasher: &mut Sha256, range: Option<ManifestByteRange>) {
     }
 }
 
+/// Hash a SegmentBase identity. The byte range is appended only when present so
+/// existing whole-file representation keys stay stable across upgrades.
+fn hash_base_identity(hasher: &mut Sha256, base: &DashBase) {
+    hasher.update(b"base");
+    if let Some(range) = base.byte_range {
+        hasher.update(b"base-range");
+        hasher.update(range.offset.to_le_bytes());
+        hasher.update(range.length.to_le_bytes());
+    }
+}
+
 /// A `SegmentBase` BaseURL must name a media file, not the MPD itself or a
 /// directory; otherwise the resolved URL cannot be the whole media resource.
 fn is_single_file_media_url(url: &Url, manifest_url: &Url) -> bool {
@@ -2207,13 +2444,16 @@ fn is_single_file_media_url(url: &Url, manifest_url: &Url) -> bool {
 /// Resolve one BaseURL at each inheritance level, choosing among CDN
 /// alternates by the declared `dvb:priority` (lower first) and
 /// `dvb:weight` (higher first), with document order as the final tie-break.
+///
+/// `BaseURL@byteRange` is not resolved here: the representation plan accepts it
+/// only for a single whole-file `SegmentBase` resource, see
+/// [`effective_base_url_byte_range`].
 fn resolve_base_url(
     base_url: Url,
     candidates: &[broadcast_dash::BaseUrl],
 ) -> Result<Url, DashError> {
     if candidates.iter().any(|candidate| {
-        candidate.byte_range.is_some()
-            || candidate.availability_time_complete == Some(false)
+        candidate.availability_time_complete == Some(false)
             || candidate.time_shift_buffer_depth.is_some()
     }) {
         return Err(DashError::UnsupportedAddressing);
@@ -2261,6 +2501,60 @@ fn effective_base_url_availability_offset<'a>(
     Ok(total)
 }
 
+/// Parse one BaseURL level's `byteRange`.
+///
+/// Every alternate must agree: the selected CDN URL and its byte range are
+/// chosen independently otherwise. Only a literal `first-last` range is a range
+/// of this resource; Annex E's `$base$-$first$-$last$` form constructs an
+/// alternate URL, which Grab does not use.
+fn base_url_level_byte_range(
+    candidates: &[broadcast_dash::BaseUrl],
+) -> Result<Option<ManifestByteRange>, DashError> {
+    let mut declared = None;
+    for candidate in candidates {
+        // An empty BaseURL names the inherited resource; its range still applies.
+        if candidate.url.trim().is_empty() && candidate.byte_range.is_none() {
+            continue;
+        }
+        let byte_range = candidate.byte_range.as_deref();
+        if declared.is_some_and(|previous| previous != byte_range) {
+            return Err(DashError::UnsupportedAddressing);
+        }
+        declared = Some(byte_range);
+    }
+    match declared.flatten() {
+        Some(raw) if raw.contains('$') => Err(DashError::UnsupportedAddressing),
+        Some(raw) => parse_byte_range(raw).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Collect the `BaseURL@byteRange` narrowing one representation's resource.
+///
+/// `levels` runs from the least to the most specific BaseURL. A range is kept
+/// only when no more specific level names a resource and no other level carries
+/// one: ranges at two levels would nest offsets, and an upper-level range cannot
+/// address a lower-level URL.
+fn effective_base_url_byte_range<'a>(
+    levels: impl IntoIterator<Item = &'a [broadcast_dash::BaseUrl]>,
+) -> Result<Option<ManifestByteRange>, DashError> {
+    let levels: Vec<&[broadcast_dash::BaseUrl]> = levels.into_iter().collect();
+    let mut effective = None;
+    let mut lower_level_names_resource = false;
+    for candidates in levels.iter().rev() {
+        if let Some(range) = base_url_level_byte_range(candidates)? {
+            if effective.is_some() || lower_level_names_resource {
+                return Err(DashError::UnsupportedAddressing);
+            }
+            effective = Some(range);
+        }
+        lower_level_names_resource |= candidates
+            .iter()
+            .any(|candidate| !candidate.url.trim().is_empty());
+    }
+    Ok(effective)
+}
+
 fn has_trick_mode_properties(
     essential_properties: &[broadcast_dash::Descriptor],
     supplemental_properties: &[broadcast_dash::Descriptor],
@@ -2304,20 +2598,29 @@ fn track_kind(
     let content_type = representation_content_type.or(adaptation_content_type);
     let mime_type = representation_mime_type.or(adaptation_mime_type);
 
-    if content_type == Some("video") || mime_type.is_some_and(|mime| mime.starts_with("video/")) {
+    if content_type == Some("text") && codecs.is_some_and(has_webvtt_codec) {
+        // A WebM presentation may declare its subtitle AdaptationSet with the
+        // presentation's WebM MIME type; the text content type is explicit.
+        Some(DashTrackKind::Subtitle)
+    } else if content_type == Some("video")
+        || mime_type.is_some_and(|mime| mime.starts_with("video/"))
+    {
         Some(DashTrackKind::Video)
     } else if content_type == Some("audio")
         || mime_type.is_some_and(|mime| mime.starts_with("audio/"))
     {
         Some(DashTrackKind::Audio)
+    } else if codecs.is_some_and(has_webvtt_codec)
+        && mime_type.is_some_and(is_webvtt_subtitle_mime_type)
+    {
+        // WebVTT subtitles arrive as fragmented MP4 (wvtt) or as a WebM
+        // Matroska S_TEXT/WEBVTT track; the extractor dispatches on content.
+        Some(DashTrackKind::Subtitle)
     } else if mime_type.is_some_and(|mime| mime.eq_ignore_ascii_case("application/mp4"))
         && codecs.is_some_and(|codecs| {
             codecs.split(',').any(|codec| {
                 let codec = codec.trim().to_ascii_lowercase();
-                codec == "stpp"
-                    || codec.starts_with("stpp.")
-                    || codec == "wvtt"
-                    || codec.starts_with("wvtt.")
+                codec == "stpp" || codec.starts_with("stpp.")
             })
         })
     {
@@ -2325,6 +2628,25 @@ fn track_kind(
     } else {
         None
     }
+}
+
+/// Whether any comma-separated codec identifier names WebVTT.
+fn has_webvtt_codec(codecs: &str) -> bool {
+    codecs.split(',').any(|codec| {
+        let codec = codec.trim().to_ascii_lowercase();
+        codec == "wvtt"
+            || codec.starts_with("wvtt.")
+            || codec == "webvtt"
+            || codec == "s_text/webvtt"
+    })
+}
+
+/// MIME types that can carry a WebVTT subtitle representation.
+fn is_webvtt_subtitle_mime_type(mime_type: &str) -> bool {
+    mime_type.eq_ignore_ascii_case("application/mp4")
+        || is_webm_mime_type(Some(mime_type))
+        || mime_type.eq_ignore_ascii_case("text/vtt")
+        || mime_type.eq_ignore_ascii_case("text/webvtt")
 }
 
 /// Retained bytes one representation's addressing clones into the plan.
@@ -2907,6 +3229,7 @@ fn effective_base(
         presentation_time_offset: base.presentation_time_offset.unwrap_or(0),
         initialization,
         index_range,
+        byte_range: None,
         representation_index,
         indexed_ranges: Vec::new(),
     })
@@ -3828,10 +4151,12 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
             return Err(DashError::UnsupportedAddressing);
         }
         // Retain the whole-file path for unindexed SegmentBase representations.
-        let filename = super::resource_filename("dash-segment", Some(0), &url, None);
+        // A BaseURL@byteRange narrows it to one ranged resource; the downloader
+        // still validates the server's Content-Range for that range.
+        let filename = super::resource_filename("dash-segment", Some(0), &url, base.byte_range);
         resources.push(DashResource {
             url,
-            range: None,
+            range: base.byte_range,
             filename,
             kind: DashResourceKind::Segment,
             segment_number: Some(0),
@@ -4077,6 +4402,107 @@ mod tests {
         assert_eq!(
             parse_dash_manifest(BASE_URL, body).err(),
             Some(DashError::UnsupportedAddressing)
+        );
+    }
+
+    #[test]
+    fn plans_base_url_byte_range_for_a_plain_segment_base() {
+        let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+  <Period duration="PT2S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v1" bandwidth="1000">
+        <BaseURL byteRange="100-199">video.mp4</BaseURL>
+        <SegmentBase timescale="1000"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let manifest = parse_dash_manifest(BASE_URL, body).expect("ranged SegmentBase parses");
+        let video = manifest.video_representations.first().expect("video track");
+        let plan = plan_dash_representation(&manifest, &video.key)
+            .expect("a whole-file byte range is one ranged resource");
+
+        assert_eq!(plan.resources.len(), 1);
+        assert_eq!(plan.resources[0].kind, DashResourceKind::Segment);
+        assert_eq!(
+            plan.resources[0].url.as_str(),
+            "https://cdn.example.test/path/video.mp4"
+        );
+        assert_eq!(
+            plan.resources[0].range,
+            Some(ManifestByteRange {
+                offset: 100,
+                length: 100
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_base_url_byte_range() {
+        let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+  <Period duration="PT2S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v1" bandwidth="1000">
+        <BaseURL byteRange="9-2">video.mp4</BaseURL>
+        <SegmentBase timescale="1000"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, body).err(),
+            Some(DashError::InvalidSegment)
+        );
+    }
+
+    #[test]
+    fn base_url_byte_range_stays_on_fallback_for_fragmented_or_indexed_addressing() {
+        for addressing in [
+            r#"<SegmentTemplate duration="2" media="s-$Number$.m4s"/>"#,
+            r#"<SegmentList><SegmentURL media="a.mp4"/></SegmentList>"#,
+            r#"<SegmentBase indexRange="100-143"/>"#,
+        ] {
+            let body = format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL byteRange="0-99">video.mp4</BaseURL>{addressing}</Representation></AdaptationSet></Period></MPD>"#
+            );
+            assert_eq!(
+                parse_dash_manifest(BASE_URL, &body).err(),
+                Some(DashError::UnsupportedAddressing),
+                "{addressing}"
+            );
+        }
+    }
+
+    #[test]
+    fn base_url_alternates_with_different_byte_ranges_stay_on_fallback() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL byteRange="0-99">a.mp4</BaseURL><BaseURL byteRange="100-199">b.mp4</BaseURL><SegmentBase/></Representation></AdaptationSet></Period></MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, body).err(),
+            Some(DashError::UnsupportedAddressing)
+        );
+    }
+
+    #[test]
+    fn byte_range_applies_only_to_the_most_specific_base_url() {
+        let inherited = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><BaseURL byteRange="10-19">clip.mp4</BaseURL><Representation id="v1" bandwidth="1000"><SegmentBase/></Representation></AdaptationSet></Period></MPD>"#;
+        let manifest = parse_dash_manifest(BASE_URL, inherited).expect("inherited range parses");
+        let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].key)
+            .expect("the inherited BaseURL range is planned");
+        assert_eq!(
+            plan.resources[0].range,
+            Some(ManifestByteRange {
+                offset: 10,
+                length: 10
+            })
+        );
+
+        let shadowed = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><BaseURL byteRange="10-19">clip.mp4</BaseURL><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase/></Representation></AdaptationSet></Period></MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, shadowed).err(),
+            Some(DashError::UnsupportedAddressing),
+            "an upper-level range cannot address a lower-level URL"
         );
     }
 
@@ -4491,6 +4917,62 @@ mod tests {
         let plan = plan_dash_representation(&manifest, &representation.key)
             .expect("STPP representation should be plannable");
         assert!(plan.has_zero_origin_fragmented_subtitle_timeline());
+    }
+
+    #[test]
+    fn parses_webm_webvtt_subtitle_representations_only() {
+        let body = TEMPLATE_MPD.replace(
+            "</Period>",
+            r#"
+    <AdaptationSet contentType="text" mimeType="text/vtt" lang="en">
+      <SegmentTemplate timescale="1000" duration="5000" initialization="sub-init.webm" media="sub-$Number$.webm"/>
+      <Representation id="sub-en" bandwidth="1000" codecs="wvtt"/>
+    </AdaptationSet>
+    <AdaptationSet contentType="text" mimeType="application/webm" lang="fr">
+      <SegmentTemplate timescale="1000" duration="5000" initialization="sub-fr-init.webm" media="sub-fr-$Number$.webm"/>
+      <Representation id="sub-fr" bandwidth="1000" codecs="S_TEXT/WEBVTT"/>
+    </AdaptationSet>
+    <AdaptationSet contentType="text" mimeType="video/webm" lang="es">
+      <SegmentTemplate timescale="1000" duration="5000" initialization="sub-es-init.webm" media="sub-es-$Number$.webm"/>
+      <Representation id="sub-es" bandwidth="1000" codecs="wvtt"/>
+    </AdaptationSet>
+    <AdaptationSet contentType="text" mimeType="text/vtt" lang="de">
+      <SegmentTemplate duration="5" media="sub-de-$Number$.vtt"/>
+      <Representation id="sub-de" bandwidth="1000" codecs="S_TEXT/UTF8"/>
+    </AdaptationSet>
+</Period>"#,
+        );
+        let plan =
+            parse_dash_manifest(BASE_URL, &body).expect("WebM WebVTT subtitles should parse");
+
+        assert_eq!(plan.subtitle_representations.len(), 3);
+        assert_eq!(
+            plan.subtitle_representations[0]
+                .representation_id
+                .as_deref(),
+            Some("sub-en")
+        );
+        assert_eq!(
+            plan.subtitle_representations[1]
+                .representation_id
+                .as_deref(),
+            Some("sub-fr")
+        );
+        assert_eq!(
+            plan.subtitle_representations[2]
+                .representation_id
+                .as_deref(),
+            Some("sub-es")
+        );
+        assert!(
+            plan.subtitle_representations
+                .iter()
+                .all(|subtitle| subtitle.kind == DashTrackKind::Subtitle)
+        );
+        let download = plan_dash_representation(&plan, &plan.subtitle_representations[0].key)
+            .expect("WebM subtitle representation should be plannable");
+        assert!(download.is_webm());
+        assert!(download.has_zero_origin_fragmented_subtitle_timeline());
     }
 
     #[test]
@@ -5400,6 +5882,205 @@ mod tests {
         assert!(
             parse_dash_manifest_at(BASE_URL, body, SystemTime::now()).is_err(),
             "a presentation left without periods is unsupported"
+        );
+    }
+
+    /// Serve one HTTP response from a loopback listener and return its authority.
+    async fn serve_once(
+        status: &str,
+        response_body: &str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind loopback fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let status = status.to_string();
+        let response_body = response_body.to_string();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept loopback request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read loopback request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/dash+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write loopback response");
+        });
+        (address.to_string(), server)
+    }
+
+    fn patched_source_mpd(address: &str) -> String {
+        format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" id="manifest-1" type="static" mediaPresentationDuration="PT2S">
+  <PatchLocation ttl="60">http://{address}/patch.xml</PatchLocation>
+  <Period id="p1" duration="PT2S">
+    <AdaptationSet id="1" contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="1" media="s-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000"/>
+      <Representation id="v2" bandwidth="2000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+        )
+    }
+
+    fn loopback_patch_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local patch client")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_adds_replaces_and_removes_before_planning() {
+        let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011" originalMpdId="manifest-1">
+  <add sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']">
+    <Representation id="v3" bandwidth="3000"/>
+  </add>
+  <replace sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']/Representation[@id='v1']/@bandwidth">1500</replace>
+  <remove sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']/Representation[@id='v2']"/>
+</Patch>"#;
+        let (address, server) = serve_once("200 OK", patch).await;
+        let body = patched_source_mpd(&address);
+
+        let patched = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("apply the MPD patch")
+        .expect("a patched MPD returns the patched document");
+        server.await.expect("patch fixture task");
+
+        assert!(
+            !patched.contains("PatchLocation"),
+            "a patched MPD is not patched again"
+        );
+        let manifest = parse_dash_manifest_at(BASE_URL, &patched, SystemTime::now())
+            .expect("the patched MPD plans like the equivalent full MPD");
+        assert_eq!(manifest.video_representations.len(), 2);
+        assert_eq!(
+            manifest.video_representations[0]
+                .representation_id
+                .as_deref(),
+            Some("v1")
+        );
+        assert_eq!(manifest.video_representations[0].bandwidth, Some(1500));
+        assert_eq!(
+            manifest.video_representations[1]
+                .representation_id
+                .as_deref(),
+            Some("v3")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_rejects_a_selector_outside_the_subset() {
+        let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011">
+  <remove sel="MPD/Period/*"/>
+</Patch>"#;
+        let (address, server) = serve_once("200 OK", patch).await;
+        let body = patched_source_mpd(&address);
+
+        let error = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect_err("a wildcard selector is rejected instead of guessed");
+        server.await.expect("patch fixture task");
+
+        assert_eq!(error, DashError::UnsupportedAddressing);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_operation_budget_is_enforced() {
+        let mut patch = String::from(r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011">"#);
+        for _ in 0..=MAX_PATCH_OPERATIONS {
+            patch.push_str(r#"<replace sel="MPD/@type">static</replace>"#);
+        }
+        patch.push_str("</Patch>");
+        let (address, server) = serve_once("200 OK", &patch).await;
+        let body = patched_source_mpd(&address);
+
+        let error = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect_err("an oversized patch is rejected");
+        server.await.expect("patch fixture task");
+
+        assert_eq!(error, DashError::LimitExceeded);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_fetch_failure_keeps_the_presentation_on_fallback() {
+        let (address, server) = serve_once("404 Not Found", "missing").await;
+        let body = patched_source_mpd(&address);
+
+        let error = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect_err("a failed patch fetch falls back");
+        server.await.expect("patch fixture task");
+
+        assert_eq!(error, DashError::UnsupportedAddressing);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_without_patch_location_is_unchanged() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+
+        let patched = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            body,
+        )
+        .await
+        .expect("an MPD without PatchLocation needs no request");
+
+        assert_eq!(patched, None);
+        assert!(
+            parse_dash_manifest_at(BASE_URL, body, SystemTime::now()).is_ok(),
+            "unpatched MPDs keep their existing behavior"
+        );
+    }
+
+    #[test]
+    fn unpatched_patch_location_mpd_still_falls_back() {
+        let body = patched_source_mpd("cdn.example.test");
+        assert_eq!(
+            parse_dash_manifest_at(BASE_URL, &body, SystemTime::now()),
+            Err(DashError::UnsupportedPresentation),
+            "a PatchLocation MPD parsed without patching stays on fallback"
         );
     }
 
@@ -7398,5 +8079,166 @@ mod tests {
                 "SCTE-35 metadata must not cause media segments to be filtered: {body}"
             );
         }
+    }
+
+    #[test]
+    fn event_stream_scte35_events_become_chapters() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">
+  <Period duration="PT30S">
+    <EventStream schemeIdUri="urn:scte:scte35:2013:bin" timescale="90000" value="Ad">
+      <Event presentationTime="2700000" duration="0"/>
+      <Event presentationTime="900000"/>
+      <Event presentationTime="180000" duration="360000" id="1"/>
+    </EventStream>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let plan = parse_dash_manifest(BASE_URL, body)
+            .expect("an MPD with an SCTE-35 event stream parses");
+        assert_eq!(plan.chapters.len(), 3);
+        assert!((plan.chapters[0].start - 2.0).abs() < 1e-9);
+        assert_eq!(plan.chapters[0].duration, Some(4.0));
+        assert_eq!(plan.chapters[0].title, gettextrs::gettext("Advertisement"));
+        assert!((plan.chapters[1].start - 10.0).abs() < 1e-9);
+        assert!((plan.chapters[2].start - 30.0).abs() < 1e-9);
+        assert!(
+            plan.chapters[1..]
+                .iter()
+                .all(|chapter| chapter.duration.is_none()),
+            "events without a positive duration stay open markers"
+        );
+    }
+
+    #[test]
+    fn event_stream_maps_presentation_time_offset_and_timescale() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S">
+  <Period duration="PT10S">
+    <EventStream schemeIdUri="urn:scte:scte35:2014:xml+bin" timescale="90000" presentationTimeOffset="90000">
+      <Event presentationTime="180000" duration="45000"/>
+      <Event presentationTime="45000"/>
+    </EventStream>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let plan =
+            parse_dash_manifest(BASE_URL, body).expect("offset and timescale mapping parses");
+        assert_eq!(
+            plan.chapters.len(),
+            1,
+            "an event before its offset would land before the Period"
+        );
+        assert!((plan.chapters[0].start - 1.0).abs() < 1e-9);
+        assert_eq!(plan.chapters[0].duration, Some(0.5));
+    }
+
+    #[test]
+    fn event_stream_chapters_follow_period_starts() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <Period id="p1" start="PT0S" duration="PT2S">
+    <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
+    <EventStream schemeIdUri="urn:scte:scte35:2013:bin" timescale="1">
+      <Event presentationTime="1" duration="1"/>
+    </EventStream>
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SegmentTemplate timescale="1" startNumber="1" duration="1"
+                       initialization="init.mp4" media="video-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="p2" start="PT2S" duration="PT2S">
+    <AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/>
+    <EventStream schemeIdUri="urn:scte:scte35:2013:bin" timescale="1">
+      <Event presentationTime="0" duration="1"/>
+    </EventStream>
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/>
+      <SegmentTemplate timescale="1" startNumber="3" duration="1" presentationTimeOffset="2"
+                       initialization="init.mp4" media="video-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let starts = |body: &str| {
+            parse_dash_manifest(BASE_URL, body)
+                .expect("period-continuous DASH parses")
+                .chapters
+                .iter()
+                .map(|chapter| chapter.start)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(starts(body), [1.0, 2.0]);
+        let implicit = body.replace(r#"<Period id="p2" start="PT2S""#, r#"<Period id="p2""#);
+        assert_eq!(
+            starts(&implicit),
+            [1.0, 2.0],
+            "a Period without @start begins at the previous Period's end"
+        );
+    }
+
+    #[test]
+    fn event_stream_unknown_schemes_stay_inert() {
+        for scheme in [
+            "urn:example:metadata",
+            "urn:scte:scte35x:2013:bin",
+            "urn:scte:scte35",
+        ] {
+            let body = format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+  <Period duration="PT2S">
+    <EventStream schemeIdUri="{scheme}" timescale="1">
+      <Event presentationTime="0" duration="1"/>
+    </EventStream>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+            );
+            let plan = parse_dash_manifest(BASE_URL, &body).expect("event metadata parses");
+            assert!(plan.chapters.is_empty(), "{scheme} is not SCTE-35");
+        }
+    }
+
+    #[test]
+    fn event_stream_chapters_are_bounded() {
+        let events = |count: usize| {
+            (0..count)
+                .map(|index| format!(r#"<Event presentationTime="{index}" duration="1"/>"#))
+                .collect::<String>()
+        };
+        let body_with = |streams: usize, events_per_stream: usize| {
+            let streams = (0..streams)
+                .map(|_| {
+                    format!(
+                        r#"<EventStream schemeIdUri="urn:scte:scte35:2013:bin" timescale="1">{}</EventStream>"#,
+                        events(events_per_stream)
+                    )
+                })
+                .collect::<String>();
+            format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+  <Period duration="PT2S">
+    {streams}
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+            )
+        };
+        let one_stream = parse_dash_manifest(BASE_URL, &body_with(1, MAX_EVENT_STREAM_EVENTS + 10))
+            .expect("bounded events parse");
+        assert_eq!(one_stream.chapters.len(), MAX_EVENT_STREAM_EVENTS);
+        let many_streams = parse_dash_manifest(BASE_URL, &body_with(5, MAX_EVENT_STREAM_EVENTS))
+            .expect("bounded events parse");
+        assert_eq!(many_streams.chapters.len(), MAX_CHAPTERS);
     }
 }

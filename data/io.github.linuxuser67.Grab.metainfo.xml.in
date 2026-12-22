@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.12" type="development" date="2026-12-22">
+      <description>
+        <ul>
+          <li>LL-DASH capture covers more of the standard: multi-Period presentations with monotonic initialization epochs, WebM tracks finalized as Matroska, self-describing fMP4 without an Initialization element, SegmentList and SegmentBase addressing, signed availability offsets, and incomplete segments without a positive offset.</li>
+          <li>The minimum Rust version is now 1.100 (the release SDK ships 1.100.1) and yt-dlp is updated to 2.11.1.</li>
+          <li>Text HLS endpoints are recognized by their .txt extension instead of a fixed master/playlist/manifest name list, so playlists such as index.txt are probed natively.</li>
+          <li>Finite manifest downloads report resource-count progress from the ordered writer as well, so HLS VOD rows show a moving bar and block map instead of staying at zero until completion.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.11" type="development" date="2026-12-22">
       <description>
         <ul>

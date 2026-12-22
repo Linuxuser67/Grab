@@ -124,9 +124,10 @@ pub(super) fn template_is_low_latency(
 /// A low-latency representation must be self-describing fragmented MP4 or
 /// WebM/Matroska: the LL profile streams incomplete segments, and both
 /// containers carry their track setup in-band. `application/mp4` is the same
-/// ISO BMFF container as `video/mp4` and `audio/mp4`. This also keeps MPEG-TS
-/// (or an undeclared MIME) on fallback when the representation has no
-/// Initialization element.
+/// ISO BMFF container as `video/mp4` and `audio/mp4` (MPEG-DASH carries
+/// fragmented TTML/WebVTT subtitles in it). This also keeps MPEG-TS (or an
+/// undeclared MIME) on fallback when the representation has no Initialization
+/// element.
 pub(super) fn validate_mime(
     is_low_latency: bool,
     mime_type: Option<&str>,

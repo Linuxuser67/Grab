@@ -41,7 +41,10 @@ const MAX_ADAPTATION_ID_BYTES: usize = 256;
 const MAX_ADAPTATION_LABEL_BYTES: usize = 1024;
 const MAX_BASE_URL_BYTES: usize = 4 * 1024;
 const MIN_DYNAMIC_UPDATE_PERIOD: Duration = Duration::from_millis(500);
-const MAX_DYNAMIC_UPDATE_PERIOD: Duration = Duration::from_secs(300);
+/// Longest update interval used to derive a live window when the MPD omits
+/// `timeShiftBufferDepth`: a larger declared period keeps the same window
+/// instead of expanding a day of segments on every refresh.
+const MAX_LIVE_WINDOW_UPDATE_PERIOD: Duration = Duration::from_secs(300);
 // DASH-IF's current HTTPS identifier, the HTTP identifier emitted by FFmpeg,
 // and the ISO trick-mode URN used by other DASH packagers.
 const DASH_TRICK_MODE_SCHEMES: [&str; 3] = [
@@ -357,6 +360,8 @@ fn source_timestamp_offset(
 
 /// Overall budget for expanding every indexed `SegmentBase` of one manifest.
 const SEGMENT_INDEX_BUDGET: Duration = Duration::from_secs(30);
+/// Byte cap on one index read and on all nested index reads of a representation.
+const MAX_INDEX_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DashAddressing {
@@ -389,7 +394,7 @@ impl DashManifestPlan {
     /// Fetch each indexed `SegmentBase`'s index once, from the media file's
     /// `indexRange` or a separate `RepresentationIndex`, and expand it into
     /// media byte ranges. The request is bounded and uses the caller's guarded
-    /// client; nested indexes stay unsupported.
+    /// client; nested indexes are followed within the same budget.
     pub(crate) async fn expand_segment_indexes(
         &mut self,
         client: &reqwest::Client,
@@ -403,7 +408,6 @@ impl DashManifestPlan {
         client: &reqwest::Client,
         budget: Duration,
     ) -> Result<(), SegmentIndexError> {
-        const MAX_INDEX_BYTES: usize = 1 << 20;
         let deadline = tokio::time::Instant::now() + budget;
         for representations in [
             &mut self.video_representations,
@@ -443,7 +447,7 @@ impl DashManifestPlan {
                         None => continue,
                     },
                 };
-                let mut request = client.get(index_url);
+                let mut request = client.get(index_url.clone());
                 // Expand the SIDX as if its bytes sat at `index_start` in the
                 // representation byte space; a whole external index starts at 0.
                 let index_start = match index_range {
@@ -500,8 +504,18 @@ impl DashManifestPlan {
                     }
                     other => SegmentIndexError::Fetch(other.to_string()),
                 })?;
-                base.indexed_ranges = media_ranges_from_sidx(&bytes, index_start)
-                    .map_err(|error| SegmentIndexError::Unsupported(error.to_string()))?;
+                let mut expansion = SidxExpansionBudget::default();
+                let indexed_ranges = expand_sidx_references(
+                    client,
+                    &index_url,
+                    &bytes,
+                    index_start,
+                    0,
+                    &mut expansion,
+                    deadline,
+                )
+                .await?;
+                base.indexed_ranges = indexed_ranges;
             }
         }
         Ok(())
@@ -547,18 +561,18 @@ struct DashRepresentationIndex {
 
 /// Cap on the references one segment index may expand into.
 const MAX_SIDX_REFERENCES: usize = 100_000;
+/// Cap on nested SIDX levels followed from one root index.
+const MAX_SIDX_DEPTH: u8 = 4;
+/// Cap on nested index resources fetched for one representation.
+const MAX_SIDX_FETCHES: usize = 64;
 
-/// Media byte ranges declared by one ISO BMFF segment index.
-///
-/// `index_start` is the absolute offset of `index_bytes` in the representation's
-/// byte space (the media file for an inline index, or the declared offset of a
-/// separate index resource); the first reference begins right after the sidx box
-/// plus its `first_offset` (ISO/IEC 14496-12 8.16.3). Nested indexes
-/// (`reference_type == 1`) are not expanded yet.
-fn media_ranges_from_sidx(
-    index_bytes: &[u8],
-    index_start: u64,
-) -> Result<Vec<ManifestByteRange>, DashError> {
+/// One SIDX header: the offset of its first reference and its raw entries.
+struct SidxEntries {
+    first_offset: u64,
+    references: Vec<(u8, u32)>,
+}
+
+fn parse_sidx_entries(index_bytes: &[u8]) -> Result<SidxEntries, DashError> {
     let size = u64::try_from(index_bytes.len()).map_err(|_| DashError::InvalidSegment)?;
     let mut reader = std::io::Cursor::new(index_bytes);
     // Decode so the typed SegmentIndex data is available; the caller bounds
@@ -571,18 +585,40 @@ fn media_ranges_from_sidx(
             _ => None,
         })
         .ok_or(DashError::Parse)?;
-    let box_end = index_start
+    Ok(SidxEntries {
+        first_offset: sidx.first_offset,
+        references: sidx
+            .references
+            .iter()
+            .map(|reference| (reference.reference_type, reference.referenced_size))
+            .collect(),
+    })
+}
+
+/// Media byte ranges declared by one ISO BMFF segment index.
+///
+/// `index_start` is the absolute offset of `index_bytes` in the representation's
+/// byte space (the media file for an inline index, or the declared offset of a
+/// separate index resource); the first reference begins right after the sidx box
+/// plus its `first_offset` (ISO/IEC 14496-12 8.16.3). Nested indexes
+/// (`reference_type == 1`) are expanded by [`expand_sidx_references`] instead.
+#[cfg(test)]
+fn media_ranges_from_sidx(
+    index_bytes: &[u8],
+    index_start: u64,
+) -> Result<Vec<ManifestByteRange>, DashError> {
+    let entries = parse_sidx_entries(index_bytes)?;
+    let size = u64::try_from(index_bytes.len()).map_err(|_| DashError::InvalidSegment)?;
+    let mut next = index_start
         .checked_add(size)
+        .and_then(|box_end| box_end.checked_add(entries.first_offset))
         .ok_or(DashError::InvalidSegment)?;
-    let mut next = box_end
-        .checked_add(sidx.first_offset)
-        .ok_or(DashError::InvalidSegment)?;
-    let mut ranges = Vec::with_capacity(sidx.references.len().min(MAX_SIDX_REFERENCES));
-    for reference in &sidx.references {
-        if reference.reference_type != 0 {
+    let mut ranges = Vec::with_capacity(entries.references.len().min(MAX_SIDX_REFERENCES));
+    for (reference_type, referenced_size) in entries.references {
+        if reference_type != 0 {
             return Err(DashError::UnsupportedAddressing);
         }
-        let length = u64::from(reference.referenced_size);
+        let length = u64::from(referenced_size);
         if length == 0 || ranges.len() >= MAX_SIDX_REFERENCES {
             return Err(DashError::InvalidSegment);
         }
@@ -596,6 +632,186 @@ fn media_ranges_from_sidx(
         return Err(DashError::InvalidSegment);
     }
     Ok(ranges)
+}
+
+/// Byte and request budget shared by every nested index of one representation.
+#[derive(Default)]
+struct SidxExpansionBudget {
+    nested_fetches: usize,
+    nested_bytes: usize,
+}
+
+/// Expand one SIDX into media byte ranges, following nested index references
+/// (`reference_type == 1`) with bounded ranged reads from the same resource.
+async fn expand_sidx_references(
+    client: &reqwest::Client,
+    url: &Url,
+    index_bytes: &[u8],
+    index_start: u64,
+    depth: u8,
+    budget: &mut SidxExpansionBudget,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<ManifestByteRange>, SegmentIndexError> {
+    if depth > MAX_SIDX_DEPTH {
+        return Err(SegmentIndexError::Unsupported(
+            "The DASH segment index nests too deeply".to_string(),
+        ));
+    }
+    let entries = parse_sidx_entries(index_bytes)
+        .map_err(|error| SegmentIndexError::Unsupported(error.to_string()))?;
+    let size = u64::try_from(index_bytes.len()).map_err(|_| {
+        SegmentIndexError::Unsupported("The DASH segment index is oversized".to_string())
+    })?;
+    let mut next = index_start
+        .checked_add(size)
+        .and_then(|box_end| box_end.checked_add(entries.first_offset))
+        .ok_or_else(|| {
+            SegmentIndexError::Unsupported("The DASH segment index range overflows".to_string())
+        })?;
+    let mut ranges = Vec::new();
+    for (reference_type, referenced_size) in entries.references {
+        let length = u64::from(referenced_size);
+        if length == 0 {
+            return Err(SegmentIndexError::Unsupported(
+                "The DASH segment index has an empty reference".to_string(),
+            ));
+        }
+        let range = ManifestByteRange {
+            offset: next,
+            length,
+        };
+        next = next.checked_add(length).ok_or_else(|| {
+            SegmentIndexError::Unsupported("The DASH segment index range overflows".to_string())
+        })?;
+        match reference_type {
+            0 => {
+                if ranges.len() >= MAX_SIDX_REFERENCES {
+                    return Err(SegmentIndexError::Unsupported(
+                        "The DASH segment index expands to too many ranges".to_string(),
+                    ));
+                }
+                ranges.push(range);
+            }
+            1 => {
+                budget.nested_fetches = budget
+                    .nested_fetches
+                    .checked_add(1)
+                    .filter(|fetches| *fetches <= MAX_SIDX_FETCHES)
+                    .ok_or_else(|| {
+                        SegmentIndexError::Unsupported(
+                            "The DASH segment index references too many nested indexes".to_string(),
+                        )
+                    })?;
+                let nested = fetch_sidx_range(client, url, range, budget, deadline).await?;
+                let mut nested_ranges = Box::pin(expand_sidx_references(
+                    client,
+                    url,
+                    &nested,
+                    range.offset,
+                    depth + 1,
+                    budget,
+                    deadline,
+                ))
+                .await?;
+                if ranges
+                    .len()
+                    .checked_add(nested_ranges.len())
+                    .is_none_or(|length| length > MAX_SIDX_REFERENCES)
+                {
+                    return Err(SegmentIndexError::Unsupported(
+                        "The DASH segment index expands to too many ranges".to_string(),
+                    ));
+                }
+                ranges.append(&mut nested_ranges);
+            }
+            _ => {
+                return Err(SegmentIndexError::Unsupported(
+                    "The DASH segment index has an unknown reference type".to_string(),
+                ));
+            }
+        }
+    }
+    if ranges.is_empty() {
+        return Err(SegmentIndexError::Unsupported(
+            "The DASH segment index expands to no media ranges".to_string(),
+        ));
+    }
+    Ok(ranges)
+}
+
+/// Read one nested SIDX range, which is addressed by absolute offset in the
+/// same resource as its parent.
+async fn fetch_sidx_range(
+    client: &reqwest::Client,
+    url: &Url,
+    range: ManifestByteRange,
+    budget: &mut SidxExpansionBudget,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, SegmentIndexError> {
+    let length = usize::try_from(range.length).map_err(|_| {
+        SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
+    })?;
+    budget.nested_bytes = budget
+        .nested_bytes
+        .checked_add(length)
+        .filter(|bytes| *bytes <= MAX_INDEX_BYTES)
+        .ok_or_else(|| {
+            SegmentIndexError::Unsupported(
+                "The DASH nested segment indexes exceed their byte limit".to_string(),
+            )
+        })?;
+    let end = range
+        .offset
+        .checked_add(range.length)
+        .and_then(|end| end.checked_sub(1))
+        .ok_or_else(|| {
+            SegmentIndexError::Unsupported("The DASH nested index range is invalid".to_string())
+        })?;
+    let request = client.get(url.clone()).header(
+        reqwest::header::RANGE,
+        format!("bytes={}-{end}", range.offset),
+    );
+    let response = tokio::time::timeout_at(deadline, request.send())
+        .await
+        .map_err(|_| {
+            SegmentIndexError::Fetch("Timed out fetching the DASH nested segment index".to_string())
+        })?
+        .map_err(|error| {
+            SegmentIndexError::Fetch(format!(
+                "Could not fetch the DASH nested segment index: {error}"
+            ))
+        })?;
+    // The nested bytes are addressed by absolute offset: a server that ignores
+    // Range would return the start of the resource instead.
+    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(SegmentIndexError::Unsupported(
+            "The DASH nested segment index request was not ranged".to_string(),
+        ));
+    }
+    let bytes = tokio::time::timeout_at(
+        deadline,
+        crate::manifest_intake::read_bounded_response_with_limit(
+            response,
+            length,
+            "DASH nested segment index",
+        ),
+    )
+    .await
+    .map_err(|_| {
+        SegmentIndexError::Fetch("Timed out reading the DASH nested segment index".to_string())
+    })?
+    .map_err(|error| match error {
+        crate::manifest_intake::ManifestIntakeError::Unsupported(message) => {
+            SegmentIndexError::Unsupported(message)
+        }
+        other => SegmentIndexError::Fetch(other.to_string()),
+    })?;
+    if bytes.len() != length {
+        return Err(SegmentIndexError::Unsupported(
+            "The DASH nested segment index is shorter than its declared range".to_string(),
+        ));
+    }
+    Ok(bytes)
 }
 
 #[derive(Clone, Copy)]
@@ -1213,11 +1429,14 @@ pub(crate) fn parse_dash_manifest_at(
                 .availability_start_time
                 .and_then(system_time_from_timestamp)
                 .ok_or(DashError::UnsupportedPresentation)?;
+            // `minimumUpdatePeriod` is the shortest interval between MPD
+            // updates, not a deadline: an origin may declare a very long one
+            // (a live testcard publishes `P1D`) while its segments stay
+            // addressable from the template. The runner caps its actual poll
+            // interval, and the window heuristic below caps this value.
             let minimum_update_period = mpd
                 .minimum_update_period
-                .filter(|period| {
-                    *period >= MIN_DYNAMIC_UPDATE_PERIOD && *period <= MAX_DYNAMIC_UPDATE_PERIOD
-                })
+                .filter(|period| *period >= MIN_DYNAMIC_UPDATE_PERIOD)
                 .ok_or(DashError::UnsupportedPresentation)?;
             let time_shift_buffer_depth = mpd.time_shift_buffer_depth;
             if time_shift_buffer_depth.is_some_and(|depth| depth.is_zero()) {
@@ -1334,8 +1553,14 @@ pub(crate) fn parse_dash_manifest_at(
             return Err(DashError::UnsupportedPresentation);
         }
 
+        // A static Period is referenced by the next Period's
+        // `period-continuity` property, so only a Period with a successor
+        // needs an id: the last one may omit this optional attribute. Any id
+        // that is present must still be unique.
         if mpd.periods.len() > 1
-            && ((!is_dynamic && period.id.as_deref().is_none_or(str::is_empty))
+            && ((!is_dynamic
+                && period_index + 1 < mpd.periods.len()
+                && period.id.as_deref().is_none_or(str::is_empty))
                 || period.id.as_deref().is_some_and(|id| {
                     mpd.periods[..period_index]
                         .iter()
@@ -3386,6 +3611,7 @@ fn expand_dynamic_list(
     let window_depth = dynamic.time_shift_buffer_depth.unwrap_or(
         dynamic
             .minimum_update_period
+            .min(MAX_LIVE_WINDOW_UPDATE_PERIOD)
             .saturating_add(ticks_to_duration(segment_duration, list.timescale)?),
     );
     // ISO/IEC 23009-1 5.3.9.5.3: a Segment is available at
@@ -3534,6 +3760,7 @@ fn expand_dynamic_base(
         let window_depth = dynamic.time_shift_buffer_depth.unwrap_or(
             dynamic
                 .minimum_update_period
+                .min(MAX_LIVE_WINDOW_UPDATE_PERIOD)
                 .saturating_add(segment_duration),
         );
         let window_start = elapsed.saturating_sub(window_depth);
@@ -3592,6 +3819,7 @@ fn expand_dynamic_template(
                 .ok_or(DashError::UnsupportedAddressing)?;
             dynamic
                 .minimum_update_period
+                .min(MAX_LIVE_WINDOW_UPDATE_PERIOD)
                 .saturating_add(ticks_to_duration(segment_ticks, template.timescale)?)
         }
     };
@@ -4324,8 +4552,10 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
     }
     let mut retained_bytes = 0usize;
     for (index, range) in base.indexed_ranges.iter().enumerate() {
+        // The plan retains the URL (cloned per resource) and its range, not
+        // the media bytes, so bound the cloned URL like every other expansion.
         retained_bytes = retained_bytes
-            .checked_add(usize::try_from(range.length).map_err(|_| DashError::InvalidSegment)?)
+            .checked_add(url.as_str().len())
             .filter(|bytes| *bytes <= MAX_EXPANDED_MANIFEST_BYTES)
             .ok_or(DashError::InvalidSegment)?;
         let filename = super::resource_filename("dash-segment", Some(index), &url, Some(*range));
@@ -5677,6 +5907,14 @@ mod tests {
     }
 
     fn sidx_box(first_offset: u32, entries: &[(u32, u32)]) -> Vec<u8> {
+        let entries: Vec<(u8, u32, u32)> = entries
+            .iter()
+            .map(|(size, duration)| (0, *size, *duration))
+            .collect();
+        sidx_box_with_references(first_offset, &entries)
+    }
+
+    fn sidx_box_with_references(first_offset: u32, entries: &[(u8, u32, u32)]) -> Vec<u8> {
         let mut payload = Vec::new();
         payload.extend_from_slice(&0u32.to_be_bytes()); // version + flags
         payload.extend_from_slice(&1u32.to_be_bytes()); // reference_ID
@@ -5685,8 +5923,9 @@ mod tests {
         payload.extend_from_slice(&first_offset.to_be_bytes());
         payload.extend_from_slice(&0u16.to_be_bytes()); // reserved
         payload.extend_from_slice(&u16::try_from(entries.len()).expect("entries").to_be_bytes());
-        for (size, duration) in entries {
-            payload.extend_from_slice(&size.to_be_bytes()); // reference_type 0
+        for (reference_type, size, duration) in entries {
+            let word = (u32::from(*reference_type) << 31) | *size;
+            payload.extend_from_slice(&word.to_be_bytes());
             payload.extend_from_slice(&duration.to_be_bytes());
             payload.extend_from_slice(&0u32.to_be_bytes()); // SAP
         }
@@ -5959,6 +6198,96 @@ mod tests {
             Ok(()) => panic!("a stalled index request must not complete"),
         }
         server.abort();
+    }
+
+    /// Serve ranged reads from one byte buffer on loopback, one request per
+    /// connection, for exactly `requests` requests.
+    async fn serve_ranged_buffer(
+        buffer: Vec<u8>,
+        requests: usize,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ranged index fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            for _ in 0..requests {
+                let (mut socket, _) = listener.accept().await.expect("accept index request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let read = socket.read(&mut chunk).await.expect("read index request");
+                    assert_ne!(read, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                let range = request
+                    .lines()
+                    .find_map(|line| line.strip_prefix("range: bytes="))
+                    .expect("index requests are ranged");
+                let (first, last) = range.split_once('-').expect("range bounds");
+                let first: usize = first.trim().parse().expect("range start");
+                let last: usize = last.trim().parse().expect("range end");
+                let body = buffer.get(first..=last).expect("served index range");
+                let response = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    buffer.len(),
+                    body.len()
+                );
+                socket
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write index headers");
+                socket.write_all(body).await.expect("write index body");
+            }
+        });
+        (format!("http://{address}/"), server)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn nested_segment_index_references_are_expanded() {
+        let nested = sidx_box(0, &[(100, 4), (200, 4)]);
+        let nested_length = u32::try_from(nested.len()).expect("nested index length");
+        let root = sidx_box_with_references(0, &[(1, nested_length, 0)]);
+        let root_length = u64::try_from(root.len()).expect("root index length");
+        let nested_length = u64::from(nested_length);
+        let mut buffer = root;
+        buffer.extend_from_slice(&nested);
+        let (server_base, server) = serve_ranged_buffer(buffer, 2).await;
+
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-{last}"/></Representation></AdaptationSet></Period></MPD>"#,
+            last = root_length - 1
+        );
+        let mut plan = parse_dash_manifest(BASE_URL, &body).expect("nested SegmentBase plan");
+        // The parser requires HTTPS; the loopback fixture serves plain HTTP.
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("{server_base}video.mp4")).expect("loopback base URL");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local index client");
+
+        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .await
+            .expect("expand the nested segment index");
+        server.await.expect("nested index fixture task");
+
+        let DashAddressing::Base(base) = &plan.video_representations[0].source.addressing else {
+            panic!("fixture uses SegmentBase addressing");
+        };
+        let first = root_length + nested_length;
+        let ranges: Vec<(u64, u64)> = base
+            .indexed_ranges
+            .iter()
+            .map(|range| (range.offset, range.length))
+            .collect();
+        assert_eq!(ranges, vec![(first, 100), (first + 100, 200)]);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -6346,6 +6675,69 @@ mod tests {
     }
 
     #[test]
+    fn accepts_long_minimum_update_periods_for_a_single_dynamic_period() {
+        let body = |update: &str| {
+            format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="{update}"
+     timeShiftBufferDepth="PT30S">
+  <Period id="p" start="PT0S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate timescale="1" duration="2" media="video-$Number$.m4s"
+                       initialization="init.mp4"/>
+      <Representation id="v1" bandwidth="1000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+            )
+        };
+        for (update, expected) in [
+            ("PT500S", Duration::from_secs(500)),
+            ("P1D", Duration::from_secs(24 * 60 * 60)),
+        ] {
+            let manifest = parse_dash_manifest_at(BASE_URL, &body(update), dynamic_test_clock(30))
+                .expect("a long update period stays addressable");
+            let DashPresentation::Dynamic(dynamic) = &manifest.presentation else {
+                panic!("fixture is dynamic");
+            };
+            assert_eq!(dynamic.minimum_update_period, expected);
+            let representation = &manifest.video_representations[0];
+            plan_dash_representation(&manifest, &representation.key)
+                .expect("a long update period still plans segments");
+        }
+
+        assert_eq!(
+            parse_dash_manifest_at(BASE_URL, &body("PT0.1S"), dynamic_test_clock(30)).err(),
+            Some(DashError::UnsupportedPresentation),
+            "a sub-second update period is still refused"
+        );
+    }
+
+    #[test]
+    fn accepts_low_latency_fragmented_mp4_subtitles() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT4S"
+     timeShiftBufferDepth="PT10S">
+  <Period id="p" start="PT0S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate timescale="1" duration="2" media="video-$Number$.m4s"
+                       initialization="init.mp4"/>
+      <Representation id="v1" bandwidth="1000"/>
+    </AdaptationSet>
+    <AdaptationSet contentType="text" mimeType="application/mp4">
+      <SegmentTemplate timescale="1" duration="2" media="sub-$Number$.m4s"
+                       initialization="sub-init.mp4"
+                       availabilityTimeComplete="false"/>
+      <Representation id="s1" bandwidth="100" codecs="stpp"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let manifest = parse_dash_manifest_at(BASE_URL, body, dynamic_test_clock(10))
+            .expect("incomplete fragmented MP4 subtitles are supported");
+        assert_eq!(manifest.subtitle_representations.len(), 1);
+    }
+
+    #[test]
     fn plans_period_continuous_static_dash_as_one_resource_sequence() {
         let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
@@ -6391,6 +6783,12 @@ mod tests {
             .map(|resource| resource.segment_number)
             .collect::<Vec<_>>();
         assert_eq!(segment_numbers, [Some(1), Some(2), Some(3), Some(4)]);
+
+        // `Period@id` is optional and nothing references the last Period, so
+        // dropping it must not change the plan.
+        let trailing_period_without_id = body.replace(r#"<Period id="p2""#, "<Period");
+        parse_dash_manifest(BASE_URL, &trailing_period_without_id)
+            .expect("the last Period does not need an id");
 
         let repeated_url_body = body.replace("video-$Number$.m4s", "video.m4s");
         let repeated_url_manifest = parse_dash_manifest(BASE_URL, &repeated_url_body)
@@ -6561,6 +6959,18 @@ mod tests {
         let nonzero_start = missing_continuity.replace(r#"start="PT0S""#, r#"start="PT1S""#);
         assert_eq!(
             parse_dash_manifest(BASE_URL, &nonzero_start).err(),
+            Some(DashError::UnsupportedPresentation)
+        );
+
+        // A real multi-Period presentation may omit every Period@id and
+        // restart each Period's sample timeline. Without continuity signalling
+        // appending them would splice incompatible timestamp epochs, so the
+        // layout stays rejected.
+        let idless = missing_continuity
+            .replace(r#"<Period id="p1""#, "<Period")
+            .replace(r#"<Period id="p2""#, "<Period");
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, &idless).err(),
             Some(DashError::UnsupportedPresentation)
         );
     }

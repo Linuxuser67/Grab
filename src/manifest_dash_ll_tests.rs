@@ -51,6 +51,16 @@ fn availability_time_offsets_are_finite_and_signed() {
 }
 
 #[test]
+fn incomplete_application_mp4_is_a_supported_low_latency_container() {
+    super::low_latency::validate_mime(true, Some("application/mp4"))
+        .expect("fragmented MP4 subtitles are self-describing ISO BMFF");
+    assert!(
+        super::low_latency::validate_mime(true, Some("video/mp2t")).is_err(),
+        "MPEG-TS stays on fallback"
+    );
+}
+
+#[test]
 fn low_latency_representation_identity_survives_availability_policy_changes() {
     let first_body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
      type="dynamic"

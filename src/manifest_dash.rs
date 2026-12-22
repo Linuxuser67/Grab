@@ -64,6 +64,8 @@ pub(crate) enum DashError {
     UnsupportedPresentation,
     #[error("DASH addressing or resource URL is unsupported")]
     UnsupportedAddressing,
+    #[error("DASH patch request failed")]
+    PatchFetchFailed,
     #[error("DASH segment description is invalid")]
     InvalidSegment,
     #[error("DASH presentation contains no supported video representation")]
@@ -983,11 +985,11 @@ pub(crate) async fn resolve_patch_locations(
     .await
     {
         Ok(operations) => operations,
-        // PatchLocation is an optional optimization. The complete MPD was
-        // already fetched and validated, so a failed patch request should
-        // fall back to that MPD rather than terminate a live refresh.
-        Err(DashError::LimitExceeded) => return Err(DashError::LimitExceeded),
-        Err(_) => return unpatched_patch_fallback(body).map(Some),
+        // PatchLocation is an optional optimization. A transport failure
+        // falls back to the complete MPD already fetched, but malformed patch
+        // XML and unsupported operations remain errors.
+        Err(DashError::PatchFetchFailed) => return unpatched_patch_fallback(body).map(Some),
+        Err(error) => return Err(error),
     };
     if operations.operation_count() > MAX_PATCH_OPERATIONS {
         return Err(DashError::LimitExceeded);
@@ -1043,15 +1045,15 @@ async fn fetch_patch_document(
     let remaining = budget
         .deadline
         .checked_duration_since(tokio::time::Instant::now())
-        .ok_or(DashError::UnsupportedAddressing)?;
+        .ok_or(DashError::PatchFetchFailed)?;
     let response = client
         .get(url)
         .timeout(remaining)
         .send()
         .await
-        .map_err(|_| DashError::UnsupportedAddressing)?;
+        .map_err(|_| DashError::PatchFetchFailed)?;
     if !response.status().is_success() {
-        return Err(DashError::UnsupportedAddressing);
+        return Err(DashError::PatchFetchFailed);
     }
     let bytes = tokio::time::timeout_at(
         budget.deadline,
@@ -1062,8 +1064,11 @@ async fn fetch_patch_document(
         ),
     )
     .await
-    .map_err(|_| DashError::UnsupportedAddressing)?
-    .map_err(|_| DashError::UnsupportedAddressing)?;
+    .map_err(|_| DashError::PatchFetchFailed)?
+    .map_err(|error| match error {
+        crate::manifest_intake::ManifestIntakeError::Unsupported(_) => DashError::LimitExceeded,
+        _ => DashError::PatchFetchFailed,
+    })?;
     budget.bytes = budget
         .bytes
         .checked_add(bytes.len())

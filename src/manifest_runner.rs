@@ -12680,9 +12680,8 @@ segment-2.m4s
             .no_proxy()
             .build()
             .expect("build direct HTTP test client");
-        let emulated =
-            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
-                .expect("build the emulated retry client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build the emulated retry client");
         let resource = Resource {
             url: Url::parse(&format!("http://{address}/segment.m4s")).expect("resource URL"),
             range: None,
@@ -12780,9 +12779,8 @@ segment-2.m4s
             .no_proxy()
             .build()
             .expect("build redirecting HTTP test client");
-        let emulated =
-            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
-                .expect("build the emulated retry client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build the emulated retry client");
         let resource = Resource {
             url: Url::parse(&format!("http://{address}/start")).expect("resource URL"),
             range: None,

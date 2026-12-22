@@ -40,16 +40,15 @@ impl EmulatedClient {
     pub(crate) fn new(
         proxy: Option<&crate::net_types::ResolvedProxy>,
         jar: Option<Arc<reqwest::cookie::Jar>>,
-        user_agent: Option<&str>,
         referer_context: Option<crate::referrer::RefererContext<'_>>,
     ) -> Option<Self> {
+        // The impersonation profile owns the User-Agent: overriding it (for
+        // example with a handoff browser's version) would contradict the
+        // sec-ch-ua and TLS identity primp sends.
         let mut headers = Vec::new();
         let source_headers = crate::download_net::source_context_headers(referer_context);
         for (name, value) in source_headers.iter() {
             headers.push((name.as_str().to_string(), value.as_bytes().to_vec()));
-        }
-        if let Some(user_agent) = user_agent {
-            headers.push(("user-agent".to_string(), user_agent.as_bytes().to_vec()));
         }
         let mut builder = primp::Client::builder()
             .impersonate(IMPERSONATE)
@@ -275,7 +274,7 @@ mod tests {
             }
         });
 
-        let client = EmulatedClient::new(None, None, Some("Grab-Test/1"), None)
+        let client = EmulatedClient::new(None, None, None)
             .expect("the emulated client builds without a proxy");
         let url = Url::parse(&format!("http://{address}/stream")).expect("stream URL");
         let response = client
@@ -297,8 +296,12 @@ mod tests {
             source: "https://example.test/page",
             target: "https://cdn.example.test/manifest.mpd",
         };
-        let client = EmulatedClient::new(None, None, Some("Grab-Test/1"), Some(context))
+        let client = EmulatedClient::new(None, None, Some(context))
             .expect("the emulated client builds without a proxy");
-        assert!(client.headers.iter().any(|(name, _)| name == "user-agent"));
+        assert!(client.headers.iter().any(|(name, _)| name == "referer"));
+        assert!(
+            !client.headers.iter().any(|(name, _)| name == "user-agent"),
+            "the impersonation profile owns the User-Agent"
+        );
     }
 }

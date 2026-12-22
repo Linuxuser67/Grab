@@ -638,12 +638,8 @@ pub(crate) fn build_manifest_attempt_clients(
     target_url: &str,
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_context_headers(referer_context);
-    let emulated = crate::download_emulation::EmulatedClient::new(
-        proxy,
-        jar.clone(),
-        user_agent,
-        referer_context,
-    );
+    let emulated =
+        crate::download_emulation::EmulatedClient::new(proxy, jar.clone(), referer_context);
     if !source_headers.is_empty() {
         let (primary, without_source_headers) =
             crate::download_net::http_clients_with_shared_dns_policy(
@@ -3954,7 +3950,7 @@ video.m3u8
             .user_agent("Grab-Manifest-Test/1.0")
             .build()
             .expect("build primary client");
-        let emulated = crate::download_emulation::EmulatedClient::new(None, Some(jar), None, None)
+        let emulated = crate::download_emulation::EmulatedClient::new(None, Some(jar), None)
             .expect("build the emulated client");
 
         let result = fetch_manifest_once_with_options(
@@ -4042,7 +4038,7 @@ video.m3u8
             .user_agent("Grab-Manifest-Test/1.0")
             .build()
             .expect("build primary client");
-        let emulated = crate::download_emulation::EmulatedClient::new(None, Some(jar), None, None)
+        let emulated = crate::download_emulation::EmulatedClient::new(None, Some(jar), None)
             .expect("build the emulated client");
 
         let result = fetch_manifest_once_with_options(

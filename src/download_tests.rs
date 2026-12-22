@@ -6211,7 +6211,7 @@ fn piece_retries_the_redirect_target_that_rejected_the_range() {
         opts: DownloadOptions::default(),
         cookies: None,
         emulated: Some(
-            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
+            crate::download_emulation::EmulatedClient::new(None, None, None)
                 .expect("build the emulated retry client"),
         ),
         user_agent: "Grab-Test-UA".to_string(),
@@ -6320,7 +6320,7 @@ fn piece_retries_a_rejected_range_with_a_browser_fingerprint() {
         opts: DownloadOptions::default(),
         cookies: None,
         emulated: Some(
-            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
+            crate::download_emulation::EmulatedClient::new(None, None, None)
                 .expect("build the emulated retry client"),
         ),
         user_agent: "Grab-Test-UA".to_string(),

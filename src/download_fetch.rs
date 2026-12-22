@@ -385,7 +385,6 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
         crate::download_emulation::EmulatedClient::new(
             proxy.as_ref(),
             ctx.cookies.clone(),
-            Some(&ctx.user_agent),
             ctx.referer_context(),
         )
     };

@@ -1152,17 +1152,15 @@ impl DownloadManager {
                         {
                             let (completed, planned) =
                                 item.merge_manifest_counts(completed, planned);
-                            item.set_progress((completed as f64 / planned as f64).clamp(0.0, 1.0));
+                            let fraction = (completed as f64 / planned as f64).clamp(0.0, 1.0);
+                            item.set_progress(fraction);
                             item.set_detail(
-                                gettext(
-                                    "{done} • {segments}/{planned} segments • {speed}{filter}{up}",
-                                )
-                                .replace("{done}", &fmt_bytes(downloaded))
-                                .replace("{segments}", &completed.to_string())
-                                .replace("{planned}", &planned.to_string())
-                                .replace("{speed}", &speed)
-                                .replace("{filter}", &st.sel_suffix)
-                                .replace("{up}", &up_suffix),
+                                gettext("{pct}% • {done} • {speed}{filter}{up}")
+                                    .replace("{pct}", &((fraction * 100.0) as u64).to_string())
+                                    .replace("{done}", &fmt_bytes(downloaded))
+                                    .replace("{speed}", &speed)
+                                    .replace("{filter}", &st.sel_suffix)
+                                    .replace("{up}", &up_suffix),
                             );
                         } else {
                             item.set_detail(

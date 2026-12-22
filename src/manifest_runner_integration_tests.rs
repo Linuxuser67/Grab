@@ -2825,6 +2825,37 @@ fn low_latency_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan 
         .expect("plan low-latency DASH fixture resources")
 }
 
+fn low_latency_no_init_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan {
+    let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT4S"
+     timeShiftBufferDepth="PT20S">
+  <Period start="PT0S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       media="seg-$Number$.m4s"
+                       availabilityTimeOffset="4"
+                       availabilityTimeComplete="false"/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+    let manifest = crate::manifest::dash::parse_dash_manifest_at(
+        "https://cdn.fixture.test/path/manifest.mpd",
+        body,
+        UNIX_EPOCH + Duration::from_secs(server_seconds),
+    )
+    .expect("parse low-latency DASH fixture MPD without initialization");
+    let representation = manifest
+        .video_representations
+        .first()
+        .expect("low-latency DASH video representation");
+    crate::manifest::dash::plan_dash_representation(&manifest, &representation.live_key)
+        .expect("plan low-latency DASH fixture resources")
+}
+
 /// Rewrite one planned Period as a new initialization generation with fresh
 /// media URLs, keeping each resource's Period start.
 fn rewrite_dash_period(
@@ -3272,6 +3303,145 @@ async fn low_latency_dash_restores_legacy_policy_key_as_stable_identity() {
     let saved: DashLiveState =
         serde_json::from_slice(&saved).expect("parse migrated live DASH state");
     assert_eq!(saved.representation_key, track.state.representation_key);
+}
+
+#[tokio::test]
+async fn dynamic_dash_resumes_a_self_describing_journal_from_its_segments() {
+    let root = TempRoot::new("dynamic-dash-no-init-resume");
+    let video_dir = root.path().join("video");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create self-describing DASH staging");
+    let plan = low_latency_no_init_dash_fixture_plan(120);
+    assert!(
+        !plan
+            .resources
+            .iter()
+            .any(|resource| resource.kind == DashResourceKind::Initialization),
+        "the fixture is self-describing"
+    );
+    let first_segment = plan
+        .resources
+        .iter()
+        .find(|resource| resource.kind == DashResourceKind::Segment)
+        .expect("the plan has a media segment");
+    tokio::fs::write(
+        video_dir.join(&first_segment.filename),
+        b"self-describing-segment",
+    )
+    .await
+    .expect("write a staged self-describing segment");
+    let mut state = DashLiveState::new(&plan.representation.live_key);
+    state.segments.push(DashLiveSegment {
+        number: first_segment.segment_number.expect("media segment number"),
+        filename: first_segment.filename.clone(),
+        period: 0,
+        period_start_ms: 0,
+        duration_ms: 4_000,
+    });
+    state.record_period(0, None, Some(Duration::from_secs(4)));
+    tokio::fs::write(
+        video_dir.join(DASH_LIVE_STATE_NAME),
+        serde_json::to_vec(&state).expect("serialize self-describing journal"),
+    )
+    .await
+    .expect("persist self-describing journal");
+
+    let (track, retained_bytes) = load_dash_live_track(
+        &plan.representation.live_key,
+        &video_dir,
+        Some(&plan),
+        "video-track.mp4",
+    )
+    .await
+    .expect("resume identity from the staged segment journal");
+
+    assert!(track.state.initialization.is_none());
+    assert!(
+        track
+            .state
+            .periods
+            .iter()
+            .all(|period| period.initialization.is_none())
+    );
+    assert_eq!(track.state.segments.len(), 1);
+    assert!(retained_bytes > 0);
+}
+
+#[tokio::test]
+async fn dynamic_dash_refuses_a_no_init_plan_for_an_initialized_journal() {
+    let root = TempRoot::new("dynamic-dash-no-init-mismatch");
+    let video_dir = root.path().join("video");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create self-describing DASH staging");
+    let plan = low_latency_no_init_dash_fixture_plan(120);
+    let initialization = "dash-live-init-0123456789abcdef0123456789abcdef.bin";
+    let segment = plan
+        .resources
+        .iter()
+        .find(|resource| resource.kind == DashResourceKind::Segment)
+        .expect("the plan has a media segment");
+    tokio::fs::write(video_dir.join(initialization), b"initialization")
+        .await
+        .expect("write the recorded initialization");
+    tokio::fs::write(video_dir.join(&segment.filename), b"segment")
+        .await
+        .expect("write the recorded segment");
+    let mut state = DashLiveState::new(&plan.representation.live_key);
+    state.initialization = Some(initialization.to_string());
+    state.segments.push(DashLiveSegment {
+        number: segment.segment_number.expect("media segment number"),
+        filename: segment.filename.clone(),
+        period: 0,
+        period_start_ms: 0,
+        duration_ms: 4_000,
+    });
+    state.record_period(0, Some(initialization), Some(Duration::from_secs(4)));
+    tokio::fs::write(
+        video_dir.join(DASH_LIVE_STATE_NAME),
+        serde_json::to_vec(&state).expect("serialize initialized journal"),
+    )
+    .await
+    .expect("persist initialized journal");
+    let representation_key = plan.representation.live_key.clone();
+    let (mut track, _) = load_dash_live_track(
+        &representation_key,
+        &video_dir,
+        Some(&plan),
+        "video-track.mp4",
+    )
+    .await
+    .expect("restore the initialized journal");
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+
+    assert_eq!(
+        apply_dash_live_snapshot(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &plan,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("a mismatched journal is a continuity loss, not a failure"),
+        DashLiveUpdateOutcome::ContinuityLost
+    );
+    assert_eq!(
+        track.state.segments.len(),
+        1,
+        "no media is appended to a journal whose identity the plan cannot validate"
+    );
 }
 
 #[tokio::test]

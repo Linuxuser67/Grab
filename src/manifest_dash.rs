@@ -1035,7 +1035,8 @@ pub(crate) fn parse_dash_manifest(
 /// single-file SegmentBase presentations with a finite MPD update interval.
 /// The bounded LL-DASH profile also accepts finite signed availability offsets
 /// and chunked, incomplete media responses for each of them, read under Grab's
-/// per-resource size and time bounds.
+/// per-resource size and time bounds; self-describing fMP4 may omit
+/// `Initialization`, while MPEG-TS and other ambiguous shapes stay on fallback.
 /// Static SegmentBase supports whole-file downloads, an inline `indexRange`,
 /// `Initialization` children, and a separate `RepresentationIndex` resource,
 /// with SIDX indexes expanded at intake; a plain SegmentBase can also be
@@ -2924,9 +2925,6 @@ fn effective_template(
     } else {
         None
     };
-    if base.availability_time_complete == Some(false) && initialization.is_none() {
-        return Err(DashError::UnsupportedAddressing);
-    }
     if multi.end_number.is_some_and(|end| end < multi.start_number) {
         return Err(DashError::InvalidSegment);
     }

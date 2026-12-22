@@ -2,10 +2,12 @@
 name = "grab"
 version = "6.7.1-beta.11"
 edition = "2024"
-# Keep in sync with the Flatpak SDK's rust-stable extension: the release
-# builds use org.freedesktop.Sdk.Extension.rust-stable//26.08, which ships
-# Rust 1.98.0. CI compiles with both latest stable and this MSRV.
-rust-version = "1.98"
+# Keep in sync with the Flatpak SDK's rust-stable extension: release builds
+# must use an extension that ships at least this Rust. The release SDK now
+# ships 1.100.1, which can compile yt-dlp 2.11 (its `!` type and
+# typed-builder 0.24 need 1.100). CI compiles with both latest stable and
+# this MSRV.
+rust-version = "1.100"
 description = "A GNOME download manager (GTK 4 / libadwaita, reqwest backend)"
 license = "GPL-3.0-only"
 
@@ -83,12 +85,11 @@ librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
 gettext-rs = "0.9"
 # Video-page extraction (YouTube etc). Use the crate's tiered Moka + Redb
 # metadata cache; Grab scopes entries to the full extraction identity.
-# 2.11.1 forces typed-builder 0.24, whose derive output breaks the 1.98 MSRV gate;
-# re-open this cap only when the MSRV toolchain accepts it.
-yt-dlp = { version = ">=2.10.1, <2.11.1", default-features = false, features = ["rustls", "cache-memory", "cache-redb"] }
+# 2.11.x pulls typed-builder 0.24, which the 1.100 MSRV toolchain accepts.
+yt-dlp = { version = ">=2.10.1, <2.11.2", default-features = false, features = ["rustls", "cache-memory", "cache-redb"] }
 libc = "0.2"
 # Keep the PSL snapshot explicit: its rules change cookie-domain validation.
-psl = "=2.1.280"
+psl = "=2.1.281"
 # Safe wrappers for Linux no-replace renameat2 operations.
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 thiserror = "2"

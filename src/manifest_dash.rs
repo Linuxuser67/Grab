@@ -2416,10 +2416,7 @@ fn effective_list(
                 }
                 let start = entry.t.ok_or(DashError::UnsupportedAddressing)?;
                 let count = if entry.r < 0 {
-                    match timeline.entries[index + 1..]
-                        .iter()
-                        .find_map(|next| next.t)
-                    {
+                    match timeline.entries[index + 1..].iter().find_map(|next| next.t) {
                         Some(next_start) => {
                             let span = next_start
                                 .checked_sub(start)

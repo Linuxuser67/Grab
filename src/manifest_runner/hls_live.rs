@@ -3873,6 +3873,43 @@ mod destination_part_tests {
         );
     }
 
+    #[test]
+    fn live_destination_plan_keeps_aes128_ts_and_rejects_other_encryption() {
+        let plan = |body: &[u8]| {
+            crate::manifest::plan_hls_media_playlist(BASE_URL, body)
+                .expect("plan encrypted live playlist")
+        };
+        let plain = plan(b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n200.ts\n");
+        let aes128 = plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n",
+        );
+        let fmp4 = plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n200.m4s\n",
+        );
+        let mut track = live_track_from_plan(&plain, HlsLiveAccumulator::new());
+        track.destination_part = Some(LiveHlsDestination {
+            staging: PathBuf::from("/tmp/staging"),
+            destination: PathBuf::from("/tmp/recording.ts"),
+            item_id: 91,
+            track: TrackKind::Video,
+            format: TrackFileFormat::Ts,
+            filename: "video-track.ts",
+        });
+
+        assert!(
+            live_destination_plan_eligible(&track, &plain),
+            "plain MPEG-TS stays eligible for the destination part"
+        );
+        assert!(
+            live_destination_plan_eligible(&track, &aes128),
+            "AES-128 MPEG-TS is decrypted before append, so it stays eligible"
+        );
+        assert!(
+            !live_destination_plan_eligible(&track, &fmp4),
+            "an init map cannot be appended to a TS destination part"
+        );
+    }
+
     #[tokio::test]
     async fn encrypted_live_destination_part_uses_media_sequence_implicit_ivs() {
         const KEY: [u8; 16] = [

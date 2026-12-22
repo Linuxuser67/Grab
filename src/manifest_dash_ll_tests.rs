@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use super::{DashError, parse_dash_manifest_at, plan_dash_representation};
+use super::{DashError, DashResourceKind, parse_dash_manifest_at, plan_dash_representation};
 
 const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
 
@@ -413,15 +413,44 @@ fn dynamic_segment_template_inherits_and_bounds_availability_attributes() {
     );
 
     let missing_init = inherited.replace("initialization=\"video-init.mp4\"\n", "");
+    let no_init = parse_dash_manifest_at(
+        BASE_URL,
+        &missing_init,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(6),
+    )
+    .expect("self-describing fMP4 segments need no initialization resource");
+    let plan = plan_dash_representation(&no_init, &no_init.video_representations[0].live_key)
+        .expect("a no-init LL-DASH representation should expand");
+    assert!(plan.low_latency);
+    assert!(
+        plan.resources
+            .iter()
+            .all(|resource| resource.kind == DashResourceKind::Segment),
+        "the first media segment carries its own track setup"
+    );
+
+    let missing_init_ts = missing_init.replace("mimeType=\"video/mp4\"", "mimeType=\"video/mp2t\"");
     assert_eq!(
         parse_dash_manifest_at(
             BASE_URL,
-            &missing_init,
+            &missing_init_ts,
             SystemTime::UNIX_EPOCH + Duration::from_secs(6),
         )
         .err(),
         Some(DashError::UnsupportedAddressing),
-        "chunked CMAF segments require an initialization resource"
+        "MPEG-TS without an initialization resource stays on fallback"
+    );
+
+    let missing_init_mime = missing_init.replace("mimeType=\"video/mp4\"", "");
+    assert_eq!(
+        parse_dash_manifest_at(
+            BASE_URL,
+            &missing_init_mime,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(6),
+        )
+        .err(),
+        Some(DashError::UnsupportedAddressing),
+        "an undeclared MIME is ambiguous without an initialization resource"
     );
 }
 
@@ -483,24 +512,24 @@ fn webm_low_latency_plan_keeps_the_availability_window() {
 
 #[test]
 fn low_latency_mime_accepts_mp4_and_webm_only() {
-    use super::low_latency::validate_template_mime;
+    use super::low_latency::validate_mime;
 
-    assert_eq!(validate_template_mime(true, Some("video/mp4")), Ok(()));
-    assert_eq!(validate_template_mime(true, Some("audio/mp4")), Ok(()));
-    assert_eq!(validate_template_mime(true, Some("video/webm")), Ok(()));
+    assert_eq!(validate_mime(true, Some("video/mp4")), Ok(()));
+    assert_eq!(validate_mime(true, Some("audio/mp4")), Ok(()));
+    assert_eq!(validate_mime(true, Some("video/webm")), Ok(()));
     assert_eq!(
-        validate_template_mime(true, Some("audio/webm; codecs=opus")),
+        validate_mime(true, Some("audio/webm; codecs=opus")),
         Ok(())
     );
     assert_eq!(
-        validate_template_mime(true, Some("video/mp2t")),
+        validate_mime(true, Some("video/mp2t")),
         Err(DashError::UnsupportedAddressing)
     );
     assert_eq!(
-        validate_template_mime(true, None),
+        validate_mime(true, None),
         Err(DashError::UnsupportedAddressing)
     );
-    assert_eq!(validate_template_mime(false, Some("video/mp2t")), Ok(()));
+    assert_eq!(validate_mime(false, Some("video/mp2t")), Ok(()));
 }
 
 #[test]
@@ -520,7 +549,6 @@ fn webm_low_latency_fails_closed_on_encryption_or_an_ambiguous_window() {
             r#"availabilityTimeOffset="4""#,
             r#"availabilityTimeOffset="INF""#,
         ),
-        (r#"initialization="init.webm""#, ""),
     ] {
         let ambiguous = WEBM_LL_BODY.replace(attribute, replacement);
         assert_eq!(
@@ -542,4 +570,204 @@ fn webm_low_latency_fails_closed_on_encryption_or_an_ambiguous_window() {
         .expect("the bounded streaming read fetches incomplete WebM segments");
     assert!(plan.low_latency);
     assert!(plan.is_webm());
+
+    let no_init = WEBM_LL_BODY.replace(r#"initialization="init.webm""#, "");
+    let manifest = parse_dash_manifest_at(BASE_URL, &no_init, dynamic_test_clock(120))
+        .expect("self-describing WebM segments need no initialization resource");
+    let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].live_key)
+        .expect("a no-init LL-DASH WebM representation should expand");
+    assert!(plan.low_latency);
+    assert!(plan.is_webm());
+}
+
+/// One explicit SegmentList: `count` contiguous two-second URLs and timeline entries.
+fn segment_list_addressing(availability: &str, count: u64) -> String {
+    let mut timeline = String::new();
+    let mut urls = String::new();
+    for index in 0..count {
+        let time = index * 2;
+        timeline.push_str(&format!(r#"<S t="{time}" d="2"/>"#));
+        urls.push_str(&format!(r#"<SegmentURL media="seg-{time}.m4s"/>"#));
+    }
+    format!(
+        r#"<SegmentList timescale="1" {availability}>
+  <Initialization sourceURL="init.mp4"/>
+  <SegmentTimeline>{timeline}</SegmentTimeline>
+  {urls}
+</SegmentList>"#
+    )
+}
+
+#[test]
+fn dynamic_segment_list_window_includes_the_incomplete_tail() {
+    let complete_body = dynamic_mpd(
+        &segment_list_addressing("", 70),
+        r#"timeShiftBufferDepth="PT20S""#,
+    );
+    let chunked_body = dynamic_mpd(
+        &segment_list_addressing(
+            r#"availabilityTimeOffset="2" availabilityTimeComplete="false""#,
+            70,
+        ),
+        r#"timeShiftBufferDepth="PT20S""#,
+    );
+    let window = |body: &str| {
+        let manifest = parse_dash_manifest_at(BASE_URL, body, dynamic_test_clock(120))
+            .expect("dynamic SegmentList should parse");
+        let representation = &manifest.video_representations[0];
+        let plan = plan_dash_representation(&manifest, &representation.live_key)
+            .expect("dynamic SegmentList should expand");
+        let segment_numbers = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .filter_map(|resource| resource.segment_number)
+            .collect::<Vec<_>>();
+        (plan.low_latency, segment_numbers)
+    };
+
+    let (complete_low_latency, complete) = window(&complete_body);
+    assert!(!complete_low_latency);
+    assert_eq!(complete.first(), Some(&51));
+    assert_eq!(complete.last(), Some(&60));
+    assert_eq!(complete.len(), 10);
+
+    let (chunked_low_latency, chunked) = window(&chunked_body);
+    assert!(chunked_low_latency);
+    assert_eq!(chunked.first(), Some(&51));
+    assert_eq!(
+        chunked.last(),
+        Some(&61),
+        "the segment ending after now but within ATO is the incomplete tail"
+    );
+    assert_eq!(chunked.len(), 11);
+}
+
+#[test]
+fn dynamic_segment_base_plans_its_single_file_when_available() {
+    let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT1S"
+     timeShiftBufferDepth="PT20S">
+  <Period duration="PT8S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v1" bandwidth="1000">
+        <BaseURL>video.mp4</BaseURL>
+        <SegmentBase availabilityTimeOffset="2" availabilityTimeComplete="false"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+    let early = parse_dash_manifest_at(BASE_URL, body, dynamic_test_clock(5))
+        .expect("a bounded live SegmentBase should parse");
+    let early_plan = plan_dash_representation(&early, &early.video_representations[0].live_key)
+        .expect("an unavailable single file waits for the next refresh");
+    assert!(early_plan.low_latency);
+    assert!(
+        !early_plan
+            .resources
+            .iter()
+            .any(|resource| resource.kind == DashResourceKind::Segment),
+        "the file ending at 8 s is not available at 5 s with a 2 s offset"
+    );
+
+    let ready = parse_dash_manifest_at(BASE_URL, body, dynamic_test_clock(6))
+        .expect("the same MPD parses once the file is available");
+    let plan = plan_dash_representation(&ready, &ready.video_representations[0].live_key)
+        .expect("the single file is planned at its availability start");
+    assert!(plan.low_latency);
+    let segments = plan
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == DashResourceKind::Segment)
+        .collect::<Vec<_>>();
+    assert_eq!(segments.len(), 1);
+    assert_eq!(
+        segments[0].url.as_str(),
+        "https://cdn.example.test/path/video.mp4"
+    );
+    assert_eq!(segments[0].segment_number, Some(0));
+    assert_eq!(segments[0].duration, Some(Duration::from_secs(8)));
+
+    let open_ended = body.replace(r#"<Period duration="PT8S">"#, "<Period>");
+    let open_manifest = parse_dash_manifest_at(BASE_URL, &open_ended, dynamic_test_clock(6))
+        .expect("an open-ended live SegmentBase should parse");
+    let open_plan = plan_dash_representation(
+        &open_manifest,
+        &open_manifest.video_representations[0].live_key,
+    )
+    .expect("an open-ended single file is planned as it is delivered");
+    let open_segment = open_plan
+        .resources
+        .iter()
+        .find(|resource| resource.kind == DashResourceKind::Segment)
+        .expect("the single file is the only resource");
+    assert_eq!(
+        open_segment.duration, None,
+        "an unbounded Period has no declared segment end to record"
+    );
+
+    let offset_only = body.replace(r#" availabilityTimeComplete="false""#, "");
+    let offset_manifest = parse_dash_manifest_at(BASE_URL, &offset_only, dynamic_test_clock(6))
+        .expect("an availability offset alone remains supported");
+    let offset_plan = plan_dash_representation(
+        &offset_manifest,
+        &offset_manifest.video_representations[0].live_key,
+    )
+    .expect("the offset-windowed file expands");
+    assert!(
+        !offset_plan.low_latency,
+        "an offset with complete segments is not chunked low latency"
+    );
+    assert!(
+        offset_plan
+            .resources
+            .iter()
+            .any(|resource| resource.kind == DashResourceKind::Segment)
+    );
+}
+
+#[test]
+fn dynamic_segment_base_rejects_ambiguous_indexed_shapes() {
+    let indexed = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT1S">
+  <Period duration="PT8S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v1" bandwidth="1000">
+        <BaseURL>video.mp4</BaseURL>
+        <SegmentBase indexRange="0-999"
+                     availabilityTimeOffset="2"
+                     availabilityTimeComplete="false"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+    assert_eq!(
+        parse_dash_manifest_at(BASE_URL, indexed, dynamic_test_clock(6)).err(),
+        Some(DashError::UnsupportedAddressing),
+        "byte ranges from an index carry no availability timing"
+    );
+
+    let plain = indexed
+        .replace(r#" indexRange="0-999""#, "")
+        .replace(r#"availabilityTimeOffset="2""#, "")
+        .replace(r#"availabilityTimeComplete="false""#, "");
+    assert_eq!(
+        parse_dash_manifest_at(BASE_URL, &plain, dynamic_test_clock(6)).err(),
+        Some(DashError::UnsupportedAddressing),
+        "an ordinary complete live SegmentBase stays on fallback"
+    );
+}
+
+#[test]
+fn segment_list_incomplete_without_availability_offset_is_supported() {
+    let body = dynamic_mpd(
+        &segment_list_addressing(r#"availabilityTimeComplete="false""#, 2),
+        r#"timeShiftBufferDepth="PT10S""#,
+    );
+    parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(20))
+        .expect("an incomplete SegmentList may be advertised without an offset");
 }

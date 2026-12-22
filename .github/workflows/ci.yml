@@ -126,9 +126,9 @@ jobs:
           # not just scroll past in the log.
           ! grep -q "Gtk-CRITICAL" /tmp/ui-tests.log
   # The release artifacts build with the Flatpak SDK's rust-stable
-  # extension (Rust 1.98.0), not with latest stable. Compile once with the
-  # MSRV so a dependency bump cannot land a lockfile that only builds on
-  # the CI toolchain.
+  # extension, not with latest stable. Compile once with the MSRV so a
+  # dependency bump cannot land a lockfile that only builds on the CI
+  # toolchain. The release extension must ship at least this Rust version.
   msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -142,7 +142,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
-          toolchain: 1.98.0
+          toolchain: 1.100.1
       - name: Cache Cargo registry
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

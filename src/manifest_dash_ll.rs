@@ -1,4 +1,4 @@
-//! LL-DASH availability-attribute policy.
+//! LL-DASH availability-attribute policy shared by every addressing mode.
 
 use std::time::Duration;
 
@@ -89,7 +89,7 @@ pub(super) fn parse_availability_time_offset(
     })
 }
 
-pub(super) fn validate_template_availability(
+pub(super) fn validate_availability(
     is_dynamic: bool,
     availability_time_offset: AvailabilityTimeOffset,
     availability_time_complete: bool,
@@ -121,11 +121,12 @@ pub(super) fn template_is_low_latency(
     )
 }
 
-/// Accept the container MIME types the LL journal can demux at finalization.
-///
-/// MP4 stays the default; WebM is Matroska, which the static profile already
-/// maps to a Matroska output.
-pub(super) fn validate_template_mime(
+/// A low-latency representation must be self-describing fragmented MP4 or
+/// WebM/Matroska: the LL profile streams incomplete segments, and both
+/// containers carry their track setup in-band. This also keeps MPEG-TS (or an
+/// undeclared MIME) on fallback when the representation has no Initialization
+/// element.
+pub(super) fn validate_mime(
     is_low_latency: bool,
     mime_type: Option<&str>,
 ) -> Result<(), DashError> {

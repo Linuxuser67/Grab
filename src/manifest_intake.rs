@@ -29,6 +29,15 @@ const MANIFEST_LOOKUP_BUDGET: Duration = Duration::from_secs(10);
 const MAX_PREVIEW_MANIFEST_ATTEMPTS: u32 = 2;
 const MANIFEST_RETRY_BASE_DELAY: Duration = Duration::from_millis(250);
 
+/// Per-resource cap for the HLS media probe: codec and resolution are visible
+/// well inside this, and a truncated segment just skips the measured bitrate.
+const HLS_PROBE_MAX_RESOURCE_BYTES: usize = 1024 * 1024;
+/// Total cap across the probe's init map, key and first segment.
+const HLS_PROBE_MAX_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+/// ffprobe limits matching the probe input, so it never scans more than was fetched.
+const HLS_PROBE_FFPROBE_PROBESIZE: usize = HLS_PROBE_MAX_RESOURCE_BYTES;
+const HLS_PROBE_FFPROBE_ANALYZEDURATION_US: u64 = 2_000_000;
+
 // Preview metadata is short-lived: HLS/DASH source manifests can change, and
 // query-bearing HLS resources may include opaque auth or content-selection
 // parameters. Dynamic presentations are never cached.
@@ -985,6 +994,31 @@ struct ManifestFetchOptions {
     max_bytes: usize,
 }
 
+/// One deadline shared by every request a manifest lookup makes: retries and
+/// fallback clients consume the same budget instead of each getting a fresh
+/// request timeout.
+#[derive(Clone, Copy)]
+struct LookupDeadline(tokio::time::Instant);
+
+impl LookupDeadline {
+    fn after(budget: Duration) -> Self {
+        Self(tokio::time::Instant::now() + budget)
+    }
+
+    fn remaining(self) -> Result<Duration, ManifestIntakeError> {
+        let remaining = self
+            .0
+            .saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            Err(ManifestIntakeError::Retryable(gettext(
+                "The stream manifest lookup timed out",
+            )))
+        } else {
+            Ok(remaining)
+        }
+    }
+}
+
 impl ManifestFetchOptions {
     fn download(transport_policy: ManifestTransportPolicy) -> Self {
         Self {
@@ -1307,8 +1341,6 @@ async fn probe_first_hls_segment(
     plan: &crate::manifest::HlsPlan,
 ) -> Option<crate::manifest::MediaProbeInfo> {
     const PROBE_BUDGET: Duration = Duration::from_secs(10);
-    const PROBE_MAX_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
-    const PROBE_MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
     let deadline = Instant::now().checked_add(PROBE_BUDGET)?;
     let segment = plan.local_playlist().segments.first()?;
@@ -1366,7 +1398,7 @@ async fn probe_first_hls_segment(
             transport_policy,
             resource,
             deadline,
-            PROBE_MAX_RESOURCE_BYTES,
+            HLS_PROBE_MAX_RESOURCE_BYTES,
         )
         .await?;
         if resource.kind == crate::manifest::HlsResourceKind::InitMap && !complete {
@@ -1378,7 +1410,7 @@ async fn probe_first_hls_segment(
             return None;
         }
         total_bytes = total_bytes.checked_add(bytes.len())?;
-        if total_bytes > PROBE_MAX_TOTAL_BYTES {
+        if total_bytes > HLS_PROBE_MAX_TOTAL_BYTES {
             return None;
         }
         if resource.kind == crate::manifest::HlsResourceKind::Segment {
@@ -1410,6 +1442,8 @@ async fn probe_first_hls_segment(
         .ok()?;
 
     let ffprobe = crate::video_tools::ffmpeg_binary()?.with_file_name("ffprobe");
+    let probesize = HLS_PROBE_FFPROBE_PROBESIZE.to_string();
+    let analyzeduration = HLS_PROBE_FFPROBE_ANALYZEDURATION_US.to_string();
     let remaining = deadline.checked_duration_since(Instant::now())?;
     let output = tokio::time::timeout(
         remaining,
@@ -1425,9 +1459,9 @@ async fn probe_first_hls_segment(
                 "-allowed_extensions",
                 "ALL",
                 "-probesize",
-                "4194304",
+                &probesize,
                 "-analyzeduration",
-                "5000000",
+                &analyzeduration,
                 "-max_alloc",
                 "16777216",
                 "-select_streams",
@@ -1702,12 +1736,14 @@ pub(crate) async fn lookup_hls_live_media(
     if reload.blocking_reload.is_some() {
         fetch_options.request_timeout = live_playlist_request_timeout(reload.target_duration, true);
     }
+    let deadline = LookupDeadline::after(fetch_options.request_timeout);
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
         source_header_fallback,
         emulated,
         &requested_url,
         fetch_options,
+        deadline,
     )
     .await?;
     let playlist_received_at = Instant::now();
@@ -1870,6 +1906,7 @@ async fn fetch_manifest_with_options(
         )));
     }
 
+    let deadline = LookupDeadline::after(options.request_timeout);
     let mut attempt = 0_u32;
     loop {
         attempt += 1;
@@ -1879,6 +1916,7 @@ async fn fetch_manifest_with_options(
             emulated,
             &requested_url,
             options,
+            deadline,
         )
         .await
         {
@@ -2013,9 +2051,9 @@ async fn fetch_manifest_once_with_options(
     emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: &Url,
     options: ManifestFetchOptions,
+    deadline: LookupDeadline,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
-    let response =
-        send_manifest_request_once(client, requested_url, options.request_timeout).await?;
+    let response = send_manifest_request_once(client, requested_url, deadline.remaining()?).await?;
     let response = if response.status() == reqwest::StatusCode::FORBIDDEN {
         if let Some(fallback_client) = source_header_fallback {
             drop(response);
@@ -2023,7 +2061,7 @@ async fn fetch_manifest_once_with_options(
                 host = %requested_url.host_str().unwrap_or_default(),
                 "retrying forbidden manifest request without source-page headers"
             );
-            send_manifest_request_once(fallback_client, requested_url, options.request_timeout)
+            send_manifest_request_once(fallback_client, requested_url, deadline.remaining()?)
                 .await?
         } else {
             response
@@ -2049,7 +2087,7 @@ async fn fetch_manifest_once_with_options(
             .get_bytes(
                 requested_url,
                 options.max_bytes,
-                options.request_timeout,
+                deadline.remaining()?,
                 source_header_fallback.is_none(),
             )
             .await
@@ -2725,6 +2763,112 @@ video.m3u8
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn lookup_retries_share_one_deadline() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind stalled lookup fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            // Hold the first connection open without a response; later retry
+            // connections queue behind it and are never served either.
+            let (_socket, _) = listener.accept().await.expect("accept lookup request");
+            std::future::pending::<()>().await;
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local lookup client");
+        let url =
+            Url::parse(&format!("http://{address}/manifest.mpd")).expect("lookup fixture URL");
+        let options = ManifestFetchOptions {
+            transport_policy: ManifestTransportPolicy::HttpFixture,
+            request_timeout: Duration::from_millis(300),
+            max_attempts: 3,
+            mode: ManifestFetchMode::Preview,
+            max_bytes: MAX_MANIFEST_BYTES,
+        };
+        let started = std::time::Instant::now();
+        let result = fetch_manifest_with_options(&client, None, None, url, options).await;
+        let elapsed = started.elapsed();
+
+        assert!(result.is_err(), "a stalled lookup must fail");
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "retries must consume the lookup budget instead of extending it: {elapsed:?}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hls_probe_requests_only_its_capped_prefix() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind probe fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept probe request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read probe request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            let expected = format!("range: bytes=0-{}", HLS_PROBE_MAX_RESOURCE_BYTES - 1);
+            assert!(
+                request.contains(&expected),
+                "the probe must request only its capped prefix: {request}"
+            );
+            socket
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/10000000\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write probe headers");
+            socket
+                .write_all(&[7_u8; 100])
+                .await
+                .expect("write probe body");
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local probe client");
+        let resource = crate::manifest::HlsResource {
+            url: Url::parse(&format!("http://{address}/segment.ts")).expect("probe URL"),
+            range: None,
+            filename: "segment.ts".to_string(),
+            kind: crate::manifest::HlsResourceKind::Segment,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let probed = fetch_hls_probe_resource(
+            &client,
+            None,
+            ManifestTransportPolicy::HttpFixture,
+            &resource,
+            deadline,
+            HLS_PROBE_MAX_RESOURCE_BYTES,
+        )
+        .await;
+
+        server.await.expect("probe fixture task");
+        let (bytes, complete) = probed.expect("capped probe prefix is accepted");
+        assert_eq!(bytes, vec![7_u8; 100]);
+        assert!(
+            !complete,
+            "a truncated segment must not report a measured bitrate"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn network_utc_timing_bounds_the_body_read() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -3065,19 +3209,22 @@ video.m3u8
                     .is_some_and(|line| line.contains("seg0.ts"));
                 if is_segment {
                     assert!(
-                        request
-                            .lines()
-                            .any(|line| { line.eq_ignore_ascii_case("range: bytes=0-4194303") }),
+                        request.lines().any(|line| {
+                            line.eq_ignore_ascii_case(&format!(
+                                "range: bytes=0-{}",
+                                HLS_PROBE_MAX_RESOURCE_BYTES - 1
+                            ))
+                        }),
                         "un-ranged probe resources must use a bounded Range request: {request}"
                     );
                 }
                 let (status, content_type, payload, content_range): (&str, &str, Vec<u8>, String) =
                     if is_segment {
-                        let end = segment.len() - 1;
+                        let end = (HLS_PROBE_MAX_RESOURCE_BYTES - 1).min(segment.len() - 1);
                         (
                             "206 Partial Content",
                             "video/mp2t",
-                            segment.clone(),
+                            segment[..=end].to_vec(),
                             format!("Content-Range: bytes 0-{end}/{}\r\n", segment.len()),
                         )
                     } else {
@@ -3822,6 +3969,7 @@ video.m3u8
                 mode: ManifestFetchMode::Preview,
                 max_bytes: MAX_MANIFEST_BYTES,
             },
+            LookupDeadline::after(Duration::from_secs(2)),
         )
         .await;
         let requests = server.await.expect("emulated retry fixture task");
@@ -3909,6 +4057,7 @@ video.m3u8
                 mode: ManifestFetchMode::Preview,
                 max_bytes: MAX_MANIFEST_BYTES,
             },
+            LookupDeadline::after(Duration::from_secs(2)),
         )
         .await;
         let requests = server.await.expect("rejected retry fixture task");

@@ -1152,8 +1152,7 @@ impl DownloadManager {
                         {
                             let (completed, planned) =
                                 item.merge_manifest_counts(completed, planned);
-                            let fraction =
-                                (completed as f64 / planned as f64).clamp(0.0, 1.0);
+                            let fraction = (completed as f64 / planned as f64).clamp(0.0, 1.0);
                             item.set_progress(fraction);
                             item.set_detail(
                                 gettext("{pct}% • {done} • {speed}{filter}{up}")

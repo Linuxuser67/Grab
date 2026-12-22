@@ -218,6 +218,8 @@ is never silently skipped.
 
 ## Native Low-Latency DASH supported profile
 
+> Current DASH status and plan: [dash.md](dash.md).
+
 The LL-DASH path reuses broadcast-dash for typed MPD parsing and Grab's existing
 dynamic SegmentTemplate planner, guarded HTTP client, streamed resource writer,
 staging, live journal, recovery, and FFmpeg finalization. No separate DASH

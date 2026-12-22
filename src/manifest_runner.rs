@@ -6810,6 +6810,7 @@ async fn fetch_and_write_hls_track(
     let Some(mut writer) = writer else {
         return Ok(true);
     };
+    let planned = u64::try_from(resources.len()).unwrap_or(u64::MAX);
 
     for resource in resources.into_iter().skip(writer.next_resource_index()) {
         match fetch_hls_resource_to_writer(
@@ -6827,7 +6828,16 @@ async fn fetch_and_write_hls_track(
         )
         .await
         {
-            Ok(true) => {}
+            Ok(true) => {
+                // The writer commits in playlist order: report the exact
+                // completed/planned pair so the row can show a fraction.
+                let completed = u64::try_from(writer.next_resource_index()).unwrap_or(u64::MAX);
+                tx.send(progress_message_with_resources(
+                    downloaded.load(Ordering::Relaxed),
+                    Some((completed.min(planned), planned)),
+                ))
+                .ok();
+            }
             Ok(false) => return Ok(false),
             Err(error) => {
                 if matches!(&error, ManifestRunError::Unsupported(_)) {
@@ -11641,7 +11651,7 @@ segment-2.m4s
         let destination = destination_dir.path().join("Example.mp4");
         crate::manifest_destination::ensure_plan(staging.path(), &destination, 85, false, false)
             .expect("persist fMP4 destination plan");
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = Arc::new(AtomicU64::new(0));
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
 
@@ -11665,6 +11675,21 @@ segment-2.m4s
             .expect("fetch and assemble static HLS fMP4 fragments")
         );
         server.await.expect("fMP4 fragment server task");
+        let mut last_counts = None;
+        while let Ok(message) = rx.try_recv() {
+            if let crate::engine_msg::EngineMsg::Progress {
+                resources: Some(counts),
+                ..
+            } = message
+            {
+                last_counts = Some(counts);
+            }
+        }
+        assert_eq!(
+            last_counts,
+            Some((3, 3)),
+            "the ordered writer reports every committed resource"
+        );
 
         let part = crate::manifest_destination::part_path(
             staging.path(),

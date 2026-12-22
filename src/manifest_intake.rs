@@ -872,11 +872,11 @@ pub(crate) async fn client_for_direct_resource_probe(
     raw_url: &str,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
-) -> Result<reqwest::Client, String> {
+) -> Result<ManifestAttemptClients, String> {
     let handoff_identity = crate::extension_server::live_handoff_identity(raw_url);
     client_for_preview(raw_url, proxy, handoff_identity, referer_context)
         .await
-        .map(|(clients, _)| clients.primary)
+        .map(|(clients, _)| clients)
 }
 
 /// Client for browser-supplied caption tracks attached to a handoff.

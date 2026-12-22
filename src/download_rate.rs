@@ -72,6 +72,7 @@ pub(crate) fn progress_msg(downloaded: u64, total: Option<u64>) -> EngineMsg {
     EngineMsg::Progress {
         downloaded,
         total,
+        resources: None,
         uploaded: 0,
         upload_bps: 0,
     }

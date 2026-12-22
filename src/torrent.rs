@@ -2085,6 +2085,7 @@ fn progress_msg(downloaded: u64, total: Option<u64>, uploaded: u64, upload_bps: 
     EngineMsg::Progress {
         downloaded,
         total,
+        resources: None,
         uploaded,
         upload_bps,
     }

@@ -983,6 +983,7 @@ mod referrer_restore_tests {
             audio_key: None,
             subtitle_key: None,
             subtitle_language: None,
+            hls_selection: None,
         };
         let mut legacy_source =
             serde_json::to_value(crate::media_types::VideoSource::Manifest { source })
@@ -1026,6 +1027,7 @@ mod referrer_restore_tests {
             audio_key: None,
             subtitle_key: None,
             subtitle_language: None,
+            hls_selection: None,
         };
         let item: StoredItem = serde_json::from_value(serde_json::json!({
             "id": 20,

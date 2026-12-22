@@ -258,6 +258,7 @@ mod tests {
             audio_key: Some("hls-audio-stable".into()),
             subtitle_key: Some("hls-subtitle-stable".into()),
             subtitle_language: Some("en".to_string()),
+            hls_selection: None,
         }
     }
 

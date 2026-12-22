@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::manifest::{
-    HlsAudioRendition, HlsPlan, HlsSubtitleRendition, HlsVariant,
+    HlsAudioRendition, HlsMasterPlan, HlsPlan, HlsSubtitleRendition, HlsVariant,
     dash::{DashPresentation, DashRepresentationPlan},
 };
 use crate::manifest_types::{
@@ -13,8 +13,8 @@ use crate::manifest_types::{
     ManifestSubtitleMetadata, NativeManifest,
 };
 use crate::media_types::{
-    ManifestAudioKey, ManifestContainer, ManifestKind, ManifestRepresentationKey, ManifestSource,
-    ManifestSubtitleKey,
+    HlsRenditionHint, HlsSelectionHint, ManifestAudioKey, ManifestContainer, ManifestKind,
+    ManifestRepresentationKey, ManifestSource, ManifestSubtitleKey,
 };
 
 /// A validated protocol plan ready for the runner to materialize and execute.
@@ -552,6 +552,38 @@ impl ManifestLookup {
                     dash_output_container(representation.mime_type.as_deref())
                 }),
         };
+        // The master is re-fetched before download and live origins may rotate
+        // variant attributes, so persist the attributes that identify this
+        // selection without persisting any signed child URL.
+        let hls_selection = match &self.manifest {
+            NativeManifest::HlsMaster(master) => master
+                .variants
+                .iter()
+                .zip(hls_variant_keys(&master.variants))
+                .find_map(|(variant, key)| {
+                    (key.as_deref() == Some(representation_key.as_str())).then_some(variant)
+                })
+                .map(|variant| HlsSelectionHint {
+                    width: variant.width,
+                    height: variant.height,
+                    codecs: variant.codecs.clone(),
+                    audio_group: variant.audio_group.clone(),
+                    subtitles_group: variant.subtitles_group.clone(),
+                    video_rendition_group: variant.video_rendition_group.clone(),
+                    video_rendition_name: variant.video_rendition_name.clone(),
+                    audio: audio_key
+                        .and_then(|key| {
+                            hls_audio_rendition_by_key(&master.audio_renditions, key.as_str())
+                        })
+                        .map(hls_audio_rendition_hint),
+                    subtitle: subtitle_key
+                        .and_then(|key| {
+                            hls_subtitle_rendition_by_key(&master.subtitle_renditions, key.as_str())
+                        })
+                        .map(hls_subtitle_rendition_hint),
+                }),
+            NativeManifest::HlsMedia(_) | NativeManifest::Dash(_) => None,
+        };
         Some(ManifestSource {
             url: self.source_url.clone(),
             kind,
@@ -562,8 +594,230 @@ impl ManifestLookup {
             audio_key: audio_key.cloned(),
             subtitle_key: subtitle_key.cloned(),
             subtitle_language,
+            hls_selection,
         })
     }
+}
+
+fn hls_audio_rendition_by_key<'a>(
+    renditions: &'a [HlsAudioRendition],
+    key: &str,
+) -> Option<&'a HlsAudioRendition> {
+    renditions
+        .iter()
+        .zip(hls_audio_rendition_keys(renditions))
+        .find_map(|(rendition, candidate)| (candidate.as_deref() == Some(key)).then_some(rendition))
+}
+
+fn hls_subtitle_rendition_by_key<'a>(
+    renditions: &'a [HlsSubtitleRendition],
+    key: &str,
+) -> Option<&'a HlsSubtitleRendition> {
+    renditions
+        .iter()
+        .zip(hls_subtitle_rendition_keys(renditions))
+        .find_map(|(rendition, candidate)| (candidate.as_deref() == Some(key)).then_some(rendition))
+}
+
+fn hls_audio_rendition_hint(rendition: &HlsAudioRendition) -> HlsRenditionHint {
+    HlsRenditionHint {
+        group_id: rendition.group_id.clone(),
+        name: rendition.name.clone(),
+        language: rendition.language.clone(),
+    }
+}
+
+fn hls_subtitle_rendition_hint(rendition: &HlsSubtitleRendition) -> HlsRenditionHint {
+    HlsRenditionHint {
+        group_id: rendition.group_id.clone(),
+        name: rendition.name.clone(),
+        language: rendition.language.clone(),
+    }
+}
+
+/// Canonical video codec family without profile/level suffixes: live ladders
+/// may adjust their `CODECS` strings between fetches without changing family.
+fn hls_video_codec_family(codecs: Option<&str>) -> Option<&'static str> {
+    codecs?.split(',').find_map(|codec| {
+        let sample_entry = codec.trim().split('.').next().unwrap_or_default();
+        if ["avc1", "avc3"]
+            .iter()
+            .any(|family| sample_entry.eq_ignore_ascii_case(family))
+        {
+            Some("h264")
+        } else if ["hvc1", "hev1", "dvh1"]
+            .iter()
+            .any(|family| sample_entry.eq_ignore_ascii_case(family))
+        {
+            Some("hevc")
+        } else if sample_entry.eq_ignore_ascii_case("av01") {
+            Some("av1")
+        } else if sample_entry.eq_ignore_ascii_case("vp09") {
+            Some("vp9")
+        } else if sample_entry.eq_ignore_ascii_case("vp8") {
+            Some("vp8")
+        } else if sample_entry.eq_ignore_ascii_case("mp4v") {
+            Some("mpeg4")
+        } else {
+            None
+        }
+    })
+}
+
+fn hls_codec_families_match(left: Option<&str>, right: Option<&str>) -> bool {
+    match (hls_video_codec_family(left), hls_video_codec_family(right)) {
+        (Some(left), Some(right)) => left == right,
+        // A missing CODECS attribute cannot disqualify an otherwise matching track.
+        _ => true,
+    }
+}
+
+fn hls_resolution_matches(variant: &HlsVariant, hint: &HlsSelectionHint) -> bool {
+    fn attribute_matches(left: Option<u64>, right: Option<u64>) -> bool {
+        left.is_none() || right.is_none() || left == right
+    }
+    attribute_matches(variant.width, hint.width) && attribute_matches(variant.height, hint.height)
+}
+
+fn hls_variant_groups_match(variant: &HlsVariant, hint: &HlsSelectionHint) -> bool {
+    variant.audio_group == hint.audio_group
+        && variant.subtitles_group == hint.subtitles_group
+        && variant.video_rendition_group == hint.video_rendition_group
+        && (hint.video_rendition_name.is_none()
+            || variant.video_rendition_name == hint.video_rendition_name)
+}
+
+fn hls_variant_identity_matches(variant: &HlsVariant, hint: &HlsSelectionHint) -> bool {
+    hls_resolution_matches(variant, hint)
+        && hls_codec_families_match(variant.codecs.as_deref(), hint.codecs.as_deref())
+        && hls_variant_groups_match(variant, hint)
+}
+
+/// Closest variant at or below the previewed height, preferring the previewed
+/// codec family, then the higher bandwidth, then manifest order.
+fn hls_closest_variant<'a>(
+    variants: &'a [HlsVariant],
+    hint: &HlsSelectionHint,
+) -> Option<&'a HlsVariant> {
+    let height = hint.height?;
+    let family = hls_video_codec_family(hint.codecs.as_deref());
+    variants
+        .iter()
+        .enumerate()
+        .filter_map(|(index, variant)| {
+            let variant_height = variant.height?;
+            (variant_height <= height).then_some((index, variant))
+        })
+        .min_by_key(|(index, variant)| {
+            (
+                std::cmp::Reverse(variant.height.unwrap_or_default()),
+                u8::from(hls_video_codec_family(variant.codecs.as_deref()) != family),
+                std::cmp::Reverse(variant.bandwidth),
+                *index,
+            )
+        })
+        .map(|(_, variant)| variant)
+}
+
+/// Re-select the previewed variant after the master playlist changed: exact
+/// key first, then resolution + codec family + rendition groups, then the
+/// closest variant at or below the previewed height.
+fn reselect_hls_variant<'a>(
+    master: &'a HlsMasterPlan,
+    source: &ManifestSource,
+) -> Option<&'a HlsVariant> {
+    let exact = master
+        .variants
+        .iter()
+        .zip(hls_variant_keys(&master.variants))
+        .find_map(|(variant, key)| {
+            (key.as_deref() == Some(source.representation_key.as_str())).then_some(variant)
+        });
+    exact.or_else(|| {
+        let hint = source.hls_selection.as_ref()?;
+        master
+            .variants
+            .iter()
+            .enumerate()
+            .filter(|(_, variant)| hls_variant_identity_matches(variant, hint))
+            .min_by_key(|(index, variant)| (std::cmp::Reverse(variant.bandwidth), *index))
+            .map(|(_, variant)| variant)
+            .or_else(|| hls_closest_variant(&master.variants, hint))
+    })
+}
+
+fn hls_languages_match(left: Option<&str>, right: Option<&str>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => subtitle_language_matches(right, left),
+        _ => true,
+    }
+}
+
+fn hls_rendition_identity_matches(
+    group_id: &str,
+    name: &str,
+    language: Option<&str>,
+    hint: &HlsRenditionHint,
+) -> bool {
+    group_id == hint.group_id
+        && name == hint.name
+        && hls_languages_match(language, hint.language.as_deref())
+}
+
+/// Resolve the selected audio rendition, re-identifying it by group, name and
+/// language when its key changed. A rendition from another audio group is a
+/// mismatch, never a silent substitution.
+fn resolve_hls_audio_rendition<'a>(
+    renditions: &'a [HlsAudioRendition],
+    variant: &HlsVariant,
+    selected_key: &str,
+    hint: Option<&HlsRenditionHint>,
+) -> Result<&'a HlsAudioRendition, String> {
+    let selected = hls_audio_rendition_by_key(renditions, selected_key)
+        .or_else(|| {
+            hint.and_then(|hint| {
+                renditions.iter().find(|rendition| {
+                    hls_rendition_identity_matches(
+                        &rendition.group_id,
+                        &rendition.name,
+                        rendition.language.as_deref(),
+                        hint,
+                    )
+                })
+            })
+        })
+        .ok_or_else(|| "The selected HLS audio rendition is no longer available".to_string())?;
+    if variant.audio_group.as_deref() != Some(selected.group_id.as_str()) {
+        return Err("The selected HLS audio rendition is no longer available".to_string());
+    }
+    Ok(selected)
+}
+
+/// Subtitle counterpart of [`resolve_hls_audio_rendition`].
+fn resolve_hls_subtitle_rendition<'a>(
+    renditions: &'a [HlsSubtitleRendition],
+    variant: &HlsVariant,
+    selected_key: &str,
+    hint: Option<&HlsRenditionHint>,
+) -> Result<&'a HlsSubtitleRendition, String> {
+    let selected = hls_subtitle_rendition_by_key(renditions, selected_key)
+        .or_else(|| {
+            hint.and_then(|hint| {
+                renditions.iter().find(|rendition| {
+                    hls_rendition_identity_matches(
+                        &rendition.group_id,
+                        &rendition.name,
+                        rendition.language.as_deref(),
+                        hint,
+                    )
+                })
+            })
+        })
+        .ok_or_else(|| "The selected HLS subtitle rendition is no longer available".to_string())?;
+    if variant.subtitles_group.as_deref() != Some(selected.group_id.as_str()) {
+        return Err("The selected HLS subtitle rendition is no longer available".to_string());
+    }
+    Ok(selected)
 }
 
 /// Apply the persisted selection to the freshly parsed manifest exactly once.
@@ -586,33 +840,16 @@ pub(crate) fn download_plan(
             Ok(ManifestDownloadPlan::HlsMedia(plan))
         }
         (NativeManifest::HlsMaster(master), ManifestKind::Hls) => {
-            let variant = master
-                .variants
-                .iter()
-                .zip(hls_variant_keys(&master.variants))
-                .find_map(|(variant, key)| {
-                    (key.as_deref() == Some(source.representation_key.as_str())).then_some(variant)
-                })
+            let variant = reselect_hls_variant(&master, source)
                 .ok_or_else(|| "The selected HLS variant is no longer available".to_string())?;
+            let selection = source.hls_selection.as_ref();
             let selected_audio = match source.audio_key.as_deref() {
-                Some(audio_key) => Some(
-                    master
-                        .audio_renditions
-                        .iter()
-                        .zip(hls_audio_rendition_keys(&master.audio_renditions))
-                        .find_map(|(rendition, key)| {
-                            (key.as_deref() == Some(audio_key)).then_some(rendition)
-                        })
-                        .filter(|rendition| {
-                            variant
-                                .audio_group
-                                .as_deref()
-                                .is_some_and(|group| rendition.group_id == group)
-                        })
-                        .ok_or_else(|| {
-                            "The selected HLS audio rendition is no longer available".to_string()
-                        })?,
-                ),
+                Some(audio_key) => Some(resolve_hls_audio_rendition(
+                    &master.audio_renditions,
+                    variant,
+                    audio_key,
+                    selection.and_then(|hint| hint.audio.as_ref()),
+                )?),
                 None => variant.audio_group.as_deref().and_then(|group| {
                     master
                         .audio_renditions
@@ -638,19 +875,12 @@ pub(crate) fn download_plan(
                 .subtitle_key
                 .as_deref()
                 .map(|subtitle_key| {
-                    master
-                        .subtitle_renditions
-                        .iter()
-                        .zip(hls_subtitle_rendition_keys(&master.subtitle_renditions))
-                        .find_map(|(rendition, key)| {
-                            (key.as_deref() == Some(subtitle_key)
-                                && variant.subtitles_group.as_deref()
-                                    == Some(rendition.group_id.as_str()))
-                            .then_some(rendition)
-                        })
-                        .ok_or_else(|| {
-                            "The selected HLS subtitle rendition is no longer available".to_string()
-                        })
+                    resolve_hls_subtitle_rendition(
+                        &master.subtitle_renditions,
+                        variant,
+                        subtitle_key,
+                        selection.and_then(|hint| hint.subtitle.as_ref()),
+                    )
                 })
                 .transpose()?;
             let subtitle_metadata = selected_subtitle.map(|rendition| ManifestSubtitleMetadata {
@@ -1868,8 +2098,220 @@ video/720.m3u8
             audio_key: None,
             subtitle_key: None,
             subtitle_language: None,
+            hls_selection: None,
         };
 
         assert!(download_plan(lookup, &source).is_err());
+    }
+
+    const HLS_RESELECTION_PREVIEW: &[u8] = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="subs/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,AUDIO="audio",SUBTITLES="subs",CODECS="avc1.640028,mp4a.40.2"
+video/1080.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,AUDIO="audio",SUBTITLES="subs",CODECS="avc1.4D401F,mp4a.40.2"
+video/720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x480,AUDIO="audio",SUBTITLES="subs",CODECS="avc1.4D401E,mp4a.40.2"
+video/480.m3u8
+"##;
+
+    fn hls_lookup(body: &[u8]) -> ManifestLookup {
+        let source_url = "https://cdn.example.test/master.m3u8";
+        ManifestLookup {
+            source_url: source_url.to_string(),
+            content_type_identified: false,
+            manifest: NativeManifest::HlsMaster(Box::new(
+                crate::manifest::parse_hls_master_playlist(source_url, body)
+                    .expect("valid HLS master playlist"),
+            )),
+        }
+    }
+
+    fn selected_hls_source(
+        body: &[u8],
+        variant_index: usize,
+        audio_index: Option<usize>,
+        subtitle_index: Option<usize>,
+    ) -> ManifestSource {
+        let lookup = hls_lookup(body);
+        let NativeManifest::HlsMaster(master) = &lookup.manifest else {
+            unreachable!("hls_lookup always builds an HLS master");
+        };
+        let video_key = ManifestRepresentationKey::from(
+            hls_variant_keys(&master.variants)[variant_index]
+                .as_deref()
+                .expect("variant identity"),
+        );
+        let audio_key = audio_index.map(|index| {
+            ManifestAudioKey::from(
+                hls_audio_rendition_keys(&master.audio_renditions)[index]
+                    .as_deref()
+                    .expect("audio identity"),
+            )
+        });
+        let subtitle_key = subtitle_index.map(|index| {
+            ManifestSubtitleKey::from(
+                hls_subtitle_rendition_keys(&master.subtitle_renditions)[index]
+                    .as_deref()
+                    .expect("subtitle identity"),
+            )
+        });
+        lookup
+            .selected_source(&video_key, audio_key.as_ref(), subtitle_key.as_ref())
+            .expect("selected HLS tracks are valid")
+    }
+
+    fn hls_master_plan(
+        body: &[u8],
+        source: &ManifestSource,
+    ) -> Result<HlsMasterDownloadPlan, String> {
+        match download_plan(hls_lookup(body), source)? {
+            ManifestDownloadPlan::HlsMaster(plan) => Ok(*plan),
+            _ => panic!("expected an HLS master download plan"),
+        }
+    }
+
+    #[test]
+    fn hls_download_plan_keeps_an_unchanged_variant_selection() {
+        let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, None, None);
+        let plan = hls_master_plan(HLS_RESELECTION_PREVIEW, &source)
+            .expect("unchanged master keeps the selection");
+        assert_eq!(
+            plan.video_url.as_str(),
+            "https://cdn.example.test/video/1080.m3u8"
+        );
+    }
+
+    #[test]
+    fn hls_selection_hint_survives_queue_serialization() {
+        let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, Some(0), Some(0));
+        let encoded = serde_json::to_value(&source).expect("serialize selected HLS source");
+        let restored: ManifestSource =
+            serde_json::from_value(encoded).expect("restore selected HLS source");
+        assert!(restored.hls_selection.is_some());
+        assert_eq!(restored.hls_selection, source.hls_selection);
+    }
+
+    #[test]
+    fn hls_download_plan_falls_back_to_the_closest_variant_at_or_below() {
+        let fresh = br##"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=2560x1440,CODECS="avc1.640032,mp4a.40.2"
+video/1440.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,CODECS="avc1.4D401F,mp4a.40.2"
+video/720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x480,CODECS="avc1.4D401E,mp4a.40.2"
+video/480.m3u8
+"##;
+        let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, None, None);
+        let plan = hls_master_plan(fresh, &source)
+            .expect("a removed 1080p variant re-selects the closest 720p");
+        assert_eq!(
+            plan.video_url.as_str(),
+            "https://cdn.example.test/video/720.m3u8",
+            "1440p is above the previewed height and must not be chosen"
+        );
+    }
+
+    #[test]
+    fn hls_download_plan_reidentifies_a_variant_with_changed_attributes() {
+        let fresh = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="subs/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6500000,RESOLUTION=1920x1080,AUDIO="audio",SUBTITLES="subs",CODECS="avc1.64002A,mp4a.40.2"
+video/1080-refreshed.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,AUDIO="audio",SUBTITLES="subs",CODECS="avc1.4D401F,mp4a.40.2"
+video/720.m3u8
+"##;
+        let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, None, None);
+        let plan = hls_master_plan(fresh, &source)
+            .expect("same resolution, codec family and groups re-identify the variant");
+        assert_eq!(
+            plan.video_url.as_str(),
+            "https://cdn.example.test/video/1080-refreshed.m3u8"
+        );
+    }
+
+    #[test]
+    fn hls_download_plan_prefers_the_previewed_codec_family_at_equal_height() {
+        let fresh = br##"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,CODECS="hvc1.1.6.L120.B0,mp4a.40.2"
+video/1080-hevc.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
+video/1080-h264.m3u8
+"##;
+        let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, None, None);
+        let plan = hls_master_plan(fresh, &source)
+            .expect("equal-height variants prefer the previewed codec family");
+        assert_eq!(
+            plan.video_url.as_str(),
+            "https://cdn.example.test/video/1080-h264.m3u8"
+        );
+    }
+
+    #[test]
+    fn hls_download_plan_reidentifies_an_audio_rendition_with_changed_attributes() {
+        let fresh = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en-US",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en-refreshed.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,AUDIO="audio",CODECS="avc1.640028,mp4a.40.2"
+video/1080.m3u8
+"##;
+        let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, Some(0), None);
+        let plan = hls_master_plan(fresh, &source)
+            .expect("group, name and language primary subtag re-identify the audio");
+        assert_eq!(
+            plan.audio_url.expect("audio rendition").as_str(),
+            "https://cdn.example.test/audio/en-refreshed.m3u8"
+        );
+    }
+
+    #[test]
+    fn hls_download_plan_rejects_a_genuinely_absent_audio_rendition() {
+        let fresh = br##"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,AUDIO="audio",CODECS="avc1.640028,mp4a.40.2"
+video/1080.m3u8
+"##;
+        let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, Some(0), None);
+        let error = hls_master_plan(fresh, &source).expect_err("removed audio must fail");
+        assert!(
+            error.contains("audio rendition is no longer available"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn hls_download_plan_never_substitutes_another_audio_group() {
+        let fresh = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-en",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-fr",NAME="French",LANGUAGE="fr",DEFAULT=YES,AUTOSELECT=YES,URI="audio/fr.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,AUDIO="audio-fr",CODECS="avc1.640028,mp4a.40.2"
+video/1080.m3u8
+"##;
+        let preview = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-en",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-fr",NAME="French",LANGUAGE="fr",DEFAULT=YES,AUTOSELECT=YES,URI="audio/fr.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,AUDIO="audio-en",CODECS="avc1.640028,mp4a.40.2"
+video/1080.m3u8
+"##;
+        let source = selected_hls_source(preview, 0, Some(0), None);
+        let error =
+            hls_master_plan(fresh, &source).expect_err("another audio group must not be used");
+        assert!(
+            error.contains("audio rendition is no longer available"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn hls_download_plan_rejects_a_genuinely_absent_subtitle_rendition() {
+        let fresh = br##"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,SUBTITLES="subs",CODECS="avc1.640028,mp4a.40.2"
+video/1080.m3u8
+"##;
+        let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, None, Some(0));
+        let error = hls_master_plan(fresh, &source).expect_err("removed subtitle must fail");
+        assert!(
+            error.contains("subtitle rendition is no longer available"),
+            "{error}"
+        );
     }
 }

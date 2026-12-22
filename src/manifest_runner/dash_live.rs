@@ -1599,6 +1599,7 @@ pub(super) async fn run_live_dash_tracks(
                     .map(crate::media_types::ManifestAudioKey::from),
                 subtitle_key: None,
                 subtitle_language: None,
+                hls_selection: None,
             },
             guarded_child_hosts,
         )

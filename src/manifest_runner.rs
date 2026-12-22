@@ -10316,6 +10316,7 @@ segment-2.ts
                 audio_key: None,
                 subtitle_key: with_native_subtitle.then(|| "hls-subtitle-fixture".into()),
                 subtitle_language: with_native_subtitle.then(|| "de-DE".to_string()),
+                hls_selection: None,
             },
             referer: None,
             dest: destination.clone(),
@@ -11073,6 +11074,7 @@ segment-2.ts
                 audio_key: None,
                 subtitle_key: None,
                 subtitle_language: None,
+                hls_selection: None,
             },
             dest: destination.clone(),
             proxy: None,
@@ -11487,6 +11489,7 @@ segment-2.ts
                 audio_key: Some("hls-audio".into()),
                 subtitle_key: None,
                 subtitle_language: None,
+                hls_selection: None,
             },
             dest: destination.clone(),
             proxy: None,
@@ -12252,6 +12255,7 @@ segment-2.m4s
             audio_key: Some(alternate_audio_key.into()),
             subtitle_key: None,
             subtitle_language: None,
+            hls_selection: None,
         };
         let mut selected_hosts = crate::download_net::PublicResolutionSet::default();
         let selected = resolve_tracks_with_fallback(
@@ -12283,6 +12287,7 @@ segment-2.m4s
             audio_key: None,
             subtitle_key: None,
             ..selected_source
+            hls_selection: None,
         };
         let mut automatic_hosts = crate::download_net::PublicResolutionSet::default();
         let automatic = resolve_tracks_with_fallback(
@@ -12358,6 +12363,7 @@ segment-2.m4s
             audio_key: None,
             subtitle_key: None,
             subtitle_language: None,
+            hls_selection: None,
         };
         let client = reqwest::Client::new();
         let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
@@ -12473,6 +12479,7 @@ segment-2.m4s
                 audio_key: None,
                 subtitle_key: None,
                 subtitle_language: None,
+                hls_selection: None,
             },
             referer: None,
             dest: PathBuf::new(),
@@ -12505,6 +12512,7 @@ segment-2.m4s
                 audio_key: None,
                 subtitle_key: None,
                 subtitle_language: None,
+                hls_selection: None,
             },
             referer: None,
             dest: PathBuf::new(),

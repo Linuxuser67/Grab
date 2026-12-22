@@ -3434,6 +3434,7 @@ mod manifest_fallback_terminal_tests {
                         audio_key: None,
                         subtitle_key: None,
                         subtitle_language: None,
+                        hls_selection: None,
                     },
                 },
             );

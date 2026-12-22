@@ -497,7 +497,8 @@ impl DashManifestPlan {
                 }
                 if index_range.is_some() && status != reqwest::StatusCode::PARTIAL_CONTENT {
                     return Err(SegmentIndexError::Unsupported(
-                        "The DASH segment index server ignored the requested byte range".to_string(),
+                        "The DASH segment index server ignored the requested byte range"
+                            .to_string(),
                     ));
                 }
                 let bytes = tokio::time::timeout_at(
@@ -6219,12 +6220,8 @@ mod tests {
         let mut full_file = vec![0_u8; usize::try_from(offset).expect("file offset")];
         full_file.extend_from_slice(&index);
         full_file.resize(456, 0);
-        let (server_base, server) = serve_index_response(
-            full_file,
-            format!("bytes={offset}-{last}"),
-            "200 OK",
-        )
-        .await;
+        let (server_base, server) =
+            serve_index_response(full_file, format!("bytes={offset}-{last}"), "200 OK").await;
 
         let body = format!(
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="{offset}-{last}"/></Representation></AdaptationSet></Period></MPD>"#

@@ -262,7 +262,7 @@ pub(crate) enum ManifestTransportPolicy {
 }
 
 impl ManifestTransportPolicy {
-    fn accepts_url(self, url: &Url) -> bool {
+    pub(crate) fn accepts_url(self, url: &Url) -> bool {
         let expected_scheme = match self {
             Self::HttpsOnly => "https",
             #[cfg(test)]
@@ -1278,6 +1278,26 @@ async fn lookup_with_client_policy(
                     "The DASH manifest is not valid UTF-8: {error}"
                 ))
             })?;
+            // Merge xlinked Period/AdaptationSet elements before every other
+            // pass sees the document; the header-free client keeps the source
+            // page's referer away from the linked host.
+            let body = match crate::manifest::dash::resolve_xlinks(
+                source_header_fallback.unwrap_or(client),
+                transport_policy,
+                final_url.as_str(),
+                body,
+            )
+            .await
+            {
+                Ok(Some(merged)) => merged,
+                Ok(None) => body.to_string(),
+                Err(error) => {
+                    return Err(ManifestIntakeError::Unsupported(format!(
+                        "The DASH presentation is not supported: {error}"
+                    )));
+                }
+            };
+            let body = body.as_str();
             let server_now = resolve_network_utc_timing(client, body, server_now).await;
             let mut plan =
                 crate::manifest::dash::parse_dash_manifest_at(final_url.as_str(), body, server_now)

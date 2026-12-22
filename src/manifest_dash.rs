@@ -618,6 +618,203 @@ pub(crate) fn network_utc_timing(body: &str) -> Option<broadcast_dash::UtcTiming
     })
 }
 
+/// Maximum xlink merge depth: a linked document may itself link.
+const MAX_XLINK_DEPTH: u8 = 4;
+/// Maximum linked documents fetched for one manifest.
+const MAX_XLINK_LINKS: usize = 16;
+/// Aggregate budget for resolving xlinks during one lookup: linked fetches
+/// must not stall the Add card.
+const XLINK_BUDGET: Duration = Duration::from_secs(5);
+/// The DASH xlink that removes the linking element instead of fetching it.
+const XLINK_RESOLVE_TO_ZERO: &str = "urn:mpeg:dash:resolve-to-zero:2013";
+
+struct XlinkBudget {
+    deadline: tokio::time::Instant,
+    bytes: usize,
+    links: usize,
+    resolved: bool,
+}
+
+/// Resolve `xlink:href` on Period and AdaptationSet elements by fetching the
+/// linked MPD fragments through the guarded client and merging them into the
+/// document.
+///
+/// Returns `None` when the document links nothing (the caller keeps the
+/// original bytes) and the merged XML otherwise. Depth, link count, bytes and
+/// one deadline bound the whole merge; any failure keeps the presentation on
+/// fallback instead of guessing.
+pub(crate) async fn resolve_xlinks(
+    client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    if !body.contains("xlink:") {
+        return Ok(None);
+    }
+    let manifest_url = parse_manifest_url(manifest_url)?;
+    let mut mpd = broadcast_dash::Mpd::parse_with(body.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)?;
+    let mut budget = XlinkBudget {
+        deadline: tokio::time::Instant::now() + XLINK_BUDGET,
+        bytes: 0,
+        links: 0,
+        resolved: false,
+    };
+    resolve_mpd_xlinks(
+        client,
+        transport_policy,
+        &manifest_url,
+        &mut mpd,
+        0,
+        &mut budget,
+    )
+    .await?;
+    if !budget.resolved {
+        return Ok(None);
+    }
+    mpd.to_xml().map(Some).map_err(|_| DashError::Parse)
+}
+
+async fn resolve_mpd_xlinks(
+    client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    manifest_url: &Url,
+    mpd: &mut broadcast_dash::Mpd,
+    depth: u8,
+    budget: &mut XlinkBudget,
+) -> Result<(), DashError> {
+    if depth > MAX_XLINK_DEPTH {
+        return Err(DashError::UnsupportedAddressing);
+    }
+
+    // A linked Period replaces its placeholder (or disappears for
+    // resolve-to-zero); linked documents may link again.
+    let mut periods = std::mem::take(&mut mpd.periods);
+    let mut resolved_periods = Vec::with_capacity(periods.len());
+    for mut period in periods.drain(..) {
+        let Some(xlink) = period.xlink.take() else {
+            resolved_periods.push(period);
+            continue;
+        };
+        budget.resolved = true;
+        if xlink.href == XLINK_RESOLVE_TO_ZERO {
+            continue;
+        }
+        let mut linked = fetch_xlink_document(
+            client,
+            transport_policy,
+            manifest_url,
+            &xlink.href,
+            budget,
+        )
+        .await?;
+        resolve_mpd_xlinks(
+            client,
+            transport_policy,
+            manifest_url,
+            &mut linked,
+            depth + 1,
+            budget,
+        )
+        .await?;
+        if linked.periods.is_empty() {
+            return Err(DashError::UnsupportedAddressing);
+        }
+        resolved_periods.extend(linked.periods);
+    }
+    mpd.periods = resolved_periods;
+
+    for period in &mut mpd.periods {
+        let mut adaptations = std::mem::take(&mut period.adaptation_sets);
+        let mut resolved_adaptations = Vec::with_capacity(adaptations.len());
+        for mut adaptation in adaptations.drain(..) {
+            let Some(xlink) = adaptation.xlink.take() else {
+                resolved_adaptations.push(adaptation);
+                continue;
+            };
+            budget.resolved = true;
+            if xlink.href == XLINK_RESOLVE_TO_ZERO {
+                continue;
+            }
+            let mut linked = fetch_xlink_document(
+                client,
+                transport_policy,
+                manifest_url,
+                &xlink.href,
+                budget,
+            )
+            .await?;
+            resolve_mpd_xlinks(
+                client,
+                transport_policy,
+                manifest_url,
+                &mut linked,
+                depth + 1,
+                budget,
+            )
+            .await?;
+            let linked_adaptations: Vec<_> = linked
+                .periods
+                .into_iter()
+                .flat_map(|period| period.adaptation_sets)
+                .collect();
+            if linked_adaptations.is_empty() {
+                return Err(DashError::UnsupportedAddressing);
+            }
+            resolved_adaptations.extend(linked_adaptations);
+        }
+        period.adaptation_sets = resolved_adaptations;
+    }
+    Ok(())
+}
+
+async fn fetch_xlink_document(
+    client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    manifest_url: &Url,
+    href: &str,
+    budget: &mut XlinkBudget,
+) -> Result<broadcast_dash::Mpd, DashError> {
+    budget.links = budget
+        .links
+        .checked_add(1)
+        .filter(|links| *links <= MAX_XLINK_LINKS)
+        .ok_or(DashError::LimitExceeded)?;
+    let url = manifest_url
+        .join(href)
+        .map_err(|_| DashError::UnsupportedAddressing)?;
+    if !transport_policy.accepts_url(&url) {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let remaining = budget
+        .deadline
+        .checked_duration_since(tokio::time::Instant::now())
+        .ok_or(DashError::UnsupportedAddressing)?;
+    let response = client
+        .get(url)
+        .timeout(remaining)
+        .send()
+        .await
+        .map_err(|_| DashError::UnsupportedAddressing)?;
+    if !response.status().is_success() {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let bytes = crate::manifest_intake::read_bounded_response_with_limit(
+        response,
+        MAX_MANIFEST_BYTES,
+        "linked DASH element",
+    )
+    .await
+    .map_err(|_| DashError::UnsupportedAddressing)?;
+    budget.bytes = budget
+        .bytes
+        .checked_add(bytes.len())
+        .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES)
+        .ok_or(DashError::LimitExceeded)?;
+    broadcast_dash::Mpd::parse_with(&bytes, &dash_parse_limits()).map_err(|_| DashError::Parse)
+}
+
 #[cfg(test)]
 /// Test-facing wrapper around `parse_dash_manifest_at` using the current time.
 pub(crate) fn parse_dash_manifest(
@@ -4852,6 +5049,84 @@ mod tests {
             Ok(()) => panic!("a stalled index request must not complete"),
         }
         server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xlinked_period_is_merged_before_planning() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind xlink fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept xlink request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read xlink request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let linked = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/dash+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{linked}",
+                linked.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write linked MPD");
+        });
+
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="http://{address}/period.mpd" xlink:actuate="onLoad"/></MPD>"#
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local xlink client");
+        let merged = resolve_xlinks(
+            &client,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("resolve the xlinked period")
+        .expect("a resolved link returns the merged document");
+        server.await.expect("xlink fixture task");
+
+        let manifest = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
+            .expect("the merged MPD parses");
+        assert_eq!(manifest.video_representations.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xlink_resolve_to_zero_removes_the_period() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="urn:mpeg:dash:resolve-to-zero:2013"/></MPD>"#;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local xlink client");
+
+        let merged = resolve_xlinks(
+            &client,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            body,
+        )
+        .await
+        .expect("resolve-to-zero needs no request")
+        .expect("a removed period counts as resolved");
+
+        assert!(
+            !merged.contains("<Period"),
+            "the placeholder period is removed: {merged}"
+        );
     }
 
     #[test]

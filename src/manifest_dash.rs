@@ -6463,8 +6463,8 @@ mod tests {
         let plan = parse_dash_manifest(BASE_URL, body)
             .expect("SegmentBase with a WebM base URL should parse");
         let video = plan.video_representations.first().expect("video track");
-        let resources = plan_dash_representation(&plan, &video.key)
-            .expect("WebM SegmentBase should expand");
+        let resources =
+            plan_dash_representation(&plan, &video.key).expect("WebM SegmentBase should expand");
         assert_eq!(resources.resources.len(), 1);
         assert_eq!(
             resources.resources[0].url.as_str(),

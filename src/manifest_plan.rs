@@ -1714,8 +1714,7 @@ video/720.m3u8
             body,
         )
         .expect("static WebM DASH presentation");
-        let video_key =
-            ManifestRepresentationKey::from(dash.video_representations[0].key.clone());
+        let video_key = ManifestRepresentationKey::from(dash.video_representations[0].key.clone());
         let audio_key = ManifestAudioKey::from(dash.audio_representations[0].key.clone());
         let lookup = ManifestLookup {
             source_url: "https://cdn.example.test/manifest.mpd".to_string(),

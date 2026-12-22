@@ -595,7 +595,10 @@ fn dash_tracks_require_mkv(tracks: &Tracks, output: ManifestContainer) -> bool {
     }
     match tracks {
         Tracks::Dash { video, audio, .. } => {
-            video.is_webm() || audio.as_deref().is_some_and(DashRepresentationPlan::is_webm)
+            video.is_webm()
+                || audio
+                    .as_deref()
+                    .is_some_and(DashRepresentationPlan::is_webm)
         }
         Tracks::Hls { .. } | Tracks::DashLiveOffline { .. } => false,
     }
@@ -8691,8 +8694,14 @@ printf '11.400000000\n'
         assert_eq!(plain_ts.output_container(), Some(ManifestContainer::Ts));
         assert_eq!(fmp4.output_container(), Some(ManifestContainer::Mp4));
         assert_eq!(packed_aac.output_container(), None);
-        assert_eq!(destination_part_demuxer(TrackKind::Video, None, None), "mov");
-        assert_eq!(destination_part_demuxer(TrackKind::Audio, None, None), "mov");
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Video, None, None),
+            "mov"
+        );
+        assert_eq!(
+            destination_part_demuxer(TrackKind::Audio, None, None),
+            "mov"
+        );
         assert_eq!(
             destination_part_demuxer(TrackKind::Video, Some(&plain_ts), None),
             "mpegts"

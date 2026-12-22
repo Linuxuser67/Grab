@@ -1342,6 +1342,12 @@ async fn probe_first_hls_segment(
 ) -> Option<crate::manifest::MediaProbeInfo> {
     const PROBE_BUDGET: Duration = Duration::from_secs(10);
 
+    // A live window's first segment rotates away before playback starts, so
+    // probing it cannot describe what will be downloaded; it would only delay
+    // the Add card.
+    if plan.is_live {
+        return None;
+    }
     let deadline = Instant::now().checked_add(PROBE_BUDGET)?;
     let segment = plan.local_playlist().segments.first()?;
     let segment_keys = crate::manifest::resolved_hls_segment_keys(plan.local_playlist()).ok()?;
@@ -2799,6 +2805,69 @@ video.m3u8
             "retries must consume the lookup budget instead of extending it: {elapsed:?}"
         );
         server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn live_playlist_lookup_skips_the_media_probe() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind probe-skip fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let contacts = Arc::new(AtomicUsize::new(0));
+        let server_contacts = Arc::clone(&contacts);
+        let server = tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        return;
+                    };
+                    server_contacts.fetch_add(1, Ordering::Relaxed);
+                    let mut request = [0_u8; 1024];
+                    let _ = socket.read(&mut request).await;
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 188\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = socket.write_all(&[0x47_u8; 188]).await;
+                }
+            })
+            .await;
+        });
+
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:4,\nhttp://{address}/live.ts\n"
+        );
+        let plan = crate::manifest::plan_hls_media_playlist(
+            "https://origin.example.test/live.m3u8",
+            body.as_bytes(),
+        )
+        .expect("plan live probe fixture");
+        assert!(plan.is_live, "fixture is a live window");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local probe client");
+
+        let probed = probe_first_hls_segment(
+            &client,
+            None,
+            ManifestTransportPolicy::HttpFixture,
+            &plan,
+        )
+        .await;
+
+        assert!(probed.is_none());
+        server.await.expect("probe-skip fixture task");
+        assert_eq!(
+            contacts.load(Ordering::Relaxed),
+            0,
+            "a live playlist must not download a segment just to probe it"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

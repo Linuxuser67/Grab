@@ -2495,7 +2495,9 @@ fn effective_list(
                         .ok_or(DashError::UnsupportedAddressing)?;
                     let index = u64::try_from(index).map_err(|_| DashError::InvalidSegment)?;
                     (
-                        index.checked_mul(duration).ok_or(DashError::InvalidSegment)?,
+                        index
+                            .checked_mul(duration)
+                            .ok_or(DashError::InvalidSegment)?,
                         duration,
                     )
                 }

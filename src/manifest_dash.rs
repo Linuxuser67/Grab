@@ -7187,8 +7187,8 @@ mod tests {
     </AdaptationSet>
   </Period>
 </MPD>"#;
-        let plan = parse_dash_manifest(BASE_URL, body)
-            .expect("offset and timescale mapping parses");
+        let plan =
+            parse_dash_manifest(BASE_URL, body).expect("offset and timescale mapping parses");
         assert_eq!(
             plan.chapters.len(),
             1,

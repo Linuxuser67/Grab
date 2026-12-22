@@ -19,6 +19,7 @@ src/install_help.rs
 src/install_progress.rs
 src/main.rs
 src/manifest.rs
+src/manifest_dash.rs
 src/manifest_intake.rs
 src/manifest_plan.rs
 src/manifest_runner.rs

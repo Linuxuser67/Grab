@@ -2,3 +2,9 @@
 # serial as well as the explicit CI invocation.
 [env]
 RUST_TEST_THREADS = { value = "1", force = true }
+
+[registry]
+# Supply-chain hardening: don't resolve crate versions published in the last
+# week, so a compromised release can be yanked before we pick it up
+# ("dependency cooldowns", RFC 3923; respected by Cargo 1.100+).
+global-min-publish-age = "7 days"

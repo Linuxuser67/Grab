@@ -7,18 +7,43 @@ use super::{DashError, parse_dash_manifest_at, plan_dash_representation};
 const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
 
 #[test]
-fn availability_time_offsets_must_be_finite_and_non_negative() {
+fn availability_time_offsets_are_finite_and_signed() {
+    let elapsed = Duration::from_secs(10);
+    let applied = |seconds: f64| {
+        super::low_latency::parse_availability_time_offset(seconds)
+            .map(|offset| offset.apply(elapsed))
+    };
+    assert_eq!(applied(30.0), Ok(Duration::from_secs(40)));
     assert_eq!(
-        super::low_latency::parse_availability_time_offset(30.0),
-        Ok(Duration::from_secs(30))
+        applied(300.001),
+        Ok(Duration::from_secs(10) + Duration::from_secs_f64(300.001))
     );
     assert_eq!(
-        super::low_latency::parse_availability_time_offset(300.001),
-        Ok(Duration::from_secs_f64(300.001))
+        applied(-1.0),
+        Ok(Duration::from_secs(9)),
+        "a negative offset makes the Segment available later"
     );
-    assert!(super::low_latency::parse_availability_time_offset(-1.0).is_err());
-    assert!(super::low_latency::parse_availability_time_offset(f64::INFINITY).is_err());
-    assert!(super::low_latency::parse_availability_time_offset(f64::MAX).is_err());
+    assert_eq!(
+        applied(-30.0),
+        Ok(Duration::ZERO),
+        "a negative offset beyond the elapsed time saturates"
+    );
+    let sum = super::low_latency::parse_availability_time_offset(2.0)
+        .and_then(|earlier| {
+            earlier.checked_add(super::low_latency::parse_availability_time_offset(-1.0)?)
+                .ok_or(DashError::UnsupportedAddressing)
+        })
+        .map(|offset| offset.apply(elapsed));
+    assert_eq!(
+        sum,
+        Ok(Duration::from_secs(11)),
+        "opposite offsets combine before being applied"
+    );
+    assert!(applied(f64::INFINITY).is_err());
+    assert!(applied(f64::NEG_INFINITY).is_err());
+    assert!(applied(f64::NAN).is_err());
+    assert!(applied(f64::MAX).is_err());
+    assert!(applied(-f64::MAX).is_err());
 }
 
 #[test]
@@ -173,6 +198,71 @@ fn dynamic_segment_template_uses_availability_offset_for_chunked_live_segment() 
 }
 
 #[test]
+fn negative_availability_offset_delays_the_segment_window() {
+    let body = dynamic_mpd(
+        r#"<SegmentTemplate duration="4" startNumber="1"
+                           initialization="init.mp4" media="seg-$Number$"
+                           availabilityTimeOffset="-1"
+                           availabilityTimeComplete="false"/>"#,
+        r#"timeShiftBufferDepth="PT20S""#,
+    );
+    let numbers = |manifest: &str| {
+        let manifest = parse_dash_manifest_at(
+            BASE_URL,
+            manifest,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(8),
+        )
+        .expect("a finite negative offset should parse");
+        let representation = &manifest.video_representations[0];
+        let plan = plan_dash_representation(&manifest, &representation.live_key)
+            .expect("incomplete segments are read with a bounded streaming read");
+        assert!(plan.low_latency);
+        plan.resources
+            .iter()
+            .filter_map(|resource| resource.segment_number)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        numbers(&body),
+        vec![1],
+        "at 8 s a -1 s offset moves the edge back to 7 s, excluding the segment ending at 8 s"
+    );
+    assert_eq!(
+        numbers(&body.replace("availabilityTimeOffset=\"-1\"", "availabilityTimeOffset=\"1\"")),
+        vec![1, 2],
+        "the same MPD with a positive offset includes the segment ending at 8 s"
+    );
+}
+
+#[test]
+fn incomplete_segment_without_availability_offset_uses_the_nominal_window() {
+    let body = dynamic_mpd(
+        r#"<SegmentTemplate duration="4" startNumber="1"
+                           initialization="init.mp4" media="seg-$Number$"
+                           availabilityTimeComplete="false"/>"#,
+        r#"timeShiftBufferDepth="PT20S""#,
+    );
+    let manifest = parse_dash_manifest_at(
+        BASE_URL,
+        &body,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(6),
+    )
+    .expect("an incomplete Segment may be advertised without an offset");
+    let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].live_key)
+        .expect("the bounded streaming read fetches the incomplete Segment");
+
+    assert!(plan.low_latency);
+    assert_eq!(
+        plan.resources
+            .iter()
+            .filter_map(|resource| resource.segment_number)
+            .collect::<Vec<_>>(),
+        vec![1],
+        "without an offset the availability edge stays at the nominal segment end"
+    );
+}
+
+#[test]
 fn dynamic_segment_template_without_availability_offset_keeps_complete_segment_window() {
     let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
      type="dynamic"
@@ -246,15 +336,34 @@ fn dynamic_segment_template_inherits_and_bounds_availability_attributes() {
         "availabilityTimeOffset=\"2\"",
         "availabilityTimeOffset=\"0\"",
     );
-    assert_eq!(
+    let no_offset_manifest = parse_dash_manifest_at(
+        BASE_URL,
+        &no_offset,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(6),
+    )
+    .expect("an incomplete segment may be advertised without a positive offset");
+    assert!(
+        plan_dash_representation(
+            &no_offset_manifest,
+            &no_offset_manifest.video_representations[0].live_key,
+        )
+        .expect("the bounded streaming read fetches incomplete segments")
+        .low_latency,
+        "availabilityTimeComplete=false stays an incomplete Segment"
+    );
+
+    let negative_offset = inherited.replace(
+        "availabilityTimeOffset=\"2\"",
+        "availabilityTimeOffset=\"-1\"",
+    );
+    assert!(
         parse_dash_manifest_at(
             BASE_URL,
-            &no_offset,
+            &negative_offset,
             SystemTime::UNIX_EPOCH + Duration::from_secs(6),
         )
-        .err(),
-        Some(DashError::UnsupportedAddressing),
-        "an incomplete segment must advertise a positive availability offset"
+        .is_ok(),
+        "a negative offset is bounded and keeps the Segment incomplete"
     );
 
     let over_segment_offset = inherited.replace(

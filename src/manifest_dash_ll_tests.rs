@@ -546,11 +546,9 @@ fn low_latency_plan_keeps_the_availability_window_across_containers() {
     let application_body = mp4_body.replace("video/mp4", "application/mp4");
     let application = parse_dash_manifest_at(BASE_URL, &application_body, dynamic_test_clock(120))
         .expect("the ISO BMFF application/mp4 MIME should parse");
-    let application_plan = plan_dash_representation(
-        &application,
-        &application.video_representations[0].live_key,
-    )
-    .expect("application/mp4 LL-DASH should expand");
+    let application_plan =
+        plan_dash_representation(&application, &application.video_representations[0].live_key)
+            .expect("application/mp4 LL-DASH should expand");
     assert!(!application_plan.is_webm());
     assert!(application_plan.low_latency);
     assert_eq!(

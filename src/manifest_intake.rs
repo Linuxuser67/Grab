@@ -5671,7 +5671,7 @@ mod shared_manifest_url_fixture_tests {
     #[test]
     fn native_intake_matches_the_shared_extension_url_fixture() {
         let fixture: Fixture = serde_json::from_str(include_str!(
-            "../tests/fixtures/manifest-url-candidates.json"
+            "../test/fixtures/manifest-url-candidates.json"
         ))
         .expect("shared URL fixture parses");
         assert_eq!(fixture.version, 1);

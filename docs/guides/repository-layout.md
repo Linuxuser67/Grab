@@ -9,6 +9,8 @@ Grab/
                 file becomes a directory module (download/, manifest_runner/)
   tests/      → integration tests, their fixtures (tests/fixtures/) and the
                 local test servers
+  test/       → only the URL-candidates fixture shared with the browser
+                extension: its CI fetches this exact path from main
   data/       → everything installed with the app: icons, GSettings schema,
                 desktop/metainfo, licenses, AppData screenshots
   po/         → translations (gettext)
@@ -25,7 +27,10 @@ Grab/
   directory module. Architecture and coupling are guarded by
   `.sentrux/rules.toml`; don't pre-create folders for a domain of one file.
 - **Test support** (fixture manifest, fake server) → `tests/`, fixtures in
-  `tests/fixtures/` with attribution in its README.
+  `tests/fixtures/` with attribution in its README. The one exception is
+  `test/fixtures/manifest-url-candidates.json`: it is a cross-repo interface
+  (the extension's CI downloads it from this path), so it is not moved
+  without changing the extension in the same release.
 - **Anything shipped or installed** → `data/` (and wire it in `data/meson.build`).
 - **Anything a human reads** → `docs/`, by the question it answers:
   `adr/` (why), `guides/` (how), `roadmap/` (what's next).
@@ -50,5 +55,6 @@ Grab/
   depth rule: the consumer dictates their shape.
 - Migration is freeze-and-drain, not big-bang: a folder moves when it is
   touched for another reason. This document was written with the one-time
-  `test/` → `tests/` and root `screenshots/` → `docs/screenshots/`
-  consolidations; nothing else moves without such a reason.
+  root `screenshots/` → `docs/screenshots/` consolidation and the
+  `tests/fixtures/` filing of the DASH fixtures; nothing else moves without
+  such a reason.

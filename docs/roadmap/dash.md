@@ -16,7 +16,8 @@ is introduced.
   availability offsets), `SegmentList` (static; dynamic with
   `SegmentTimeline`, `@duration`, `@startNumber`, `presentationTimeOffset` and
   `@r` repeats), and `SegmentBase` (plain whole-file and indexed `SIDX`
-  expansion), including byte ranges and initialization maps.
+  expansion from an inline `indexRange` or a separate `RepresentationIndex`),
+  including byte ranges and initialization maps.
 - **Selection**: video/audio/subtitle identities, roles, labels, language,
   essential properties, trick-mode filtering, default audio/subtitle flags, and
   inherited `RequestParam` query parameters.
@@ -49,8 +50,7 @@ guessing.
 
 ### 2. Index addressing completion
 
-- `RepresentationIndex` (`SegmentTemplate@index`, `SegmentBase@representationIndex`)
-  through the existing `SIDX` expansion.
+- `SegmentTemplate@index` through the existing `SIDX` expansion.
 - `BaseURL@byteRange` as a whole-file ranged resource.
 
 Acceptance: ranged index requests validate `Content-Range` like every other

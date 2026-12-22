@@ -306,7 +306,10 @@ impl DashRepresentationSource {
                         .iter()
                         .any(|segment| resource_reference_has_query(&self.base_url, &segment.media))
             }
-            DashAddressing::Base(_) => false,
+            DashAddressing::Base(base) => match &base.representation_index {
+                Some(index) => resource_reference_has_query(&self.base_url, &index.source_url),
+                None => false,
+            },
         }
     }
 }
@@ -368,8 +371,9 @@ pub(crate) enum SegmentIndexError {
 }
 
 impl DashManifestPlan {
-    /// Fetch each indexed `SegmentBase`'s index once and expand it into media
-    /// byte ranges. The request is bounded and uses the caller's guarded
+    /// Fetch each indexed `SegmentBase`'s index once, from the media file's
+    /// `indexRange` or a separate `RepresentationIndex`, and expand it into
+    /// media byte ranges. The request is bounded and uses the caller's guarded
     /// client; nested indexes stay unsupported.
     pub(crate) async fn expand_segment_indexes(
         &mut self,
@@ -395,39 +399,69 @@ impl DashManifestPlan {
                 let DashAddressing::Base(base) = &mut representation.source.addressing else {
                     continue;
                 };
-                let Some(index_range) = base.index_range else {
-                    continue;
+                // A RepresentationIndex names the index resource itself; the
+                // inline indexRange remains the address inside the media file.
+                let (index_url, index_range) = match &base.representation_index {
+                    Some(representation_index) => {
+                        let index_url = representation
+                            .source
+                            .base_url
+                            .join(&representation_index.source_url)
+                            .map_err(|_| {
+                                SegmentIndexError::Unsupported(
+                                    "The DASH segment index URL is invalid".to_string(),
+                                )
+                            })?;
+                        // An index that is the media file itself still uses the
+                        // inline range when RepresentationIndex states none.
+                        let index_range = representation_index.range.or_else(|| {
+                            (index_url == representation.source.base_url)
+                                .then_some(base.index_range)
+                                .flatten()
+                        });
+                        (index_url, index_range)
+                    }
+                    None => match base.index_range {
+                        Some(index_range) => {
+                            (representation.source.base_url.clone(), Some(index_range))
+                        }
+                        None => continue,
+                    },
                 };
-                let end = index_range
-                    .offset
-                    .checked_add(index_range.length)
-                    .and_then(|end| end.checked_sub(1))
-                    .ok_or_else(|| {
-                        SegmentIndexError::Unsupported(
-                            "The DASH segment index range is invalid".to_string(),
-                        )
-                    })?;
-                let response = tokio::time::timeout_at(
-                    deadline,
-                    client
-                        .get(representation.source.base_url.clone())
-                        .header(
+                let mut request = client.get(index_url);
+                // Expand the SIDX as if its bytes sat at `index_start` in the
+                // representation byte space; a whole external index starts at 0.
+                let index_start = match index_range {
+                    Some(index_range) => {
+                        let end = index_range
+                            .offset
+                            .checked_add(index_range.length)
+                            .and_then(|end| end.checked_sub(1))
+                            .ok_or_else(|| {
+                                SegmentIndexError::Unsupported(
+                                    "The DASH segment index range is invalid".to_string(),
+                                )
+                            })?;
+                        request = request.header(
                             reqwest::header::RANGE,
                             format!("bytes={}-{end}", index_range.offset),
+                        );
+                        index_range.offset
+                    }
+                    None => 0,
+                };
+                let response = tokio::time::timeout_at(deadline, request.send())
+                    .await
+                    .map_err(|_| {
+                        SegmentIndexError::Fetch(
+                            "Timed out fetching the DASH segment index".to_string(),
                         )
-                        .send(),
-                )
-                .await
-                .map_err(|_| {
-                    SegmentIndexError::Fetch(
-                        "Timed out fetching the DASH segment index".to_string(),
-                    )
-                })?
-                .map_err(|error| {
-                    SegmentIndexError::Fetch(format!(
-                        "Could not fetch the DASH segment index: {error}"
-                    ))
-                })?;
+                    })?
+                    .map_err(|error| {
+                        SegmentIndexError::Fetch(format!(
+                            "Could not fetch the DASH segment index: {error}"
+                        ))
+                    })?;
                 if !response.status().is_success() {
                     return Err(SegmentIndexError::Unsupported(
                         "The DASH segment index request failed".to_string(),
@@ -445,8 +479,13 @@ impl DashManifestPlan {
                 .map_err(|_| {
                     SegmentIndexError::Fetch("Timed out reading the DASH segment index".to_string())
                 })?
-                .map_err(|error| SegmentIndexError::Fetch(error.to_string()))?;
-                base.indexed_ranges = media_ranges_from_sidx(&bytes, index_range.offset)
+                .map_err(|error| match error {
+                    crate::manifest_intake::ManifestIntakeError::Unsupported(message) => {
+                        SegmentIndexError::Unsupported(message)
+                    }
+                    other => SegmentIndexError::Fetch(other.to_string()),
+                })?;
+                base.indexed_ranges = media_ranges_from_sidx(&bytes, index_start)
                     .map_err(|error| SegmentIndexError::Unsupported(error.to_string()))?;
             }
         }
@@ -462,8 +501,19 @@ struct DashBase {
     initialization: Option<DashInitialization>,
     /// `indexRange` of the segment index inside the single media file.
     index_range: Option<ManifestByteRange>,
+    /// Separate `RepresentationIndex` resource carrying the segment index.
+    representation_index: Option<DashRepresentationIndex>,
     /// Media byte ranges expanded from the index at intake.
     indexed_ranges: Vec<ManifestByteRange>,
+}
+
+/// A separate `RepresentationIndex` index resource declared by `SegmentBase`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DashRepresentationIndex {
+    /// `@sourceURL`, relative to the representation BaseURL.
+    source_url: String,
+    /// `@range` of the SIDX inside the index resource; absent means the whole resource.
+    range: Option<ManifestByteRange>,
 }
 
 /// Cap on the references one segment index may expand into.
@@ -471,9 +521,10 @@ const MAX_SIDX_REFERENCES: usize = 100_000;
 
 /// Media byte ranges declared by one ISO BMFF segment index.
 ///
-/// `index_start` is the absolute offset of `index_bytes` in the media file;
-/// the first reference begins right after the sidx box plus its
-/// `first_offset` (ISO/IEC 14496-12 8.16.3). Nested indexes
+/// `index_start` is the absolute offset of `index_bytes` in the representation's
+/// byte space (the media file for an inline index, or the declared offset of a
+/// separate index resource); the first reference begins right after the sidx box
+/// plus its `first_offset` (ISO/IEC 14496-12 8.16.3). Nested indexes
 /// (`reference_type == 1`) are not expanded yet.
 fn media_ranges_from_sidx(
     index_bytes: &[u8],
@@ -831,9 +882,9 @@ pub(crate) fn parse_dash_manifest(
 /// Dynamic support is limited to HTTPS SegmentTemplate presentations with a
 /// finite MPD update interval. The bounded LL-DASH profile also accepts
 /// SegmentTemplate availability offsets and chunked, incomplete media responses.
-/// Static SegmentBase supports a single-file download without an index.
-/// Indexed SegmentBase (`indexRange`, `Initialization` children, and
-/// `RepresentationIndex`) remains on yt-dlp fallback. Single-file assets are
+/// Static SegmentBase supports whole-file downloads, an inline `indexRange`,
+/// `Initialization` children, and a separate `RepresentationIndex` resource,
+/// with SIDX indexes expanded at intake. Single-file assets are
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
 /// period-continuity signaling, stable adaptation/representation IDs, and contiguous timing.
 /// Static single-Period WebM is supported. DRM, XLink, adaptation-set
@@ -1219,6 +1270,7 @@ pub(crate) fn parse_dash_manifest_at(
                     period,
                     adaptation,
                     representation,
+                    &representation_base,
                     addressing_duration,
                     is_dynamic,
                     adaptation_metadata
@@ -2283,7 +2335,10 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
         None => 0,
     };
     match addressing {
-        DashAddressing::Base(_) => 0,
+        DashAddressing::Base(base) => base
+            .representation_index
+            .as_ref()
+            .map_or(0, |index| index.source_url.len()),
         DashAddressing::Template(template) => {
             let timeline = template.timeline.as_ref().map_or(0, |entries| {
                 entries
@@ -2322,6 +2377,7 @@ fn effective_addressing(
     period: &broadcast_dash::Period,
     adaptation: &broadcast_dash::AdaptationSet,
     representation: &broadcast_dash::Representation,
+    base_url: &Url,
     period_duration: Duration,
     is_dynamic: bool,
     segment_list_presentation_time_offset: u64,
@@ -2408,7 +2464,9 @@ fn effective_addressing(
                 segment_list_presentation_time_offset,
             )?)
         }
-        SegmentInfo::Base(base) => DashAddressing::Base(effective_base(base, is_dynamic)?),
+        SegmentInfo::Base(base) => {
+            DashAddressing::Base(effective_base(base, is_dynamic, base_url)?)
+        }
         // The enum is non-exhaustive: a future kind stays on fallback.
         _ => return Err(DashError::UnsupportedAddressing),
     };
@@ -2776,9 +2834,9 @@ fn effective_list(
 fn effective_base(
     base: broadcast_dash::model::BaseInfo,
     is_dynamic: bool,
+    base_url: &Url,
 ) -> Result<DashBase, DashError> {
     if is_dynamic
-        || base.representation_index.is_some()
         || base
             .availability_time_offset
             .is_some_and(|offset| offset != 0.0)
@@ -2788,6 +2846,28 @@ fn effective_base(
     {
         return Err(DashError::UnsupportedAddressing);
     }
+    let representation_index = base
+        .representation_index
+        .as_ref()
+        .map(|index| {
+            let source_url = index
+                .source_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|source_url| !source_url.is_empty())
+                .ok_or(DashError::UnsupportedAddressing)?;
+            if source_url.len() > MAX_TEMPLATE_STRING_BYTES {
+                return Err(DashError::InvalidSegment);
+            }
+            // Validate the scheme now; the stored reference stays relative so
+            // it keeps following the representation BaseURL.
+            let _ = resolve_resource(base_url, source_url)?;
+            Ok(DashRepresentationIndex {
+                source_url: source_url.to_owned(),
+                range: index.range.map(manifest_byte_range).transpose()?,
+            })
+        })
+        .transpose()?;
     let initialization = base
         .initialization
         .as_ref()
@@ -2832,7 +2912,23 @@ fn effective_base(
         presentation_time_offset: base.presentation_time_offset.unwrap_or(0),
         initialization,
         index_range,
+        representation_index,
         indexed_ranges: Vec::new(),
+    })
+}
+
+/// Convert a manifest byte range to a checked non-empty range.
+fn manifest_byte_range(
+    range: broadcast_dash::model::ByteRangeSpec,
+) -> Result<ManifestByteRange, DashError> {
+    let last = range.last.ok_or(DashError::UnsupportedAddressing)?;
+    let length = last
+        .checked_sub(range.first)
+        .and_then(|length| length.checked_add(1))
+        .ok_or(DashError::UnsupportedAddressing)?;
+    Ok(ManifestByteRange {
+        offset: range.first,
+        length,
     })
 }
 
@@ -3731,7 +3827,7 @@ fn expand_base(representation: &DashRepresentation) -> Result<Vec<DashResource>,
         });
     }
     if base.indexed_ranges.is_empty() {
-        if base.index_range.is_some() {
+        if base.index_range.is_some() || base.representation_index.is_some() {
             // The index is expanded by the intake fetcher; without it the
             // whole file would be fetched as one range-less resource.
             return Err(DashError::UnsupportedAddressing);
@@ -3990,7 +4086,7 @@ mod tests {
     }
 
     #[test]
-    fn indexed_segment_base_falls_back_to_yt_dlp() {
+    fn unexpanded_segment_base_index_falls_back_to_yt_dlp() {
         let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
   <BaseURL>media.mp4</BaseURL>
@@ -4024,10 +4120,58 @@ mod tests {
     </AdaptationSet>
   </Period>
 </MPD>"#;
+        let plan = parse_dash_manifest(BASE_URL, representation_index)
+            .expect("RepresentationIndex SegmentBase parses");
         assert_eq!(
-            parse_dash_manifest(BASE_URL, representation_index).err(),
+            plan_dash_representation(&plan, &plan.video_representations[0].key).err(),
+            Some(DashError::UnsupportedAddressing),
+            "a RepresentationIndex is also expanded at intake"
+        );
+    }
+
+    #[test]
+    fn rejects_representation_index_without_a_usable_source_url() {
+        for index in [
+            r#"<RepresentationIndex/>"#,
+            r#"<RepresentationIndex sourceURL=""/>"#,
+            r#"<RepresentationIndex sourceURL="   "/>"#,
+        ] {
+            let body = format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><BaseURL>media.mp4</BaseURL><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><SegmentBase>{index}</SegmentBase></Representation></AdaptationSet></Period></MPD>"#
+            );
+            assert_eq!(
+                parse_dash_manifest(BASE_URL, &body).err(),
+                Some(DashError::UnsupportedAddressing),
+                "{index}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_non_https_representation_index_source() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><BaseURL>media.mp4</BaseURL><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><SegmentBase><RepresentationIndex sourceURL="http://cdn.example.test/index.sidx"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#;
+        assert_eq!(
+            parse_dash_manifest(BASE_URL, body).err(),
             Some(DashError::UnsupportedAddressing)
         );
+    }
+
+    #[test]
+    fn rejects_malformed_representation_index_ranges() {
+        for (range, expected) in [
+            ("10-", DashError::UnsupportedAddressing),
+            // The typed parser already refuses last < first.
+            ("10-9", DashError::Parse),
+        ] {
+            let body = format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><BaseURL>media.mp4</BaseURL><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><SegmentBase><RepresentationIndex sourceURL="index.sidx" range="{range}"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#
+            );
+            assert_eq!(
+                parse_dash_manifest(BASE_URL, &body).err(),
+                Some(expected),
+                "range {range}"
+            );
+        }
     }
 
     #[test]
@@ -4992,6 +5136,144 @@ mod tests {
             panic!("fixture uses SegmentBase addressing");
         };
         let first = u64::try_from(index.len()).expect("index length") + 10;
+        let ranges: Vec<(u64, u64)> = base
+            .indexed_ranges
+            .iter()
+            .map(|range| (range.offset, range.length))
+            .collect();
+        assert_eq!(ranges, vec![(first, 100), (first + 100, 200)]);
+    }
+
+    /// Serve one index request on loopback, asserting the expected `Range`
+    /// header (`None` means the request must not be ranged).
+    async fn serve_index_once(
+        index: Vec<u8>,
+        expected_range: Option<String>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind external index fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept index request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read index request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            assert!(
+                request.starts_with("get /index.sidx "),
+                "the index must be fetched from its declared URL: {request}"
+            );
+            match &expected_range {
+                Some(range) => assert!(
+                    request.contains(&format!("range: {range}")),
+                    "the external index request must carry {range}: {request}"
+                ),
+                None => assert!(
+                    !request.contains("range:"),
+                    "a whole external index must not be ranged: {request}"
+                ),
+            }
+            let status = if expected_range.is_some() {
+                "206 Partial Content"
+            } else {
+                "200 OK"
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                index.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write index headers");
+            socket
+                .write_all(&index)
+                .await
+                .expect("write index body");
+        });
+        (format!("http://{address}/"), server)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn representation_index_expansion_fetches_the_index_resource() {
+        let index = sidx_box(10, &[(100, 4), (200, 4)]);
+        let (server_base, server) = serve_index_once(index.clone(), None).await;
+
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase><RepresentationIndex sourceURL="index.sidx"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#;
+        let mut plan =
+            parse_dash_manifest(BASE_URL, body).expect("RepresentationIndex SegmentBase plan");
+        // The parser requires HTTPS; the loopback fixture serves plain HTTP.
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("{server_base}video.mp4")).expect("loopback base URL");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local index client");
+
+        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .await
+            .expect("expand the external segment index");
+        server.await.expect("external index fixture task");
+
+        let DashAddressing::Base(base) = &plan.video_representations[0].source.addressing else {
+            panic!("fixture uses SegmentBase addressing");
+        };
+        let first = u64::try_from(index.len()).expect("index length") + 10;
+        let ranges: Vec<(u64, u64)> = base
+            .indexed_ranges
+            .iter()
+            .map(|range| (range.offset, range.length))
+            .collect();
+        assert_eq!(ranges, vec![(first, 100), (first + 100, 200)]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn representation_index_expansion_honours_the_declared_range() {
+        let index = sidx_box(10, &[(100, 4), (200, 4)]);
+        let index_length = u64::try_from(index.len()).expect("index length");
+        let offset = 20_u64;
+        let last = offset
+            .checked_add(index_length)
+            .and_then(|end| end.checked_sub(1))
+            .expect("ranged index end");
+        let (server_base, server) =
+            serve_index_once(index.clone(), Some(format!("bytes={offset}-{last}"))).await;
+
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase><RepresentationIndex sourceURL="index.sidx" range="{offset}-{last}"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#
+        );
+        let mut plan =
+            parse_dash_manifest(BASE_URL, &body).expect("ranged RepresentationIndex plan");
+        // The parser requires HTTPS; the loopback fixture serves plain HTTP.
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("{server_base}video.mp4")).expect("loopback base URL");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local index client");
+
+        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .await
+            .expect("expand the ranged external segment index");
+        server.await.expect("ranged index fixture task");
+
+        let DashAddressing::Base(base) = &plan.video_representations[0].source.addressing else {
+            panic!("fixture uses SegmentBase addressing");
+        };
+        let first = offset
+            .checked_add(index_length)
+            .and_then(|start| start.checked_add(10))
+            .expect("first media offset");
         let ranges: Vec<(u64, u64)> = base
             .indexed_ranges
             .iter()

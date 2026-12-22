@@ -9,7 +9,8 @@ docs/
   adr/            → "why is it like this?"  one immutable record per decision, numbered, never edited after merge
   guides/         → "how do I do this?"     task docs for users and contributors
   roadmap/        → "what is planned?"      forward-looking plans; superseded ones move to _archive/
-  screenshots/    → images referenced by index.html (the page cannot reach above docs/)
+  screenshots/    → every repository screenshot: README and index.html both reference these
+                    (the page cannot reach above docs/)
   _inbox/         → "no idea yet"           anything undecided; drained at every release
   _archive/       → superseded docs, read-only, kept for history
 ```

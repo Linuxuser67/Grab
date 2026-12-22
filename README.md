@@ -9,7 +9,7 @@
 
 Download files, videos, music, image galleries, torrents, and live streams from one focused app.
 
-![Grab showing active downloads and a live recording](screenshots/dark-live.png)
+![Grab showing active downloads and a live recording](docs/screenshots/dark-live.png)
 
 ## What you can do
 
@@ -34,9 +34,9 @@ These lists are maintained by the upstream projects and can change over time. A 
 
 | Downloads | Torrents |
 |---|---|
-| ![Active downloads](screenshots/dark-downloads.png) | ![Torrent download](screenshots/dark-torrent.png) |
+| ![Active downloads](docs/screenshots/dark-downloads.png) | ![Torrent download](docs/screenshots/dark-torrent.png) |
 
-![Add a download and choose a media format](screenshots/dark-new-download.png)
+![Add a download and choose a media format](docs/screenshots/dark-new-download.png)
 
 ## Get Grab
 

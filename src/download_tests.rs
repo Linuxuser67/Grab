@@ -7490,7 +7490,10 @@ fn aggregate_downsamples_by_half() {
 
 #[test]
 fn count_derived_segment_state_maps_small_and_large_totals() {
-    assert_eq!(SegmentState::from_counts(1, 3).done, vec![true, false, false]);
+    assert_eq!(
+        SegmentState::from_counts(1, 3).done,
+        vec![true, false, false]
+    );
     let large = SegmentState::from_counts(700, 1_000);
     assert_eq!(large.done.len(), 1_000);
     assert_eq!(large.done.iter().filter(|done| **done).count(), 700);

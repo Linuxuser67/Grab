@@ -790,13 +790,26 @@ fn dash_presentation_ended(presentation: &DashPresentation) -> bool {
     }
 }
 
+/// Longest interval between MPD polls. `minimumUpdatePeriod` only promises
+/// that the MPD changes no faster than this; a very long declared period must
+/// not idle a live capture past the segments its template can already address.
+const MAX_DASH_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+/// Longest declared update period that scales the reload stall window.
+const MAX_DASH_STALL_UPDATE_PERIOD: Duration = Duration::from_secs(60);
+
+fn dash_refresh_interval(minimum_update_period: Duration) -> Duration {
+    minimum_update_period
+        .max(Duration::from_secs(1))
+        .min(MAX_DASH_REFRESH_INTERVAL)
+}
+
 fn dash_next_refresh_deadline(
     presentation: &DashPresentation,
 ) -> Result<Option<Instant>, ManifestRunError> {
     match presentation {
         DashPresentation::Static => Ok(None),
         DashPresentation::Dynamic(dynamic) => Instant::now()
-            .checked_add(dynamic.minimum_update_period)
+            .checked_add(dash_refresh_interval(dynamic.minimum_update_period))
             .map(Some)
             .ok_or_else(|| {
                 ManifestRunError::Failed(
@@ -810,9 +823,11 @@ fn dash_next_refresh_deadline(
 /// How long a dynamic MPD may fail to reload before the capture is finalized.
 ///
 /// Mirrors the HLS poller: three update periods, with a floor so a very short
-/// MPD update period does not end an otherwise healthy capture immediately.
+/// MPD update period does not end an otherwise healthy capture immediately,
+/// and a ceiling so an origin's very long declared period stays a bounded wait.
 fn dash_live_reload_stall_window(minimum_update_period: Duration) -> Duration {
     minimum_update_period
+        .min(MAX_DASH_STALL_UPDATE_PERIOD)
         .saturating_mul(3)
         .max(Duration::from_secs(30))
 }
@@ -1544,7 +1559,7 @@ pub(super) async fn run_live_dash_tracks(
                     finish_capture!(dash_reload_stall_outcome(!video.state.segments.is_empty()));
                 }
                 let Some(refresh_at) =
-                    now.checked_add(minimum_update_period.max(Duration::from_secs(1)))
+                    now.checked_add(dash_refresh_interval(minimum_update_period))
                 else {
                     return Err(ManifestRunError::Failed(
                         "The dynamic DASH refresh deadline is outside the supported clock range"
@@ -1615,9 +1630,12 @@ pub(super) async fn run_live_dash_tracks(
             DashPresentation::Static => None,
         };
         if let (Some(previous), Some(current)) = (last_publish_time, refreshed_publish_time)
-            && current <= previous
+            && current < previous
         {
             // An older MPD than the planned one: keep the window and retry.
+            // An equal publication may still describe a newer window because
+            // the window is derived from the current clock, so only a strictly
+            // older timestamp is ignored.
             tracing::debug!("stale DASH MPD refresh ignored");
             next_refresh_at = dash_next_refresh_deadline(&current_video_plan.presentation)?;
             continue;
@@ -1789,6 +1807,22 @@ mod dash_live_segment_index_tests {
         assert_eq!(
             dash_live_reload_stall_window(Duration::from_secs(20)),
             Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn long_declared_update_period_is_capped_for_polling_and_stalls() {
+        let day = Duration::from_secs(24 * 60 * 60);
+        assert_eq!(
+            dash_refresh_interval(Duration::from_secs(2)),
+            Duration::from_secs(2),
+            "a normal update period is polled as declared"
+        );
+        assert_eq!(dash_refresh_interval(day), MAX_DASH_REFRESH_INTERVAL);
+        assert_eq!(
+            dash_live_reload_stall_window(day),
+            Duration::from_secs(180),
+            "a day-long update period stays a bounded stall wait"
         );
     }
 

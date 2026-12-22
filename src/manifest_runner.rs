@@ -1149,6 +1149,15 @@ impl DashLiveState {
             .last()
             .and_then(|segment| segment.number.checked_add(1))
     }
+
+    /// Whether any generation recorded an explicit initialization resource.
+    fn has_initialization(&self) -> bool {
+        let period_has_initialization = self
+            .periods
+            .iter()
+            .any(|period| period.initialization.is_some());
+        self.initialization.is_some() || period_has_initialization
+    }
 }
 
 #[derive(Clone, Debug)]

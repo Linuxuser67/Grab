@@ -464,19 +464,23 @@ pub(super) async fn write_dash_live_playlist(
         };
         let duration_secs = u64::try_from(duration.as_millis().div_ceil(1000)).unwrap_or(u64::MAX);
         target_duration = target_duration.max(duration_secs.max(1));
+        // A recorded generation knows its own setup; only a journal written
+        // before generations were indexed falls back to the latest one. A
+        // self-describing generation must not inherit an older init map.
+        let initialization = match period {
+            Some(period) => period.initialization.as_ref(),
+            None => track.state.initialization.as_ref(),
+        };
         playlist.segments.push(MediaSegment {
             uri: segment.filename.clone(),
             duration: DecimalSeconds::from_duration(duration),
-            map: period
-                .and_then(|period| period.initialization.as_ref())
-                .or(track.state.initialization.as_ref())
-                .map(|initialization| {
-                    SharedMap::new(MapTag {
-                        uri: initialization.to_string(),
-                        byte_range: None,
-                        extra_attrs: Vec::new(),
-                    })
-                }),
+            map: initialization.map(|initialization| {
+                SharedMap::new(MapTag {
+                    uri: initialization.to_string(),
+                    byte_range: None,
+                    extra_attrs: Vec::new(),
+                })
+            }),
             ..MediaSegment::default()
         });
         epochs.push(segment.period);
@@ -854,6 +858,22 @@ async fn dash_live_resource_needs_fetch(
     }
 }
 
+/// Whether the refreshed plan can validate the track identity already in the
+/// staged journal.
+///
+/// An `Initialization` resource re-anchors the next generation (a change
+/// retires the destination part). Self-describing media carries its setup in
+/// the first segment instead, so a journal that recorded an initialization can
+/// only continue under a plan that still describes one; otherwise the next
+/// appended segment would silently join a track we cannot identify.
+fn journal_identity_matches_resources(state: &DashLiveState, resources: &[DashResource]) -> bool {
+    let plan_has_initialization = resources
+        .iter()
+        .any(|resource| resource.kind == DashResourceKind::Initialization);
+    // An empty window appends nothing, so there is no identity to validate.
+    resources.is_empty() || plan_has_initialization || !state.has_initialization()
+}
+
 /// Index existing segment identities once so a refreshed MPD does not scan the
 /// entire accumulated recording for every remote segment.
 fn dash_live_segment_indices(
@@ -880,6 +900,13 @@ pub(super) async fn apply_dash_live_snapshot(
     let tx = transfer.tx;
     let downloaded = transfer.downloaded;
     if plan.representation.live_key != track.state.representation_key.as_str() {
+        return Ok(DashLiveUpdateOutcome::ContinuityLost);
+    }
+    if !journal_identity_matches_resources(&track.state, &plan.resources) {
+        tracing::warn!(
+            representation = %plan.representation.live_key,
+            "dynamic DASH no longer describes the staged initialization; preserving the journal"
+        );
         return Ok(DashLiveUpdateOutcome::ContinuityLost);
     }
 
@@ -1946,5 +1973,162 @@ mod dash_live_segment_index_tests {
         assert!(playlist.contains(&format!("#EXTINF:2,\n{first}\n")));
         assert!(playlist.contains(&format!("#EXTINF:4,\n{second}\n")));
         assert!(playlist.trim_end().ends_with("#EXT-X-ENDLIST"));
+    }
+
+    fn test_resource(
+        kind: DashResourceKind,
+        filename: &str,
+        number: Option<u64>,
+    ) -> DashResource {
+        DashResource {
+            url: url::Url::parse("https://cdn.example.test/media").expect("test resource URL"),
+            range: None,
+            filename: filename.to_string(),
+            kind,
+            segment_number: number,
+            period_start: Duration::ZERO,
+            duration: (kind == DashResourceKind::Segment).then_some(Duration::from_secs(4)),
+        }
+    }
+
+    #[test]
+    fn journal_identity_must_survive_a_refreshed_plan_without_initialization() {
+        let key = "dash-live-0123456789abcdef0123456789abcdef";
+        let initialization = "dash-live-init-0123456789abcdef0123456789abcdef.bin";
+        let segment = test_resource(
+            DashResourceKind::Segment,
+            "dash-live-segment-0123456789abcdef0123456789abcdef.bin",
+            Some(1),
+        );
+        let init = test_resource(DashResourceKind::Initialization, initialization, None);
+
+        let mut state = DashLiveState::new(key);
+        assert!(journal_identity_matches_resources(&state, std::slice::from_ref(&segment)));
+
+        state.segments.push(DashLiveSegment {
+            number: 1,
+            filename: segment.filename.clone(),
+            period: 0,
+            period_start_ms: 0,
+            duration_ms: 4_000,
+        });
+        state.record_period(0, Some(initialization), Some(Duration::from_secs(4)));
+        state.initialization = Some(initialization.to_string());
+
+        assert!(
+            !journal_identity_matches_resources(&state, std::slice::from_ref(&segment)),
+            "a no-init plan cannot identify media recorded under an initialization"
+        );
+        assert!(journal_identity_matches_resources(&state, &[init, segment]));
+    }
+
+    #[tokio::test]
+    async fn self_describing_journal_renders_without_a_map() {
+        let directory = tempfile::tempdir().expect("create staging");
+        let segment = "dash-live-segment-0123456789abcdef0123456789abcdef.bin";
+        let track = DashLiveTrack {
+            directory: directory.path().to_path_buf(),
+            state: DashLiveState {
+                version: DASH_LIVE_STATE_VERSION,
+                representation_key: "dash-live-0123456789abcdef0123456789abcdef"
+                    .to_string()
+                    .into(),
+                initialization: None,
+                periods: vec![DashLivePeriod {
+                    period: 0,
+                    initialization: None,
+                    duration_ms: 4_000,
+                }],
+                destination_retired: true,
+                segments: vec![DashLiveSegment {
+                    number: 1,
+                    filename: segment.to_string(),
+                    period: 0,
+                    period_start_ms: 0,
+                    duration_ms: 4_000,
+                }],
+            },
+            track_filename: "video-track.mp4",
+            committed_resource_count: 0,
+            committed_bytes: 0,
+            destination_part: None,
+        };
+        validate_dash_live_state(&track.state, track.state.representation_key.as_str())
+            .expect("a self-describing journal is valid");
+
+        write_dash_live_playlist(&track)
+            .await
+            .expect("render the self-describing journal");
+        let playlist = tokio::fs::read_to_string(directory.path().join("local.m3u8"))
+            .await
+            .expect("read the rendered playlist");
+        assert!(
+            !playlist.contains("#EXT-X-MAP:"),
+            "self-describing media needs no initialization map"
+        );
+        assert!(playlist.contains(segment));
+    }
+
+    #[tokio::test]
+    async fn a_generation_without_initialization_does_not_inherit_the_previous_map() {
+        let directory = tempfile::tempdir().expect("create staging");
+        let first_init = "dash-live-init-0123456789abcdef0123456789abcdef.bin";
+        let first = "dash-live-segment-0123456789abcdef0123456789abcdef.bin";
+        let second = "dash-live-segment-1123456789abcdef0123456789abcdef.bin";
+        let track = DashLiveTrack {
+            directory: directory.path().to_path_buf(),
+            state: DashLiveState {
+                version: DASH_LIVE_STATE_VERSION,
+                representation_key: "dash-live-0123456789abcdef0123456789abcdef"
+                    .to_string()
+                    .into(),
+                initialization: Some(first_init.to_string()),
+                periods: vec![
+                    DashLivePeriod {
+                        period: 0,
+                        initialization: Some(first_init.to_string()),
+                        duration_ms: 2_000,
+                    },
+                    DashLivePeriod {
+                        period: 1,
+                        initialization: None,
+                        duration_ms: 4_000,
+                    },
+                ],
+                destination_retired: true,
+                segments: vec![
+                    DashLiveSegment {
+                        number: 1,
+                        filename: first.to_string(),
+                        period: 0,
+                        period_start_ms: 0,
+                        duration_ms: 2_000,
+                    },
+                    DashLiveSegment {
+                        number: 1,
+                        filename: second.to_string(),
+                        period: 1,
+                        period_start_ms: 5_000,
+                        duration_ms: 4_000,
+                    },
+                ],
+            },
+            track_filename: "video-track.mp4",
+            committed_resource_count: 0,
+            committed_bytes: 0,
+            destination_part: None,
+        };
+
+        write_dash_live_playlist(&track)
+            .await
+            .expect("render the mixed journal");
+        let playlist = tokio::fs::read_to_string(directory.path().join("local.m3u8"))
+            .await
+            .expect("read the rendered playlist");
+        assert_eq!(
+            playlist.matches("#EXT-X-MAP:").count(),
+            1,
+            "only the generation that recorded an initialization declares a map"
+        );
     }
 }

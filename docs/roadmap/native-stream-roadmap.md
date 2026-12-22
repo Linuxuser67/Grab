@@ -231,8 +231,10 @@ resource. SegmentTemplate availability attributes use normal inheritance:
 a value on a lower-level SegmentTemplate overrides the inherited value.
 Availability offsets must be finite and non-negative; their expanded
 resource window is bounded by the existing DASH segment-count and recording
-byte limits. availabilityTimeComplete=false requires a positive offset, an
-initialization resource, and an explicit MP4 audio/video MIME type. The effective offset is
+byte limits. availabilityTimeComplete=false requires a positive offset and an
+explicit MP4 audio/video MIME type; the Initialization element is optional for
+self-describing fMP4 media, while MPEG-TS and other ambiguous shapes stay on
+fallback. The effective offset is
 evaluated against every refreshed MPD without making representation identity
 depend on the current offset or segment-duration window. Existing
 policy-sensitive live keys are accepted as migration aliases, and restored

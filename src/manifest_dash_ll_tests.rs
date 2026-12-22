@@ -517,10 +517,7 @@ fn low_latency_mime_accepts_mp4_and_webm_only() {
     assert_eq!(validate_mime(true, Some("video/mp4")), Ok(()));
     assert_eq!(validate_mime(true, Some("audio/mp4")), Ok(()));
     assert_eq!(validate_mime(true, Some("video/webm")), Ok(()));
-    assert_eq!(
-        validate_mime(true, Some("audio/webm; codecs=opus")),
-        Ok(())
-    );
+    assert_eq!(validate_mime(true, Some("audio/webm; codecs=opus")), Ok(()));
     assert_eq!(
         validate_mime(true, Some("video/mp2t")),
         Err(DashError::UnsupportedAddressing)
@@ -544,19 +541,15 @@ fn webm_low_latency_fails_closed_on_encryption_or_an_ambiguous_window() {
         "encrypted WebM must not enter the live journal"
     );
 
-    for (attribute, replacement) in [
-        (
-            r#"availabilityTimeOffset="4""#,
-            r#"availabilityTimeOffset="INF""#,
-        ),
-    ] {
-        let ambiguous = WEBM_LL_BODY.replace(attribute, replacement);
-        assert_eq!(
-            parse_dash_manifest_at(BASE_URL, &ambiguous, dynamic_test_clock(120)).err(),
-            Some(DashError::UnsupportedAddressing),
-            "{replacement} must be rejected, not captured as an unbounded WebM window"
-        );
-    }
+    let infinite = WEBM_LL_BODY.replace(
+        r#"availabilityTimeOffset="4""#,
+        r#"availabilityTimeOffset="INF""#,
+    );
+    assert_eq!(
+        parse_dash_manifest_at(BASE_URL, &infinite, dynamic_test_clock(120)).err(),
+        Some(DashError::UnsupportedAddressing),
+        "INF must be rejected, not captured as an unbounded WebM window"
+    );
 
     // Without an offset the window is the nominal one, read with the bounded
     // streaming transfer, so it is no longer rejected as ambiguous.

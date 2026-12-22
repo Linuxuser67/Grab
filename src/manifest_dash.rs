@@ -481,24 +481,9 @@ impl DashManifestPlan {
                             "Could not fetch the DASH segment index: {error}"
                         ))
                     })?;
-                let status = response.status();
-                if !status.is_success() {
-                    let message = format!(
-                        "The DASH segment index request returned HTTP {}",
-                        status.as_u16()
-                    );
-                    if status == reqwest::StatusCode::REQUEST_TIMEOUT
-                        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                        || status.is_server_error()
-                    {
-                        return Err(SegmentIndexError::Fetch(message));
-                    }
-                    return Err(SegmentIndexError::Unsupported(message));
-                }
-                if index_range.is_some() && status != reqwest::StatusCode::PARTIAL_CONTENT {
+                if !response.status().is_success() {
                     return Err(SegmentIndexError::Unsupported(
-                        "The DASH segment index server ignored the requested byte range"
-                            .to_string(),
+                        "The DASH segment index request failed".to_string(),
                     ));
                 }
                 let bytes = tokio::time::timeout_at(
@@ -6167,8 +6152,7 @@ mod tests {
         assert_eq!(ranges, vec![(first, 100), (first + 100, 200)]);
     }
 
-    /// Serve a ranged index request with a caller-selected status and body.
-    async fn serve_index_response(
+        async fn serve_index_response(
         index: Vec<u8>,
         expected_range: String,
         status: &'static str,
@@ -6210,6 +6194,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+
+        #[tokio::test(flavor = "current_thread")]
     async fn segment_index_expansion_rejects_a_server_that_ignores_range() {
         let index = sidx_box(10, &[(100, 4), (200, 4)]);
         let offset = 156_u64;
@@ -6246,6 +6232,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+
+        #[tokio::test(flavor = "current_thread")]
     async fn segment_index_expansion_classifies_server_errors_as_retryable() {
         let (server_base, server) = serve_index_response(
             Vec::new(),
@@ -6272,6 +6260,8 @@ mod tests {
             "a 503 response must be retried by the caller: {result:?}"
         );
     }
+
+    #[tokio::test(flavor = "current_thread")]
 
     #[tokio::test(flavor = "current_thread")]
     async fn segment_index_expansion_is_bounded() {

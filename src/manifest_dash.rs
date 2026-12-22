@@ -638,6 +638,8 @@ pub(crate) fn parse_dash_manifest(
 /// DRM, XLink, adaptation-set
 /// Subset/Preselection combinations, dynamic SegmentList, indexed SegmentBase,
 /// BaseURL-level availability signalling, and WebM remain on yt-dlp fallback.
+/// `ContentSteering` is deliberately ignored: the presentation's own BaseURL
+/// stays the only authority, matching the HLS pathway policy.
 ///
 /// # Errors
 /// Returns an error when the MPD is malformed, exceeds the input limit, uses
@@ -6405,6 +6407,41 @@ mod tests {
         assert_eq!(
             plan_dash_representation(&plan, &plan.video_representations[0].key).err(),
             Some(DashError::UnsupportedPresentation)
+        );
+    }
+
+    #[test]
+    fn content_steering_is_ignored_and_segment_urls_keep_the_manifest_host() {
+        // DASH-IF ContentSteering may advertise a different service location,
+        // but Grab never follows it: the presentation's own BaseURL stays the
+        // only authority, matching the documented HLS policy.
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+  <ContentSteering defaultServiceLocation="https://steered.example.test" queryBeforeStart="false"/>
+  <Period duration="PT4S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="2" media="seg-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let manifest =
+            parse_dash_manifest(BASE_URL, body).expect("content steering is ignored, not rejected");
+        let video = manifest.video_representations.first().expect("video track");
+        let plan = plan_dash_representation(&manifest, &video.key)
+            .expect("expand segment URLs from the manifest BaseURL");
+        let segments: Vec<&str> = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .map(|resource| resource.url.as_str())
+            .collect();
+
+        assert!(!segments.is_empty(), "fixture expands media segments");
+        assert!(
+            segments
+                .iter()
+                .all(|url| url.starts_with("https://cdn.example.test/path/")),
+            "content steering must never redirect segment URLs: {segments:?}"
         );
     }
 

@@ -268,7 +268,10 @@ mod tests {
             // 200 ms header timeout, while no single read gap reaches it.
             for index in 0..10_u8 {
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                socket.write_all(&[index]).await.expect("write stream chunk");
+                socket
+                    .write_all(&[index])
+                    .await
+                    .expect("write stream chunk");
             }
         });
 
@@ -276,11 +279,7 @@ mod tests {
             .expect("the emulated client builds without a proxy");
         let url = Url::parse(&format!("http://{address}/stream")).expect("stream URL");
         let response = client
-            .send(
-                client.request(&url, true),
-                &url,
-                Duration::from_millis(200),
-            )
+            .send(client.request(&url, true), &url, Duration::from_millis(200))
             .await
             .expect("headers arrive inside the timeout");
         let mut body = Vec::new();

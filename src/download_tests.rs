@@ -6141,6 +6141,93 @@ fn piece_rejects_changed_file_version() {
     cleanup(&server, &dir);
 }
 
+#[test]
+fn piece_retries_the_redirect_target_that_rejected_the_range() {
+    let payload: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+    let server_payload = payload.clone();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind redirect fixture");
+    listener
+        .set_nonblocking(true)
+        .expect("non-blocking redirect fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let server = tokio_rt().spawn(async move {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener =
+            tokio::net::TcpListener::from_std(listener).expect("register redirect fixture");
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let Ok(read) = socket.read(&mut chunk).await else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            let emulated = text.contains("sec-ch-ua");
+            let path = text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or_default();
+            let response = if path == "/start" {
+                b"HTTP/1.1 302 Found\r\nLocation: /blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if path == "/blocked" && !emulated {
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if path == "/blocked" {
+                let mut headers = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: 1024\r\nContent-Range: bytes 0-1023/{}\r\nConnection: close\r\n\r\n",
+                    server_payload.len()
+                )
+                .into_bytes();
+                headers.extend_from_slice(&server_payload[..1024]);
+                headers
+            } else {
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            };
+            let _ = socket.write_all(&response).await;
+        }
+    });
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let url = format!("http://{address}/start");
+    let ctx = FetchCtx {
+        referer: None,
+        guarded_client: guarded_test_client(&url),
+        url,
+        dest: std::env::temp_dir().join(format!("grab-emulated-redirect-{}", std::process::id())),
+        item_id: 0,
+        handoff_captions: Vec::new(),
+        opts: DownloadOptions::default(),
+        cookies: None,
+        emulated: Some(
+            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
+                .expect("build the emulated retry client"),
+        ),
+        user_agent: "Grab-Test-UA".to_string(),
+        timeout: Duration::from_secs(30),
+        tx,
+        if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+    };
+
+    let piece = tokio_rt()
+        .block_on(fetch_piece(&ctx, 0, 1023, payload.len() as u64))
+        .expect("the emulated retry serves the redirected range");
+
+    assert_eq!(piece, payload[..1024].to_vec());
+    server.abort();
+}
+
 /// Serve `payload` over loopback, rejecting requests that lack primp's
 /// browser-fingerprint headers with 403 so the emulated retry is observable.
 /// Serves one full or ranged GET per accepted connection, forever.

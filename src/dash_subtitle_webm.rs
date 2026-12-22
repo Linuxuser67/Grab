@@ -412,6 +412,8 @@ fn parse_cluster(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubti
         if element.unknown_size {
             return Err(unknown_size());
         }
+        #[cfg(test)]
+        eprintln!("WebM cluster child id={:#x} size={}", element.id, element.payload.len());
         match element.id {
             TIMESTAMP_ID => {
                 set_once(
@@ -499,6 +501,13 @@ fn parse_block(
             "A Matroska block header is truncated",
         ));
     }
+    #[cfg(test)]
+    eprintln!(
+        "WebM block track={} expected={} header={:02x?}",
+        track_number,
+        subtitle_track_number,
+        &header[..BLOCK_HEADER_BYTES]
+    );
     if track_number != subtitle_track_number {
         return Ok(());
     }

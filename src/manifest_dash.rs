@@ -2403,24 +2403,57 @@ fn effective_list(
         .then_some(multi.timeline)
         .flatten()
         .map(|timeline| {
-            timeline
-                .entries
-                .iter()
-                .map(|entry| {
-                    if entry.d.is_none_or(|duration| duration == 0)
-                        || entry.r != 0
-                        || entry.n.is_some()
-                        || entry.k.is_some()
+            // Flatten S@r into one entry per SegmentURL: a negative repeat
+            // runs to the next S@t (or to the URL count for the tail).
+            let mut entries: Vec<DashTimelineEntry> = Vec::new();
+            for (index, entry) in timeline.entries.iter().enumerate() {
+                let duration = entry
+                    .d
+                    .filter(|duration| *duration > 0)
+                    .ok_or(DashError::UnsupportedAddressing)?;
+                if entry.n.is_some() || entry.k.is_some() {
+                    return Err(DashError::UnsupportedAddressing);
+                }
+                let start = entry.t.ok_or(DashError::UnsupportedAddressing)?;
+                let count = if entry.r < 0 {
+                    match timeline.entries[index + 1..]
+                        .iter()
+                        .find_map(|next| next.t)
                     {
+                        Some(next_start) => {
+                            let span = next_start
+                                .checked_sub(start)
+                                .ok_or(DashError::InvalidSegment)?;
+                            if span % duration != 0 {
+                                return Err(DashError::UnsupportedAddressing);
+                            }
+                            span / duration
+                        }
+                        None => u64::try_from(segment_urls.len().saturating_sub(entries.len()))
+                            .map_err(|_| DashError::LimitExceeded)?,
+                    }
+                } else {
+                    u64::try_from(entry.r)
+                        .ok()
+                        .and_then(|repeats| repeats.checked_add(1))
+                        .ok_or(DashError::UnsupportedAddressing)?
+                };
+                for repeat in 0..count {
+                    let time = repeat
+                        .checked_mul(duration)
+                        .and_then(|offset| start.checked_add(offset))
+                        .ok_or(DashError::InvalidSegment)?;
+                    entries.push(DashTimelineEntry {
+                        start: Some(time),
+                        duration,
+                        repeat: 0,
+                    });
+                    if entries.len() > segment_urls.len() {
                         return Err(DashError::UnsupportedAddressing);
                     }
-                    Ok(DashTimelineEntry {
-                        start: entry.t,
-                        duration: entry.d.unwrap_or(0),
-                        repeat: 0,
-                    })
-                })
-                .collect::<Result<Vec<_>, DashError>>()
+                }
+            }
+            Ok(entries)
         })
         .transpose()?;
     if is_dynamic
@@ -5992,6 +6025,32 @@ mod tests {
             numbers,
             vec![155, 156, 157, 158, 159],
             "numbers start at startNumber and the window is PTO-relative"
+        );
+    }
+
+    #[test]
+    fn dynamic_segment_list_expands_timeline_repeats() {
+        let urls = (0..5)
+            .map(|index| format!(r#"<SegmentURL media="seg-{index}.m4s"/>"#))
+            .collect::<String>();
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT2S" timeShiftBufferDepth="PT4S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentList timescale="1"><Initialization sourceURL="init.mp4"/><SegmentTimeline><S t="0" d="2" r="4"/></SegmentTimeline>{urls}</SegmentList><Representation id="v1" bandwidth="1000000"/></AdaptationSet></Period></MPD>"#
+        );
+        let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(10))
+            .expect("repeated SegmentTimeline entries should parse");
+        let representation = &manifest.video_representations[0];
+        let plan = plan_dash_representation(&manifest, &representation.live_key)
+            .expect("repeated timeline should expand");
+        let numbers = plan
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Segment)
+            .filter_map(|resource| resource.segment_number)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            numbers,
+            vec![4, 5],
+            "five repeated 2 s segments leave the last two in the live window"
         );
     }
 

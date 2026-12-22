@@ -58,6 +58,18 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.13" type="development" date="2026-12-22">
+      <description>
+        <ul>
+          <li>Finite DASH downloads now report a real fraction too: the static DASH ordered writer sends completed/planned resource counts, and the row detail shows a stable percentage instead of a jittering segment counter.</li>
+          <li>More real-world DASH manifests are accepted: long minimumUpdatePeriod values, a trailing Period without an id, application/mp4 low-latency subtitles, and a fixed publishTime. Nested multi-SIDX indexes are expanded with bounded ranged reads, and SegmentBase retained-bytes accounting counts URLs rather than media lengths.</li>
+          <li>External subtitles are captured during live and LL-HLS: WebVTT cues are appended to a sidecar with a progress journal, per-track failures never stop the media capture, and LL parts are muxed from the staged playlist.</li>
+          <li>A changed HLS master variant is re-identified at download time (resolution, codec family, rendition groups) instead of aborting the native attempt to yt-dlp, and audio/subtitle renditions are never substituted across groups.</li>
+          <li>The HLS media probe caps an oversized byte range instead of rejecting it, so links like RedGifs keep their codec and resolution label.</li>
+          <li>Cargo holds back crates published in the last 7 days (dependency cooldown), and the byte reservation uses the standard DropGuard.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.12" type="development" date="2026-12-22">
       <description>
         <ul>

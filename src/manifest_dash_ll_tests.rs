@@ -30,7 +30,8 @@ fn availability_time_offsets_are_finite_and_signed() {
     );
     let sum = super::low_latency::parse_availability_time_offset(2.0)
         .and_then(|earlier| {
-            earlier.checked_add(super::low_latency::parse_availability_time_offset(-1.0)?)
+            earlier
+                .checked_add(super::low_latency::parse_availability_time_offset(-1.0)?)
                 .ok_or(DashError::UnsupportedAddressing)
         })
         .map(|offset| offset.apply(elapsed));
@@ -228,7 +229,10 @@ fn negative_availability_offset_delays_the_segment_window() {
         "at 8 s a -1 s offset moves the edge back to 7 s, excluding the segment ending at 8 s"
     );
     assert_eq!(
-        numbers(&body.replace("availabilityTimeOffset=\"-1\"", "availabilityTimeOffset=\"1\"")),
+        numbers(&body.replace(
+            "availabilityTimeOffset=\"-1\"",
+            "availabilityTimeOffset=\"1\""
+        )),
         vec![1, 2],
         "the same MPD with a positive offset includes the segment ending at 8 s"
     );

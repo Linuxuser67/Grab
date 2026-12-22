@@ -76,10 +76,10 @@ pub(super) fn parse_availability_time_offset(
     if !seconds.is_finite() {
         return Err(DashError::UnsupportedAddressing);
     }
-    let magnitude = Duration::try_from_secs_f64(seconds.abs())
-        .map_err(|_| DashError::UnsupportedAddressing)?;
-    let nanoseconds = i128::try_from(magnitude.as_nanos())
-        .map_err(|_| DashError::UnsupportedAddressing)?;
+    let magnitude =
+        Duration::try_from_secs_f64(seconds.abs()).map_err(|_| DashError::UnsupportedAddressing)?;
+    let nanoseconds =
+        i128::try_from(magnitude.as_nanos()).map_err(|_| DashError::UnsupportedAddressing)?;
     Ok(AvailabilityTimeOffset {
         nanoseconds: if seconds.is_sign_negative() {
             -nanoseconds

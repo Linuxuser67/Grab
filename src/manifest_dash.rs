@@ -3519,9 +3519,11 @@ fn expand_dynamic_base(
         .checked_add(base.availability_time_offset)
         .ok_or(DashError::UnsupportedPresentation)?;
     if let Some(segment_duration) = segment_duration {
-        let window_depth = dynamic
-            .time_shift_buffer_depth
-            .unwrap_or(dynamic.minimum_update_period.saturating_add(segment_duration));
+        let window_depth = dynamic.time_shift_buffer_depth.unwrap_or(
+            dynamic
+                .minimum_update_period
+                .saturating_add(segment_duration),
+        );
         let window_start = elapsed.saturating_sub(window_depth);
         if segment_duration > available_elapsed || segment_duration <= window_start {
             return Err(DashError::NoAvailableSegments);

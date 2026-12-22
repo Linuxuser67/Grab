@@ -393,9 +393,8 @@ fn dynamic_segment_base_plans_its_single_file_when_available() {
 </MPD>"#;
     let early = parse_dash_manifest_at(BASE_URL, body, dynamic_test_clock(5))
         .expect("a bounded live SegmentBase should parse");
-    let early_plan =
-        plan_dash_representation(&early, &early.video_representations[0].live_key)
-            .expect("an unavailable single file waits for the next refresh");
+    let early_plan = plan_dash_representation(&early, &early.video_representations[0].live_key)
+        .expect("an unavailable single file waits for the next refresh");
     assert!(early_plan.low_latency);
     assert!(
         !early_plan

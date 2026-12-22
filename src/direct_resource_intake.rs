@@ -391,9 +391,7 @@ mod tests {
     use crate::extension_server::ManifestHint;
     use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap};
 
-    fn probe_clients(
-        client: reqwest::Client,
-    ) -> crate::manifest_intake::ManifestAttemptClients {
+    fn probe_clients(client: reqwest::Client) -> crate::manifest_intake::ManifestAttemptClients {
         crate::manifest_intake::ManifestAttemptClients {
             primary: client,
             without_source_headers: None,

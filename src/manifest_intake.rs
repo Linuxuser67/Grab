@@ -985,6 +985,31 @@ struct ManifestFetchOptions {
     max_bytes: usize,
 }
 
+/// One deadline shared by every request a manifest lookup makes: retries and
+/// fallback clients consume the same budget instead of each getting a fresh
+/// request timeout.
+#[derive(Clone, Copy)]
+struct LookupDeadline(tokio::time::Instant);
+
+impl LookupDeadline {
+    fn after(budget: Duration) -> Self {
+        Self(tokio::time::Instant::now() + budget)
+    }
+
+    fn remaining(self) -> Result<Duration, ManifestIntakeError> {
+        let remaining = self
+            .0
+            .saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            Err(ManifestIntakeError::Retryable(gettext(
+                "The stream manifest lookup timed out",
+            )))
+        } else {
+            Ok(remaining)
+        }
+    }
+}
+
 impl ManifestFetchOptions {
     fn download(transport_policy: ManifestTransportPolicy) -> Self {
         Self {
@@ -1702,12 +1727,14 @@ pub(crate) async fn lookup_hls_live_media(
     if reload.blocking_reload.is_some() {
         fetch_options.request_timeout = live_playlist_request_timeout(reload.target_duration, true);
     }
+    let deadline = LookupDeadline::after(fetch_options.request_timeout);
     let (final_url, body, _) = fetch_manifest_once_with_options(
         client,
         source_header_fallback,
         emulated,
         &requested_url,
         fetch_options,
+        deadline,
     )
     .await?;
     let playlist_received_at = Instant::now();
@@ -1870,6 +1897,7 @@ async fn fetch_manifest_with_options(
         )));
     }
 
+    let deadline = LookupDeadline::after(options.request_timeout);
     let mut attempt = 0_u32;
     loop {
         attempt += 1;
@@ -1879,6 +1907,7 @@ async fn fetch_manifest_with_options(
             emulated,
             &requested_url,
             options,
+            deadline,
         )
         .await
         {
@@ -2013,9 +2042,10 @@ async fn fetch_manifest_once_with_options(
     emulated: Option<&crate::download_emulation::EmulatedClient>,
     requested_url: &Url,
     options: ManifestFetchOptions,
+    deadline: LookupDeadline,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     let response =
-        send_manifest_request_once(client, requested_url, options.request_timeout).await?;
+        send_manifest_request_once(client, requested_url, deadline.remaining()?).await?;
     let response = if response.status() == reqwest::StatusCode::FORBIDDEN {
         if let Some(fallback_client) = source_header_fallback {
             drop(response);
@@ -2023,7 +2053,7 @@ async fn fetch_manifest_once_with_options(
                 host = %requested_url.host_str().unwrap_or_default(),
                 "retrying forbidden manifest request without source-page headers"
             );
-            send_manifest_request_once(fallback_client, requested_url, options.request_timeout)
+            send_manifest_request_once(fallback_client, requested_url, deadline.remaining()?)
                 .await?
         } else {
             response
@@ -2049,7 +2079,7 @@ async fn fetch_manifest_once_with_options(
             .get_bytes(
                 requested_url,
                 options.max_bytes,
-                options.request_timeout,
+                deadline.remaining()?,
                 source_header_fallback.is_none(),
             )
             .await
@@ -2722,6 +2752,44 @@ video.m3u8
             plan.resources[0].url.as_str(),
             format!("https://{address}/hls/segment0.ts?token=1")
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lookup_retries_share_one_deadline() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind stalled lookup fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            // Hold the first connection open without a response; later retry
+            // connections queue behind it and are never served either.
+            let (_socket, _) = listener.accept().await.expect("accept lookup request");
+            std::future::pending::<()>().await;
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local lookup client");
+        let url =
+            Url::parse(&format!("http://{address}/manifest.mpd")).expect("lookup fixture URL");
+        let options = ManifestFetchOptions {
+            transport_policy: ManifestTransportPolicy::HttpFixture,
+            request_timeout: Duration::from_millis(300),
+            max_attempts: 3,
+            mode: ManifestFetchMode::Preview,
+            max_bytes: MAX_MANIFEST_BYTES,
+        };
+        let started = std::time::Instant::now();
+        let result = fetch_manifest_with_options(&client, None, None, url, options).await;
+        let elapsed = started.elapsed();
+
+        assert!(result.is_err(), "a stalled lookup must fail");
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "retries must consume the lookup budget instead of extending it: {elapsed:?}"
+        );
+        server.abort();
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -573,9 +573,8 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("build retry fixture client");
-        let emulated =
-            crate::download_emulation::EmulatedClient::new(None, None, Some("Grab-Test-UA"), None)
-                .expect("build the emulated retry client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build the emulated retry client");
         let clients = crate::manifest_intake::ManifestAttemptClients {
             primary: client,
             without_source_headers: None,

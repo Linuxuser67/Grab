@@ -1283,21 +1283,23 @@ async fn append_live_hls_destination_part(
                 return Ok(Some(intent));
             }
             Err(error) => {
-                if encrypted {
-                    // Decryption/append failure mid-recording: retire the
-                    // destination part and keep recording via the staged
-                    // playlist (finalized at stop), never failing the
-                    // capture over one bad segment.
+                if encrypted && error.is_transform() {
+                    // Decryption failure mid-recording: retire the destination
+                    // part and keep recording via the staged playlist
+                    // (finalized at stop), never failing the capture over one
+                    // bad segment. I/O failures still fail the capture so a
+                    // broken disk is not mistaken for bad media.
+                    let message = error.into_message();
                     tracing::warn!(
                         item_id,
-                        error = %error,
-                        "encrypted live segment could not be appended; retiring destination part to staged recording"
+                        error = %message,
+                        "encrypted live segment could not be decrypted; retiring destination part to staged recording"
                     );
                     drop(writer);
                     retire_live_destination_part(track).await;
                     return Ok(None);
                 }
-                return Err(ManifestRunError::Failed(error));
+                return Err(ManifestRunError::Failed(error.into_message()));
             }
         }
     }

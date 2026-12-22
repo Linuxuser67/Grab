@@ -2190,11 +2190,12 @@ impl DirectRetry {
         &self,
         emulated: &crate::download_emulation::EmulatedClient,
         timeout: Duration,
+        include_source_headers: bool,
     ) -> Result<primp::Response, String> {
         let mut request = if self.head {
-            emulated.head_request(&self.url, true)
+            emulated.head_request(&self.url, include_source_headers)
         } else {
-            emulated.request(&self.url, true)
+            emulated.request(&self.url, include_source_headers)
         };
         if let Some(range) = &self.range {
             request = request.header(primp::header::RANGE, range.as_str());
@@ -2204,6 +2205,12 @@ impl DirectRetry {
         }
         emulated.send(request, &self.url, timeout).await
     }
+}
+
+/// Source-page headers may only be reused when the response stayed on
+/// the requested origin. Origin includes scheme, host and effective port.
+fn include_source_headers_for_retry(requested_url: &url::Url, response_url: &url::Url) -> bool {
+    requested_url.origin() == response_url.origin()
 }
 
 /// A retryable direct status: worth adopting the emulated response so the
@@ -2239,12 +2246,18 @@ async fn execute_with_timeout(
         // The guarded client follows redirects, so the 403 may come from a
         // different origin than the one we asked for; retry the URL that
         // actually rejected us (it already passed the redirect policy).
+        // Do not reintroduce source-page headers after an origin change.
+        let include_source_headers =
+            include_source_headers_for_retry(&retry.url, response.url());
         retry.url = response.url().clone();
         tracing::debug!(
             url = %retry.url,
             "retrying rejected direct request with a browser fingerprint"
         );
-        match retry.send(emulated, timeout).await {
+        match retry
+            .send(emulated, timeout, include_source_headers)
+            .await
+        {
             Ok(emulated_response)
                 if emulated_response.status().is_success()
                     || is_retryable_direct_status(emulated_response.status()) =>
@@ -2294,6 +2307,30 @@ mod direct_retry_origin_tests {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use url::Url;
+
+    #[test]
+    fn retry_source_headers_require_an_unchanged_origin() {
+        let requested = Url::parse("https://media.example.test/watch").expect("requested URL");
+        let same_origin =
+            Url::parse("https://media.example.test/file").expect("same-origin URL");
+        let different_port =
+            Url::parse("https://media.example.test:8443/file").expect("different-port URL");
+        let different_host =
+            Url::parse("https://cdn.example.test/file").expect("different-host URL");
+
+        assert!(super::include_source_headers_for_retry(
+            &requested,
+            &same_origin
+        ));
+        assert!(!super::include_source_headers_for_retry(
+            &requested,
+            &different_port
+        ));
+        assert!(!super::include_source_headers_for_retry(
+            &requested,
+            &different_host
+        ));
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn browser_retry_does_not_forward_source_headers_to_a_redirected_origin() {

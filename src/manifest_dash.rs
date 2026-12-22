@@ -2711,12 +2711,7 @@ fn expand_dynamic_list(
 
     let mut whole_resources = HashSet::new();
     let mut ranged_resources: HashMap<String, Vec<ManifestByteRange>> = HashMap::new();
-    for (index, (segment, timing)) in list
-        .segments
-        .iter()
-        .zip(timing.segments.iter())
-        .enumerate()
-    {
+    for (index, (segment, timing)) in list.segments.iter().zip(timing.segments.iter()).enumerate() {
         let time = timing.time;
         let duration = timing.duration;
         let end = time

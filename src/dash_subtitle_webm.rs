@@ -412,12 +412,6 @@ fn parse_cluster(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubti
         if element.unknown_size {
             return Err(unknown_size());
         }
-        #[cfg(test)]
-        eprintln!(
-            "WebM cluster child id={:#x} size={}",
-            element.id,
-            element.payload.len()
-        );
         match element.id {
             TIMESTAMP_ID => {
                 set_once(
@@ -505,13 +499,6 @@ fn parse_block(
             "A Matroska block header is truncated",
         ));
     }
-    #[cfg(test)]
-    eprintln!(
-        "WebM block track={} expected={} header={:02x?}",
-        track_number,
-        subtitle_track_number,
-        &header[..BLOCK_HEADER_BYTES]
-    );
     if track_number != subtitle_track_number {
         return Ok(());
     }
@@ -1273,7 +1260,7 @@ mod tests {
         let input = directory.path().join("captions.vtt");
         std::fs::write(
             &input,
-            "WEBVTT\\n\\nfirst\\n00:00:00.000 --> 00:00:01.500 align:start position:10%\\nHello FFmpeg\\n\\nsecond\\n00:00:01.500 --> 00:00:02.000\\nWorld\\n",
+            "WEBVTT\n\nfirst\n00:00:00.000 --> 00:00:01.500 align:start position:10%\nHello FFmpeg\n\nsecond\n00:00:01.500 --> 00:00:02.000\nWorld\n",
         )
         .expect("write WebVTT source fixture");
 

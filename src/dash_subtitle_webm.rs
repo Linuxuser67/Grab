@@ -1183,7 +1183,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn webm_eight_byte_segment_size_is_parsed() {
         let mut file = element(EBML_ID, &[]);
         file.extend_from_slice(&master_with_size_width(

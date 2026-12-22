@@ -107,17 +107,34 @@ pub(super) fn validate_availability(
     Ok(())
 }
 
-/// A low-latency representation must be fragmented MP4: the LL profile streams
-/// incomplete segments, and fMP4 media carries its track setup in-band. This
-/// also keeps MPEG-TS (or an undeclared MIME) on fallback when the
-/// representation has no Initialization element.
+/// Whether the representation's effective `SegmentTemplate` advertises
+/// incomplete segments: the LL-DASH chunked-delivery profile.
+pub(super) fn template_is_low_latency(
+    period: &broadcast_dash::Period,
+    adaptation: &broadcast_dash::AdaptationSet,
+    representation: &broadcast_dash::Representation,
+) -> bool {
+    matches!(
+        broadcast_dash::inherit::resolve_segment_info(period, adaptation, representation),
+        Ok(broadcast_dash::inherit::SegmentInfo::Template(template))
+            if template.multi.base.availability_time_complete == Some(false)
+    )
+}
+
+/// A low-latency representation must be self-describing fragmented MP4 or
+/// WebM/Matroska: the LL profile streams incomplete segments, and both
+/// containers carry their track setup in-band. This also keeps MPEG-TS (or an
+/// undeclared MIME) on fallback when the representation has no Initialization
+/// element.
 pub(super) fn validate_mime(
     is_low_latency: bool,
     mime_type: Option<&str>,
 ) -> Result<(), DashError> {
     if is_low_latency
         && !mime_type.is_some_and(|mime| {
-            mime.eq_ignore_ascii_case("video/mp4") || mime.eq_ignore_ascii_case("audio/mp4")
+            mime.eq_ignore_ascii_case("video/mp4")
+                || mime.eq_ignore_ascii_case("audio/mp4")
+                || super::is_webm_mime_type(Some(mime))
         })
     {
         return Err(DashError::UnsupportedAddressing);

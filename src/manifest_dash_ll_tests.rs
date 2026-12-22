@@ -2,7 +2,10 @@
 
 use std::time::{Duration, SystemTime};
 
-use super::{DashError, DashResourceKind, parse_dash_manifest_at, plan_dash_representation};
+use super::{
+    DashError, DashRepresentationPlan, DashResourceKind, parse_dash_manifest_at,
+    plan_dash_representation,
+};
 
 const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
 
@@ -454,6 +457,156 @@ fn dynamic_segment_template_inherits_and_bounds_availability_attributes() {
     );
 }
 
+/// Two-Period dynamic MPD: `second_period` is the extra `Period` attribute
+/// (an explicit `start` or empty for the inferred start), and each
+/// `*_policy` is spliced into that Period's `SegmentTemplate`.
+fn multi_period_mpd(second_period: &str, first_policy: &str, second_policy: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT4S"
+     timeShiftBufferDepth="PT20S">
+  <Period id="p1" start="PT0S" duration="PT20S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init1.mp4" media="v1-$Number$.m4s"
+                       {first_policy}/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="p2" {second_period} duration="PT20S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init2.mp4" media="v2-$Number$.m4s"
+                       {second_policy}/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+    )
+}
+
+const WEBM_LL_BODY: &str = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT4S"
+     timeShiftBufferDepth="PT20S">
+  <Period start="PT0S">
+    <AdaptationSet contentType="video" mimeType="video/webm">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init.webm"
+                       media="seg-$Number$.webm"
+                       availabilityTimeOffset="4"
+                       availabilityTimeComplete="false"/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+
+#[test]
+fn webm_low_latency_plan_keeps_the_availability_window() {
+    let manifest = parse_dash_manifest_at(BASE_URL, WEBM_LL_BODY, dynamic_test_clock(120))
+        .expect("LL-DASH WebM should parse");
+    let representation = &manifest.video_representations[0];
+    let plan = plan_dash_representation(&manifest, &representation.live_key)
+        .expect("LL-DASH WebM should expand");
+    assert!(plan.low_latency);
+    assert!(plan.is_webm());
+    assert!(
+        plan.resources
+            .iter()
+            .filter(|resource| resource.kind == super::DashResourceKind::Segment)
+            .all(|resource| resource.url.path().ends_with(".webm"))
+    );
+
+    let mp4_body = WEBM_LL_BODY
+        .replace("video/webm", "video/mp4")
+        .replace("init.webm", "init.mp4")
+        .replace("seg-$Number$.webm", "seg-$Number$.m4s");
+    let mp4 = parse_dash_manifest_at(BASE_URL, &mp4_body, dynamic_test_clock(120))
+        .expect("the equivalent MP4 LL-DASH should parse");
+    let mp4_plan = plan_dash_representation(&mp4, &mp4.video_representations[0].live_key)
+        .expect("MP4 LL-DASH should expand");
+    let segment_numbers = |plan: &super::DashRepresentationPlan| {
+        plan.resources
+            .iter()
+            .filter_map(|resource| resource.segment_number)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        segment_numbers(&plan),
+        segment_numbers(&mp4_plan),
+        "the container must not change LL availability windowing"
+    );
+    assert!(!mp4_plan.is_webm());
+    assert!(mp4_plan.low_latency);
+}
+
+#[test]
+fn low_latency_mime_accepts_mp4_and_webm_only() {
+    use super::low_latency::validate_mime;
+
+    assert_eq!(validate_mime(true, Some("video/mp4")), Ok(()));
+    assert_eq!(validate_mime(true, Some("audio/mp4")), Ok(()));
+    assert_eq!(validate_mime(true, Some("video/webm")), Ok(()));
+    assert_eq!(validate_mime(true, Some("audio/webm; codecs=opus")), Ok(()));
+    assert_eq!(
+        validate_mime(true, Some("video/mp2t")),
+        Err(DashError::UnsupportedAddressing)
+    );
+    assert_eq!(
+        validate_mime(true, None),
+        Err(DashError::UnsupportedAddressing)
+    );
+    assert_eq!(validate_mime(false, Some("video/mp2t")), Ok(()));
+}
+
+#[test]
+fn webm_low_latency_fails_closed_on_encryption_or_an_ambiguous_window() {
+    let encrypted = WEBM_LL_BODY.replace(
+        "<Representation",
+        r#"<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/><Representation"#,
+    );
+    assert_eq!(
+        parse_dash_manifest_at(BASE_URL, &encrypted, dynamic_test_clock(120)).err(),
+        Some(DashError::UnsupportedPresentation),
+        "encrypted WebM must not enter the live journal"
+    );
+
+    let infinite = WEBM_LL_BODY.replace(
+        r#"availabilityTimeOffset="4""#,
+        r#"availabilityTimeOffset="INF""#,
+    );
+    assert_eq!(
+        parse_dash_manifest_at(BASE_URL, &infinite, dynamic_test_clock(120)).err(),
+        Some(DashError::UnsupportedAddressing),
+        "INF must be rejected, not captured as an unbounded WebM window"
+    );
+
+    // Without an offset the window is the nominal one, read with the bounded
+    // streaming transfer, so it is no longer rejected as ambiguous.
+    let zero_offset = WEBM_LL_BODY.replace(
+        r#"availabilityTimeOffset="4""#,
+        r#"availabilityTimeOffset="0""#,
+    );
+    let manifest = parse_dash_manifest_at(BASE_URL, &zero_offset, dynamic_test_clock(120))
+        .expect("a zero offset keeps the nominal WebM window");
+    let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].live_key)
+        .expect("the bounded streaming read fetches incomplete WebM segments");
+    assert!(plan.low_latency);
+    assert!(plan.is_webm());
+
+    let no_init = WEBM_LL_BODY.replace(r#"initialization="init.webm""#, "");
+    let manifest = parse_dash_manifest_at(BASE_URL, &no_init, dynamic_test_clock(120))
+        .expect("self-describing WebM segments need no initialization resource");
+    let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].live_key)
+        .expect("a no-init LL-DASH WebM representation should expand");
+    assert!(plan.low_latency);
+    assert!(plan.is_webm());
+}
+
 /// One explicit SegmentList: `count` contiguous two-second URLs and timeline entries.
 fn segment_list_addressing(availability: &str, count: u64) -> String {
     let mut timeline = String::new();
@@ -470,6 +623,84 @@ fn segment_list_addressing(availability: &str, count: u64) -> String {
   {urls}
 </SegmentList>"#
     )
+}
+
+#[test]
+fn multi_period_low_latency_window_keeps_stable_segment_identity() {
+    let body = multi_period_mpd(
+        r#"start="PT20S""#,
+        r#"availabilityTimeOffset="4" availabilityTimeComplete="false""#,
+        r#"availabilityTimeOffset="4" availabilityTimeComplete="false""#,
+    );
+    let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(30))
+        .expect("a multi-Period LL-DASH MPD should parse");
+    assert_eq!(manifest.video_representations.len(), 1);
+    let representation = &manifest.video_representations[0];
+    assert_eq!(
+        representation.additional_sources.len(),
+        1,
+        "the second Period is merged into the same representation"
+    );
+    let plan = plan_dash_representation(&manifest, &representation.live_key)
+        .expect("both LL-DASH Periods should expand");
+    assert!(plan.low_latency);
+    let initializations = plan
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == DashResourceKind::Initialization)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        initializations.len(),
+        2,
+        "each Period keeps its own initialization generation"
+    );
+    assert_eq!(initializations[0].period_start, Duration::ZERO);
+    assert_eq!(initializations[1].period_start, Duration::from_secs(20));
+    let second_period_segment = plan
+        .resources
+        .iter()
+        .find(|resource| {
+            resource.kind == DashResourceKind::Segment
+                && resource.period_start == Duration::from_secs(20)
+                && resource.segment_number == Some(2)
+        })
+        .expect("the second Period contributes segment 2");
+    assert!(
+        second_period_segment
+            .filename
+            .starts_with("dash-live-segment-p20000-"),
+        "later Periods are named by their stable presentation start: {}",
+        second_period_segment.filename
+    );
+
+    let later = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(34))
+        .expect("the next LL-DASH window parses");
+    let later_plan = plan_dash_representation(&later, &later.video_representations[0].live_key)
+        .expect("the next LL-DASH window expands");
+    let staged_name = |plan: &DashRepresentationPlan, period_start: Duration, number: u64| {
+        plan.resources
+            .iter()
+            .find(|resource| {
+                resource.kind == DashResourceKind::Segment
+                    && resource.period_start == period_start
+                    && resource.segment_number == Some(number)
+            })
+            .map(|resource| resource.filename.clone())
+    };
+    let second_period_name = staged_name(&plan, Duration::from_secs(20), 2);
+    assert!(second_period_name.is_some());
+    assert_eq!(
+        second_period_name,
+        staged_name(&later_plan, Duration::from_secs(20), 2),
+        "a retained Period segment keeps its staging filename across a window slide"
+    );
+    let first_period_name = staged_name(&plan, Duration::ZERO, 5);
+    assert!(first_period_name.is_some());
+    assert_eq!(
+        first_period_name,
+        staged_name(&later_plan, Duration::ZERO, 5),
+        "the first Period keeps its filename while it remains in the window"
+    );
 }
 
 #[test]
@@ -603,6 +834,23 @@ fn dynamic_segment_base_plans_its_single_file_when_available() {
 }
 
 #[test]
+fn multi_period_low_latency_uses_the_chunked_policy_of_any_period() {
+    let body = multi_period_mpd(
+        r#"start="PT20S""#,
+        "",
+        r#"availabilityTimeOffset="4" availabilityTimeComplete="false""#,
+    );
+    let manifest = parse_dash_manifest_at(BASE_URL, &body, dynamic_test_clock(30))
+        .expect("a mixed availability multi-Period MPD should parse");
+    let plan = plan_dash_representation(&manifest, &manifest.video_representations[0].live_key)
+        .expect("the mixed availability window expands");
+    assert!(
+        plan.low_latency,
+        "one chunked Period keeps the whole plan on the low-latency fetch policy"
+    );
+}
+
+#[test]
 fn dynamic_segment_base_rejects_ambiguous_indexed_shapes() {
     let indexed = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
      type="dynamic"
@@ -633,6 +881,22 @@ fn dynamic_segment_base_rejects_ambiguous_indexed_shapes() {
         parse_dash_manifest_at(BASE_URL, &plain, dynamic_test_clock(6)).err(),
         Some(DashError::UnsupportedAddressing),
         "an ordinary complete live SegmentBase stays on fallback"
+    );
+}
+
+#[test]
+fn multi_period_low_latency_rejects_overlapping_periods_but_allows_a_gap() {
+    let overlapping = multi_period_mpd(r#"start="PT10S""#, "", "");
+    assert_eq!(
+        parse_dash_manifest_at(BASE_URL, &overlapping, dynamic_test_clock(30)).err(),
+        Some(DashError::UnsupportedPresentation),
+        "a Period starting inside the previous one is rejected"
+    );
+
+    let gapped = multi_period_mpd(r#"start="PT25S""#, "", "");
+    assert!(
+        parse_dash_manifest_at(BASE_URL, &gapped, dynamic_test_clock(30)).is_ok(),
+        "a sliding live window may have expired Periods and a gap"
     );
 }
 

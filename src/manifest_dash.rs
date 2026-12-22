@@ -1029,13 +1029,16 @@ pub(crate) fn parse_dash_manifest(
     parse_dash_manifest_at(manifest_url, body, SystemTime::now())
 }
 
-/// Parse static period-continuous or bounded single-period dynamic DASH into selectable representations.
+/// Parse static period-continuous or bounded dynamic DASH into selectable representations.
 ///
 /// Dynamic support is limited to HTTPS SegmentTemplate, SegmentList and
-/// single-file SegmentBase presentations with a finite MPD update interval.
-/// The bounded LL-DASH profile also accepts finite signed availability offsets
-/// and chunked, incomplete media responses for each of them, read under Grab's
-/// per-resource size and time bounds; self-describing fMP4 may omit
+/// single-file SegmentBase presentations with a finite MPD update interval. A
+/// dynamic presentation may carry multiple Periods: a sliding window may drop
+/// expired ones, but Periods may never overlap, and a changed initialization
+/// starts a new live journal epoch. The bounded LL-DASH profile also accepts
+/// finite signed availability offsets and chunked, incomplete media responses
+/// for each of them, read under Grab's per-resource size and time bounds;
+/// self-describing fMP4 may omit
 /// `Initialization`, while MPEG-TS and other ambiguous shapes stay on fallback.
 /// Static SegmentBase supports whole-file downloads, an inline `indexRange`,
 /// `Initialization` children, and a separate `RepresentationIndex` resource,
@@ -1043,9 +1046,10 @@ pub(crate) fn parse_dash_manifest(
 /// narrowed to one byte range by `BaseURL@byteRange`. Single-file assets are
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
 /// period-continuity signaling, stable adaptation/representation IDs, and contiguous timing.
-/// Static single-Period WebM is supported. DRM, XLink, adaptation-set
-/// Subset/Preselection combinations, BaseURL-level availability signalling,
-/// and live or multi-Period WebM remain on yt-dlp fallback.
+/// Static single-Period WebM and low-latency dynamic WebM are supported. DRM,
+/// XLink, adaptation-set Subset/Preselection combinations, BaseURL-level
+/// availability signalling, and complete or multi-Period WebM remain on
+/// yt-dlp fallback.
 /// `ContentSteering` is deliberately ignored: the presentation's own BaseURL
 /// stays the only authority, matching the HLS pathway policy.
 ///
@@ -1474,15 +1478,6 @@ pub(crate) fn parse_dash_manifest_at(
 
                 let common = broadcast_dash::inherit::effective_common(adaptation, representation);
                 let mime_type = common.mime_type.clone();
-                // WebM is handled by the MP4-oriented live journal only for
-                // static single-Period presentations; keep live and
-                // multi-Period WebM on the yt-dlp fallback.
-                let unsupported_webm = is_webm_mime_type(mime_type.as_deref())
-                    && (is_dynamic || mpd.periods.len() > 1);
-                if unsupported_webm {
-                    continue;
-                }
-
                 let kind = track_kind(
                     representation.common.mime_type.as_deref(),
                     mime_type.as_deref(),
@@ -1493,6 +1488,22 @@ pub(crate) fn parse_dash_manifest_at(
                 let Some(kind) = kind else {
                     continue;
                 };
+                // WebM is handled by the live journal only for low-latency
+                // media: static single-Period WebM keeps its whole-file path,
+                // and complete or multi-Period WebM stays on the yt-dlp
+                // fallback.
+                if is_webm_mime_type(mime_type.as_deref())
+                    && (mpd.periods.len() > 1
+                        || (is_dynamic
+                            && !(matches!(kind, DashTrackKind::Video | DashTrackKind::Audio)
+                                && low_latency::template_is_low_latency(
+                                    period,
+                                    adaptation,
+                                    representation,
+                                ))))
+                {
+                    continue;
+                }
                 let is_main = representation_is_main
                     || adaptation.roles.iter().any(|role| {
                         role.scheme_id_uri == DASH_ROLE_SCHEME
@@ -1517,8 +1528,11 @@ pub(crate) fn parse_dash_manifest_at(
                         .ok_or(DashError::Parse)?
                         .segment_list_presentation_time_offset
                         .unwrap_or(0),
-                    &mut retained_addressing,
                 )?;
+                retained_addressing = retained_addressing
+                    .checked_add(retained_addressing_bytes(&addressing))
+                    .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
+                    .ok_or(DashError::LimitExceeded)?;
                 let base_url_offset = effective_base_url_availability_offset(
                     [
                         mpd.base_urls.as_slice(),
@@ -2011,14 +2025,20 @@ pub(crate) fn plan_dash_representation(
 
     let live_selection = representation_key == representation.live_key
         || representation.legacy_live_key.as_deref() == Some(representation_key);
-    let low_latency = representation.source.addressing.is_low_latency();
     let mut sources = Vec::with_capacity(1 + representation.additional_sources.len());
     sources.push(representation.source.clone());
     sources.append(&mut representation.additional_sources);
+    // Each Period may declare its own availability policy. One chunked
+    // Period makes the whole capture low-latency, so its resources stay in
+    // presentation order and one progressive request is active at a time.
+    let low_latency = sources
+        .iter()
+        .any(|source| source.addressing.is_low_latency());
 
     // Concatenating independently addressed SegmentBase files would require
     // container-aware remapping. Multi-period native assembly is
-    // therefore limited to fragment-addressed resources with a shared init.
+    // therefore limited to fragment-addressed resources; a changed
+    // initialization is a journal epoch for dynamic presentations.
     if sources.len() > 1
         && sources
             .iter()
@@ -2751,7 +2771,6 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
     }
 }
 
-#[expect(clippy::too_many_arguments)]
 fn effective_addressing(
     period: &broadcast_dash::Period,
     adaptation: &broadcast_dash::AdaptationSet,
@@ -2760,7 +2779,6 @@ fn effective_addressing(
     period_duration: Duration,
     is_dynamic: bool,
     segment_list_presentation_time_offset: u64,
-    retained_total: &mut usize,
 ) -> Result<DashAddressing, DashError> {
     use broadcast_dash::inherit::{SegmentInfo, resolve_segment_info};
 
@@ -2850,10 +2868,6 @@ fn effective_addressing(
         // The enum is non-exhaustive: a future kind stays on fallback.
         _ => return Err(DashError::UnsupportedAddressing),
     };
-    *retained_total = retained_total
-        .checked_add(retained_addressing_bytes(&addressing))
-        .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
-        .ok_or(DashError::LimitExceeded)?;
     Ok(addressing)
 }
 

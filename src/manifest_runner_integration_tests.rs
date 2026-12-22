@@ -2825,6 +2825,48 @@ fn low_latency_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan 
         .expect("plan low-latency DASH fixture resources")
 }
 
+fn multi_period_low_latency_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan {
+    let body = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     type="dynamic"
+     availabilityStartTime="1970-01-01T00:00:00Z"
+     minimumUpdatePeriod="PT4S"
+     timeShiftBufferDepth="PT20S">
+  <Period id="p1" start="PT0S" duration="PT20S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init1.mp4"
+                       media="v1-$Number$.m4s"
+                       availabilityTimeOffset="4"
+                       availabilityTimeComplete="false"/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="p2" duration="PT20S">
+    <AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028">
+      <SegmentTemplate timescale="1" startNumber="1" duration="4"
+                       initialization="init2.mp4"
+                       media="v2-$Number$.m4s"
+                       availabilityTimeOffset="4"
+                       availabilityTimeComplete="false"/>
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+    let manifest = crate::manifest::dash::parse_dash_manifest_at(
+        "https://cdn.fixture.test/path/manifest.mpd",
+        body,
+        UNIX_EPOCH + Duration::from_secs(server_seconds),
+    )
+    .expect("parse multi-Period low-latency DASH fixture MPD");
+    let representation = manifest
+        .video_representations
+        .first()
+        .expect("multi-Period low-latency DASH video representation");
+    crate::manifest::dash::plan_dash_representation(&manifest, &representation.live_key)
+        .expect("plan multi-Period low-latency DASH fixture resources")
+}
+
 fn low_latency_no_init_dash_fixture_plan(server_seconds: u64) -> DashRepresentationPlan {
     let body = r#"<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
@@ -3235,6 +3277,126 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
         3,
         "every initialization generation is declared"
     );
+}
+
+#[tokio::test]
+async fn low_latency_multi_period_snapshot_rotates_once_and_keeps_identity() {
+    let root = TempRoot::new("lldash-multi-period");
+    let fixture_dir = root.path().join("fixture");
+    let video_dir = root.path().join("video");
+    std::fs::create_dir_all(&fixture_dir).expect("create DASH fixture files");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create LL-DASH staging");
+
+    let mut plan = multi_period_low_latency_dash_fixture_plan(30);
+    assert!(plan.low_latency);
+    assert_eq!(
+        plan.resources
+            .iter()
+            .filter(|resource| resource.kind == DashResourceKind::Initialization)
+            .count(),
+        2,
+        "each Period contributes its own initialization"
+    );
+    for resource in &plan.resources {
+        let name = resource
+            .url
+            .path()
+            .rsplit('/')
+            .next()
+            .expect("planned resource has a filename");
+        std::fs::write(fixture_dir.join(name), format!("media-{name}"))
+            .expect("write DASH fixture resource");
+    }
+    let urls = plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.clone())
+        .collect::<Vec<_>>();
+    let files = fixture_files(&fixture_dir, &urls);
+    // One request per resource; the re-applied window must request nothing.
+    let (fixture_base, server) = spawn_fixture_server(files, plan.resources.len()).await;
+    for resource in plan.resources.iter_mut() {
+        resource.url = loopback_resource_url(&fixture_base, &resource.url);
+    }
+
+    let representation_key = plan.representation.live_key.clone();
+    let (mut track, _) = load_dash_live_track(
+        &representation_key,
+        &video_dir,
+        Some(&plan),
+        "video-track.mp4",
+    )
+    .await
+    .expect("create multi-Period LL-DASH state");
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let transfer = LiveManifestTransfer {
+        client: &client,
+        resource_retry_client: None,
+        emulated: None,
+        concurrency: 3,
+        tx: &tx,
+        downloaded: &downloaded,
+    };
+
+    assert_eq!(
+        apply_dash_live_snapshot(&transfer, &plan, &mut track, &mut abort, 0)
+            .await
+            .expect("commit the multi-Period window"),
+        DashLiveUpdateOutcome::Committed
+    );
+    assert!(
+        track.state.destination_retired,
+        "a changed initialization retires the part instead of ending the capture"
+    );
+    assert_eq!(
+        track
+            .state
+            .segments
+            .iter()
+            .map(|segment| segment.period)
+            .collect::<Vec<_>>(),
+        [0, 0, 0, 1, 1, 1],
+        "the Period boundary starts a new epoch"
+    );
+    assert_eq!(track.state.periods.len(), 2);
+    let captured_segments = track.state.segments.clone();
+    let captured_periods = track.state.periods.clone();
+
+    // The same window again: the overlapping MPD re-advertises the first
+    // Period, which must not rotate the epoch backwards or duplicate segments.
+    assert_eq!(
+        apply_dash_live_snapshot(&transfer, &plan, &mut track, &mut abort, 0)
+            .await
+            .expect("re-apply the multi-Period window"),
+        DashLiveUpdateOutcome::Committed
+    );
+    assert_eq!(track.state.segments, captured_segments);
+    assert_eq!(track.state.periods, captured_periods);
+
+    // A refreshed MPD that renames an already captured segment is a
+    // continuity break, not a new epoch.
+    let mut renamed = plan.clone();
+    let segment = renamed
+        .resources
+        .iter_mut()
+        .find(|resource| {
+            resource.kind == DashResourceKind::Segment
+                && resource.period_start == Duration::from_secs(20)
+        })
+        .expect("the second Period has media");
+    segment.filename = "dash-live-segment-renamed.bin".to_string();
+    assert_eq!(
+        apply_dash_live_snapshot(&transfer, &renamed, &mut track, &mut abort, 0)
+            .await
+            .expect("a renamed captured segment is not a manifest error"),
+        DashLiveUpdateOutcome::ContinuityLost
+    );
+    wait_for_fixture_server(server).await;
 }
 
 #[tokio::test]

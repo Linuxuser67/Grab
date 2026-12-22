@@ -921,28 +921,46 @@ pub(super) async fn apply_dash_live_snapshot(
     let mut resources_to_fetch = Vec::new();
     let mut filenames_to_fetch = std::collections::HashSet::new();
     let mut segment_indices = dash_live_segment_indices(&candidate.segments);
+    let mut captured_filenames: std::collections::HashMap<String, usize> = candidate
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(index, segment)| (segment.filename.clone(), index))
+        .collect();
     let mut previous_remote: Option<(u64, u64)> = None;
     let mut active_initialization = candidate.initialization.clone();
+    // A changed initialization starts a new journal epoch. The destination
+    // part is retired only after this snapshot's resources are on disk, so a
+    // multi-Period window never retires a journal that is still fetching.
+    let mut epoch_changed = false;
     for resource in &plan.resources {
         match resource.kind {
             DashResourceKind::Initialization => {
+                let period_start_ms =
+                    u64::try_from(resource.period_start.as_millis()).unwrap_or(u64::MAX);
+                // A sliding multi-Period window re-advertises older Periods.
+                // Epochs are append-only, so an initialization behind the
+                // newest captured Period is a generation already recorded;
+                // its media is expired and skipped below.
+                if candidate
+                    .segments
+                    .last()
+                    .is_some_and(|last| period_start_ms < last.period_start_ms)
+                {
+                    continue;
+                }
                 if active_initialization.as_deref() != Some(resource.filename.as_str()) {
                     if !candidate.segments.is_empty() || track.committed_resource_count > 0 {
                         tracing::warn!(
                             representation = %plan.representation.live_key,
                             "dynamic DASH initialization changed after media was captured; retiring the destination part"
                         );
-                        if !retire_live_dash_destination_part(track, &mut candidate).await? {
-                            tracing::warn!(
-                                representation = %plan.representation.live_key,
-                                "the staged DASH sources are incomplete; preserving the destination part"
-                            );
-                            return Ok(DashLiveUpdateOutcome::ContinuityLost);
-                        }
+                        epoch_changed = true;
                     }
                     active_initialization = Some(resource.filename.clone());
-                    candidate.initialization = active_initialization.clone();
-                    if let Some(last) = candidate.segments.last() {
+                    if let Some(last) = candidate.segments.last()
+                        && last.period_start_ms == period_start_ms
+                    {
                         // The initialization is part of the generation: even
                         // under one Period@start, a new init starts an epoch.
                         candidate.record_period(
@@ -950,6 +968,7 @@ pub(super) async fn apply_dash_live_snapshot(
                             active_initialization.as_deref(),
                             None,
                         );
+                        candidate.initialization = active_initialization.clone();
                     }
                 }
                 if !committed_resource_names.contains(resource.filename.as_str())
@@ -986,14 +1005,21 @@ pub(super) async fn apply_dash_live_snapshot(
                     Some(last) => last.period.saturating_add(1),
                     None => 0,
                 };
-                if previous_remote.is_some_and(|(previous_period, previous_number)| {
-                    previous_period == period && number <= previous_number
-                }) {
-                    return Err(ManifestRunError::Unsupported(
-                        "The dynamic DASH MPD contains unordered segment numbers".to_string(),
-                    ));
+                // An initialization reset may re-advertise segments captured
+                // under an earlier epoch: the URL names the same staged bytes,
+                // so keep the first occurrence and do not advance the epoch's
+                // segment sequence.
+                let captured_index = captured_filenames.get(resource.filename.as_str()).copied();
+                if captured_index.is_none() {
+                    if previous_remote.is_some_and(|(previous_period, previous_number)| {
+                        previous_period == period && number <= previous_number
+                    }) {
+                        return Err(ManifestRunError::Unsupported(
+                            "The dynamic DASH MPD contains unordered segment numbers".to_string(),
+                        ));
+                    }
+                    previous_remote = Some((period, number));
                 }
-                previous_remote = Some((period, number));
                 // Segments older than the journal's first one were already
                 // outside the captured window; a new generation is never old.
                 if let Some(first) = candidate.segments.first()
@@ -1013,6 +1039,8 @@ pub(super) async fn apply_dash_live_snapshot(
                         );
                         return Ok(DashLiveUpdateOutcome::ContinuityLost);
                     }
+                } else if let Some(index) = captured_index {
+                    segment_indices.insert((period, number), index);
                 } else {
                     // Source numbering may restart in a new Period or
                     // initialization generation, so the sequence check only
@@ -1061,6 +1089,8 @@ pub(super) async fn apply_dash_live_snapshot(
                         active_initialization.as_deref(),
                         resource.duration,
                     );
+                    candidate.initialization = active_initialization.clone();
+                    captured_filenames.insert(resource.filename.clone(), index);
                     segment_indices.insert((period, number), index);
                 }
 
@@ -1140,6 +1170,20 @@ pub(super) async fn apply_dash_live_snapshot(
         tracing::warn!(
             representation = %plan.representation.live_key,
             "dynamic DASH recording reached its aggregate byte limit"
+        );
+        return Ok(DashLiveUpdateOutcome::ContinuityLost);
+    }
+
+    // The epoch changed: retire the destination part now that every journal
+    // resource is fetched, so the staged journal becomes the authoritative
+    // output instead of ending the capture.
+    if epoch_changed
+        && !track.state.destination_retired
+        && !retire_live_dash_destination_part(track, &mut candidate).await?
+    {
+        tracing::warn!(
+            representation = %plan.representation.live_key,
+            "the staged DASH sources are incomplete; preserving the destination part"
         );
         return Ok(DashLiveUpdateOutcome::ContinuityLost);
     }

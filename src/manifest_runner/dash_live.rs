@@ -360,7 +360,7 @@ async fn append_live_dash_destination_part(
         match writer
             .append_next_outcome(abort)
             .await
-            .map_err(ManifestRunError::Failed)?
+            .map_err(|error| ManifestRunError::Failed(error.into_message()))?
         {
             crate::manifest_writer::AppendNextOutcome::Committed => {}
             crate::manifest_writer::AppendNextOutcome::Stopped(intent) => {

@@ -71,6 +71,42 @@ pub(crate) enum AppendNextOutcome {
     Stopped(crate::video::StopIntent),
 }
 
+/// Why one append failed, keeping a rejected segment transform separate from
+/// I/O and validation failures: the encrypted live path retires its destination
+/// part only for the former.
+#[derive(Debug)]
+pub(crate) struct AppendNextError {
+    message: String,
+    transform: bool,
+}
+
+impl AppendNextError {
+    fn transform(message: String) -> Self {
+        Self {
+            message,
+            transform: true,
+        }
+    }
+
+    /// Whether the segment transform (decrypt/decode) rejected the bytes.
+    pub(crate) fn is_transform(&self) -> bool {
+        self.transform
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        self.message
+    }
+}
+
+impl From<String> for AppendNextError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            transform: false,
+        }
+    }
+}
+
 enum CheckpointState {
     Fresh,
     Resume {
@@ -837,7 +873,9 @@ impl OrderedTrackWriter {
         abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     ) -> Result<bool, String> {
         Ok(matches!(
-            self.append_next_outcome(abort).await?,
+            self.append_next_outcome(abort)
+                .await
+                .map_err(AppendNextError::into_message)?,
             AppendNextOutcome::Committed
         ))
     }
@@ -865,19 +903,23 @@ impl OrderedTrackWriter {
     pub(crate) async fn append_next_outcome(
         &mut self,
         abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-    ) -> Result<AppendNextOutcome, String> {
+    ) -> Result<AppendNextOutcome, AppendNextError> {
         let Some(resource_name) = self.resources.get(self.next_resource_index).cloned() else {
-            return Err("All manifest resources have already been committed".to_string());
+            return Err("All manifest resources have already been committed"
+                .to_string()
+                .into());
         };
         let resource_path = self.directory.join(&resource_name);
         let metadata = tokio::fs::symlink_metadata(&resource_path)
             .await
             .map_err(|error| format!("Could not inspect a staged manifest segment: {error}"))?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err("A staged manifest segment is not a regular file".to_string());
+            return Err("A staged manifest segment is not a regular file"
+                .to_string()
+                .into());
         }
         if metadata.len() == 0 || metadata.len() > MAX_RESOURCE_BYTES {
-            return Err("A staged manifest segment has an invalid size".to_string());
+            return Err("A staged manifest segment has an invalid size".to_string().into());
         }
         if let Some(transform) = self.segment_transform.clone() {
             return self
@@ -927,13 +969,14 @@ impl OrderedTrackWriter {
             self.output.sync_all().await.map_err(|error| {
                 format!("Could not sync the incomplete manifest track: {error}")
             })?;
-            return Err(
-                "A staged manifest segment changed while it was being assembled".to_string(),
-            );
+            return Err("A staged manifest segment changed while it was being assembled"
+                .to_string()
+                .into());
         }
 
         self.commit_appended_segment(&resource_name, copied, sha256, next_offset)
             .await
+            .map_err(AppendNextError::from)
     }
 
     /// Transformed variant of the append path: read the whole staged
@@ -948,14 +991,14 @@ impl OrderedTrackWriter {
         staged_len: u64,
         transform: &SegmentTransform,
         abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-    ) -> Result<AppendNextOutcome, String> {
+    ) -> Result<AppendNextOutcome, AppendNextError> {
         let ciphertext = tokio::fs::read(resource_path)
             .await
             .map_err(|error| format!("Could not read a staged manifest segment: {error}"))?;
         if ciphertext.len() as u64 != staged_len {
-            return Err(
-                "A staged manifest segment changed while it was being assembled".to_string(),
-            );
+            return Err("A staged manifest segment changed while it was being assembled"
+                .to_string()
+                .into());
         }
         // The transform is CPU work over the whole segment (AES-CBC):
         // keep it off the async executor. The segment bytes move into
@@ -965,7 +1008,10 @@ impl OrderedTrackWriter {
         let plaintext =
             tokio::task::spawn_blocking(move || transform(&resource_name_owned, ciphertext))
                 .await
-                .map_err(|error| format!("segment transform task failed: {error}"))??;
+                .map_err(|error| {
+                    AppendNextError::from(format!("segment transform task failed: {error}"))
+                })?
+                .map_err(AppendNextError::transform)?;
         let next_offset = self
             .committed_offset
             .checked_add(plaintext.len() as u64)
@@ -993,6 +1039,7 @@ impl OrderedTrackWriter {
         let sha256 = hashing_output.finish();
         self.commit_appended_segment(resource_name, copied, sha256, next_offset)
             .await
+            .map_err(AppendNextError::from)
     }
 
     /// Sync, journal, and checkpoint one appended segment whose bytes are

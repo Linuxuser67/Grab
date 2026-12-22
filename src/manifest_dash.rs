@@ -16,6 +16,8 @@ mod low_latency;
 #[cfg(test)]
 #[path = "manifest_dash_ll_tests.rs"]
 mod low_latency_tests;
+#[path = "manifest_dash_patch.rs"]
+mod patch;
 const MAX_REPRESENTATIONS: usize = 1_024;
 const MAX_SEGMENTS: usize = crate::manifest_types::MAX_MANIFEST_SEGMENTS;
 /// Bounds for inherited Period/AdaptationSet strings cloned into every
@@ -684,6 +686,121 @@ pub(crate) fn network_utc_timing(body: &str) -> Option<broadcast_dash::UtcTiming
                 | broadcast_dash::utc_timing::UtcScheme::HttpXsdate
         )
     })
+}
+
+/// Aggregate budget for patching during one lookup: a patch fetch must not
+/// stall the Add card.
+const PATCH_BUDGET: Duration = Duration::from_secs(5);
+/// Maximum patch operations applied to one MPD.
+const MAX_PATCH_OPERATIONS: usize = 64;
+
+struct PatchBudget {
+    deadline: tokio::time::Instant,
+    bytes: usize,
+}
+
+/// Fetch and apply the MPD Patch document named by `PatchLocation`.
+///
+/// Returns `None` when the MPD declares no `PatchLocation` (the caller keeps
+/// the original bytes) and the patched XML otherwise. Only the first
+/// `PatchLocation` is used; `@ttl` and `@serviceLocation` describe its
+/// validity and are ignored for one lookup. One deadline, a byte cap and an
+/// operation cap bound the whole patch, and the patched document must still
+/// fit the manifest size limit; any failure keeps the presentation on
+/// fallback instead of guessing.
+pub(crate) async fn resolve_patch_locations(
+    client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    if !body.contains("PatchLocation") {
+        return Ok(None);
+    }
+    let manifest_url = parse_manifest_url(manifest_url)?;
+    let mpd = broadcast_dash::Mpd::parse_with(body.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)?;
+    let Some(location) = mpd.patch_locations.first() else {
+        return Ok(None);
+    };
+    let mut budget = PatchBudget {
+        deadline: tokio::time::Instant::now() + PATCH_BUDGET,
+        bytes: 0,
+    };
+    let operations = fetch_patch_document(
+        client,
+        transport_policy,
+        &manifest_url,
+        location.url.trim(),
+        &mut budget,
+    )
+    .await?;
+    if operations.operation_count() > MAX_PATCH_OPERATIONS {
+        return Err(DashError::LimitExceeded);
+    }
+    let mut document = patch::MpdDocument::parse(body)?;
+    document.apply(&operations, mpd.id.as_deref())?;
+    document.remove_patch_locations();
+    let patched = document.to_xml()?;
+    if patched.len() > MAX_MANIFEST_BYTES {
+        return Err(DashError::LimitExceeded);
+    }
+    // Re-parse before planning: a patch that produces something the typed
+    // parser cannot read is fallback, not a half-applied presentation.
+    let reparsed = broadcast_dash::Mpd::parse_with(patched.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)?;
+    if !reparsed.patch_locations.is_empty() {
+        return Err(DashError::UnsupportedPresentation);
+    }
+    Ok(Some(patched))
+}
+
+async fn fetch_patch_document(
+    client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    manifest_url: &Url,
+    href: &str,
+    budget: &mut PatchBudget,
+) -> Result<patch::PatchDocument, DashError> {
+    if href.is_empty() {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let url = manifest_url
+        .join(href)
+        .map_err(|_| DashError::UnsupportedAddressing)?;
+    if !transport_policy.accepts_url(&url) {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let remaining = budget
+        .deadline
+        .checked_duration_since(tokio::time::Instant::now())
+        .ok_or(DashError::UnsupportedAddressing)?;
+    let response = client
+        .get(url)
+        .timeout(remaining)
+        .send()
+        .await
+        .map_err(|_| DashError::UnsupportedAddressing)?;
+    if !response.status().is_success() {
+        return Err(DashError::UnsupportedAddressing);
+    }
+    let bytes = tokio::time::timeout_at(
+        budget.deadline,
+        crate::manifest_intake::read_bounded_response_with_limit(
+            response,
+            MAX_MANIFEST_BYTES,
+            "DASH patch",
+        ),
+    )
+    .await
+    .map_err(|_| DashError::UnsupportedAddressing)?
+    .map_err(|_| DashError::UnsupportedAddressing)?;
+    budget.bytes = budget
+        .bytes
+        .checked_add(bytes.len())
+        .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES)
+        .ok_or(DashError::LimitExceeded)?;
+    patch::PatchDocument::parse(&bytes)
 }
 
 /// Maximum xlink merge depth: a linked document may itself link.
@@ -5681,6 +5798,205 @@ mod tests {
         assert!(
             parse_dash_manifest_at(BASE_URL, body, SystemTime::now()).is_err(),
             "a presentation left without periods is unsupported"
+        );
+    }
+
+    /// Serve one HTTP response from a loopback listener and return its authority.
+    async fn serve_once(
+        status: &str,
+        response_body: &str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind loopback fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let status = status.to_string();
+        let response_body = response_body.to_string();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept loopback request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read loopback request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/dash+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write loopback response");
+        });
+        (address.to_string(), server)
+    }
+
+    fn patched_source_mpd(address: &str) -> String {
+        format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" id="manifest-1" type="static" mediaPresentationDuration="PT2S">
+  <PatchLocation ttl="60">http://{address}/patch.xml</PatchLocation>
+  <Period id="p1" duration="PT2S">
+    <AdaptationSet id="1" contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="1" media="s-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000"/>
+      <Representation id="v2" bandwidth="2000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+        )
+    }
+
+    fn loopback_patch_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local patch client")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_adds_replaces_and_removes_before_planning() {
+        let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011" originalMpdId="manifest-1">
+  <add sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']">
+    <Representation id="v3" bandwidth="3000"/>
+  </add>
+  <replace sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']/Representation[@id='v1']/@bandwidth">1500</replace>
+  <remove sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']/Representation[@id='v2']"/>
+</Patch>"#;
+        let (address, server) = serve_once("200 OK", patch).await;
+        let body = patched_source_mpd(&address);
+
+        let patched = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("apply the MPD patch")
+        .expect("a patched MPD returns the patched document");
+        server.await.expect("patch fixture task");
+
+        assert!(
+            !patched.contains("PatchLocation"),
+            "a patched MPD is not patched again"
+        );
+        let manifest = parse_dash_manifest_at(BASE_URL, &patched, SystemTime::now())
+            .expect("the patched MPD plans like the equivalent full MPD");
+        assert_eq!(manifest.video_representations.len(), 2);
+        assert_eq!(
+            manifest.video_representations[0]
+                .representation_id
+                .as_deref(),
+            Some("v1")
+        );
+        assert_eq!(manifest.video_representations[0].bandwidth, Some(1500));
+        assert_eq!(
+            manifest.video_representations[1]
+                .representation_id
+                .as_deref(),
+            Some("v3")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_rejects_a_selector_outside_the_subset() {
+        let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011">
+  <remove sel="MPD/Period/*"/>
+</Patch>"#;
+        let (address, server) = serve_once("200 OK", patch).await;
+        let body = patched_source_mpd(&address);
+
+        let error = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect_err("a wildcard selector is rejected instead of guessed");
+        server.await.expect("patch fixture task");
+
+        assert_eq!(error, DashError::UnsupportedAddressing);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_operation_budget_is_enforced() {
+        let mut patch = String::from(r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011">"#);
+        for _ in 0..=MAX_PATCH_OPERATIONS {
+            patch.push_str(r#"<replace sel="MPD/@type">static</replace>"#);
+        }
+        patch.push_str("</Patch>");
+        let (address, server) = serve_once("200 OK", &patch).await;
+        let body = patched_source_mpd(&address);
+
+        let error = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect_err("an oversized patch is rejected");
+        server.await.expect("patch fixture task");
+
+        assert_eq!(error, DashError::LimitExceeded);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_fetch_failure_keeps_the_presentation_on_fallback() {
+        let (address, server) = serve_once("404 Not Found", "missing").await;
+        let body = patched_source_mpd(&address);
+
+        let error = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect_err("a failed patch fetch falls back");
+        server.await.expect("patch fixture task");
+
+        assert_eq!(error, DashError::UnsupportedAddressing);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_without_patch_location_is_unchanged() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+
+        let patched = resolve_patch_locations(
+            &loopback_patch_client(),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            body,
+        )
+        .await
+        .expect("an MPD without PatchLocation needs no request");
+
+        assert_eq!(patched, None);
+        assert!(
+            parse_dash_manifest_at(BASE_URL, body, SystemTime::now()).is_ok(),
+            "unpatched MPDs keep their existing behavior"
+        );
+    }
+
+    #[test]
+    fn unpatched_patch_location_mpd_still_falls_back() {
+        let body = patched_source_mpd("cdn.example.test");
+        assert_eq!(
+            parse_dash_manifest_at(BASE_URL, &body, SystemTime::now()),
+            Err(DashError::UnsupportedPresentation),
+            "a PatchLocation MPD parsed without patching stays on fallback"
         );
     }
 

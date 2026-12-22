@@ -1616,6 +1616,129 @@ async fn finish_after_live_hls_continuity_loss(
     ))
 }
 
+/// Per-track disposition of one optional live subtitle poll.
+#[derive(Debug, PartialEq, Eq)]
+enum LiveSubtitlePoll {
+    Keep,
+    /// Subtitle capture stopped; the video/audio capture continues.
+    Disabled(String),
+    Stopped(crate::video::StopIntent),
+}
+
+/// A subtitle failure is isolated: only a user stop intent leaves the
+/// subtitle poll as anything but a subtitle-track decision.
+fn live_subtitle_poll_outcome(
+    result: Result<LiveHlsSnapshotOutcome, ManifestRunError>,
+) -> LiveSubtitlePoll {
+    match result {
+        Ok(LiveHlsSnapshotOutcome::Committed | LiveHlsSnapshotOutcome::RetryScheduled) => {
+            LiveSubtitlePoll::Keep
+        }
+        Ok(LiveHlsSnapshotOutcome::Stopped(intent)) => LiveSubtitlePoll::Stopped(intent),
+        Ok(LiveHlsSnapshotOutcome::ReloadStalled) => LiveSubtitlePoll::Disabled(
+            "the subtitle playlist stopped reloading".to_string(),
+        ),
+        Ok(LiveHlsSnapshotOutcome::ContinuityLost) => LiveSubtitlePoll::Disabled(
+            "the subtitle playlist timeline no longer joins the capture".to_string(),
+        ),
+        Err(error) => LiveSubtitlePoll::Disabled(error.to_string()),
+    }
+}
+
+async fn append_live_subtitle_cues(
+    track: &LiveHlsTrack,
+    sidecar: &mut super::hls_subtitle::LiveSubtitleSidecar,
+) -> Result<(), ManifestRunError> {
+    match track.accumulator.local_playlist() {
+        Some(playlist) => sidecar.append_new_segments(playlist).await,
+        None => Ok(()),
+    }
+}
+
+/// Drain every committed subtitle unit into the sidecar, then return `poll`.
+/// A cue failure only disables the subtitle track.
+async fn finish_live_subtitle_poll(
+    poll: LiveSubtitlePoll,
+    track: &LiveHlsTrack,
+    sidecar: &mut super::hls_subtitle::LiveSubtitleSidecar,
+) -> LiveSubtitlePoll {
+    match append_live_subtitle_cues(track, sidecar).await {
+        Ok(()) => poll,
+        Err(error) => LiveSubtitlePoll::Disabled(format!("subtitle cue staging failed: {error}")),
+    }
+}
+
+/// Stop the optional subtitle capture without touching the media capture.
+async fn disable_live_subtitle(
+    subtitle: &mut Option<LiveHlsTrack>,
+    sidecar: &mut Option<super::hls_subtitle::LiveSubtitleSidecar>,
+    reason: &str,
+) {
+    tracing::warn!(
+        reason,
+        "live HLS subtitle capture stopped; preserving video and audio"
+    );
+    if let Some(sidecar) = sidecar.as_mut()
+        && let Err(error) = sidecar.discard().await
+    {
+        tracing::warn!(
+            error = %error,
+            "could not discard the failed live subtitle staging"
+        );
+    }
+    *subtitle = None;
+    *sidecar = None;
+}
+
+/// Poll the optional external subtitle rendition once.
+///
+/// Subtitle failures disable the subtitle track and leave the media capture
+/// running; only a user stop intent is propagated.
+#[expect(clippy::too_many_arguments)]
+async fn poll_live_subtitle(
+    transfer: &LiveManifestTransfer<'_>,
+    source_url: &str,
+    track: &mut LiveHlsTrack,
+    sidecar: &mut super::hls_subtitle::LiveSubtitleSidecar,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    guarded_child_hosts: &mut crate::download_net::PublicResolutionSet,
+    other_rendition_bytes: u64,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+) -> LiveSubtitlePoll {
+    let outcome = poll_live_hls_track(
+        transfer,
+        source_url,
+        track,
+        abort,
+        guarded_child_hosts,
+        other_rendition_bytes,
+        transport_policy,
+    )
+    .await;
+    let poll = live_subtitle_poll_outcome(outcome);
+    finish_live_subtitle_poll(poll, track, sidecar).await
+}
+
+async fn apply_initial_live_subtitle(
+    transfer: &LiveManifestTransfer<'_>,
+    plan: &HlsPlan,
+    track: &mut LiveHlsTrack,
+    sidecar: &mut super::hls_subtitle::LiveSubtitleSidecar,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    other_rendition_bytes: u64,
+) -> LiveSubtitlePoll {
+    let outcome =
+        apply_live_hls_snapshot(transfer, plan, track, abort, other_rendition_bytes).await;
+    let poll = live_subtitle_poll_outcome(outcome);
+    finish_live_subtitle_poll(poll, track, sidecar).await
+}
+
+fn retained_track_bytes(tracks: &[Option<&LiveHlsTrack>]) -> u64 {
+    tracks.iter().flatten().fold(0_u64, |total, track| {
+        total.saturating_add(track.accumulator.resource_bytes())
+    })
+}
+
 /// Inputs for polling and finalizing one live HLS rendition pair.
 pub(super) struct LiveHlsTrackRun<'a> {
     pub(super) transfer: super::LiveManifestTransfer<'a>,
@@ -1626,6 +1749,8 @@ pub(super) struct LiveHlsTrackRun<'a> {
     pub(super) staging: &'a Path,
     pub(super) video_plan: &'a HlsPlan,
     pub(super) audio_plan: Option<&'a HlsPlan>,
+    /// Optional external subtitle rendition captured alongside the media.
+    pub(super) subtitle_plan: Option<&'a HlsPlan>,
     pub(super) finish_only: bool,
     pub(super) video_dir: &'a Path,
     pub(super) audio_dir: &'a Path,
@@ -1645,6 +1770,7 @@ pub(super) async fn run_live_hls_tracks(
         staging,
         video_plan,
         audio_plan,
+        subtitle_plan,
         finish_only,
         video_dir,
         audio_dir,
@@ -1656,6 +1782,52 @@ pub(super) async fn run_live_hls_tracks(
     let mut audio = match audio_plan {
         Some(plan) => Some(load_live_hls_track(plan, audio_dir).await?),
         None => None,
+    };
+    let subtitle_staging = staging.join("subtitles");
+    let mut subtitle = match subtitle_plan {
+        Some(plan) => match load_live_hls_track(plan, &subtitle_staging).await {
+            Ok(track) => Some(track),
+            Err(error) => {
+                tracing::warn!(
+                    playlist = %diagnostic_url(&plan.playlist_url),
+                    error = %error,
+                    "live HLS subtitle could not be restored; continuing without subtitles"
+                );
+                if let Err(error) =
+                    super::hls_subtitle::discard_live_subtitle_staging(&subtitle_staging).await
+                {
+                    tracing::warn!(
+                        error = %error,
+                        "could not discard the unrestorable live subtitle staging"
+                    );
+                }
+                None
+            }
+        },
+        None => None,
+    };
+    let mut subtitle_sidecar = if subtitle.is_some() {
+        match super::hls_subtitle::LiveSubtitleSidecar::restore(&subtitle_staging).await {
+            Ok(sidecar) => Some(sidecar),
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "live HLS subtitle journal is unusable; continuing without subtitles"
+                );
+                if let Err(error) =
+                    super::hls_subtitle::discard_live_subtitle_staging(&subtitle_staging).await
+                {
+                    tracing::warn!(
+                        error = %error,
+                        "could not discard the unusable live subtitle staging"
+                    );
+                }
+                subtitle = None;
+                None
+            }
+        }
+    } else {
+        None
     };
     let plain_ts_parts = video_plan.is_plain_mpegts_presentation()
         && audio_plan.is_none_or(HlsPlan::is_plain_mpegts_presentation);
@@ -1725,10 +1897,14 @@ pub(super) async fn run_live_hls_tracks(
     let audio_resource_bytes = audio
         .as_ref()
         .map_or(0, |track| track.accumulator.resource_bytes());
+    let subtitle_resource_bytes = subtitle
+        .as_ref()
+        .map_or(0, |track| track.accumulator.resource_bytes());
     let Some(retained_bytes) = video
         .accumulator
         .resource_bytes()
         .checked_add(audio_resource_bytes)
+        .and_then(|total| total.checked_add(subtitle_resource_bytes))
     else {
         return Ok(LiveHlsCapture::new(
             live_hls_byte_limit_outcome(video.accumulator.segment_count()),
@@ -1783,7 +1959,7 @@ pub(super) async fn run_live_hls_tracks(
         video_plan,
         &mut video,
         abort,
-        audio_resource_bytes,
+        retained_track_bytes(&[audio.as_ref(), subtitle.as_ref()]),
     )
     .await?
     {
@@ -1824,7 +2000,7 @@ pub(super) async fn run_live_hls_tracks(
             plan,
             track,
             abort,
-            video.accumulator.resource_bytes(),
+            retained_track_bytes(&[Some(&video), subtitle.as_ref()]),
         )
         .await;
         let audio_outcome = match audio_outcome {
@@ -1879,6 +2055,40 @@ pub(super) async fn run_live_hls_tracks(
         apply_rendition_report(&video, track);
         apply_rendition_report(track, &mut video);
     }
+    if let Some(plan) = subtitle_plan {
+        let subtitle_poll = {
+            let track = subtitle.as_mut();
+            let sidecar = subtitle_sidecar.as_mut();
+            match (track, sidecar) {
+                (Some(track), Some(sidecar)) => {
+                    Some(
+                        apply_initial_live_subtitle(
+                            &transfer,
+                            plan,
+                            track,
+                            sidecar,
+                            abort,
+                            retained_track_bytes(&[Some(&video), audio.as_ref()]),
+                        )
+                        .await,
+                    )
+                }
+                _ => None,
+            }
+        };
+        match subtitle_poll {
+            Some(LiveSubtitlePoll::Keep) | None => {}
+            Some(LiveSubtitlePoll::Disabled(reason)) => {
+                disable_live_subtitle(&mut subtitle, &mut subtitle_sidecar, &reason).await;
+            }
+            Some(LiveSubtitlePoll::Stopped(intent)) => {
+                return Ok(LiveHlsCapture::new(
+                    stop_capture_outcome(intent),
+                    live_capture_output(&video, audio.as_ref()),
+                ));
+            }
+        }
+    }
 
     while !video.ended || audio.as_ref().is_some_and(|track| !track.ended) {
         // Destination parts are all-or-nothing across tracks: if either
@@ -1899,6 +2109,10 @@ pub(super) async fn run_live_hls_tracks(
         let next_poll = [
             (!video.ended).then_some(video.next_poll_at).flatten(),
             audio
+                .as_ref()
+                .filter(|track| !track.ended)
+                .and_then(|track| track.next_poll_at),
+            subtitle
                 .as_ref()
                 .filter(|track| !track.ended)
                 .and_then(|track| track.next_poll_at),
@@ -1933,9 +2147,7 @@ pub(super) async fn run_live_hls_tracks(
                 &mut video,
                 abort,
                 guarded_child_hosts,
-                audio
-                    .as_ref()
-                    .map_or(0, |track| track.accumulator.resource_bytes()),
+                retained_track_bytes(&[audio.as_ref(), subtitle.as_ref()]),
                 crate::manifest_intake::ManifestTransportPolicy::HttpsOnly,
             )
             .await?
@@ -1987,7 +2199,7 @@ pub(super) async fn run_live_hls_tracks(
                 audio,
                 abort,
                 guarded_child_hosts,
-                video.accumulator.resource_bytes(),
+                retained_track_bytes(&[Some(&video), subtitle.as_ref()]),
                 crate::manifest_intake::ManifestTransportPolicy::HttpsOnly,
             )
             .await?
@@ -2024,6 +2236,40 @@ pub(super) async fn run_live_hls_tracks(
                 }
             }
             apply_rendition_report(audio, &mut video);
+        }
+        let subtitle_due = subtitle.as_ref().is_some_and(|track| {
+            !track.ended && track.next_poll_at.is_some_and(|deadline| deadline <= Instant::now())
+        });
+        if subtitle_due {
+            let subtitle_poll = {
+                let track = subtitle.as_mut().expect("a due subtitle track exists");
+                let sidecar = subtitle_sidecar
+                    .as_mut()
+                    .expect("a subtitle track has a cue sidecar");
+                poll_live_subtitle(
+                    &transfer,
+                    source_url,
+                    track,
+                    sidecar,
+                    abort,
+                    guarded_child_hosts,
+                    retained_track_bytes(&[Some(&video), audio.as_ref()]),
+                    crate::manifest_intake::ManifestTransportPolicy::HttpsOnly,
+                )
+                .await
+            };
+            match subtitle_poll {
+                LiveSubtitlePoll::Keep => {}
+                LiveSubtitlePoll::Disabled(reason) => {
+                    disable_live_subtitle(&mut subtitle, &mut subtitle_sidecar, &reason).await;
+                }
+                LiveSubtitlePoll::Stopped(intent) => {
+                    return Ok(LiveHlsCapture::new(
+                        stop_capture_outcome(intent),
+                        live_capture_output(&video, audio.as_ref()),
+                    ));
+                }
+            }
         }
     }
 
@@ -4480,6 +4726,45 @@ mod live_hls_outcome_tests {
         assert_eq!(
             stop_capture_outcome(StopIntent::Discard),
             LiveHlsCaptureOutcome::Discard
+        );
+    }
+}
+
+#[cfg(test)]
+mod live_subtitle_tests {
+    use super::*;
+
+    #[test]
+    fn subtitle_poll_failures_disable_only_the_subtitle_track() {
+        assert!(
+            matches!(
+                live_subtitle_poll_outcome(Err(ManifestRunError::Failed("network".to_string()))),
+                LiveSubtitlePoll::Disabled(reason) if reason == "network"
+            ),
+            "a subtitle transfer failure must never stop the media capture"
+        );
+        assert!(matches!(
+            live_subtitle_poll_outcome(Ok(LiveHlsSnapshotOutcome::ContinuityLost)),
+            LiveSubtitlePoll::Disabled(_)
+        ));
+        assert!(matches!(
+            live_subtitle_poll_outcome(Ok(LiveHlsSnapshotOutcome::ReloadStalled)),
+            LiveSubtitlePoll::Disabled(_)
+        ));
+        assert_eq!(
+            live_subtitle_poll_outcome(Ok(LiveHlsSnapshotOutcome::Committed)),
+            LiveSubtitlePoll::Keep
+        );
+        assert_eq!(
+            live_subtitle_poll_outcome(Ok(LiveHlsSnapshotOutcome::RetryScheduled)),
+            LiveSubtitlePoll::Keep
+        );
+        assert_eq!(
+            live_subtitle_poll_outcome(Ok(LiveHlsSnapshotOutcome::Stopped(
+                crate::video::StopIntent::Pause
+            ))),
+            LiveSubtitlePoll::Stopped(crate::video::StopIntent::Pause),
+            "only a user stop intent leaves the subtitle track"
         );
     }
 }

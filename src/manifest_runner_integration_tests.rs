@@ -1464,6 +1464,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         staging: root.path(),
         video_plan: &local_plan,
         audio_plan: None,
+        subtitle_plan: None,
         finish_only: false,
         video_dir: &video_dir,
         audio_dir: &audio_dir,
@@ -1498,6 +1499,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         staging: root.path(),
         video_plan: &local_plan,
         audio_plan: None,
+        subtitle_plan: None,
         finish_only: true,
         video_dir: &video_dir,
         audio_dir: &audio_dir,
@@ -1544,6 +1546,188 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
             .await
             .expect("read saved destination part"),
         segment_bytes
+    );
+}
+
+struct OfflineLiveCaptureFixture {
+    root: TempRoot,
+    video_dir: PathBuf,
+    audio_dir: PathBuf,
+    destination: PathBuf,
+    video_plan: HlsPlan,
+}
+
+async fn offline_live_capture_fixture(label: &str) -> OfflineLiveCaptureFixture {
+    let root = TempRoot::new(label);
+    let video_dir = root.path().join("video");
+    let audio_dir = root.path().join("audio");
+    let destination = root.path().join("recording.mp4");
+    crate::manifest_destination::ensure_plan(root.path(), &destination, 0, false, false)
+        .expect("persist saved live HLS destination plan");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create offline live video staging");
+
+    let remote = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:950\n#EXTINF:4,\n950.ts\n",
+    )
+    .expect("plan remote live playlist");
+    let resource = remote.resources.first().expect("one initial segment");
+    let segment_bytes = b"offline-committed-live-segment";
+    tokio::fs::write(video_dir.join(&resource.filename), segment_bytes)
+        .await
+        .expect("write completed segment into owned staging");
+
+    let mut accumulator = HlsLiveAccumulator::new();
+    let update = accumulator
+        .prepare_update(&remote)
+        .expect("prepare initial live capture");
+    accumulator
+        .commit_update_with_budget(update, segment_bytes.len() as u64, 0)
+        .expect("commit initial segment and byte count");
+    write_live_playlist(&video_dir, &accumulator)
+        .await
+        .expect("persist committed local live playlist");
+
+    let local_bytes = tokio::fs::read(video_dir.join("local.m3u8"))
+        .await
+        .expect("read committed local live playlist");
+    let video_plan =
+        HlsPlan::from_local_capture("https://origin.example.test/live.m3u8", &local_bytes)
+            .expect("rebuild completed local plan");
+    OfflineLiveCaptureFixture {
+        root,
+        video_dir,
+        audio_dir,
+        destination,
+        video_plan,
+    }
+}
+
+async fn run_offline_live_capture_with_subtitle(
+    fixture: &OfflineLiveCaptureFixture,
+    subtitle_plan: &HlsPlan,
+) -> LiveHlsCapture {
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    run_live_hls_tracks(LiveHlsTrackRun {
+        source_url: "https://origin.example.test/master.m3u8",
+        destination_dir: fixture.root.path(),
+        destination: &fixture.destination,
+        item_id: 0,
+        staging: fixture.root.path(),
+        video_plan: &fixture.video_plan,
+        audio_plan: None,
+        subtitle_plan: Some(subtitle_plan),
+        finish_only: false,
+        video_dir: &fixture.video_dir,
+        audio_dir: &fixture.audio_dir,
+        transfer: LiveManifestTransfer {
+            client: &client,
+            resource_retry_client: None,
+            emulated: None,
+            concurrency: 1,
+            tx: &tx,
+            downloaded: &downloaded,
+        },
+        guarded_child_hosts: &mut guarded_child_hosts,
+        abort: &mut abort,
+    })
+    .await
+    .expect("run offline live capture with an optional subtitle")
+}
+
+async fn stage_live_subtitle_segment(
+    fixture: &OfflineLiveCaptureFixture,
+    subtitle_plan: &HlsPlan,
+    contents: &[u8],
+) -> PathBuf {
+    let subtitle_dir = fixture.root.path().join("subtitles");
+    tokio::fs::create_dir_all(&subtitle_dir)
+        .await
+        .expect("create subtitle staging");
+    for resource in &subtitle_plan.resources {
+        tokio::fs::write(subtitle_dir.join(&resource.filename), contents)
+            .await
+            .expect("stage subtitle segment");
+    }
+    subtitle_dir
+}
+
+fn live_subtitle_plan() -> HlsPlan {
+    crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/subtitles.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ncaption.vtt\n#EXT-X-ENDLIST\n",
+    )
+    .expect("plan external subtitle rendition")
+}
+
+#[tokio::test]
+async fn live_subtitle_cues_are_appended_before_finalization() {
+    let fixture = offline_live_capture_fixture("live-subtitle").await;
+    let subtitle_plan = live_subtitle_plan();
+    let subtitle_dir = stage_live_subtitle_segment(
+        &fixture,
+        &subtitle_plan,
+        b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nLive caption\n",
+    )
+    .await;
+
+    let capture = run_offline_live_capture_with_subtitle(&fixture, &subtitle_plan).await;
+
+    assert_eq!(capture.outcome, LiveHlsCaptureOutcome::Ended);
+    let sidecar = tokio::fs::read_to_string(subtitle_dir.join("live.vtt"))
+        .await
+        .expect("read live subtitle sidecar");
+    assert!(sidecar.starts_with("WEBVTT\n\n"));
+    assert!(sidecar.contains("Live caption"));
+    let video_playlist = parse_local_playlist(
+        &tokio::fs::read(fixture.video_dir.join("local.m3u8"))
+            .await
+            .expect("read finalized video playlist"),
+    );
+    assert_eq!(video_playlist.segments.len(), 1);
+}
+
+#[tokio::test]
+async fn live_subtitle_failure_preserves_the_media_capture() {
+    let fixture = offline_live_capture_fixture("live-subtitle-failure").await;
+    let subtitle_plan = live_subtitle_plan();
+    let subtitle_dir = stage_live_subtitle_segment(
+        &fixture,
+        &subtitle_plan,
+        b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:8589934592\n\n00:00:00.000 --> 00:00:01.000\nBroken\n",
+    )
+    .await;
+
+    let capture = run_offline_live_capture_with_subtitle(&fixture, &subtitle_plan).await;
+
+    assert_eq!(
+        capture.outcome,
+        LiveHlsCaptureOutcome::Ended,
+        "a subtitle cue failure must not stop the media capture"
+    );
+    assert!(
+        !subtitle_dir.join("live.vtt").exists(),
+        "unrecorded cues are rolled back"
+    );
+    assert!(
+        !subtitle_dir.join("local.m3u8").exists(),
+        "a failed subtitle is not left for finalization to mux"
+    );
+    let video_playlist = parse_local_playlist(
+        &tokio::fs::read(fixture.video_dir.join("local.m3u8"))
+            .await
+            .expect("read preserved video playlist"),
+    );
+    assert_eq!(
+        video_playlist.segments.len(),
+        1,
+        "the video capture is preserved when the subtitle fails"
     );
 }
 
@@ -1775,6 +1959,7 @@ async fn finish_keeps_video_when_live_audio_has_no_committed_segments() {
         finish_only: true,
         video: &local_plan,
         audio: Some(&audio_plan),
+        subtitle: None,
         video_dir: &video_dir,
         audio_dir: &audio_dir,
         has_audio: true,
@@ -2600,6 +2785,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
         staging: root.path(),
         video_plan: &first,
         audio_plan: None,
+        subtitle_plan: None,
         finish_only: false,
         video_dir: &video_dir,
         audio_dir: &audio_dir,
@@ -2686,6 +2872,7 @@ async fn live_hls_runner_returns_paused_without_finalizing() {
         staging: root.path(),
         video_plan: &plan,
         audio_plan: None,
+        subtitle_plan: None,
         finish_only: false,
         video_dir: &video_dir,
         audio_dir: &audio_dir,

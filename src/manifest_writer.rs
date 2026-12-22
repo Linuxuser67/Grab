@@ -919,7 +919,9 @@ impl OrderedTrackWriter {
                 .into());
         }
         if metadata.len() == 0 || metadata.len() > MAX_RESOURCE_BYTES {
-            return Err("A staged manifest segment has an invalid size".to_string().into());
+            return Err("A staged manifest segment has an invalid size"
+                .to_string()
+                .into());
         }
         if let Some(transform) = self.segment_transform.clone() {
             return self
@@ -969,9 +971,11 @@ impl OrderedTrackWriter {
             self.output.sync_all().await.map_err(|error| {
                 format!("Could not sync the incomplete manifest track: {error}")
             })?;
-            return Err("A staged manifest segment changed while it was being assembled"
-                .to_string()
-                .into());
+            return Err(
+                "A staged manifest segment changed while it was being assembled"
+                    .to_string()
+                    .into(),
+            );
         }
 
         self.commit_appended_segment(&resource_name, copied, sha256, next_offset)
@@ -996,9 +1000,11 @@ impl OrderedTrackWriter {
             .await
             .map_err(|error| format!("Could not read a staged manifest segment: {error}"))?;
         if ciphertext.len() as u64 != staged_len {
-            return Err("A staged manifest segment changed while it was being assembled"
-                .to_string()
-                .into());
+            return Err(
+                "A staged manifest segment changed while it was being assembled"
+                    .to_string()
+                    .into(),
+            );
         }
         // The transform is CPU work over the whole segment (AES-CBC):
         // keep it off the async executor. The segment bytes move into

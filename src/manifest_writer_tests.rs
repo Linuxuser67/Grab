@@ -102,10 +102,10 @@ async fn segment_transform_applies_before_checkpoint_and_failure_rolls_back() {
         "checkpoint lengths track transformed bytes"
     );
 
-    let error = writer
-        .append_next_outcome(&mut abort)
-        .await
-        .expect_err("a transform failure must refuse the append");
+    let error = match writer.append_next_outcome(&mut abort).await {
+        Err(error) => error,
+        Ok(_) => panic!("a transform failure must refuse the append"),
+    };
     assert!(
         error.is_transform(),
         "a rejected segment transform must stay distinguishable from I/O: {error:?}"
@@ -113,10 +113,10 @@ async fn segment_transform_applies_before_checkpoint_and_failure_rolls_back() {
     tokio::fs::remove_file(track_directory.join("bad.bin"))
         .await
         .expect("remove failing resource");
-    let error = writer
-        .append_next_outcome(&mut abort)
-        .await
-        .expect_err("a missing staged segment must refuse the append");
+    let error = match writer.append_next_outcome(&mut abort).await {
+        Err(error) => error,
+        Ok(_) => panic!("a missing staged segment must refuse the append"),
+    };
     assert!(
         !error.is_transform(),
         "an I/O failure must not be classified as a transform failure: {error:?}"

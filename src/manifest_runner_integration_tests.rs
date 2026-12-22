@@ -3067,7 +3067,10 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
             assert_eq!(resources, None, "live DASH has no finite resource total");
         }
     }
-    assert!(live_progress > 0, "live DASH should still report byte progress");
+    assert!(
+        live_progress > 0,
+        "live DASH should still report byte progress"
+    );
 
     assert_eq!(
         restored

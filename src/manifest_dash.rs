@@ -2373,6 +2373,7 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn effective_addressing(
     period: &broadcast_dash::Period,
     adaptation: &broadcast_dash::AdaptationSet,
@@ -5196,10 +5197,7 @@ mod tests {
                 .write_all(response.as_bytes())
                 .await
                 .expect("write index headers");
-            socket
-                .write_all(&index)
-                .await
-                .expect("write index body");
+            socket.write_all(&index).await.expect("write index body");
         });
         (format!("http://{address}/"), server)
     }

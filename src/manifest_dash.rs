@@ -5291,7 +5291,7 @@ mod tests {
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" id="manifest-1" type="static" mediaPresentationDuration="PT2S">
   <PatchLocation ttl="60">http://{address}/patch.xml</PatchLocation>
   <Period id="p1" duration="PT2S">
-    <AdaptationSet id="a1" contentType="video" mimeType="video/mp4">
+    <AdaptationSet id="1" contentType="video" mimeType="video/mp4">
       <SegmentTemplate duration="1" media="s-$Number$.m4s"/>
       <Representation id="v1" bandwidth="1000"/>
       <Representation id="v2" bandwidth="2000"/>
@@ -5311,11 +5311,11 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn mpd_patch_adds_replaces_and_removes_before_planning() {
         let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011" originalMpdId="manifest-1">
-  <add sel="MPD/Period[@id='p1']/AdaptationSet[@id='a1']">
+  <add sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']">
     <Representation id="v3" bandwidth="3000"/>
   </add>
-  <replace sel="MPD/Period[@id='p1']/AdaptationSet[@id='a1']/Representation[@id='v1']/@bandwidth">1500</replace>
-  <remove sel="MPD/Period[@id='p1']/AdaptationSet[@id='a1']/Representation[@id='v2']"/>
+  <replace sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']/Representation[@id='v1']/@bandwidth">1500</replace>
+  <remove sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']/Representation[@id='v2']"/>
 </Patch>"#;
         let (address, server) = serve_once("200 OK", patch).await;
         let body = patched_source_mpd(&address);

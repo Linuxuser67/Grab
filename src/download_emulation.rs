@@ -248,7 +248,10 @@ impl EmulatedClient {
 /// navigation defaults the impersonation profile sends.
 fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header::HeaderMap {
     let mut headers = primp::header::HeaderMap::new();
-    headers.insert(primp::header::ACCEPT, primp::header::HeaderValue::from_static("*/*"));
+    headers.insert(
+        primp::header::ACCEPT,
+        primp::header::HeaderValue::from_static("*/*"),
+    );
     headers.insert(
         primp::header::HeaderName::from_static("sec-fetch-mode"),
         primp::header::HeaderValue::from_static("cors"),
@@ -410,7 +413,10 @@ mod tests {
             "http://10.1.2.3/media",
         ] {
             let url = Url::parse(bypassed).expect("bypassed URL");
-            assert!(!client.proxy_applies(&url), "{bypassed} must bypass the proxy");
+            assert!(
+                !client.proxy_applies(&url),
+                "{bypassed} must bypass the proxy"
+            );
         }
         for proxied in [
             "https://example.test/media",
@@ -497,17 +503,12 @@ mod tests {
                 }
             }
             socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                )
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .await
                 .expect("write tunneled response");
         });
 
-        let proxy = test_proxy(
-            &format!("socks5h://{address}"),
-            "localhost,127.0.0.1,::1",
-        );
+        let proxy = test_proxy(&format!("socks5h://{address}"), "localhost,127.0.0.1,::1");
         let client =
             EmulatedClient::new(Some(&proxy), None, None).expect("emulated client with proxy");
         let url = Url::parse(&format!("http://{DESTINATION}/media.m3u8"))

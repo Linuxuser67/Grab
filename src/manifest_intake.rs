@@ -2145,11 +2145,8 @@ async fn fetch_manifest_once_with_options(
         // Retry the URL that rejected us: the guarded client may have
         // followed redirects, and the emulated client follows none.
         let retry_url = response.url().clone();
-        let include_source_headers = retry_includes_source_headers(
-            requested_url,
-            &retry_url,
-            used_source_header_fallback,
-        );
+        let include_source_headers =
+            retry_includes_source_headers(requested_url, &retry_url, used_source_header_fallback);
         tracing::debug!(
             host = %retry_url.host_str().unwrap_or_default(),
             status = status.as_u16(),
@@ -2967,18 +2964,28 @@ video.m3u8
 
     #[test]
     fn retry_source_headers_require_the_requested_origin() {
-        let requested =
-            Url::parse("https://media.example.test/start.m3u8").expect("requested URL");
+        let requested = Url::parse("https://media.example.test/start.m3u8").expect("requested URL");
         let same_origin =
             Url::parse("https://media.example.test/final.m3u8").expect("same-origin URL");
-        let other_host =
-            Url::parse("https://cdn.example.test/final.m3u8").expect("other-host URL");
+        let other_host = Url::parse("https://cdn.example.test/final.m3u8").expect("other-host URL");
         let other_port =
             Url::parse("https://media.example.test:8443/final.m3u8").expect("other-port URL");
 
-        assert!(retry_includes_source_headers(&requested, &same_origin, false));
-        assert!(!retry_includes_source_headers(&requested, &other_host, false));
-        assert!(!retry_includes_source_headers(&requested, &other_port, false));
+        assert!(retry_includes_source_headers(
+            &requested,
+            &same_origin,
+            false
+        ));
+        assert!(!retry_includes_source_headers(
+            &requested,
+            &other_host,
+            false
+        ));
+        assert!(!retry_includes_source_headers(
+            &requested,
+            &other_port,
+            false
+        ));
         assert!(
             !retry_includes_source_headers(&requested, &same_origin, true),
             "the header-free fallback shape must not regain source headers"
@@ -3000,7 +3007,10 @@ video.m3u8
                 let mut request = Vec::new();
                 loop {
                     let mut chunk = [0_u8; 1024];
-                    let read = socket.read(&mut chunk).await.expect("read redirect request");
+                    let read = socket
+                        .read(&mut chunk)
+                        .await
+                        .expect("read redirect request");
                     assert_ne!(read, 0, "request ended before HTTP headers");
                     request.extend_from_slice(&chunk[..read]);
                     if request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -3056,7 +3066,10 @@ video.m3u8
                 .expect("the retry fetches the redirected URL");
         server.await.expect("redirect fixture task");
 
-        assert_eq!(final_url.as_str(), format!("http://{address}/final.m3u8").as_str());
+        assert_eq!(
+            final_url.as_str(),
+            format!("http://{address}/final.m3u8").as_str()
+        );
         assert_eq!(body.as_slice(), b"#EXTM3U\n#EXT-X-ENDLIST\n".as_slice());
     }
 

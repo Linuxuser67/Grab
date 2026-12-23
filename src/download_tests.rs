@@ -3728,7 +3728,12 @@ fn torrent_output_folder_dedupes_a_queued_row_destination() {
     // A queued row already owns <dir>/foo as its destination file. The torrent
     // engine writes its output folder with overwrite:true, so intake must
     // dedupe even though the row has no output_dir recorded yet.
-    let queued = DownloadItem::new(77, "https://example.test/foo", "foo", &dir.to_string_lossy());
+    let queued = DownloadItem::new(
+        77,
+        "https://example.test/foo",
+        "foo",
+        &dir.to_string_lossy(),
+    );
     queued.set_status(DownloadStatus::Queued);
     store.append(&queued);
 

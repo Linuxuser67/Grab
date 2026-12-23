@@ -817,6 +817,8 @@ fn read_vint_data(
     if width > 8 || bytes.len() < width {
         return Err(DashSubtitleError::Unsupported(truncated));
     }
+    // An 8-byte size has no marker bit left in the first byte's value mask;
+    // shifting a u8 by eight bits would overflow.
     let mask = 0xFF_u8.checked_shr(width as u32).unwrap_or(0);
     let mut value = u64::from(first & mask);
     for byte in &bytes[1..width] {
@@ -1110,6 +1112,21 @@ mod tests {
         state.element_count = MAX_EBML_ELEMENTS;
         let void = element(0xEC, &[]);
         assert!(next_element(&void, &mut state).is_err());
+    }
+
+    #[test]
+    fn webm_reads_eight_byte_element_sizes() {
+        // A non-minimal 8-byte size VINT: the first byte is the marker only,
+        // so the value mask must be empty instead of shifting 0xFF by eight.
+        let mut bytes = id_bytes(TIMESTAMP_ID);
+        bytes.extend_from_slice(&[0x01, 0, 0, 0, 0, 0, 0, 4]);
+        bytes.extend_from_slice(&[0, 0, 0, 1]);
+        let mut state = ParseState::new();
+        let element = next_element(&bytes, &mut state).expect("read an 8-byte element size");
+        assert_eq!(element.id, TIMESTAMP_ID);
+        assert_eq!(element.payload, &[0, 0, 0, 1]);
+        assert_eq!(element.consumed, bytes.len());
+        assert!(!element.unknown_size);
     }
 
     #[test]

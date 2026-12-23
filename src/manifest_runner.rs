@@ -14355,9 +14355,8 @@ mod estimated_total_tests {
 
     #[test]
     fn hls_live_plan_has_no_estimate() {
-        let plan = hls_plan(
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-BITRATE:800\n#EXTINF:2,\na.ts\n",
-        );
+        let plan =
+            hls_plan(b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-BITRATE:800\n#EXTINF:2,\na.ts\n");
         assert!(plan.is_live);
         assert_eq!(hls_plan_estimated_bytes(&plan), None);
         assert_eq!(estimated_manifest_total(&hls_tracks(plan, None)), None);
@@ -14404,9 +14403,8 @@ mod estimated_total_tests {
         // Extreme inputs saturate instead of wrapping, and the aggregate is
         // capped at the native transfer limit.
         assert_eq!(estimated_media_bytes(Duration::MAX, u64::MAX), u64::MAX / 8);
-        let mut huge = hls_plan(
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXT-X-ENDLIST\n",
-        );
+        let mut huge =
+            hls_plan(b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXT-X-ENDLIST\n");
         huge.declared_bitrate_kbps = Some(u64::MAX / 1000);
         assert_eq!(
             estimated_manifest_total(&hls_tracks(huge, None)),

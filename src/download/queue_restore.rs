@@ -959,10 +959,12 @@ mod queue_read_tests {
     fn read_ceiling_bounds_untrusted_json_expansion() {
         // serde_json's in-memory values expand several times over their text;
         // the ceiling must keep a tampered queue from allocating gigabytes.
-        assert!(
-            MAX_QUEUE_READ_BYTES <= 16_000_000,
-            "raising the queue read ceiling re-opens unbounded restore allocation"
-        );
+        const {
+            assert!(
+                MAX_QUEUE_READ_BYTES <= 16_000_000,
+                "raising the queue read ceiling re-opens unbounded restore allocation"
+            )
+        };
     }
 
     #[test]

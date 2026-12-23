@@ -2190,11 +2190,12 @@ impl DirectRetry {
         &self,
         emulated: &crate::download_emulation::EmulatedClient,
         timeout: Duration,
+        include_source_headers: bool,
     ) -> Result<primp::Response, String> {
         let mut request = if self.head {
-            emulated.head_request(&self.url, true)
+            emulated.head_request(&self.url, include_source_headers)
         } else {
-            emulated.request(&self.url, true)
+            emulated.request(&self.url, include_source_headers)
         };
         if let Some(range) = &self.range {
             request = request.header(primp::header::RANGE, range.as_str());
@@ -2204,6 +2205,12 @@ impl DirectRetry {
         }
         emulated.send(request, &self.url, timeout).await
     }
+}
+
+/// Source-page headers may only be reused when the response stayed on
+/// the requested origin. Origin includes scheme, host and effective port.
+fn include_source_headers_for_retry(requested_url: &url::Url, response_url: &url::Url) -> bool {
+    requested_url.origin() == response_url.origin()
 }
 
 /// A retryable direct status: worth adopting the emulated response so the
@@ -2239,12 +2246,14 @@ async fn execute_with_timeout(
         // The guarded client follows redirects, so the 403 may come from a
         // different origin than the one we asked for; retry the URL that
         // actually rejected us (it already passed the redirect policy).
+        // Do not reintroduce source-page headers after an origin change.
+        let include_source_headers = include_source_headers_for_retry(&retry.url, response.url());
         retry.url = response.url().clone();
         tracing::debug!(
             url = %retry.url,
             "retrying rejected direct request with a browser fingerprint"
         );
-        match retry.send(emulated, timeout).await {
+        match retry.send(emulated, timeout, include_source_headers).await {
             Ok(emulated_response)
                 if emulated_response.status().is_success()
                     || is_retryable_direct_status(emulated_response.status()) =>
@@ -2286,6 +2295,124 @@ pub(crate) fn validator_changed(
 /// different, or no validator of the session's kind present at all. The
 /// 416 completion path needs the third state separately: absence there
 /// means "arbitrate with HEAD", not "changed" (bare 416s are common).
+#[cfg(test)]
+mod direct_retry_origin_tests {
+    use super::{DirectRetry, stamp_request};
+    use crate::download_emulation::EmulatedClient;
+    use crate::referrer::RefererContext;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use url::Url;
+
+    #[test]
+    fn retry_source_headers_require_an_unchanged_origin() {
+        let requested = Url::parse("https://media.example.test/watch").expect("requested URL");
+        let same_origin = Url::parse("https://media.example.test/file").expect("same-origin URL");
+        let different_port =
+            Url::parse("https://media.example.test:8443/file").expect("different-port URL");
+        let different_host =
+            Url::parse("https://cdn.example.test/file").expect("different-host URL");
+
+        assert!(super::include_source_headers_for_retry(
+            &requested,
+            &same_origin
+        ));
+        assert!(!super::include_source_headers_for_retry(
+            &requested,
+            &different_port
+        ));
+        assert!(!super::include_source_headers_for_retry(
+            &requested,
+            &different_host
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn browser_retry_does_not_forward_source_headers_to_a_redirected_origin() {
+        let original_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind original origin");
+        let original_address = original_listener
+            .local_addr()
+            .expect("original origin address");
+        let redirected_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind redirected origin");
+        let redirected_address = redirected_listener
+            .local_addr()
+            .expect("redirected origin address");
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) =
+                tokio::time::timeout(Duration::from_secs(3), redirected_listener.accept())
+                    .await
+                    .expect("browser retry arrives")
+                    .expect("accept browser retry");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = tokio::time::timeout(Duration::from_secs(3), socket.read(&mut chunk))
+                    .await
+                    .expect("browser retry headers arrive")
+                    .expect("read browser retry");
+                assert_ne!(read, 0, "browser retry ended before its headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write browser retry response");
+            String::from_utf8(request).expect("HTTP request is UTF-8")
+        });
+
+        let original_url =
+            Url::parse(&format!("http://{original_address}/media")).expect("original URL");
+        let redirected_url =
+            Url::parse(&format!("http://{redirected_address}/resource")).expect("redirected URL");
+        assert_ne!(original_url.origin(), redirected_url.origin());
+        let context = RefererContext {
+            source: "http://source.example.test/watch?token=private",
+            target: original_url.as_str(),
+        };
+        let emulated =
+            EmulatedClient::new(None, None, Some(context)).expect("build browser-emulated client");
+        let request = stamp_request(
+            reqwest::Client::new().get(original_url.clone()),
+            "Grab-Test-UA",
+            Some(context),
+        )
+        .build()
+        .expect("build original request");
+        let mut retry = DirectRetry::from_request(&request).expect("record retry request");
+        // The guarded client has already followed a validated redirect; the
+        // browser retry targets its final URL, just as execute_with_timeout does.
+        retry.url = redirected_url.clone();
+        let include_source_headers =
+            super::include_source_headers_for_retry(&original_url, &redirected_url);
+        let response = retry
+            .send(&emulated, Duration::from_secs(3), include_source_headers)
+            .await
+            .expect("send browser retry");
+        let request = server.await.expect("redirected server task");
+        assert!(response.status().is_success());
+        assert!(
+            !request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
+            "Referer must not cross the redirect origin: {request}"
+        );
+        assert!(
+            !request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("origin:")),
+            "Origin must not cross the redirect origin: {request}"
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ValidatorMatch {
     Unchanged,

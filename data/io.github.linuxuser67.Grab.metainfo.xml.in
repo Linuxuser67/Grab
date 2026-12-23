@@ -62,6 +62,7 @@
       <description>
         <ul>
           <li>Grab no longer sends an Origin header on stamped direct-download requests either (the origin-only Referer and User-Agent remain). Origin is kept only where it is legitimate: yt-dlp API calls and the cross-origin redirect strip.</li>
+          <li>Caption fetches stop sending Origin as well (the origin-only Referer remains).</li>
         </ul>
       </description>
     </release>

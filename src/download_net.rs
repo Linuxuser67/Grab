@@ -109,6 +109,59 @@ pub(crate) fn normalize_no_proxy(patterns: &[String]) -> String {
         .join(",")
 }
 
+/// Whether a `NO_PROXY`-style list bypasses the proxy for `url`.
+///
+/// Entries use the same shape as [`normalize_no_proxy`] output: `*`, a host
+/// or domain suffix, or an IP literal with an optional CIDR prefix. Ports are
+/// ignored because the proxy matcher compares only the URI host.
+pub(crate) fn no_proxy_matches(no_proxy: &str, url: &url::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    let host_ip = host.parse::<IpAddr>().ok();
+    no_proxy.split(',').any(|raw| {
+        if raw.trim() == "*" {
+            return true;
+        }
+        // Normalize the domain form Grab writes (prefix dots, ports). IP
+        // literals the normalizer treats as ambiguous stay as written.
+        let Some(entry) = ignore_entry_normalized(raw).or_else(|| {
+            let raw = raw.trim().to_ascii_lowercase();
+            (!raw.is_empty()).then_some(raw)
+        }) else {
+            return false;
+        };
+        let entry = entry.trim_matches(|c| c == '[' || c == ']');
+        if let Some((network, prefix)) = entry.split_once('/') {
+            let (Ok(network), Ok(prefix)) = (network.parse::<IpAddr>(), prefix.parse::<u8>())
+            else {
+                return false;
+            };
+            return host_ip.is_some_and(|host| ip_in_network(host, network, prefix));
+        }
+        if let Ok(entry_ip) = entry.parse::<IpAddr>() {
+            return host_ip == Some(entry_ip);
+        }
+        host.eq_ignore_ascii_case(entry) || host.ends_with(&format!(".{entry}"))
+    })
+}
+
+/// Compare an address against a CIDR network of the same family.
+fn ip_in_network(host: IpAddr, network: IpAddr, prefix: u8) -> bool {
+    match (host, network) {
+        (IpAddr::V4(host), IpAddr::V4(network)) if prefix <= 32 => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+            u32::from(host) & mask == u32::from(network) & mask
+        }
+        (IpAddr::V6(host), IpAddr::V6(network)) if prefix <= 128 => {
+            let mask = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
+            u128::from(host) & mask == u128::from(network) & mask
+        }
+        _ => false,
+    }
+}
+
 /// Desktop ignore entries extend the loopback bypass instead of replacing it:
 /// local requests must never go through the proxy, matching manual mode.
 fn merge_loopback_bypass(bypassed: &str) -> String {

@@ -130,19 +130,19 @@ async fn send_probe(
 /// One browser-fingerprint probe with the same method, range and cookies.
 async fn send_emulated_probe(
     emulated: &crate::download_emulation::EmulatedClient,
-    raw_url: &str,
+    url: &url::Url,
     head_only: bool,
+    include_source_headers: bool,
 ) -> Option<ProbeHeaders> {
-    let url = url::Url::parse(raw_url).ok()?;
     let request = if head_only {
-        emulated.head_request(&url, true)
+        emulated.head_request(url, include_source_headers)
     } else {
         emulated
-            .request(&url, true)
+            .request(url, include_source_headers)
             .header(primp::header::RANGE, "bytes=0-0")
     };
     let response = emulated
-        .send(request, &url, DIRECT_RESOURCE_PROBE_BUDGET)
+        .send(request, url, DIRECT_RESOURCE_PROBE_BUDGET)
         .await
         .ok()?;
     let mut headers = reqwest::header::HeaderMap::new();
@@ -177,19 +177,32 @@ async fn inspect_response_headers(
     head_only: bool,
 ) -> Result<DirectResourceOutcome, String> {
     let mut probed = send_probe(&clients.primary, raw_url, head_only).await?;
+    let requested_url = url::Url::parse(raw_url).ok();
+    let mut used_source_header_fallback = false;
     if probed.status == reqwest::StatusCode::FORBIDDEN
         && let Some(fallback) = clients.without_source_headers.as_ref()
     {
-        probed = send_probe(fallback, raw_url, head_only).await?;
+        // Retry the URL that rejected us: the guarded client may have followed
+        // redirects before the 403.
+        probed = send_probe(fallback, probed.final_url.as_str(), head_only).await?;
+        used_source_header_fallback = true;
     }
     if matches!(
         probed.status,
         reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
     ) && let Some(emulated) = clients.emulated.as_ref()
-        && let Some(retried) = send_emulated_probe(emulated, raw_url, head_only).await
-        && (retried.status.is_success() || is_retryable_probe_status(retried.status))
     {
-        probed = retried;
+        let retry_url = probed.final_url.clone();
+        let include_source_headers = !used_source_header_fallback
+            && requested_url
+                .as_ref()
+                .is_some_and(|requested| requested.origin() == retry_url.origin());
+        if let Some(retried) =
+            send_emulated_probe(emulated, &retry_url, head_only, include_source_headers).await
+            && (retried.status.is_success() || is_retryable_probe_status(retried.status))
+        {
+            probed = retried;
+        }
     }
 
     if !probed.status.is_success() {
@@ -588,6 +601,74 @@ mod tests {
             DirectResourceOutcome::DirectFile("video/mp4".to_string())
         );
         server.await.expect("retry fixture server task");
+    }
+
+    #[tokio::test]
+    async fn redirect_then_rejection_retries_the_final_url() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind redirect fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let expected_paths = ["/start", "/final", "/final"];
+            for (attempt, expected_path) in expected_paths.iter().enumerate() {
+                let (mut stream, _) = listener.accept().await.expect("accept redirect probe");
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let read = stream.read(&mut chunk).await.expect("read redirect probe");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("probe path");
+                assert_eq!(
+                    path, *expected_path,
+                    "attempt {attempt} must target the expected URL"
+                );
+                let response: &[u8] = match attempt {
+                    0 => b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    1 => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    _ => b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\n",
+                };
+                stream
+                    .write_all(response)
+                    .await
+                    .expect("write redirect response");
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build redirect fixture client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build the emulated retry client");
+        let clients = crate::manifest_intake::ManifestAttemptClients {
+            primary: client,
+            without_source_headers: None,
+            emulated: Some(emulated),
+        };
+        let url = format!("http://{address}/start");
+        assert_eq!(
+            super::inspect_response_headers(&clients, &url, false)
+                .await
+                .expect("inspect redirected probe"),
+            DirectResourceOutcome::DirectFile("video/mp4".to_string())
+        );
+        server.await.expect("redirect fixture task");
     }
 
     #[test]

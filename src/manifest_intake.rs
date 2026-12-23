@@ -1556,13 +1556,14 @@ async fn probe_first_hls_segment(
             // The retry budget is clamped before fetching, but a larger
             // response must never discard the first probe result.
             if grown_total <= HLS_PROBE_MAX_TOTAL_BYTES {
-                total_bytes = grown_total;
                 let mut file = tokio::fs::OpenOptions::new()
                     .append(true)
                     .open(temp_dir.path().join(segment_local_filename.as_str()))
                     .await
                     .ok()?;
-                tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await.ok()?;
+                tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
+                    .await
+                    .ok()?;
                 let probed = probe_hls_playlist(&playlist_path, &ffprobe, deadline).await;
                 // Adopt the retry's bookkeeping only when its probe succeeds:
                 // a failed second probe keeps the first result.
@@ -1741,7 +1742,10 @@ async fn fetch_hls_probe_remainder(
     let (window_offset, window_end) = match resource.range {
         Some(range) => (
             range.offset,
-            range.offset.checked_add(range.length.min(max_bytes))?.checked_sub(1)?,
+            range
+                .offset
+                .checked_add(range.length.min(max_bytes))?
+                .checked_sub(1)?,
         ),
         None => (0, max_bytes.checked_sub(1)?),
     };

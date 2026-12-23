@@ -5612,9 +5612,7 @@ fn finish_discard_waits_for_a_stopping_worker_and_its_rollbacks() {
         "the finalizer must still wait for the registered rollback"
     );
     gate.finish_rollback();
-    tokio_rt()
-        .block_on(finalizer)
-        .expect("finalizer completes");
+    tokio_rt().block_on(finalizer).expect("finalizer completes");
     assert!(
         !manager.dest_reserved(&reserved),
         "the finalizer releases the destination reservation"

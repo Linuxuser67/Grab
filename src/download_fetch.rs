@@ -2769,7 +2769,11 @@ pub(crate) async fn fetch_piece(
         // anyway). Treat as Changed to avoid splicing versions.
         if let Some(session_validator) = ctx.if_range.get() {
             let (_, etag, last_modified) = response_validators(&resp);
-            if validator_changed(&session_validator, etag.as_deref(), last_modified.as_deref()) {
+            if validator_changed(
+                &session_validator,
+                etag.as_deref(),
+                last_modified.as_deref(),
+            ) {
                 return Err(Changed(gettext("File changed on server")));
             }
         }

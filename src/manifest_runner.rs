@@ -31,7 +31,7 @@ use crate::media_types::{
 };
 
 mod dash_live;
-mod hls_decrypt;
+pub(crate) mod hls_decrypt;
 mod hls_live;
 mod hls_subtitle;
 mod subtitle_metadata;

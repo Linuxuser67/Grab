@@ -64,6 +64,8 @@ pub(crate) enum DashError {
     UnsupportedPresentation,
     #[error("DASH addressing or resource URL is unsupported")]
     UnsupportedAddressing,
+    #[error("DASH patch request failed")]
+    PatchFetchFailed,
     #[error("DASH segment description is invalid")]
     InvalidSegment,
     #[error("DASH presentation contains no supported video representation")]
@@ -481,9 +483,24 @@ impl DashManifestPlan {
                             "Could not fetch the DASH segment index: {error}"
                         ))
                     })?;
-                if !response.status().is_success() {
+                let status = response.status();
+                if !status.is_success() {
+                    let message = format!(
+                        "The DASH segment index request returned HTTP {}",
+                        status.as_u16()
+                    );
+                    if status == reqwest::StatusCode::REQUEST_TIMEOUT
+                        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        || status.is_server_error()
+                    {
+                        return Err(SegmentIndexError::Fetch(message));
+                    }
+                    return Err(SegmentIndexError::Unsupported(message));
+                }
+                if index_range.is_some() && status != reqwest::StatusCode::PARTIAL_CONTENT {
                     return Err(SegmentIndexError::Unsupported(
-                        "The DASH segment index request failed".to_string(),
+                        "The DASH segment index server ignored the requested byte range"
+                            .to_string(),
                     ));
                 }
                 let bytes = tokio::time::timeout_at(
@@ -973,14 +990,22 @@ pub(crate) async fn resolve_patch_locations(
         deadline: tokio::time::Instant::now() + PATCH_BUDGET,
         bytes: 0,
     };
-    let operations = fetch_patch_document(
+    let operations = match fetch_patch_document(
         client,
         transport_policy,
         &manifest_url,
         location.url.trim(),
         &mut budget,
     )
-    .await?;
+    .await
+    {
+        Ok(operations) => operations,
+        // PatchLocation is an optional optimization. A transport failure
+        // falls back to the complete MPD already fetched, but malformed patch
+        // XML and unsupported operations remain errors.
+        Err(DashError::PatchFetchFailed) => return unpatched_patch_fallback(body).map(Some),
+        Err(error) => return Err(error),
+    };
     if operations.operation_count() > MAX_PATCH_OPERATIONS {
         return Err(DashError::LimitExceeded);
     }
@@ -999,6 +1024,21 @@ pub(crate) async fn resolve_patch_locations(
         return Err(DashError::UnsupportedPresentation);
     }
     Ok(Some(patched))
+}
+
+fn unpatched_patch_fallback(body: &str) -> Result<String, DashError> {
+    let mut document = patch::MpdDocument::parse(body)?;
+    document.remove_patch_locations();
+    let fallback = document.to_xml()?;
+    if fallback.len() > MAX_MANIFEST_BYTES {
+        return Err(DashError::LimitExceeded);
+    }
+    let mpd = broadcast_dash::Mpd::parse_with(fallback.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)?;
+    if !mpd.patch_locations.is_empty() {
+        return Err(DashError::UnsupportedPresentation);
+    }
+    Ok(fallback)
 }
 
 async fn fetch_patch_document(
@@ -1020,15 +1060,15 @@ async fn fetch_patch_document(
     let remaining = budget
         .deadline
         .checked_duration_since(tokio::time::Instant::now())
-        .ok_or(DashError::UnsupportedAddressing)?;
+        .ok_or(DashError::PatchFetchFailed)?;
     let response = client
         .get(url)
         .timeout(remaining)
         .send()
         .await
-        .map_err(|_| DashError::UnsupportedAddressing)?;
+        .map_err(|_| DashError::PatchFetchFailed)?;
     if !response.status().is_success() {
-        return Err(DashError::UnsupportedAddressing);
+        return Err(DashError::PatchFetchFailed);
     }
     let bytes = tokio::time::timeout_at(
         budget.deadline,
@@ -1039,8 +1079,11 @@ async fn fetch_patch_document(
         ),
     )
     .await
-    .map_err(|_| DashError::UnsupportedAddressing)?
-    .map_err(|_| DashError::UnsupportedAddressing)?;
+    .map_err(|_| DashError::PatchFetchFailed)?
+    .map_err(|error| match error {
+        crate::manifest_intake::ManifestIntakeError::Unsupported(_) => DashError::LimitExceeded,
+        _ => DashError::PatchFetchFailed,
+    })?;
     budget.bytes = budget
         .bytes
         .checked_add(bytes.len())
@@ -1064,6 +1107,12 @@ struct XlinkBudget {
     bytes: usize,
     links: usize,
     resolved: bool,
+}
+
+#[derive(Clone, Copy)]
+enum XlinkElementKind {
+    Period,
+    AdaptationSet,
 }
 
 /// Resolve `xlink:href` on Period and AdaptationSet elements by fetching the
@@ -1118,6 +1167,16 @@ async fn resolve_mpd_xlinks(
     if depth > MAX_XLINK_DEPTH {
         return Err(DashError::UnsupportedAddressing);
     }
+    // Serialize once to preserve the original MPD-level context (duration,
+    // profiles, namespaces and other root attributes) when parsing a bare
+    // remote Period or AdaptationSet inside a synthetic wrapper.
+    let serialized_mpd = mpd.to_xml().map_err(|_| DashError::Parse)?;
+    let root_start = serialized_mpd.find("<MPD").ok_or(DashError::Parse)?;
+    let root_end = serialized_mpd[root_start..]
+        .find('>')
+        .and_then(|end| root_start.checked_add(end))
+        .ok_or(DashError::Parse)?;
+    let mpd_root = serialized_mpd[root_start..=root_end].to_string();
 
     // A linked Period replaces its placeholder (or disappears for
     // resolve-to-zero); linked documents may link again.
@@ -1132,9 +1191,16 @@ async fn resolve_mpd_xlinks(
         if xlink.href == XLINK_RESOLVE_TO_ZERO {
             continue;
         }
-        let mut linked =
-            fetch_xlink_document(client, transport_policy, manifest_url, &xlink.href, budget)
-                .await?;
+        let mut linked = fetch_xlink_document(
+            client,
+            transport_policy,
+            manifest_url,
+            &mpd_root,
+            XlinkElementKind::Period,
+            &xlink.href,
+            budget,
+        )
+        .await?;
         Box::pin(resolve_mpd_xlinks(
             client,
             transport_policy,
@@ -1163,9 +1229,16 @@ async fn resolve_mpd_xlinks(
             if xlink.href == XLINK_RESOLVE_TO_ZERO {
                 continue;
             }
-            let mut linked =
-                fetch_xlink_document(client, transport_policy, manifest_url, &xlink.href, budget)
-                    .await?;
+            let mut linked = fetch_xlink_document(
+                client,
+                transport_policy,
+                manifest_url,
+                &mpd_root,
+                XlinkElementKind::AdaptationSet,
+                &xlink.href,
+                budget,
+            )
+            .await?;
             Box::pin(resolve_mpd_xlinks(
                 client,
                 transport_policy,
@@ -1194,6 +1267,8 @@ async fn fetch_xlink_document(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     manifest_url: &Url,
+    mpd_root: &str,
+    element_kind: XlinkElementKind,
     href: &str,
     budget: &mut XlinkBudget,
 ) -> Result<broadcast_dash::Mpd, DashError> {
@@ -1233,7 +1308,32 @@ async fn fetch_xlink_document(
         .checked_add(bytes.len())
         .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES)
         .ok_or(DashError::LimitExceeded)?;
-    broadcast_dash::Mpd::parse_with(&bytes, &dash_parse_limits()).map_err(|_| DashError::Parse)
+    if let Ok(mpd) = broadcast_dash::Mpd::parse_with(&bytes, &dash_parse_limits()) {
+        return Ok(mpd);
+    }
+
+    let fragment = std::str::from_utf8(&bytes).map_err(|_| DashError::Parse)?;
+    let fragment = strip_xml_declaration(fragment)?;
+    let wrapped = match element_kind {
+        XlinkElementKind::Period => format!("{mpd_root}{fragment}</MPD>"),
+        XlinkElementKind::AdaptationSet => {
+            format!("{mpd_root}<Period duration=\"PT1S\">{fragment}</Period></MPD>")
+        }
+    };
+    if wrapped.len() > MAX_MANIFEST_BYTES {
+        return Err(DashError::LimitExceeded);
+    }
+    broadcast_dash::Mpd::parse_with(wrapped.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)
+}
+
+fn strip_xml_declaration(document: &str) -> Result<&str, DashError> {
+    let document = document.trim_start_matches('\u{feff}').trim_start();
+    let Some(declaration) = document.strip_prefix("<?xml") else {
+        return Ok(document);
+    };
+    let (_, remainder) = declaration.split_once("?>").ok_or(DashError::Parse)?;
+    Ok(remainder.trim_start())
 }
 
 #[cfg(test)]
@@ -1262,10 +1362,11 @@ pub(crate) fn parse_dash_manifest(
 /// narrowed to one byte range by `BaseURL@byteRange`. Single-file assets are
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
 /// period-continuity signaling, stable adaptation/representation IDs, and contiguous timing.
-/// Static single-Period WebM and low-latency dynamic WebM are supported. DRM,
-/// XLink, adaptation-set Subset/Preselection combinations, BaseURL-level
-/// availability signalling, and complete or multi-Period WebM remain on
-/// yt-dlp fallback.
+/// Static single-Period WebM and low-latency dynamic WebM are supported.
+/// Bounded XLink resolution covers onLoad Period and AdaptationSet remote
+/// elements; other XLink element types remain on yt-dlp fallback. DRM,
+/// adaptation-set Subset/Preselection combinations, BaseURL-level availability
+/// signalling, and complete or multi-Period WebM also remain on fallback.
 /// `ContentSteering` is deliberately ignored: the presentation's own BaseURL
 /// stays the only authority, matching the HLS pathway policy.
 ///
@@ -6152,6 +6253,124 @@ mod tests {
         assert_eq!(ranges, vec![(first, 100), (first + 100, 200)]);
     }
 
+    async fn serve_index_response(
+        index: Vec<u8>,
+        expected_range: String,
+        status: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind status index fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept index request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read index request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            assert!(
+                request.contains(&format!("range: {expected_range}")),
+                "the index request must carry {expected_range}: {request}"
+            );
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                index.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write index headers");
+            socket.write_all(&index).await.expect("write index body");
+        });
+        (format!("http://{address}/"), server)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn segment_index_expansion_rejects_a_server_that_ignores_range() {
+        let index = sidx_box(10, &[(100, 4), (200, 4)]);
+        let offset = 156_u64;
+        let last = offset
+            .checked_add(u64::try_from(index.len()).expect("index length"))
+            .and_then(|end| end.checked_sub(1))
+            .expect("range end");
+        let mut full_file = vec![0_u8; usize::try_from(offset).expect("file offset")];
+        full_file[..4].copy_from_slice(&u32::try_from(offset).expect("prefix size").to_be_bytes());
+        full_file[4..8].copy_from_slice(b"free");
+        full_file.extend_from_slice(&index);
+        let trailing_size = 456_usize
+            .checked_sub(full_file.len())
+            .expect("whole file leaves room for a trailing box");
+        assert!(trailing_size >= 8, "trailing MP4 box has a valid header");
+        let mut trailing = vec![0_u8; trailing_size];
+        trailing[..4].copy_from_slice(
+            &u32::try_from(trailing_size)
+                .expect("trailing box size")
+                .to_be_bytes(),
+        );
+        trailing[4..8].copy_from_slice(b"free");
+        full_file.extend_from_slice(&trailing);
+        let (server_base, server) =
+            serve_index_response(full_file, format!("bytes={offset}-{last}"), "200 OK").await;
+
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="{offset}-{last}"/></Representation></AdaptationSet></Period></MPD>"#
+        );
+        let mut plan = parse_dash_manifest(BASE_URL, &body).expect("indexed SegmentBase plan");
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("{server_base}video.mp4")).expect("loopback base URL");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local index client");
+
+        let result = plan
+            .expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .await;
+        server.await.expect("ignored-range fixture task");
+
+        assert!(
+            matches!(result, Err(SegmentIndexError::Unsupported(_))),
+            "a 200 response is the whole resource, not the requested byte range: {result:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn segment_index_expansion_classifies_server_errors_as_retryable() {
+        let (server_base, server) = serve_index_response(
+            Vec::new(),
+            "bytes=0-43".to_string(),
+            "503 Service Unavailable",
+        )
+        .await;
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-43"/></Representation></AdaptationSet></Period></MPD>"#;
+        let mut plan = parse_dash_manifest(BASE_URL, body).expect("indexed SegmentBase plan");
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("{server_base}video.mp4")).expect("loopback base URL");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local index client");
+
+        let result = plan
+            .expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .await;
+        server.await.expect("transient-status fixture task");
+
+        assert!(
+            matches!(result, Err(SegmentIndexError::Fetch(_))),
+            "a 503 response must be retried by the caller: {result:?}"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn segment_index_expansion_is_bounded() {
         use tokio::io::AsyncReadExt as _;
@@ -6345,6 +6564,62 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn xlinked_bare_multiple_periods_are_wrapped_and_merged() {
+        let linked = r#"<Period id="p1" start="PT0S" duration="PT1S"><AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/><AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028"><SegmentTemplate timescale="1" startNumber="1" duration="1" initialization="init.mp4" media="one-$Number$.m4s"/><Representation id="v1" bandwidth="1000000" width="1280" height="720"/></AdaptationSet></Period><Period id="p2" start="PT1S" duration="PT1S"><AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/><AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028"><SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/><SegmentTemplate timescale="1" startNumber="2" duration="1" presentationTimeOffset="1" initialization="init.mp4" media="two-$Number$.m4s"/><Representation id="v1" bandwidth="1000000" width="1280" height="720"/></AdaptationSet></Period>"#;
+        let (address, server) = serve_once("200 OK", linked).await;
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period id="placeholder" duration="PT2S" xlink:href="http://{address}/periods.xml" xlink:actuate="onLoad"/></MPD>"#
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local xlink client");
+
+        let merged = resolve_xlinks(
+            &client,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("resolve bare Period fragments")
+        .expect("the xlinked periods replace the placeholder");
+        server.await.expect("bare Period fixture task");
+
+        let manifest = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
+            .expect("the merged multi-Period MPD parses");
+        assert_eq!(manifest.video_representations.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xlinked_bare_adaptation_set_is_wrapped_and_merged() {
+        let linked = r#"<AdaptationSet id="1" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet>"#;
+        let (address, server) = serve_once("200 OK", linked).await;
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT1S"><Period id="p1" duration="PT1S"><AdaptationSet xlink:href="http://{address}/adaptation.xml" xlink:actuate="onLoad"/></Period></MPD>"#
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local xlink client");
+
+        let merged = resolve_xlinks(
+            &client,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("resolve a bare AdaptationSet fragment")
+        .expect("the xlinked AdaptationSet replaces the placeholder");
+        server.await.expect("bare AdaptationSet fixture task");
+
+        let manifest = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
+            .expect("the merged AdaptationSet MPD parses");
+        assert_eq!(manifest.video_representations.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn xlink_resolve_to_zero_needs_no_merge() {
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="urn:mpeg:dash:resolve-to-zero:2013"/></MPD>"#;
         let client = reqwest::Client::builder()
@@ -6523,21 +6798,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn mpd_patch_fetch_failure_keeps_the_presentation_on_fallback() {
-        let (address, server) = serve_once("404 Not Found", "missing").await;
+    async fn mpd_patch_fetch_failure_uses_the_unpatched_full_mpd() {
+        let (address, server) =
+            serve_once("503 Service Unavailable", "temporarily unavailable").await;
         let body = patched_source_mpd(&address);
 
-        let error = resolve_patch_locations(
+        let fallback = resolve_patch_locations(
             &loopback_patch_client(),
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
             BASE_URL,
             &body,
         )
         .await
-        .expect_err("a failed patch fetch falls back");
+        .expect("a failed patch fetch falls back to the fetched MPD")
+        .expect("the fallback MPD has PatchLocation removed");
         server.await.expect("patch fixture task");
 
-        assert_eq!(error, DashError::UnsupportedAddressing);
+        assert!(!fallback.contains("PatchLocation"));
+        let manifest = parse_dash_manifest_at(BASE_URL, &fallback, SystemTime::now())
+            .expect("the full MPD remains plannable when patch fetching fails");
+        assert_eq!(manifest.video_representations.len(), 2);
     }
 
     #[tokio::test(flavor = "current_thread")]

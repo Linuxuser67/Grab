@@ -964,8 +964,19 @@ async fn ffmpeg_supports_hls_extension_picky_cached(key: PathBuf) -> bool {
 
 async fn probe_ffmpeg_hls_extension_picky(ffmpeg_bin: &Path) -> Result<bool, ToolProbeError> {
     use std::process::Stdio;
+    // Resolve a relative executable before changing the working directory.
+    let ffmpeg_bin = if ffmpeg_bin.is_absolute() {
+        ffmpeg_bin.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| ToolProbeError::Spawn(error.to_string()))?
+            .join(ffmpeg_bin)
+    };
     let mut command = tokio::process::Command::new(ffmpeg_bin);
+    // Some FFmpeg builds can create a file from an unrecognized help topic.
+    // Never let an option probe write into Cargo's repository working tree.
     command
+        .current_dir(std::env::temp_dir())
         .args(["-hide_banner", "-h", "demuxer=hls"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -3051,6 +3062,35 @@ mod tests {
             Err(ToolProbeError::Spawn(detail)) => assert!(!detail.is_empty()),
             other => panic!("expected spawn error detail, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_hls_feature_probe_uses_a_temporary_working_directory() {
+        let base = unique_dir("ffmpeg-hls-probe-working-directory");
+        std::fs::create_dir_all(&base).unwrap();
+        let binary = base.join("ffmpeg");
+        let working_directory = base.join("working-directory");
+        write_test_script(
+            &binary,
+            &format!(
+                "#!/bin/sh\npwd > '{}'\nprintf 'extension_picky\n'\n",
+                working_directory.display()
+            ),
+        );
+
+        assert!(
+            probe_ffmpeg_hls_extension_picky(&binary)
+                .await
+                .expect("fake FFmpeg feature probe"),
+            "the fake binary advertises extension_picky"
+        );
+        let actual = std::fs::read_to_string(&working_directory).unwrap();
+        assert_eq!(
+            PathBuf::from(actual.trim()),
+            std::env::temp_dir(),
+            "the help probe must not run in the repository working directory"
+        );
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[tokio::test]

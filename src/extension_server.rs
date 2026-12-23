@@ -517,8 +517,9 @@ fn inspection_generation_current(captured: u64) -> bool {
     captured == pairing_generation()
 }
 
-/// Whether startup had to replace an unusable pairing file, so Preferences can
-/// explain why the extension needs a new code.
+/// Whether startup had to replace an unusable pairing file. Only the recovery
+/// tests read it; no UI shows the recovery notice.
+#[cfg(test)]
 pub(crate) fn pairing_secret_recovered() -> bool {
     PAIRING_SECRET_RECOVERED.load(Ordering::Acquire)
 }

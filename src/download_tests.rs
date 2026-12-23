@@ -2906,18 +2906,18 @@ fn error_banner_ignores_cancelled() {
     let settings = test_settings();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
     assert!(!manager.has_failed());
-    assert_eq!(manager.errored_count(), 0);
+    assert!(!manager.has_errored());
     for id in 1..=2 {
         let it = DownloadItem::new(id, "https://example.com/f.bin", "f.bin", "/tmp/dl");
         manager.store().append(&it);
     }
     manager.cancel_all();
     assert!(manager.has_failed());
-    assert_eq!(manager.errored_count(), 0);
+    assert!(!manager.has_errored());
     let failed = DownloadItem::new(3, "https://example.com/g.bin", "g.bin", "/tmp/dl");
     failed.set_status(DownloadStatus::Failed);
     manager.store().append(&failed);
-    assert_eq!(manager.errored_count(), 1);
+    assert!(manager.has_errored());
 }
 
 #[test]

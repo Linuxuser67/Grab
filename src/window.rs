@@ -12,7 +12,7 @@ use std::rc::Rc;
 /// Facade: row widgets live in [`window_rows`](crate::window_rows) now.
 use crate::window_rows::build_row;
 pub use crate::window_rows::launch_path;
-use crate::window_rows::{failure_banner_state, failure_banner_title, ngettext_count};
+use crate::window_rows::ngettext_count;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum QueueSection {
@@ -383,14 +383,14 @@ pub fn build_window(
 
     let ever_shown = install_close_request(&window, &manager);
 
-    let failure_banner = build_failure_banner(&manager, &toasts);
+    let (banner, banner_bar) = build_failure_banner(&manager, &toasts);
 
     let sync_inhibit = build_inhibit_sync(&manager, &settings);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.add_top_bar(&search_clamp);
-    toolbar.add_top_bar(&failure_banner.banner);
+    toolbar.add_top_bar(&banner_bar);
     toolbar.add_bottom_bar(&parts.switcher_bar);
     // The add card's gallery/playlist picker pages can be much taller than
     // a toolbar. Keeping it as a top bar can produce an invalid `for_size`
@@ -473,7 +473,7 @@ pub fn build_window(
                 set_action(&app, "retry-failed", m.has_failed());
                 set_action(&app, "clear-finished", m.finished_count() > 0);
             }
-            failure_banner.sync(m.errored_count());
+            banner.set_revealed(m.has_errored());
             // Same predicate as close-request: quit only when nothing is
             // transferring, since paused rows persist across launches and
             // counting them would strand a hidden zombie.
@@ -1339,31 +1339,13 @@ fn install_close_request(
     ever_shown
 }
 
-/// Persistent failure summary: the banner plus the count at its last dismissal.
-struct FailureBanner {
-    banner: adw::Banner,
-    dismissed_at: Rc<Cell<Option<usize>>>,
-}
-
-impl FailureBanner {
-    /// Reflect `count` failures, staying hidden while a dismissal still matches.
-    fn sync(&self, count: usize) {
-        let (reveal, dismissed_at) = failure_banner_state(count, self.dismissed_at.get());
-        self.dismissed_at.set(dismissed_at);
-        if reveal {
-            self.banner.set_title(&failure_banner_title(count));
-        }
-        self.banner.set_revealed(reveal);
-    }
-}
-
 fn build_failure_banner(
     manager: &Rc<DownloadManager>,
     toasts: &Rc<adw::ToastOverlay>,
-) -> FailureBanner {
-    let banner = adw::Banner::new(&failure_banner_title(1));
+) -> (adw::Banner, gtk4::Box) {
+    let banner = adw::Banner::new(&gettext("Some downloads failed"));
     banner.set_widget_name("download-failure-banner");
-    banner.set_button_label(Some(&gettext("Retry")));
+    banner.set_button_label(Some(&gettext("Retry Failed")));
     {
         let m = Rc::clone(manager);
         let t = Rc::clone(toasts);
@@ -1379,34 +1361,13 @@ fn build_failure_banner(
         });
     }
     banner.set_revealed(false);
-    // AdwBanner has no close button, so clicking its background dismisses it.
-    // Clicks landing on the Retry button belong to the button.
-    let dismissed_at = Rc::new(Cell::new(None));
-    {
-        let click = gtk4::GestureClick::new();
-        let m = Rc::clone(manager);
-        let dismissed_at = Rc::clone(&dismissed_at);
-        let banner = banner.clone();
-        click.connect_released(move |gesture, _, x, y| {
-            let Some(target) = gesture.widget() else {
-                return;
-            };
-            let mut pick = target.pick(x, y, gtk4::PickFlags::DEFAULT);
-            while let Some(widget) = pick {
-                if widget.is::<gtk4::Button>() {
-                    return;
-                }
-                pick = widget.parent();
-            }
-            dismissed_at.set(Some(m.errored_count()));
-            banner.set_revealed(false);
-        });
-        banner.add_controller(click);
-    }
-    FailureBanner {
-        banner,
-        dismissed_at,
-    }
+    // AdwToolbarView only reserves vertical spacing for recognised bar types.
+    // AdwBanner is not one, so host it in a .toolbar box and let the toolbar
+    // view space it above and below instead of hand-set margins.
+    let banner_bar = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    banner_bar.add_css_class("toolbar");
+    banner_bar.append(&banner);
+    (banner, banner_bar)
 }
 
 fn build_inhibit_sync(

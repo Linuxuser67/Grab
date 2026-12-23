@@ -4196,12 +4196,9 @@ impl DownloadManager {
         self.any_status(|s| matches!(s, DownloadStatus::Failed | DownloadStatus::Cancelled))
     }
 
-    /// Number of items that genuinely failed. User-cancelled rows need no
-    /// error banner (Retry Failed still resurrects them via `has_failed`).
-    pub fn errored_count(&self) -> usize {
-        self.owners()
-            .filter(|it| it.status() == DownloadStatus::Failed)
-            .count()
+    /// Whether any item genuinely failed. User-cancelled rows need no error banner (Retry Failed still resurrects them via `has_failed`).
+    pub fn has_errored(&self) -> bool {
+        self.any_status(|s| matches!(s, DownloadStatus::Failed))
     }
 
     fn any_status(&self, pred: impl Fn(DownloadStatus) -> bool) -> bool {

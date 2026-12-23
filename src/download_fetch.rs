@@ -2433,23 +2433,15 @@ mod direct_retry_origin_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn browser_retry_does_not_forward_source_headers_to_a_redirected_origin() {
-        let original_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+    async fn browser_retry_is_header_clean_and_keeps_the_cookie_jar() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
-            .expect("bind original origin");
-        let original_address = original_listener
-            .local_addr()
-            .expect("original origin address");
-        let redirected_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .expect("bind redirected origin");
-        let redirected_address = redirected_listener
-            .local_addr()
-            .expect("redirected origin address");
+            .expect("bind retry origin");
+        let address = listener.local_addr().expect("retry origin address");
 
         let server = tokio::spawn(async move {
             let (mut socket, _) =
-                tokio::time::timeout(Duration::from_secs(3), redirected_listener.accept())
+                tokio::time::timeout(Duration::from_secs(3), listener.accept())
                     .await
                     .expect("browser retry arrives")
                     .expect("accept browser retry");
@@ -2473,47 +2465,45 @@ mod direct_retry_origin_tests {
             String::from_utf8(request).expect("HTTP request is UTF-8")
         });
 
-        let original_url =
-            Url::parse(&format!("http://{original_address}/media")).expect("original URL");
-        let redirected_url =
-            Url::parse(&format!("http://{redirected_address}/resource")).expect("redirected URL");
-        assert_ne!(original_url.origin(), redirected_url.origin());
+        let url = Url::parse(&format!("http://{address}/media")).expect("retry URL");
         let context = RefererContext {
             source: "http://source.example.test/watch?token=private",
-            target: original_url.as_str(),
+            target: url.as_str(),
         };
-        let emulated =
-            EmulatedClient::new(None, None, Some(context)).expect("build browser-emulated client");
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        jar.add_cookie_str("session=retry-secret; Path=/", &url);
+        let emulated = EmulatedClient::new(None, Some(jar), Some(context))
+            .expect("build browser-emulated client");
         let request = stamp_request(
-            reqwest::Client::new().get(original_url.clone()),
+            reqwest::Client::new().get(url.clone()),
             "Grab-Test-UA",
             Some(context),
         )
         .build()
         .expect("build original request");
         let mut retry = DirectRetry::from_request(&request).expect("record retry request");
-        // The guarded client has already followed a validated redirect; the
-        // browser retry targets its final URL, just as execute_with_timeout does.
-        retry.url = redirected_url.clone();
-        let include_source_headers =
-            super::include_source_headers_for_retry(&original_url, &redirected_url);
+        // Same origin as the request: the retry is header-clean regardless.
+        retry.url = url;
         let response = retry
-            .send(&emulated, Duration::from_secs(3), include_source_headers)
+            .send(&emulated, Duration::from_secs(3), true)
             .await
             .expect("send browser retry");
-        let request = server.await.expect("redirected server task");
+        let request = server.await.expect("retry server task");
         assert!(response.status().is_success());
+        let request = request.to_ascii_lowercase();
         assert!(
-            !request
-                .lines()
-                .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
-            "Referer must not cross the redirect origin: {request}"
+            !request.lines().any(|line| line.starts_with("referer:")),
+            "the browser retry must not send Referer: {request}"
         );
         assert!(
-            !request
+            !request.lines().any(|line| line.starts_with("origin:")),
+            "the browser retry must not send Origin: {request}"
+        );
+        assert!(
+            request
                 .lines()
-                .any(|line| line.to_ascii_lowercase().starts_with("origin:")),
-            "Origin must not cross the redirect origin: {request}"
+                .any(|line| line == "cookie: session=retry-secret"),
+            "the browser retry must keep the attempt's cookie jar: {request}"
         );
     }
 }

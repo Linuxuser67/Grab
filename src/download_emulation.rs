@@ -390,6 +390,10 @@ mod tests {
             .expect("the emulated client builds without a proxy");
         assert!(client.headers.iter().any(|(name, _)| name == "referer"));
         assert!(
+            !client.headers.iter().any(|(name, _)| name == "origin"),
+            "a GET subresource sends no Origin"
+        );
+        assert!(
             !client.headers.iter().any(|(name, _)| name == "user-agent"),
             "the impersonation profile owns the User-Agent"
         );

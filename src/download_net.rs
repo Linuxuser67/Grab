@@ -661,6 +661,76 @@ mod browser_referer_tests {
         assert_eq!(user_agent, Some(DEFAULT_USER_AGENT));
     }
 
+    #[tokio::test]
+    async fn native_http_client_sends_referer_but_not_origin() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind HTTP fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (socket, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                    .await
+                    .expect("accept request timed out")
+                    .expect("accept request");
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let read = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    socket.read_line(&mut line),
+                )
+                .await
+                .expect("request read timed out")
+                .expect("read request");
+                assert_ne!(read, 0, "request ended before headers completed");
+                request.push_str(&line);
+                assert!(request.len() <= 16 * 1024, "request headers exceeded limit");
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write fixture response");
+            request
+        });
+
+        let target = format!("http://{address}/media.m3u8");
+        let client = http_client_for(
+            None,
+            Some(RefererContext {
+                source: "http://source.example.test/watch?token=secret",
+                target: &target,
+            }),
+            &target,
+        )
+        .expect("build native HTTP client");
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.get(&target).send(),
+        )
+        .await
+        .expect("native request timed out")
+        .expect("send native request");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+        let request = server.await.expect("HTTP fixture task");
+        let header = |name: &str| {
+            request.lines().find_map(|line| {
+                let (header, value) = line.split_once(':')?;
+                header.eq_ignore_ascii_case(name).then_some(value.trim())
+            })
+        };
+        assert_eq!(header("referer"), Some("http://source.example.test/"));
+        assert_eq!(header("origin"), None, "a GET subresource sends no Origin");
+    }
+
     #[test]
     fn secure_source_referer_is_omitted_for_insecure_target() {
         assert_eq!(
@@ -693,17 +763,15 @@ mod browser_referer_tests {
     }
 
     #[test]
-    fn native_client_source_headers_include_standard_origin_and_referer() {
+    fn native_client_source_headers_include_referer_without_origin() {
         let headers = source_context_headers(Some(RefererContext {
             source: "https://example.test:443/watch/private?token=secret#player",
             target: "https://media.example.test/master.m3u8",
         }));
 
-        assert_eq!(
-            headers
-                .get(reqwest::header::ORIGIN)
-                .and_then(|value| value.to_str().ok()),
-            Some("https://example.test")
+        assert!(
+            !headers.contains_key(reqwest::header::ORIGIN),
+            "a browser sends no Origin on a GET subresource"
         );
         assert_eq!(
             headers
@@ -713,19 +781,13 @@ mod browser_referer_tests {
         );
         assert!(
             !headers
-                .get(reqwest::header::ORIGIN)
+                .get(reqwest::header::REFERER)
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or_default()
                 .contains("token=secret")
         );
         // Default headers ride every redirect hop: only sensitive values
         // are stripped by reqwest when the hop crosses hosts.
-        assert!(
-            headers
-                .get(reqwest::header::ORIGIN)
-                .is_some_and(|value| value.is_sensitive()),
-            "ORIGIN must be sensitive so redirects cannot forward it"
-        );
         assert!(
             headers
                 .get(reqwest::header::REFERER)
@@ -735,7 +797,7 @@ mod browser_referer_tests {
     }
 
     #[test]
-    fn native_client_omits_origin_for_missing_or_unsafe_source_context() {
+    fn native_client_omits_source_headers_for_missing_or_unsafe_source_context() {
         assert!(source_context_headers(None).is_empty());
         let headers = source_context_headers(Some(RefererContext {
             source: "https://example.test/watch",
@@ -1602,6 +1664,10 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
 }
 
 /// Build source-page headers shared by native HTTP requests.
+///
+/// Only the Referer: a browser sends no Origin on a plain GET subresource
+/// (Origin is for CORS and non-GET requests), so attaching one would be a
+/// non-browser tell without any authentication value.
 pub(crate) fn source_context_headers(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> reqwest::header::HeaderMap {
@@ -1613,12 +1679,6 @@ pub(crate) fn source_context_headers(
     {
         value.set_sensitive(true);
         headers.insert(reqwest::header::REFERER, value);
-    }
-    if let Some(mut value) = crate::referrer::http_origin_for_target(referer_context)
-        .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
-    {
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::ORIGIN, value);
     }
     headers
 }

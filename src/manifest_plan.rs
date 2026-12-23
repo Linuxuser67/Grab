@@ -677,7 +677,9 @@ fn hls_resolution_matches(variant: &HlsVariant, hint: &HlsSelectionHint) -> bool
     // A declared hint dimension must be declared identically by the variant;
     // a missing RESOLUTION is never an identity match.
     hint.width.is_none_or(|width| variant.width == Some(width))
-        && hint.height.is_none_or(|height| variant.height == Some(height))
+        && hint
+            .height
+            .is_none_or(|height| variant.height == Some(height))
 }
 
 fn hls_variant_groups_match(variant: &HlsVariant, hint: &HlsSelectionHint) -> bool {

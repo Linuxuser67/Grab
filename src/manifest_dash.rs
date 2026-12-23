@@ -1319,10 +1319,11 @@ pub(crate) fn parse_dash_manifest(
 /// narrowed to one byte range by `BaseURL@byteRange`. Single-file assets are
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
 /// period-continuity signaling, stable adaptation/representation IDs, and contiguous timing.
-/// Static single-Period WebM and low-latency dynamic WebM are supported. DRM,
-/// XLink, adaptation-set Subset/Preselection combinations, BaseURL-level
-/// availability signalling, and complete or multi-Period WebM remain on
-/// yt-dlp fallback.
+/// Static single-Period WebM and low-latency dynamic WebM are supported.
+/// Bounded XLink resolution covers onLoad Period and AdaptationSet remote
+/// elements; other XLink element types remain on yt-dlp fallback. DRM,
+/// adaptation-set Subset/Preselection combinations, BaseURL-level availability
+/// signalling, and complete or multi-Period WebM also remain on fallback.
 /// `ContentSteering` is deliberately ignored: the presentation's own BaseURL
 /// stays the only authority, matching the HLS pathway policy.
 ///

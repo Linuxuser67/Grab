@@ -316,6 +316,7 @@ fn row_media_icon_names_are_real_adwaita_symbolic_names() {
         "audio-x-generic-symbolic",
         "application-pdf-symbolic",
         "package-x-generic-symbolic",
+        "application-x-executable-symbolic",
         "media-optical-symbolic",
         "text-x-generic-symbolic",
         "x-office-document-symbolic",
@@ -333,6 +334,7 @@ fn row_media_icon_names_are_real_adwaita_symbolic_names() {
         RowMedia::Document,
         RowMedia::Archive,
         RowMedia::Package,
+        RowMedia::Executable,
         RowMedia::DiskImage,
         RowMedia::Text,
         RowMedia::Ebook,
@@ -354,11 +356,24 @@ fn row_media_extra_file_types_get_specific_icons() {
         ("app.deb", RowMedia::Package),
         ("app.rpm", RowMedia::Package),
         ("app.apk", RowMedia::Package),
+        ("app.exe", RowMedia::Executable),
+        ("app.msi", RowMedia::Executable),
+        ("app.dmg", RowMedia::Executable),
+        ("app.pkg", RowMedia::Executable),
         ("disc.iso", RowMedia::DiskImage),
+        ("disc.img", RowMedia::DiskImage),
         ("notes.txt", RowMedia::Text),
         ("data.json", RowMedia::Text),
         ("movie.srt", RowMedia::Text),
+        ("readme.md", RowMedia::Text),
+        ("data.xml", RowMedia::Text),
+        ("config.yaml", RowMedia::Text),
+        ("config.yml", RowMedia::Text),
+        ("data.csv", RowMedia::Text),
+        ("app.log", RowMedia::Text),
         ("book.epub", RowMedia::Ebook),
+        ("book.mobi", RowMedia::Ebook),
+        ("book.azw3", RowMedia::Ebook),
     ] {
         assert_eq!(
             row_media(false, false, false, false, false, filename),
@@ -378,6 +393,23 @@ fn row_media_extra_file_types_get_specific_icons() {
             "application/epub+zip"
         ),
         RowMedia::Ebook
+    );
+    // A named MIME type selects the executable glyph without an extension.
+    assert_eq!(
+        row_media_with_mime_type(
+            false,
+            false,
+            false,
+            false,
+            false,
+            "setup",
+            "application/x-msdownload"
+        ),
+        RowMedia::Executable
+    );
+    assert_eq!(
+        row_media_with_mime_type(false, false, false, false, false, "notes", "text/plain"),
+        RowMedia::Text
     );
     // Unknown extensions keep the generic fallback.
     for filename in ["f.bin", "f.unknown"] {

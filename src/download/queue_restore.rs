@@ -16,8 +16,10 @@ use std::rc::Rc;
 /// resumable entries), so restore only warns above it.
 pub(super) const MAX_QUEUE_BYTES: u64 = 10_000_000;
 /// Absolute read ceiling: beyond this the file is more likely damaged than a
-/// real queue, and reading it could exhaust memory at launch.
-const MAX_QUEUE_READ_BYTES: u64 = 100_000_000;
+/// real queue, and reading it could exhaust memory at launch. Parsed JSON
+/// expands several times over its text (dense scalar arrays, `Value` trees),
+/// so the ceiling bounds the deserialized footprint too, not just the read.
+const MAX_QUEUE_READ_BYTES: u64 = 16_000_000;
 /// Maximum entries restored from one queue file.
 const MAX_QUEUE_ITEMS: usize = 1000;
 
@@ -195,10 +197,17 @@ impl DownloadManager {
                 }) = &item.video_source
                     && backend == "gallerydl"
                 {
+                    // The row URL was validated above; the legacy source page is
+                    // untrusted queue data. Keep it only when it names the same
+                    // URL, else restore through the validated row URL.
+                    let page_url = normalize_url(page_url)
+                        .ok()
+                        .filter(|url| url == &item_url)
+                        .unwrap_or_else(|| item.url.clone());
                     tracing::info!("converting legacy gallerydl row to gallery");
                     Some(crate::gallery_argv::GalleryJob {
                         item_id: 0, // overwritten on restore
-                        page_url: page_url.clone(),
+                        page_url,
                         referer: item.referer.clone(),
                         title: item.filename.clone(),
                         file_count: None,
@@ -767,7 +776,7 @@ mod path_validation_tests {
 #[cfg(test)]
 mod queue_read_tests {
     use super::{DownloadManager, MAX_QUEUE_BYTES, MAX_QUEUE_ITEMS, MAX_QUEUE_READ_BYTES};
-    use crate::download_store::{QUEUE_VERSION, StoredItem};
+    use crate::download_store::{QUEUE_VERSION, StoredItem, StoredQueue};
 
     #[cfg(unix)]
     #[test]
@@ -943,6 +952,56 @@ mod queue_read_tests {
             (text.len() as u64) * (MAX_QUEUE_ITEMS as u64) < MAX_QUEUE_READ_BYTES,
             "worst-case queue ({} bytes per row) must stay under the read ceiling",
             text.len()
+        );
+    }
+
+    #[test]
+    fn read_ceiling_bounds_untrusted_json_expansion() {
+        // serde_json's in-memory values expand several times over their text;
+        // the ceiling must keep a tampered queue from allocating gigabytes.
+        assert!(
+            MAX_QUEUE_READ_BYTES <= 16_000_000,
+            "raising the queue read ceiling re-opens unbounded restore allocation"
+        );
+    }
+
+    #[test]
+    fn untrusted_collections_are_bounded_while_deserializing() {
+        // These lists are truncated after restore, but serde must not
+        // materialize a tampered 100 MB array first.
+        let selected = vec!["0"; 50_000].join(",");
+        let captions = vec!["\"en.vtt\""; 5_000].join(",");
+        let text = format!(
+            r#"{{"version":{QUEUE_VERSION},"items":[{{"url":"https://example.test/bounded.iso","dest_dir":"/tmp/grab-bounded","filename":"bounded.iso","status":"queued","selected_files":[{selected}],"caption_sidecars":[{captions}]}}]}}"#
+        );
+
+        let queue: StoredQueue = serde_json::from_str(&text).expect("queue deserializes");
+
+        let item = &queue.items[0];
+        assert_eq!(
+            item.selected_files.as_ref().expect("selections").len(),
+            crate::gallery_argv::MAX_STORED_SELECTED_FILES
+        );
+        assert_eq!(
+            item.caption_sidecars.len(),
+            crate::gallery_argv::MAX_STORED_CAPTION_SIDECARS
+        );
+    }
+
+    #[test]
+    fn oversized_legacy_segment_array_is_bounded_while_deserializing() {
+        let total = 1u64 << 40;
+        let done = vec!["false"; 200_000].join(",");
+        let text = format!(
+            r#"{{"version":{QUEUE_VERSION},"items":[{{"url":"https://example.test/legacy.iso","dest_dir":"/tmp/grab-bounded","filename":"legacy.iso","status":"paused","segments":{{"total":{total},"done":[{done}]}}}}]}}"#
+        );
+
+        let queue: StoredQueue = serde_json::from_str(&text).expect("queue deserializes");
+
+        let segments = queue.items[0].segments.as_ref().expect("segments");
+        assert!(
+            segments.done.is_empty(),
+            "an over-long legacy bitmap is dropped instead of filling memory"
         );
     }
 
@@ -1141,6 +1200,48 @@ mod referrer_restore_tests {
         assert_eq!(
             gallery.referer.as_deref(),
             Some("https://source.example.test/")
+        );
+    }
+
+    #[test]
+    fn legacy_gallery_conversion_ignores_a_mismatched_source_page() {
+        let row_url = "https://gallery.example.test/collection";
+        let mut source = serde_json::to_value(crate::media_types::VideoSource::Page {
+            page_url: "https://untrusted.example.test/".to_string(),
+            media_url: None,
+            expires_at: None,
+            quality: "best".to_string(),
+            audio_only: false,
+            is_live: false,
+            video_format_id: None,
+            playlist_item_id: None,
+            backend: None,
+        })
+        .expect("serialize legacy page source");
+        // `backend` is deserialize-only, so inject the legacy marker by hand.
+        source
+            .get_mut("Page")
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("page source object")
+            .insert("backend".to_string(), serde_json::json!("gallerydl"));
+        let item: StoredItem = serde_json::from_value(serde_json::json!({
+            "url": row_url,
+            "dest_dir": "/tmp/grab-legacy-gallery",
+            "filename": "Gallery",
+            "status": "queued",
+            "video_source": source,
+        }))
+        .expect("deserialize legacy gallery row");
+
+        let restored =
+            DownloadManager::validate_stored_item(item).expect("legacy gallery row restores");
+        let job = restored
+            .gallery_job
+            .expect("legacy row converts to a gallery job");
+
+        assert_eq!(
+            job.page_url, row_url,
+            "the untrusted video_source page must not become the gallery identity"
         );
     }
 

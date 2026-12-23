@@ -1003,7 +1003,7 @@ pub(crate) async fn resolve_patch_locations(
         // PatchLocation is an optional optimization. A transport failure
         // falls back to the complete MPD already fetched, but malformed patch
         // XML and unsupported operations remain errors.
-        Err(DashError::PatchFetchFailed) => return unpatched_patch_fallback(body).map(Some),
+        Err(DashError::PatchFetchFailed) => return strip_patch_locations(body).map(Some),
         Err(error) => return Err(error),
     };
     if operations.operation_count() > MAX_PATCH_OPERATIONS {
@@ -1026,19 +1026,22 @@ pub(crate) async fn resolve_patch_locations(
     Ok(Some(patched))
 }
 
-fn unpatched_patch_fallback(body: &str) -> Result<String, DashError> {
+/// Drop `PatchLocation` when its patch cannot be applied, so the full MPD
+/// still plans: a stale patch hint must not end a live capture. A document
+/// that cannot be read here stays fatal when the caller plans it.
+pub(crate) fn strip_patch_locations(body: &str) -> Result<String, DashError> {
     let mut document = patch::MpdDocument::parse(body)?;
     document.remove_patch_locations();
-    let fallback = document.to_xml()?;
-    if fallback.len() > MAX_MANIFEST_BYTES {
+    let stripped = document.to_xml()?;
+    if stripped.len() > MAX_MANIFEST_BYTES {
         return Err(DashError::LimitExceeded);
     }
-    let mpd = broadcast_dash::Mpd::parse_with(fallback.as_bytes(), &dash_parse_limits())
+    let mpd = broadcast_dash::Mpd::parse_with(stripped.as_bytes(), &dash_parse_limits())
         .map_err(|_| DashError::Parse)?;
     if !mpd.patch_locations.is_empty() {
         return Err(DashError::UnsupportedPresentation);
     }
-    Ok(fallback)
+    Ok(stripped)
 }
 
 async fn fetch_patch_document(

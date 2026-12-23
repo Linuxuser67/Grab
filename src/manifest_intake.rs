@@ -1285,10 +1285,16 @@ async fn lookup_with_client_policy(
             {
                 Ok(Some(patched)) => patched,
                 Ok(None) => body.to_string(),
+                // A failed patch must not end a live capture: refresh from
+                // the full MPD instead, dropping only its stale patch hint.
+                // A malformed full MPD still fails when it is planned below.
                 Err(error) => {
-                    return Err(ManifestIntakeError::Unsupported(format!(
-                        "The DASH presentation is not supported: {error}"
-                    )));
+                    tracing::debug!(error = %error, "DASH MPD patch failed; using the full MPD");
+                    crate::manifest::dash::strip_patch_locations(body).map_err(|error| {
+                        ManifestIntakeError::Unsupported(format!(
+                            "The DASH presentation is not supported: {error}"
+                        ))
+                    })?
                 }
             };
             // Merge xlinked Period/AdaptationSet elements before every other
@@ -2824,6 +2830,77 @@ video.m3u8
         assert_eq!(
             plan.resources[0].url.as_str(),
             format!("https://{address}/hls/segment0.ts?token=1")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dash_patch_failure_keeps_the_full_mpd_capture() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind patch fallback fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+  <PatchLocation ttl="60">http://{address}/patch.xml</PatchLocation>
+  <Period duration="PT2S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="1" media="s-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#
+        );
+        let server = tokio::spawn(async move {
+            let responses = [
+                format!(
+                    "HTTP/1.1 200 OK\r\n\
+                     Content-Type: application/dash+xml\r\n\
+                     Content-Length: {}\r\n\
+                     Connection: close\r\n\r\n{mpd}",
+                    mpd.len()
+                ),
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string(),
+            ];
+            for response in responses {
+                let (mut socket, _) = listener.accept().await.expect("accept fixture request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let read = socket.read(&mut chunk).await.expect("read fixture request");
+                    assert_ne!(read, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                socket
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write fixture response");
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local patch fallback client");
+        let url = format!("http://{address}/manifest.mpd");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("a failed patch falls back to the full MPD")
+            .expect("the full MPD is a native DASH presentation");
+        server.await.expect("patch fallback fixture task");
+
+        let NativeManifest::Dash(plan) = lookup.manifest else {
+            panic!("the full MPD should plan as native DASH");
+        };
+        assert_eq!(plan.video_representations.len(), 1);
+        assert_eq!(
+            plan.video_representations[0].representation_id.as_deref(),
+            Some("v1")
         );
     }
 

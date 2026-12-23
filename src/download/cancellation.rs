@@ -119,6 +119,9 @@ impl DownloadManager {
             return false;
         }
         if let Some(handle) = self.running.borrow_mut().remove(&id) {
+            // The pump of this attempt is superseded: a buffered message from
+            // the stopped worker must not overwrite the state the user chose.
+            self.supersede_attempt(id);
             // Do not let a quick resume/retry start a second worker for this
             // row until the aborted task has actually been dropped. The row
             // does not occupy a global slot while it stops, so other queued
@@ -132,7 +135,7 @@ impl DownloadManager {
             // Join aborted workers on Tokio rather than creating a GLib-local
             // continuation. The latter is thread-bound and can be reaped by a
             // different test thread when the main context is reused.
-            crate::runtime::tokio_rt().spawn(async move {
+            let reaper = crate::runtime::tokio_rt().spawn(async move {
                 let _ = handle.await;
                 stopping
                     .lock()
@@ -140,14 +143,21 @@ impl DownloadManager {
                     .remove(&id);
                 wake_queue();
             });
+            // A discard finalizer takes this to await the worker before its sweep.
+            self.stopping_reapers.borrow_mut().insert(id, reaper);
         }
         true
     }
 
-    /// Invalidate the independent GLib message receiver for one gallery attempt.
-    pub(super) fn invalidate_gallery_attempt(&self, id: u64) {
+    /// Invalidate the running pump for one row so its queued messages are ignored.
+    fn supersede_attempt(&self, id: u64) {
         let next = self.epoch.borrow().get(&id).copied().unwrap_or(0) + 1;
         self.epoch.borrow_mut().insert(id, next);
+    }
+
+    /// Invalidate the independent GLib message receiver for one gallery attempt.
+    pub(super) fn invalidate_gallery_attempt(&self, id: u64) {
+        self.supersede_attempt(id);
     }
 
     /// Stop the engine for `id`, keeping file, bitmap and progress, and mark it queued. Live rows only signal (see `stop_engine`).
@@ -248,11 +258,17 @@ impl DownloadManager {
                 .unwrap_or_else(|| dest.clone());
             let _ = pump_path_tx.send(final_dest);
         }
+        // A previous stop may still be tearing its worker down: retain its reaper
+        // so the sweep below runs only after the worker has fully dropped.
+        let stopping_reaper = self.stopping_reapers.borrow_mut().remove(&id);
         match self.running.borrow_mut().remove(&id) {
             Some(handle) => {
                 let worker_abort = handle.abort_handle();
                 let finalizer = crate::runtime::tokio_rt().spawn(async move {
                     let _ = handle.await;
+                    if let Some(stopping) = stopping_reaper {
+                        let _ = stopping.await;
+                    }
                     let final_dest = pump_path_rx.await.unwrap_or_else(|_| dest.clone());
                     // A cancelled publisher may have detached its blocking rollback.
                     // Do not inspect delivery until that filesystem work has completed.
@@ -283,7 +299,13 @@ impl DownloadManager {
             // cleanup off GTK too; a large staging dir must not stall the UI.
             None => {
                 let finalizer = crate::runtime::tokio_rt().spawn(async move {
+                    // `stop_engine` already dropped the worker handle: wait for its
+                    // retained reaper so the sweep cannot race the worker's teardown.
+                    if let Some(stopping) = stopping_reaper {
+                        let _ = stopping.await;
+                    }
                     let final_dest = pump_path_rx.await.unwrap_or_else(|_| dest.clone());
+                    gate.wait_for_rollbacks().await;
                     cleanup_discarded_files(final_dest.clone(), id, false).await;
                     let mut r = crate::runtime::lock_recover(&reservations);
                     r.remove(&dest);

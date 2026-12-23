@@ -611,6 +611,9 @@ pub struct DownloadManager {
     /// Aborted workers whose task has not finished dropping its owned resources yet.
     /// These rows cannot be restarted, but do not consume a global download slot.
     stopping: std::sync::Arc<std::sync::Mutex<HashSet<u64>>>,
+    /// The tokio task awaiting each stopping worker, by row. A discard finalizer
+    /// awaits it so cleanup cannot sweep files a still-stopping worker may touch.
+    stopping_reapers: RefCell<HashMap<u64, tokio::task::JoinHandle<()>>>,
     /// Rows whose filesystem preparation is in flight; these consume scheduler slots too.
     preparing: RefCell<HashSet<u64>>,
     /// Filesystem-preparation task handles; abort them on manager drop so thread-bound GLib futures cannot leak into another test's context.
@@ -1087,6 +1090,7 @@ impl DownloadManager {
             settings,
             running: RefCell::new(HashMap::new()),
             stopping: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
+            stopping_reapers: RefCell::new(HashMap::new()),
             preparing: RefCell::new(HashSet::new()),
             preparation_handles: RefCell::new(HashMap::new()),
             pump_handles: RefCell::new(HashMap::new()),

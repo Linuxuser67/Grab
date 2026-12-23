@@ -20,6 +20,8 @@ DISPOSITION = sys.argv[5] if len(sys.argv) > 5 else None
 # Range request (simulates per-IP connection limits on file hosts).
 # "if-range-strict": if If-Range is present and doesn't match ETAG, return 200
 # (simulates a changed file); otherwise honor ranges normally.
+# "if-range-ignore": any ranged request carrying If-Range gets a full 200
+# with ETAG (simulates a host that ignores Range, not a changed file).
 MODE = sys.argv[6] if len(sys.argv) > 6 else "normal"
 # ETag to send; defaults to a fixed value for If-Range testing.
 ETAG = sys.argv[7] if len(sys.argv) > 7 else '"test-etag-123"'
@@ -65,6 +67,20 @@ class H(BaseHTTPRequestHandler):
         # If-Range strict mode: mismatch means the file changed → return 200
         # with full body (client must detect Changed).
         if MODE == "if-range-strict" and if_range and if_range != ETAG:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(DATA)))
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("ETag", ETAG)
+            self.end_headers()
+            try:
+                self.wfile.write(DATA)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+        # A ranged request with If-Range answered in full even though the
+        # validator matches: the client must fall back, not call it changed.
+        if MODE == "if-range-ignore" and if_range and is_range:
             self.send_response(200)
             self.send_header("Content-Length", str(len(DATA)))
             self.send_header("Content-Type", "application/octet-stream")

@@ -24,18 +24,17 @@ thread_local! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FailureFeedback {
     Dialog,
-    Toast,
     None,
 }
 
-/// Select feedback appropriate to whether the app window is in use.
+/// Select feedback appropriate to whether the app window is in use. Later
+/// failures stay silent: the failure banner is the persistent summary and the
+/// failed row already shows the error.
 fn failure_feedback(first: bool, window_active: bool, dialog_open: bool) -> FailureFeedback {
-    if !window_active {
-        FailureFeedback::None
-    } else if first && !dialog_open {
+    if window_active && first && !dialog_open {
         FailureFeedback::Dialog
     } else {
-        FailureFeedback::Toast
+        FailureFeedback::None
     }
 }
 
@@ -49,15 +48,60 @@ mod failure_feedback_tests {
     }
 
     #[test]
-    fn subsequent_active_failures_use_toasts_instead_of_stacking_dialogs() {
-        assert_eq!(failure_feedback(false, true, false), FailureFeedback::Toast);
-        assert_eq!(failure_feedback(true, true, true), FailureFeedback::Toast);
+    fn subsequent_active_failures_do_not_stack_dialogs_or_toasts() {
+        assert_eq!(failure_feedback(false, true, false), FailureFeedback::None);
+        assert_eq!(failure_feedback(true, true, true), FailureFeedback::None);
     }
 
     #[test]
     fn inactive_window_does_not_queue_in_app_feedback() {
         assert_eq!(failure_feedback(true, false, false), FailureFeedback::None);
         assert_eq!(failure_feedback(false, false, true), FailureFeedback::None);
+    }
+}
+
+/// Title for the persistent failure banner, pluralized for the failure count.
+pub(crate) fn failure_banner_title(n: usize) -> String {
+    ngettext_count("1 download failed", "{n} downloads failed", n)
+}
+
+/// Banner visibility for `count` failures, plus the dismissal count to keep.
+/// A dismissal hides the banner only while the failure count is unchanged;
+/// any change spends it, so a later count returning to the dismissed value
+/// still shows the banner again.
+pub(crate) fn failure_banner_state(
+    count: usize,
+    dismissed_at: Option<usize>,
+) -> (bool, Option<usize>) {
+    if count == 0 {
+        (false, None)
+    } else if dismissed_at == Some(count) {
+        (false, dismissed_at)
+    } else {
+        (true, None)
+    }
+}
+
+#[cfg(test)]
+mod failure_banner_tests {
+    use super::*;
+
+    #[test]
+    fn title_is_count_aware() {
+        assert_eq!(failure_banner_title(1), "1 download failed");
+        assert_eq!(failure_banner_title(2), "2 downloads failed");
+        assert_eq!(failure_banner_title(5), "5 downloads failed");
+    }
+
+    #[test]
+    fn dismissal_lasts_until_the_failure_count_changes() {
+        assert_eq!(failure_banner_state(3, None), (true, None));
+        assert_eq!(failure_banner_state(3, Some(3)), (false, Some(3)));
+        assert_eq!(failure_banner_state(4, Some(3)), (true, None));
+        assert_eq!(failure_banner_state(2, Some(3)), (true, None));
+        // The dismissal was spent by the change: a return to the old count shows.
+        assert_eq!(failure_banner_state(3, None), (true, None));
+        assert_eq!(failure_banner_state(0, Some(3)), (false, None));
     }
 }
 
@@ -1836,14 +1880,13 @@ pub(crate) fn build_row(
     }
     // Pop the failure dialog on the first transition to Failed per attempt
     // (not on every refresh: the notify fires once per status change).
-    // Subsequent active-window failures use a toast instead of stacking
-    // dialogs. Inactive windows receive no in-app toast; the failed row remains
-    // visible in the queue when the window is shown again.
+    // Subsequent failures stay silent: the failure banner is the persistent
+    // summary and the row shows the error. Inactive windows receive no in-app
+    // feedback; the failed row remains visible when the window is shown again.
     // Dialog liveness via glib::WeakRef (closed dialogs stop upgrading);
     // main-thread-only state in thread_local (connect_notify_local).
     {
         let row_weak = row.downgrade();
-        let toasts = Rc::clone(toasts);
         let notified = Rc::new(std::cell::Cell::new(false));
         item.connect_notify_local(Some("status"), move |item, _| {
             if item.status() == DownloadStatus::Failed {
@@ -1869,14 +1912,6 @@ pub(crate) fn build_row(
                                 *d.borrow_mut() = Some(dialog.downgrade());
                             });
                         }
-                    }
-                    FailureFeedback::Toast => {
-                        let filename = item.filename();
-                        let message = crate::ui_util::format_template(
-                            &gettext("Download failed: {name}"),
-                            &[("name", filename.as_str())],
-                        );
-                        toasts.add_toast(crate::ui_util::plain_toast(&message));
                     }
                     FailureFeedback::None => {}
                 }

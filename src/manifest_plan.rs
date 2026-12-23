@@ -664,19 +664,20 @@ fn hls_video_codec_family(codecs: Option<&str>) -> Option<&'static str> {
     })
 }
 
-fn hls_codec_families_match(left: Option<&str>, right: Option<&str>) -> bool {
-    match (hls_video_codec_family(left), hls_video_codec_family(right)) {
-        (Some(left), Some(right)) => left == right,
-        // A missing CODECS attribute cannot disqualify an otherwise matching track.
-        _ => true,
+fn hls_codec_families_match(variant: Option<&str>, hint: Option<&str>) -> bool {
+    match hls_video_codec_family(hint) {
+        // A requested video family must be declared by the variant: an
+        // audio-only or codec-less variant is not the previewed video.
+        Some(family) => hls_video_codec_family(variant) == Some(family),
+        None => true,
     }
 }
 
 fn hls_resolution_matches(variant: &HlsVariant, hint: &HlsSelectionHint) -> bool {
-    fn attribute_matches(left: Option<u64>, right: Option<u64>) -> bool {
-        left.is_none() || right.is_none() || left == right
-    }
-    attribute_matches(variant.width, hint.width) && attribute_matches(variant.height, hint.height)
+    // A declared hint dimension must be declared identically by the variant;
+    // a missing RESOLUTION is never an identity match.
+    hint.width.is_none_or(|width| variant.width == Some(width))
+        && hint.height.is_none_or(|height| variant.height == Some(height))
 }
 
 fn hls_variant_groups_match(variant: &HlsVariant, hint: &HlsSelectionHint) -> bool {
@@ -2246,6 +2247,44 @@ video/1080-h264.m3u8
             plan.video_url.as_str(),
             "https://cdn.example.test/video/1080-h264.m3u8"
         );
+    }
+
+    #[test]
+    fn hls_download_plan_never_reselects_an_audio_only_variant_for_a_video_hint() {
+        let fresh = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="subs/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,AUDIO="audio",SUBTITLES="subs",CODECS="avc1.4D401F,mp4a.40.2"
+video/720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=128000,AUDIO="audio",SUBTITLES="subs",CODECS="mp4a.40.2"
+audio/only.m3u8
+"##;
+        let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, None, None);
+        let plan = hls_master_plan(fresh, &source)
+            .expect("a removed 1080p variant re-selects the closest 720p");
+        assert_eq!(
+            plan.video_url.as_str(),
+            "https://cdn.example.test/video/720.m3u8",
+            "a variant without RESOLUTION must not satisfy the 1080p hint"
+        );
+    }
+
+    #[test]
+    fn hls_download_plan_rejects_a_video_less_variant_for_a_codec_only_video_hint() {
+        let preview = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,AUDIO="audio",CODECS="avc1.640028,mp4a.40.2"
+video/1080.m3u8
+"##;
+        let fresh = br##"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=128000,AUDIO="audio",CODECS="mp4a.40.2"
+audio/only.m3u8
+"##;
+        let source = selected_hls_source(preview, 0, None, None);
+        let error = hls_master_plan(fresh, &source)
+            .expect_err("an audio-only variant must not stand in for the video hint");
+        assert!(error.contains("variant is no longer available"), "{error}");
     }
 
     #[test]

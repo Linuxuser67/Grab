@@ -4,6 +4,7 @@
 //! track is logged and skipped here. A caption must never block or fail the
 //! media download it accompanies.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,6 +16,9 @@ use crate::extension_server::Caption;
 
 /// Upper bound for one subtitle body (matches the extension's HLS inspection cap).
 const MAX_CAPTION_BYTES: usize = 256 * 1024;
+/// Most segments one subtitle playlist may reference. The shared caption
+/// deadline is the working bound; this caps the request count.
+const MAX_CAPTION_PLAYLIST_SEGMENTS: usize = 512;
 /// Shared deadline for client construction and the ordered candidate intake.
 const CAPTION_FETCH_BUDGET: Duration = Duration::from_secs(10);
 const MAX_CAPTION_REDIRECTS: usize = 5;
@@ -815,6 +819,17 @@ async fn stage_one(
     deadline: tokio::time::Instant,
 ) -> Result<StagedCaption, String> {
     let bytes = fetch_caption_with_referer(client, caption, source_referer, deadline).await?;
+    if let Some(playlist) = parse_caption_playlist(&bytes, &caption.url) {
+        return stage_caption_playlist(
+            client,
+            caption,
+            &playlist,
+            staging_dir,
+            source_referer,
+            deadline,
+        )
+        .await;
+    }
     let format = caption.format.to_ascii_lowercase();
     if !valid_caption(&bytes, &format) {
         return Err(format!("body is not valid {format} content"));
@@ -834,6 +849,275 @@ async fn stage_one(
         language: caption.language.clone(),
         timestamp_map_applied,
     })
+}
+
+/// Parse a browser caption body as an HLS subtitle playlist.
+///
+/// A subtitle rendition is either one WebVTT/SRT file (the existing path) or
+/// a media playlist of WebVTT/SRT segments (RFC 8216 §4.3.4.2). The segment
+/// bodies decide later whether the playlist really is a subtitle track, so a
+/// video or TS playlist is still rejected rather than guessed from its URL.
+fn parse_caption_playlist(body: &[u8], caption_url: &str) -> Option<broadcast_hls::MediaPlaylist> {
+    let text = std::str::from_utf8(body).ok()?;
+    let looks_like_playlist = text
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with("#EXTM3U")
+        || url_has_playlist_extension(caption_url);
+    if !looks_like_playlist {
+        return None;
+    }
+    let limits = crate::manifest::BROADCAST_HLS_PARSE_LIMITS
+        .with_max_playlist_bytes(MAX_CAPTION_BYTES)
+        .with_max_segments(MAX_CAPTION_PLAYLIST_SEGMENTS);
+    let playlist = broadcast_hls::MediaPlaylist::parse(text, &limits).ok()?;
+    (!playlist.segments.is_empty()).then_some(playlist)
+}
+
+fn url_has_playlist_extension(caption_url: &str) -> bool {
+    url::Url::parse(caption_url).is_ok_and(|url| {
+        let path = url.path().to_ascii_lowercase();
+        path.ends_with(".m3u8") || path.ends_with(".m3u")
+    })
+}
+
+/// Fetch every segment of one subtitle playlist and concatenate its cues
+/// into a single WebVTT sidecar. Any bound, fetch or validation failure
+/// rejects this caption only: the caller falls through to the next
+/// candidate and the media download is never affected.
+async fn stage_caption_playlist(
+    client: &reqwest::Client,
+    caption: &Caption,
+    playlist: &broadcast_hls::MediaPlaylist,
+    staging_dir: &Path,
+    source_referer: Option<&str>,
+    deadline: tokio::time::Instant,
+) -> Result<StagedCaption, String> {
+    if playlist.segments.len() > MAX_CAPTION_PLAYLIST_SEGMENTS {
+        return Err("caption playlist has too many segments".to_string());
+    }
+    if playlist.open_segment.is_some() {
+        return Err("caption playlist is an open low-latency playlist".to_string());
+    }
+    if playlist
+        .segments
+        .iter()
+        .any(|segment| segment.map.is_some() || segment.byte_range.is_some())
+    {
+        return Err("caption playlist uses initialization maps or byte ranges".to_string());
+    }
+    let playlist_url = url::Url::parse(&caption.url).map_err(|error| error.to_string())?;
+    let keys = playlist
+        .segment_keys()
+        .map_err(|error| format!("caption playlist keys: {error}"))?;
+    let mut leases: CaptionRedirectLeases = Vec::new();
+    let mut leased_hosts = HashSet::new();
+    let mut keys_by_url: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut output = String::from("WEBVTT\n\n");
+    let mut seen_cues = HashSet::new();
+    let mut fetched_bytes = 0_usize;
+    let mut timestamp_map_applied = false;
+    for (index, (segment, key)) in playlist.segments.iter().zip(keys).enumerate() {
+        if segment.gap {
+            continue;
+        }
+        let mut decryption = None;
+        if let Some(key) = &key {
+            if key.method != broadcast_hls::EncryptionMethod::Aes128 {
+                return Err("caption playlist uses an unsupported encryption method".to_string());
+            }
+            if key.effective_keyformat() != broadcast_hls::KEYFORMAT_IDENTITY {
+                return Err("caption playlist uses a non-identity key format".to_string());
+            }
+            let key_uri = key
+                .uri
+                .as_deref()
+                .ok_or_else(|| "caption playlist AES-128 key has no URI".to_string())?;
+            let key_url = playlist_url
+                .join(key_uri)
+                .map_err(|error| format!("caption playlist key URL: {error}"))?;
+            let key_bytes = match keys_by_url.get(key_url.as_str()) {
+                Some(bytes) => bytes.clone(),
+                None => {
+                    lease_caption_resource(&key_url, &mut leases, &mut leased_hosts)?;
+                    let mut key_caption = caption.clone();
+                    key_caption.url = key_url.to_string();
+                    let fetched = fetch_caption_with_referer(
+                        client,
+                        &key_caption,
+                        source_referer,
+                        deadline,
+                    )
+                    .await?;
+                    if fetched.len() != 16 {
+                        return Err("caption playlist AES-128 key is not 16 bytes".to_string());
+                    }
+                    keys_by_url.insert(key_url.to_string(), fetched.clone());
+                    fetched
+                }
+            };
+            let iv = match key.iv {
+                Some(iv) => iv,
+                None => crate::manifest_runner::hls_decrypt::implicit_iv_at(
+                    playlist.msn.value(),
+                    index as u64,
+                )
+                .ok_or_else(|| "caption playlist media sequence overflows".to_string())?,
+            };
+            decryption = Some((key_bytes, iv));
+        }
+
+        let segment_url = playlist_url
+            .join(&segment.uri)
+            .map_err(|error| format!("caption playlist segment URL: {error}"))?;
+        lease_caption_resource(&segment_url, &mut leases, &mut leased_hosts)?;
+        let mut segment_caption = caption.clone();
+        segment_caption.url = segment_url.to_string();
+        let mut bytes = fetch_caption_with_referer(
+            client,
+            &segment_caption,
+            source_referer,
+            deadline,
+        )
+        .await?;
+        fetched_bytes = fetched_bytes.saturating_add(bytes.len());
+        if fetched_bytes > MAX_CAPTION_BYTES {
+            return Err("caption playlist exceeds the caption size limit".to_string());
+        }
+        if let Some((key_bytes, iv)) = decryption {
+            bytes = crate::manifest_runner::hls_decrypt::decrypt_aes128_segment(
+                &key_bytes, &iv, bytes,
+            )?;
+        }
+
+        let (cues, mapped) = caption_segment_cues(&bytes)?;
+        timestamp_map_applied |= mapped;
+        for cue in cues {
+            // HLS repeats a cue in every segment it spans; keep one copy per
+            // timing and text, regardless of an optional cue identifier.
+            if !seen_cues.insert(cue_block_key(&cue).to_string()) {
+                continue;
+            }
+            if output.len() + cue.len() + 2 > MAX_CAPTION_BYTES {
+                return Err("caption playlist exceeds the caption size limit".to_string());
+            }
+            output.push_str(&cue);
+            output.push_str("\n\n");
+        }
+    }
+    if seen_cues.is_empty() {
+        return Err("caption playlist contains no cues".to_string());
+    }
+    if !valid_vtt(output.as_bytes()) {
+        return Err("caption playlist did not produce WebVTT cues".to_string());
+    }
+    let name = caption_file_name(caption, "vtt");
+    crate::staged_file::write_staged_file_atomic(
+        staging_dir,
+        &format!("{name}.part"),
+        &name,
+        output.as_bytes(),
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await?;
+    Ok(StagedCaption {
+        path: staging_dir.join(name),
+        language: caption.language.clone(),
+        timestamp_map_applied,
+    })
+}
+
+/// Hold the public-only DNS policy for one playlist-referenced host while its
+/// resources are fetched. Loopback HTTP fixtures mirror the caption redirect
+/// exception in tests.
+fn lease_caption_resource(
+    url: &url::Url,
+    leases: &mut CaptionRedirectLeases,
+    leased_hosts: &mut HashSet<String>,
+) -> Result<(), String> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| "caption playlist resource has no host".to_string())?;
+    let loopback_fixture = {
+        #[cfg(test)]
+        {
+            url.scheme() == "http"
+                && host
+                    .parse::<std::net::IpAddr>()
+                    .ok()
+                    .is_some_and(|ip| ip.is_loopback())
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    };
+    if loopback_fixture {
+        return Ok(());
+    }
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !crate::download_net::is_public_destination_host(host)
+    {
+        return Err(
+            "caption playlist resource is not a credential-free public HTTPS destination"
+                .to_string(),
+        );
+    }
+    if leased_hosts.insert(host.to_string()) {
+        let lease = crate::download_net::acquire_public_resolution(host).ok_or_else(|| {
+            "caption playlist host could not acquire a public DNS lease".to_string()
+        })?;
+        leases.push(lease);
+    }
+    Ok(())
+}
+
+/// Cue blocks of one subtitle-playlist segment, with its own WebVTT header
+/// removed. `true` means the segment's X-TIMESTAMP-MAP was applied; cues are
+/// otherwise kept verbatim because HLS cue times are already total display
+/// time (RFC 8216 §3.5).
+fn caption_segment_cues(bytes: &[u8]) -> Result<(Vec<String>, bool), String> {
+    if bytes.iter().all(|byte| byte.is_ascii_whitespace()) {
+        return Ok((Vec::new(), false));
+    }
+    if valid_vtt(bytes) {
+        match apply_webvtt_timestamp_map(bytes)? {
+            Some(mapped) => Ok((webvtt_cue_blocks(&mapped)?, true)),
+            None => Ok((webvtt_cue_blocks(bytes)?, false)),
+        }
+    } else if valid_srt(bytes) {
+        let converted = srt_segment_as_webvtt(bytes)?;
+        Ok((webvtt_cue_blocks(&converted)?, false))
+    } else {
+        Err("caption playlist segment is not WebVTT or SRT".to_string())
+    }
+}
+
+/// Rewrite an SRT segment as a WebVTT document for the shared cue helpers:
+/// timing lines use a dot before the milliseconds and drop SRT coordinates.
+fn srt_segment_as_webvtt(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "caption playlist SRT segment is not UTF-8".to_string())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut output = String::from("WEBVTT\n\n");
+    for line in normalized.lines() {
+        let Some((start, rest)) = line.split_once("-->") else {
+            output.push_str(line);
+            output.push('\n');
+            continue;
+        };
+        let start = start.trim().replace(',', ".");
+        let end = rest
+            .trim()
+            .split_once(char::is_whitespace)
+            .map_or(rest.trim(), |(end, _)| end)
+            .replace(',', ".");
+        output.push_str(&format!("{start} --> {end}\n"));
+    }
+    Ok(output.into_bytes())
 }
 
 #[cfg(test)]
@@ -1409,6 +1693,67 @@ fn webvtt_is_image_cue_track(text: &str) -> bool {
         }
     }
     image_payloads > 0 && image_payloads > text_payloads
+}
+
+/// Complete cue blocks of one normalized WebVTT document: the header and
+/// NOTE/STYLE/REGION metadata blocks are dropped, blank lines separate cues.
+pub(crate) fn webvtt_cue_blocks(contents: &[u8]) -> Result<Vec<String>, String> {
+    let text = std::str::from_utf8(contents)
+        .map_err(|_| "A WebVTT segment is not valid UTF-8".to_string())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = normalized.lines();
+    let Some(header) = lines.find(|line| !line.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    if !header.trim_start().starts_with("WEBVTT") {
+        return Ok(Vec::new());
+    }
+    let mut blocks = Vec::new();
+    let mut block: Vec<&str> = Vec::new();
+    let mut in_header = true;
+    for line in lines {
+        if in_header {
+            if line.is_empty() {
+                in_header = false;
+            }
+            continue;
+        }
+        if line.is_empty() {
+            push_webvtt_cue_block(&mut blocks, &mut block);
+        } else {
+            block.push(line);
+        }
+    }
+    push_webvtt_cue_block(&mut blocks, &mut block);
+    Ok(blocks)
+}
+
+/// Timing and text of a cue block, without an optional cue identifier: HLS
+/// repeats a spanning cue verbatim, so equal keys are the same cue.
+pub(crate) fn cue_block_key(block: &str) -> &str {
+    let mut start = 0;
+    for line in block.split('\n') {
+        if line.contains("-->") {
+            return &block[start..];
+        }
+        start += line.len() + 1;
+    }
+    block
+}
+
+fn push_webvtt_cue_block(blocks: &mut Vec<String>, block: &mut Vec<&str>) {
+    if block.is_empty() {
+        return;
+    }
+    let is_metadata = block
+        .first()
+        .copied()
+        .is_some_and(is_metadata_block_header);
+    if !is_metadata && block.iter().any(|line| line.contains("-->")) {
+        blocks.push(block.join("\n"));
+    }
+    block.clear();
 }
 
 fn valid_srt(bytes: &[u8]) -> bool {
@@ -2007,6 +2352,164 @@ mod tests {
 
         assert_eq!(staged.len(), 1);
         assert_eq!(staged[0].language, "fr");
+        server.await.expect("fixture server");
+    }
+
+    #[tokio::test]
+    async fn subtitle_playlist_segments_concatenate_into_one_webvtt_sidecar() {
+        let playlist = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\nfirst.vtt\n#EXTINF:4.0,\nsecond.vtt\n#EXT-X-ENDLIST\n";
+        let first = b"WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nShared\n";
+        let second = b"WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nShared\n\n00:00:04.000 --> 00:00:06.000\nSecond\n";
+        let (url, server) =
+            fixture_server(vec![response(playlist), response(first), response(second)]).await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let track = caption(&url, "en", "vtt");
+
+        let staged = stage_with_client(&fixture_client(), &[&track], directory.path()).await;
+
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].language, "en");
+        assert_eq!(
+            staged[0]
+                .path
+                .extension()
+                .and_then(std::ffi::OsStr::to_str),
+            Some("vtt")
+        );
+        let text = std::fs::read_to_string(&staged[0].path).expect("staged playlist caption");
+        assert!(text.starts_with("WEBVTT\n\n"), "{text}");
+        assert_eq!(text.matches("WEBVTT").count(), 1, "one header only: {text}");
+        assert_eq!(
+            text.matches("Shared").count(),
+            1,
+            "a cue repeated across segments is kept once: {text}"
+        );
+        assert!(text.contains("Second"), "{text}");
+        server.await.expect("fixture server");
+    }
+
+    #[tokio::test]
+    async fn media_playlist_with_ts_segments_is_not_a_subtitle_caption() {
+        let playlist = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg.ts\n#EXT-X-ENDLIST\n";
+        let ts_segment = [0x47_u8, 0x40, 0x00, 0x10, 0xff, 0xff, 0xff, 0xff];
+        let (url, server) =
+            fixture_server(vec![response(playlist), response(&ts_segment)]).await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let track = caption(&url, "en", "vtt");
+
+        let staged = stage_with_client(&fixture_client(), &[&track], directory.path()).await;
+
+        assert!(
+            staged.is_empty(),
+            "a media playlist of TS segments is not a subtitle track"
+        );
+        assert_eq!(
+            std::fs::read_dir(directory.path())
+                .expect("staging listing")
+                .count(),
+            0
+        );
+        server.await.expect("fixture server");
+    }
+
+    #[tokio::test]
+    async fn subtitle_playlist_over_the_segment_limit_is_rejected() {
+        let mut playlist = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n");
+        for index in 0..=MAX_CAPTION_PLAYLIST_SEGMENTS {
+            playlist.push_str(&format!("#EXTINF:4.0,\n{index}.vtt\n"));
+        }
+        playlist.push_str("#EXT-X-ENDLIST\n");
+        let (url, server) = fixture_server(vec![response(playlist.as_bytes())]).await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let track = caption(&url, "en", "vtt");
+
+        let staged = stage_with_client(&fixture_client(), &[&track], directory.path()).await;
+
+        assert!(staged.is_empty());
+        assert_eq!(
+            std::fs::read_dir(directory.path())
+                .expect("staging listing")
+                .count(),
+            0
+        );
+        server.await.expect("fixture server");
+    }
+
+    #[tokio::test]
+    async fn subtitle_playlist_over_the_total_size_limit_is_rejected() {
+        let playlist = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\none.vtt\n#EXTINF:4.0,\ntwo.vtt\n#EXT-X-ENDLIST\n";
+        let segment = |marker: char| {
+            let mut text = String::from("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n");
+            text.extend(std::iter::repeat_n(marker, MAX_CAPTION_BYTES / 2));
+            text.push('\n');
+            text.into_bytes()
+        };
+        let (one, two) = (segment('a'), segment('b'));
+        let (url, server) =
+            fixture_server(vec![response(playlist), response(&one), response(&two)]).await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let track = caption(&url, "en", "vtt");
+
+        let staged = stage_with_client(&fixture_client(), &[&track], directory.path()).await;
+
+        assert!(
+            staged.is_empty(),
+            "segments whose sum exceeds the caption size limit are rejected"
+        );
+        assert_eq!(
+            std::fs::read_dir(directory.path())
+                .expect("staging listing")
+                .count(),
+            0
+        );
+        server.await.expect("fixture server");
+    }
+
+    #[tokio::test]
+    async fn failed_playlist_segment_falls_back_to_the_next_caption() {
+        let playlist = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nfirst.vtt\n#EXTINF:4.0,\nsecond.vtt\n#EXT-X-ENDLIST\n";
+        let first = b"WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nFirst\n";
+        let missing =
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let fallback = b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nFallback\n";
+        let (url, server) = fixture_server(vec![
+            response(playlist),
+            response(first),
+            missing,
+            response(fallback),
+        ])
+        .await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let broken = caption(&url, "en", "vtt");
+        let next = caption(&format!("{url}/next"), "fr", "vtt");
+
+        let staged =
+            stage_with_client(&fixture_client(), &[&broken, &next], directory.path()).await;
+
+        assert_eq!(staged.len(), 1, "the failed playlist is isolated");
+        assert_eq!(staged[0].language, "fr");
+        server.await.expect("fixture server");
+    }
+
+    #[tokio::test]
+    async fn subtitle_playlist_with_a_non_identity_key_is_rejected() {
+        let playlist = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://key\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n#EXTINF:4.0,\nseg.vtt\n#EXT-X-ENDLIST\n";
+        let (url, server) = fixture_server(vec![response(playlist)]).await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let track = caption(&url, "en", "vtt");
+
+        let staged = stage_with_client(&fixture_client(), &[&track], directory.path()).await;
+
+        assert!(
+            staged.is_empty(),
+            "a non-identity key format cannot be decrypted as a caption"
+        );
+        assert_eq!(
+            std::fs::read_dir(directory.path())
+                .expect("staging listing")
+                .count(),
+            0
+        );
         server.await.expect("fixture server");
     }
 

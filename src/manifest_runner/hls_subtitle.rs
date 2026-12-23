@@ -596,7 +596,9 @@ impl LiveSubtitleSidecar {
                     }
                     None => shift_webvtt_cues(&contents, self.progress.timeline_ms)?,
                 };
-            for cue in webvtt_cue_blocks(&normalized)? {
+            for cue in crate::caption_intake::webvtt_cue_blocks(&normalized)
+                .map_err(ManifestRunError::Failed)?
+            {
                 let digest = cue_block_digest(&cue);
                 if self.progress.last_cue == Some(digest) {
                     // HLS repeats a cue in every segment it spans; the
@@ -731,81 +733,15 @@ fn shift_webvtt_cues(contents: &[u8], offset_ms: i128) -> Result<Vec<u8>, Manife
     Ok(shifted.into_bytes())
 }
 
-/// Complete cue blocks of one normalized WebVTT segment: the header and
-/// NOTE/STYLE/REGION metadata blocks are dropped, blank lines separate cues.
-fn webvtt_cue_blocks(contents: &[u8]) -> Result<Vec<String>, ManifestRunError> {
-    let text = std::str::from_utf8(contents).map_err(|_| {
-        ManifestRunError::Failed("A live WebVTT segment is not valid UTF-8".to_string())
-    })?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut lines = normalized.lines();
-    let Some(header) = lines.find(|line| !line.trim().is_empty()) else {
-        return Ok(Vec::new());
-    };
-    if !header.trim_start().starts_with("WEBVTT") {
-        return Ok(Vec::new());
-    }
-    let mut blocks = Vec::new();
-    let mut block: Vec<&str> = Vec::new();
-    let mut in_header = true;
-    for line in lines {
-        if in_header {
-            if line.is_empty() {
-                in_header = false;
-            }
-            continue;
-        }
-        if line.is_empty() {
-            push_webvtt_cue_block(&mut blocks, &mut block);
-        } else {
-            block.push(line);
-        }
-    }
-    push_webvtt_cue_block(&mut blocks, &mut block);
-    Ok(blocks)
-}
-
-/// Timing and text of a cue block, without an optional cue identifier: HLS
-/// repeats a spanning cue verbatim, so equal keys are the same cue.
-fn cue_block_key(block: &str) -> &str {
-    let mut start = 0;
-    for line in block.split('\n') {
-        if line.contains("-->") {
-            return &block[start..];
-        }
-        start += line.len() + 1;
-    }
-    block
-}
-
 fn cue_block_digest(block: &str) -> [u8; 32] {
     use sha2::{Digest as _, Sha256};
 
-    let digest = Sha256::digest(cue_block_key(block).as_bytes());
+    let digest = Sha256::digest(crate::caption_intake::cue_block_key(block).as_bytes());
     let mut bytes = [0_u8; 32];
     for (slot, byte) in bytes.iter_mut().zip(digest) {
         *slot = byte;
     }
     bytes
-}
-
-fn push_webvtt_cue_block(blocks: &mut Vec<String>, block: &mut Vec<&str>) {
-    if block.is_empty() {
-        return;
-    }
-    let is_metadata = block.first().is_some_and(|line| {
-        ["NOTE", "STYLE", "REGION"].iter().any(|keyword| {
-            *line == *keyword
-                || line
-                    .strip_prefix(keyword)
-                    .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('\t'))
-        })
-    });
-    if !is_metadata && block.iter().any(|line| line.contains("-->")) {
-        blocks.push(block.join("\n"));
-    }
-    block.clear();
 }
 
 /// The local subtitle playlist consumed by FFmpeg after its resources are staged.

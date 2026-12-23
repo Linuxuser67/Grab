@@ -87,7 +87,7 @@ jobs:
           # Re-add over any restored cache: a poisoned user remote must
           # not redirect the flathub URL the SDK install trusts.
           flatpak remote-delete --user flathub 2>/dev/null || true
-          flatpak remote-add --user flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub "org.gnome.Platform//$RUNTIME" "org.gnome.Sdk//$RUNTIME"
 
       - name: Regenerate vendored cargo sources

@@ -1109,6 +1109,12 @@ struct XlinkBudget {
     resolved: bool,
 }
 
+#[derive(Clone, Copy)]
+enum XlinkElementKind {
+    Period,
+    AdaptationSet,
+}
+
 /// Resolve `xlink:href` on Period and AdaptationSet elements by fetching the
 /// linked MPD fragments through the guarded client and merging them into the
 /// document.
@@ -1161,6 +1167,16 @@ async fn resolve_mpd_xlinks(
     if depth > MAX_XLINK_DEPTH {
         return Err(DashError::UnsupportedAddressing);
     }
+    // Serialize once to preserve the original MPD-level context (duration,
+    // profiles, namespaces and other root attributes) when parsing a bare
+    // remote Period or AdaptationSet inside a synthetic wrapper.
+    let serialized_mpd = mpd.to_xml().map_err(|_| DashError::Parse)?;
+    let root_start = serialized_mpd.find("<MPD").ok_or(DashError::Parse)?;
+    let root_end = serialized_mpd[root_start..]
+        .find('>')
+        .and_then(|end| root_start.checked_add(end))
+        .ok_or(DashError::Parse)?;
+    let mpd_root = serialized_mpd[root_start..=root_end].to_string();
 
     // A linked Period replaces its placeholder (or disappears for
     // resolve-to-zero); linked documents may link again.
@@ -1175,9 +1191,16 @@ async fn resolve_mpd_xlinks(
         if xlink.href == XLINK_RESOLVE_TO_ZERO {
             continue;
         }
-        let mut linked =
-            fetch_xlink_document(client, transport_policy, manifest_url, &xlink.href, budget)
-                .await?;
+        let mut linked = fetch_xlink_document(
+            client,
+            transport_policy,
+            manifest_url,
+            &mpd_root,
+            XlinkElementKind::Period,
+            &xlink.href,
+            budget,
+        )
+        .await?;
         Box::pin(resolve_mpd_xlinks(
             client,
             transport_policy,
@@ -1206,9 +1229,16 @@ async fn resolve_mpd_xlinks(
             if xlink.href == XLINK_RESOLVE_TO_ZERO {
                 continue;
             }
-            let mut linked =
-                fetch_xlink_document(client, transport_policy, manifest_url, &xlink.href, budget)
-                    .await?;
+            let mut linked = fetch_xlink_document(
+                client,
+                transport_policy,
+                manifest_url,
+                &mpd_root,
+                XlinkElementKind::AdaptationSet,
+                &xlink.href,
+                budget,
+            )
+            .await?;
             Box::pin(resolve_mpd_xlinks(
                 client,
                 transport_policy,
@@ -1237,6 +1267,8 @@ async fn fetch_xlink_document(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     manifest_url: &Url,
+    mpd_root: &str,
+    element_kind: XlinkElementKind,
     href: &str,
     budget: &mut XlinkBudget,
 ) -> Result<broadcast_dash::Mpd, DashError> {
@@ -1276,7 +1308,32 @@ async fn fetch_xlink_document(
         .checked_add(bytes.len())
         .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES)
         .ok_or(DashError::LimitExceeded)?;
-    broadcast_dash::Mpd::parse_with(&bytes, &dash_parse_limits()).map_err(|_| DashError::Parse)
+    if let Ok(mpd) = broadcast_dash::Mpd::parse_with(&bytes, &dash_parse_limits()) {
+        return Ok(mpd);
+    }
+
+    let fragment = std::str::from_utf8(&bytes).map_err(|_| DashError::Parse)?;
+    let fragment = strip_xml_declaration(fragment)?;
+    let wrapped = match element_kind {
+        XlinkElementKind::Period => format!("{mpd_root}{fragment}</MPD>"),
+        XlinkElementKind::AdaptationSet => {
+            format!("{mpd_root}<Period duration=\"PT1S\">{fragment}</Period></MPD>")
+        }
+    };
+    if wrapped.len() > MAX_MANIFEST_BYTES {
+        return Err(DashError::LimitExceeded);
+    }
+    broadcast_dash::Mpd::parse_with(wrapped.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)
+}
+
+fn strip_xml_declaration(document: &str) -> Result<&str, DashError> {
+    let document = document.trim_start_matches('\u{feff}').trim_start();
+    let Some(declaration) = document.strip_prefix("<?xml") else {
+        return Ok(document);
+    };
+    let (_, remainder) = declaration.split_once("?>").ok_or(DashError::Parse)?;
+    Ok(remainder.trim_start())
 }
 
 #[cfg(test)]
@@ -1305,10 +1362,11 @@ pub(crate) fn parse_dash_manifest(
 /// narrowed to one byte range by `BaseURL@byteRange`. Single-file assets are
 /// still subject to the 1 GiB per-resource limit. Multiple static periods require explicit DASH-IF
 /// period-continuity signaling, stable adaptation/representation IDs, and contiguous timing.
-/// Static single-Period WebM and low-latency dynamic WebM are supported. DRM,
-/// XLink, adaptation-set Subset/Preselection combinations, BaseURL-level
-/// availability signalling, and complete or multi-Period WebM remain on
-/// yt-dlp fallback.
+/// Static single-Period WebM and low-latency dynamic WebM are supported.
+/// Bounded XLink resolution covers onLoad Period and AdaptationSet remote
+/// elements; other XLink element types remain on yt-dlp fallback. DRM,
+/// adaptation-set Subset/Preselection combinations, BaseURL-level availability
+/// signalling, and complete or multi-Period WebM also remain on fallback.
 /// `ContentSteering` is deliberately ignored: the presentation's own BaseURL
 /// stays the only authority, matching the HLS pathway policy.
 ///
@@ -6502,6 +6560,62 @@ mod tests {
 
         let manifest = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
             .expect("the merged MPD parses");
+        assert_eq!(manifest.video_representations.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xlinked_bare_multiple_periods_are_wrapped_and_merged() {
+        let linked = r#"<Period id="p1" start="PT0S" duration="PT1S"><AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/><AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028"><SegmentTemplate timescale="1" startNumber="1" duration="1" initialization="init.mp4" media="one-$Number$.m4s"/><Representation id="v1" bandwidth="1000000" width="1280" height="720"/></AdaptationSet></Period><Period id="p2" start="PT1S" duration="PT1S"><AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/><AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028"><SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/><SegmentTemplate timescale="1" startNumber="2" duration="1" presentationTimeOffset="1" initialization="init.mp4" media="two-$Number$.m4s"/><Representation id="v1" bandwidth="1000000" width="1280" height="720"/></AdaptationSet></Period>"#;
+        let (address, server) = serve_once("200 OK", linked).await;
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period id="placeholder" duration="PT2S" xlink:href="http://{address}/periods.xml" xlink:actuate="onLoad"/></MPD>"#
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local xlink client");
+
+        let merged = resolve_xlinks(
+            &client,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("resolve bare Period fragments")
+        .expect("the xlinked periods replace the placeholder");
+        server.await.expect("bare Period fixture task");
+
+        let manifest = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
+            .expect("the merged multi-Period MPD parses");
+        assert_eq!(manifest.video_representations.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xlinked_bare_adaptation_set_is_wrapped_and_merged() {
+        let linked = r#"<AdaptationSet id="1" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet>"#;
+        let (address, server) = serve_once("200 OK", linked).await;
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT1S"><Period id="p1" duration="PT1S"><AdaptationSet xlink:href="http://{address}/adaptation.xml" xlink:actuate="onLoad"/></Period></MPD>"#
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local xlink client");
+
+        let merged = resolve_xlinks(
+            &client,
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("resolve a bare AdaptationSet fragment")
+        .expect("the xlinked AdaptationSet replaces the placeholder");
+        server.await.expect("bare AdaptationSet fixture task");
+
+        let manifest = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
+            .expect("the merged AdaptationSet MPD parses");
         assert_eq!(manifest.video_representations.len(), 1);
     }
 

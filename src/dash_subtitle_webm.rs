@@ -1,11 +1,12 @@
 //! Bounded extraction of Matroska/WebM WebVTT subtitle tracks.
 //!
 //! Static single-Period WebM DASH presentations carry WebVTT as a
-//! `S_TEXT/WEBVTT` Matroska track: the cue text is a `Block`/`SimpleBlock`
-//! payload, the cue start is the block timestamp, and the cue end comes from
-//! `BlockDuration` or the track's `DefaultDuration`. This module walks only the
-//! EBML elements needed for that mapping and normalizes the cues into the same
-//! private WebVTT staging format as the fragmented-MP4 WVTT path. Encrypted,
+//! `S_TEXT/WEBVTT` Matroska and `D_WEBVTT/SUBTITLES`/`D_WEBVTT/CAPTIONS`
+//! WebM tracks are parsed from `Block`/`SimpleBlock` payloads. Cue timing
+//! comes from block timestamps and durations; WebM cue identifiers and settings
+//! are carried in the block payload. This module walks only the EBML elements
+//! needed for that mapping and normalizes cues into the private WebVTT staging
+//! format used by the fragmented-MP4 WVTT path. Encrypted,
 //! compressed, laced, unbounded, or non-WebVTT tracks are rejected so the
 //! caller keeps its existing yt-dlp fallback.
 
@@ -21,8 +22,6 @@ use crate::dash_subtitle::{
 /// EBML signature at the start of every Matroska/WebM resource.
 pub(super) const EBML_MAGIC: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
 
-/// Bounds nested master elements while walking the EBML tree.
-const MAX_EBML_DEPTH: usize = 8;
 /// Bounds element headers visited from untrusted input; the 50,000 cue
 /// ceiling needs several elements per cue.
 const MAX_EBML_ELEMENTS: usize = 1_000_000;
@@ -86,11 +85,14 @@ struct SubtitleTrack {
     number: u64,
     codec_private: Option<Vec<u8>>,
     default_duration_ns: Option<u64>,
+    has_webvtt_block_headers: bool,
 }
 
 struct RawCueBlock {
     start_ticks: u64,
     duration_ticks: Option<u64>,
+    identifier: Option<String>,
+    settings: Option<String>,
     text: String,
 }
 
@@ -121,8 +123,8 @@ impl ParseState {
 /// Extract a selected Matroska/WebM WebVTT track into private WebVTT staging.
 ///
 /// Returns false for a valid track with no non-empty cues. Anything outside
-/// the bounded `S_TEXT/WEBVTT` profile is rejected so the caller can keep the
-/// existing fallback.
+/// the bounded Matroska `S_TEXT/WEBVTT` or WebM `D_WEBVTT` subtitle/caption
+/// profiles is rejected so the caller can keep the existing fallback.
 ///
 /// # Errors
 ///
@@ -196,7 +198,6 @@ fn parse_webm(bytes: &[u8]) -> Result<(String, Vec<Cue>), DashSubtitleError> {
 }
 
 fn parse_segment(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtitleError> {
-    check_depth(2)?;
     let mut rest = payload;
     while !rest.is_empty() {
         let element = next_element(rest, state)?;
@@ -222,7 +223,6 @@ fn parse_segment(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubti
 }
 
 fn parse_info(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtitleError> {
-    check_depth(3)?;
     let mut rest = payload;
     while !rest.is_empty() {
         let element = next_element(rest, state)?;
@@ -250,7 +250,6 @@ fn parse_info(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtitle
 }
 
 fn parse_tracks(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtitleError> {
-    check_depth(3)?;
     let mut rest = payload;
     while !rest.is_empty() {
         let element = next_element(rest, state)?;
@@ -283,9 +282,11 @@ fn parse_tracks(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtit
             .ok_or(DashSubtitleError::Unsupported(
                 "A Matroska subtitle track has no codec identifier",
             ))?;
-        if codec_id != "S_TEXT/WEBVTT" {
+        let has_webvtt_block_headers =
+            matches!(codec_id, "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS");
+        if codec_id != "S_TEXT/WEBVTT" && !has_webvtt_block_headers {
             return Err(DashSubtitleError::Unsupported(
-                "Only Matroska S_TEXT/WEBVTT subtitle tracks are supported",
+                "Only Matroska/WebM WebVTT subtitle and caption tracks are supported",
             ));
         }
         if state.subtitle_track.is_some() {
@@ -297,6 +298,7 @@ fn parse_tracks(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtit
             number,
             codec_private: entry.codec_private,
             default_duration_ns: entry.default_duration_ns,
+            has_webvtt_block_headers,
         });
     }
     if state.subtitle_track.is_none() {
@@ -311,7 +313,6 @@ fn parse_track_entry(
     payload: &[u8],
     state: &mut ParseState,
 ) -> Result<TrackEntryState, DashSubtitleError> {
-    check_depth(4)?;
     let mut entry = TrackEntryState::default();
     let mut rest = payload;
     while !rest.is_empty() {
@@ -396,7 +397,6 @@ fn parse_track_entry(
 }
 
 fn parse_cluster(payload: &[u8], state: &mut ParseState) -> Result<(), DashSubtitleError> {
-    check_depth(3)?;
     let track_number = state
         .subtitle_track
         .as_ref()
@@ -444,7 +444,6 @@ fn parse_block_group(
     track_number: u64,
     state: &mut ParseState,
 ) -> Result<(), DashSubtitleError> {
-    check_depth(4)?;
     let mut block = None;
     let mut duration = None;
     let mut rest = payload;
@@ -547,10 +546,29 @@ fn parse_block(
         .map_err(|_| DashSubtitleError::Unsupported("A Matroska WebVTT cue is not valid UTF-8"))?;
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let normalized = normalized.trim_end_matches('\n');
-    if normalized.is_empty() {
+    let has_webvtt_block_headers = state
+        .subtitle_track
+        .as_ref()
+        .is_some_and(|track| track.has_webvtt_block_headers);
+    let (identifier, settings, cue_text) = if has_webvtt_block_headers {
+        let mut lines = normalized.splitn(3, '\n');
+        match (lines.next(), lines.next(), lines.next()) {
+            (Some(identifier), Some(settings), Some(cue_text)) => (
+                (!identifier.is_empty()).then(|| identifier.to_string()),
+                (!settings.is_empty()).then(|| settings.to_string()),
+                cue_text,
+            ),
+            // Some muxers emit the legacy cue-text payload while retaining a
+            // D_WEBVTT CodecID; accept it as a cue without metadata.
+            _ => (None, None, normalized),
+        }
+    } else {
+        (None, None, normalized)
+    };
+    if cue_text.is_empty() {
         return Ok(());
     }
-    if normalized.starts_with('\n') || normalized.contains("\n\n") || normalized.contains('\0') {
+    if cue_text.starts_with('\n') || cue_text.contains("\n\n") || cue_text.contains('\0') {
         return Err(DashSubtitleError::Unsupported(
             "A Matroska WebVTT cue contains invalid text",
         ));
@@ -558,7 +576,9 @@ fn parse_block(
     state.blocks.push(RawCueBlock {
         start_ticks,
         duration_ticks,
-        text: normalized.to_string(),
+        identifier,
+        settings,
+        text: cue_text.to_string(),
     });
     Ok(())
 }
@@ -628,8 +648,8 @@ fn finish(mut state: ParseState) -> Result<(String, Vec<Cue>), DashSubtitleError
             Cue {
                 start_ms,
                 end_ms,
-                identifier: None,
-                settings: None,
+                identifier: block.identifier.clone(),
+                settings: block.settings.clone(),
                 text: block.text.clone(),
             },
             &mut cues,
@@ -680,15 +700,6 @@ fn nanoseconds_to_millis(nanoseconds: u128) -> Result<u64, DashSubtitleError> {
     u64::try_from(nanoseconds / NANOS_PER_MILLI).map_err(|_| {
         DashSubtitleError::Unsupported("A Matroska subtitle timestamp is out of range")
     })
-}
-
-fn check_depth(depth: usize) -> Result<(), DashSubtitleError> {
-    if depth > MAX_EBML_DEPTH {
-        return Err(DashSubtitleError::Unsupported(
-            "The Matroska subtitle track exceeds the EBML nesting limit",
-        ));
-    }
-    Ok(())
 }
 
 fn unknown_size() -> DashSubtitleError {
@@ -749,7 +760,7 @@ fn next_element<'a>(
         .checked_add(1)
         .filter(|count| *count <= MAX_EBML_ELEMENTS)
         .ok_or(DashSubtitleError::Unsupported(
-            "The Matroska subtitle track exceeds the 100,000 element limit",
+            "The Matroska subtitle track exceeds the 1,000,000 element limit",
         ))?;
     let (id, id_length) = read_element_id(bytes)?;
     let rest = &bytes[id_length..];
@@ -806,7 +817,7 @@ fn read_vint_data(
     if width > 8 || bytes.len() < width {
         return Err(DashSubtitleError::Unsupported(truncated));
     }
-    let mask = 0xFF_u8 >> width;
+    let mask = 0xFF_u8.checked_shr(width as u32).unwrap_or(0);
     let mut value = u64::from(first & mask);
     for byte in &bytes[1..width] {
         value = (value << 8) | u64::from(*byte);
@@ -841,6 +852,21 @@ mod tests {
             }
         }
         panic!("test element does not fit in an EBML size");
+    }
+
+    fn encode_size_with_width(value: usize, width: usize) -> Vec<u8> {
+        let value = u64::try_from(value).expect("test element size fits");
+        assert!((1..=8).contains(&width), "valid EBML size width");
+        let maximum = (1_u64 << (7 * width)) - 1;
+        assert!(value < maximum, "test element fits requested EBML width");
+        let mut encoded = value;
+        let mut bytes = vec![0_u8; width];
+        for byte in bytes.iter_mut().rev() {
+            *byte = u8::try_from(encoded & 0xFF).expect("one byte");
+            encoded >>= 8;
+        }
+        bytes[0] |= 1 << (8 - width);
+        bytes
     }
 
     fn element(id: u32, payload: &[u8]) -> Vec<u8> {
@@ -890,6 +916,14 @@ mod tests {
             children.push(uint_element(BLOCK_DURATION_ID, duration));
         }
         master(BLOCK_GROUP_ID, &children)
+    }
+
+    fn master_with_size_width(id: u32, children: &[Vec<u8>], width: usize) -> Vec<u8> {
+        let payload = children.concat();
+        let mut bytes = id_bytes(id);
+        bytes.extend_from_slice(&encode_size_with_width(payload.len(), width));
+        bytes.extend_from_slice(&payload);
+        bytes
     }
 
     fn fixture(
@@ -1157,6 +1191,102 @@ mod tests {
             None,
         );
         assert!(parse_webm(&laced).is_err());
+    }
+
+    #[test]
+    fn webm_eight_byte_segment_size_is_parsed() {
+        let mut file = element(EBML_ID, &[]);
+        file.extend_from_slice(&master_with_size_width(
+            SEGMENT_ID,
+            &[
+                master(
+                    TRACKS_ID,
+                    &[master(
+                        TRACK_ENTRY_ID,
+                        &[
+                            uint_element(TRACK_NUMBER_ID, 1),
+                            uint_element(TRACK_TYPE_ID, SUBTITLE_TRACK_TYPE),
+                            string_element(CODEC_ID_ID, "S_TEXT/WEBVTT"),
+                        ],
+                    )],
+                ),
+                cluster(1_000, &[cue_block(0, "Eight-byte size", Some(1_000))]),
+            ],
+            8,
+        ));
+
+        let (_, cues) = parse_webm(&file).expect("parse a Segment with an eight-byte size");
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "Eight-byte size");
+    }
+
+    #[test]
+    fn webm_d_webvtt_subtitle_and_caption_ids_preserve_cue_metadata() {
+        for codec_id in ["D_WEBVTT/SUBTITLES", "D_WEBVTT/CAPTIONS"] {
+            let file = fixture(
+                codec_id,
+                &[],
+                &[cluster(
+                    1_000,
+                    &[cue_block(
+                        0,
+                        "chapter-1\nalign:start position:10%\nHello WebVTT",
+                        Some(2_000),
+                    )],
+                )],
+                None,
+            );
+
+            let (_, cues) = parse_webm(&file).expect("parse D_WEBVTT cue framing");
+            assert_eq!(cues.len(), 1);
+            assert_eq!(cues[0].identifier.as_deref(), Some("chapter-1"));
+            assert_eq!(
+                cues[0].settings.as_deref(),
+                Some("align:start position:10%")
+            );
+            assert_eq!(cues[0].text, "Hello WebVTT");
+        }
+    }
+
+    #[test]
+    fn ffmpeg_webm_and_matroska_webvtt_files_are_supported() {
+        use std::process::Command;
+
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("SKIP FFmpeg WebVTT container fixtures: ffmpeg unavailable");
+            return;
+        }
+        let directory = tempfile::tempdir().expect("create FFmpeg fixture directory");
+        let input = directory.path().join("captions.vtt");
+        std::fs::write(
+            &input,
+            "WEBVTT\n\nfirst\n00:00:00.000 --> 00:00:01.500 align:start position:10%\nHello FFmpeg\n\nsecond\n00:00:01.500 --> 00:00:02.000\nWorld\n",
+        )
+        .expect("write WebVTT source fixture");
+
+        for extension in ["webm", "mkv"] {
+            let output_path = directory.path().join(format!("captions.{extension}"));
+            let output = Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+                .arg(&input)
+                .args(["-map", "0:s:0", "-c:s", "webvtt"])
+                .arg(&output_path)
+                .output()
+                .expect("run FFmpeg to create a WebVTT container fixture");
+            assert!(
+                output.status.success(),
+                "FFmpeg failed to create {extension} WebVTT fixture: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let bytes = std::fs::read(&output_path).expect("read FFmpeg container fixture");
+            let (_, cues) = parse_webm(&bytes)
+                .unwrap_or_else(|error| panic!("parse FFmpeg {extension} WebVTT fixture: {error}"));
+            assert_eq!(
+                cues.iter().map(|cue| cue.text.as_str()).collect::<Vec<_>>(),
+                ["Hello FFmpeg", "World"],
+                "FFmpeg {extension} cues are preserved"
+            );
+        }
     }
 
     #[test]

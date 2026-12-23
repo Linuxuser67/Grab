@@ -1371,10 +1371,30 @@ fn parse_ffprobe_stream_info(json: &str) -> Option<crate::manifest::MediaProbeIn
     })
 }
 
-/// Whether a probe result already identifies a video stream, so a larger
-/// prefix would add nothing.
-fn hls_probe_has_usable_video(info: Option<&crate::manifest::MediaProbeInfo>) -> bool {
-    info.is_some_and(|info| info.codec.is_some())
+/// Classify an ffprobe stream listing: no streams at all means the prefix is
+/// probably truncated, while any listed stream makes the result final.
+fn classify_ffprobe_stream_info(json: &str) -> Option<HlsProbeOutcome> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let streams = value.get("streams")?.as_array()?;
+    if streams.is_empty() {
+        return Some(HlsProbeOutcome::NoStreams);
+    }
+    Some(HlsProbeOutcome::Streams(parse_ffprobe_stream_info(json)))
+}
+
+/// What one ffprobe scan of the local probe playlist found.
+enum HlsProbeOutcome {
+    /// ffprobe listed no streams: the prefix is probably truncated.
+    NoStreams,
+    /// ffprobe listed streams; the video stream info when one has dimensions.
+    Streams(Option<crate::manifest::MediaProbeInfo>),
+}
+
+/// Whether one more, larger prefix could still reveal the video stream. Only
+/// a listing with no streams at all is retried: streams without video are
+/// final, since an audio-only presentation cannot gain video from more bytes.
+fn hls_probe_needs_larger_prefix(outcome: Option<&HlsProbeOutcome>) -> bool {
+    !matches!(outcome, Some(HlsProbeOutcome::Streams(_)))
 }
 
 /// Prefix size of the one retry after an unusable first probe. It never
@@ -1408,6 +1428,9 @@ async fn probe_first_hls_segment(
 ) -> Option<crate::manifest::MediaProbeInfo> {
     const PROBE_BUDGET: Duration = Duration::from_secs(10);
 
+    // Resolve the tool once, before any fetch: without it the probe cannot
+    // run, so there is no point spending a retry's bytes.
+    let ffprobe = crate::video_tools::ffmpeg_binary()?.with_file_name("ffprobe");
     let deadline = Instant::now().checked_add(PROBE_BUDGET)?;
     let segment = plan.local_playlist().segments.first()?;
     let segment_keys = crate::manifest::resolved_hls_segment_keys(plan.local_playlist()).ok()?;
@@ -1509,63 +1532,75 @@ async fn probe_first_hls_segment(
         .await
         .ok()?;
 
-    let mut info = probe_hls_playlist(&playlist_path, deadline).await;
+    let mut outcome = probe_hls_playlist(&playlist_path, &ffprobe, deadline).await;
     let retry_max_bytes = hls_probe_retry_bytes(total_bytes, segment_bytes, segment_complete);
     // A high-bitrate segment may hide its video stream past the fast prefix:
-    // retry once with the larger bounded prefix before giving up.
-    if !hls_probe_has_usable_video(info.as_ref())
+    // retry once with the larger bounded prefix before giving up. Only the
+    // bytes past the first prefix are fetched and appended.
+    if hls_probe_needs_larger_prefix(outcome.as_ref())
         && let Some(retry_max_bytes) = retry_max_bytes
     {
         let segment_resource = *resources_by_name.get(segment.uri.as_str())?;
-        if let Some((bytes, complete)) = fetch_hls_probe_resource(
+        if let Some((bytes, complete)) = fetch_hls_probe_remainder(
             client,
             source_header_fallback,
             transport_policy,
             segment_resource,
             deadline,
             retry_max_bytes,
+            segment_bytes,
         )
         .await
         {
-            total_bytes = total_bytes.checked_add(bytes.len())?;
-            if total_bytes > HLS_PROBE_MAX_TOTAL_BYTES {
-                return None;
-            }
-            tokio::fs::write(
-                temp_dir.path().join(segment_local_filename.as_str()),
-                &bytes,
-            )
-            .await
-            .ok()?;
-            segment_bytes = bytes.len();
-            segment_complete = complete;
-            if let Some(retried) = probe_hls_playlist(&playlist_path, deadline).await {
-                info = Some(retried);
+            let grown_total = total_bytes.saturating_add(bytes.len());
+            // The retry budget is clamped before fetching, but a larger
+            // response must never discard the first probe result.
+            if grown_total <= HLS_PROBE_MAX_TOTAL_BYTES {
+                total_bytes = grown_total;
+                let mut file = tokio::fs::OpenOptions::new()
+                    .append(true)
+                    .open(temp_dir.path().join(segment_local_filename.as_str()))
+                    .await
+                    .ok()?;
+                tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await.ok()?;
+                let probed = probe_hls_playlist(&playlist_path, &ffprobe, deadline).await;
+                // Adopt the retry's bookkeeping only when its probe succeeds:
+                // a failed second probe keeps the first result.
+                if let Some(probed) = probed {
+                    segment_bytes = segment_bytes.checked_add(bytes.len())?;
+                    segment_complete = complete;
+                    outcome = Some(probed);
+                }
             }
         }
     }
 
-    let mut info = info?;
+    let mut info = match outcome? {
+        HlsProbeOutcome::Streams(Some(info)) => info,
+        HlsProbeOutcome::NoStreams | HlsProbeOutcome::Streams(None) => return None,
+    };
     if segment_complete {
         info.bandwidth_bps = Some((segment_bytes as f64 * 8.0 / duration).round() as u64);
     }
     Some(info)
 }
 
-/// Ask the managed ffprobe for the first video stream of the local probe
-/// playlist. The scan limits match the largest prefix a retry may fetch, so
-/// ffprobe can read all of it, and the shared probe deadline bounds the run.
+/// Ask the managed ffprobe about the local probe playlist. Reports whether any
+/// stream was listed at all, so a truncated prefix can be told apart from a
+/// final audio-only one. The scan limits match the largest prefix a retry may
+/// fetch, so ffprobe can read all of it, and the shared probe deadline bounds
+/// the run.
 async fn probe_hls_playlist(
     playlist_path: &std::path::Path,
+    ffprobe: &std::path::Path,
     deadline: Instant,
-) -> Option<crate::manifest::MediaProbeInfo> {
-    let ffprobe = crate::video_tools::ffmpeg_binary()?.with_file_name("ffprobe");
+) -> Option<HlsProbeOutcome> {
     let probesize = HLS_PROBE_FFPROBE_PROBESIZE.to_string();
     let analyzeduration = HLS_PROBE_FFPROBE_ANALYZEDURATION_US.to_string();
     let remaining = deadline.checked_duration_since(Instant::now())?;
     let output = tokio::time::timeout(
         remaining,
-        tokio::process::Command::new(&ffprobe)
+        tokio::process::Command::new(ffprobe)
             .kill_on_drop(true)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -1582,8 +1617,6 @@ async fn probe_hls_playlist(
                 &analyzeduration,
                 "-max_alloc",
                 "16777216",
-                "-select_streams",
-                "v:0",
                 "-show_entries",
                 "stream=width,height,codec_name,codec_type",
                 "-of",
@@ -1598,7 +1631,7 @@ async fn probe_hls_playlist(
     if !output.status.success() {
         return None;
     }
-    parse_ffprobe_stream_info(&String::from_utf8_lossy(&output.stdout))
+    classify_ffprobe_stream_info(&String::from_utf8_lossy(&output.stdout))
 }
 
 async fn fetch_hls_probe_resource(
@@ -1685,6 +1718,68 @@ async fn fetch_hls_probe_resource(
     // remainder. Such a response is complete only when it ends within the cap.
     let (bytes, complete) = read_hls_probe_response(response, max_bytes, None, deadline).await?;
     Some((bytes, complete))
+}
+
+/// Fetch only the part of a probe resource past `fetched` bytes, so the retry
+/// never re-downloads the first prefix. Returns the appended bytes and whether
+/// the resource is now complete; a response that restarts at byte 0 is refused
+/// rather than overwriting the prefix.
+async fn fetch_hls_probe_remainder(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
+    transport_policy: ManifestTransportPolicy,
+    resource: &crate::manifest::HlsResource,
+    deadline: Instant,
+    max_bytes: usize,
+    fetched: usize,
+) -> Option<(Vec<u8>, bool)> {
+    let url = transport_policy.segment_fetch_url(&resource.url);
+    let max_bytes = u64::try_from(max_bytes).ok()?;
+    let fetched = u64::try_from(fetched).ok()?;
+    // The absolute window the probe may cover, matching the first attempt: a
+    // declared range is probed as its bounded prefix.
+    let (window_offset, window_end) = match resource.range {
+        Some(range) => (
+            range.offset,
+            range.offset.checked_add(range.length.min(max_bytes))?.checked_sub(1)?,
+        ),
+        None => (0, max_bytes.checked_sub(1)?),
+    };
+    let start = window_offset.checked_add(fetched)?;
+    if start > window_end {
+        return None;
+    }
+    let range_header = format!("bytes={start}-{window_end}");
+    let mut response =
+        send_hls_probe_request(client, &url, Some(range_header.as_str()), deadline).await?;
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        let fallback = source_header_fallback?;
+        response =
+            send_hls_probe_request(fallback, &url, Some(range_header.as_str()), deadline).await?;
+    }
+    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return None;
+    }
+    let (actual_start, actual_end, total) = hls_probe_content_range(&response)?;
+    if actual_start != start || actual_end < actual_start || actual_end > window_end {
+        return None;
+    }
+    let response_length = actual_end.checked_sub(actual_start)?.checked_add(1)?;
+    let expected_length = usize::try_from(response_length).ok()?;
+    let capacity = usize::try_from(max_bytes.checked_sub(fetched)?).ok()?;
+    let (bytes, complete) =
+        read_hls_probe_response(response, capacity, Some(expected_length), deadline).await?;
+    if !complete || bytes.len() != expected_length {
+        return None;
+    }
+    let resource_complete = match resource.range {
+        Some(range) => {
+            let declared_end = range.offset.checked_add(range.length)?;
+            actual_end.checked_add(1) == Some(declared_end)
+        }
+        None => total.is_some_and(|total| actual_end.checked_add(1) == Some(total)),
+    };
+    Some((bytes, resource_complete))
 }
 
 async fn send_hls_probe_request(
@@ -3564,6 +3659,25 @@ video.m3u8
         );
     }
 
+    #[test]
+    fn classify_ffprobe_stream_info_distinguishes_truncation_from_audio_only() {
+        let empty = classify_ffprobe_stream_info(r#"{"streams":[]}"#);
+        assert!(
+            matches!(empty, Some(HlsProbeOutcome::NoStreams)),
+            "an empty listing is retryable truncation"
+        );
+        let audio_only = classify_ffprobe_stream_info(r#"{"streams":[{"codec_type":"audio"}]}"#);
+        assert!(
+            matches!(audio_only, Some(HlsProbeOutcome::Streams(None))),
+            "an audio-only listing is final"
+        );
+        assert!(
+            classify_ffprobe_stream_info("{}").is_none(),
+            "an unreadable listing keeps the previous retry behavior"
+        );
+        assert!(classify_ffprobe_stream_info("not json").is_none());
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn media_playlist_lookup_probes_first_segment_for_choice_label() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -3743,6 +3857,38 @@ video.m3u8
             .expect("read generated segment")
     }
 
+    /// Generate a small MPEG-TS segment with only an audio stream for probe tests.
+    async fn generate_audio_probe_segment(ffmpeg: &std::path::Path) -> Vec<u8> {
+        let fixture = tempfile::tempdir().expect("create audio probe fixture directory");
+        let segment_path = fixture.path().join("audio0.ts");
+        let generated = tokio::process::Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:a",
+                "aac",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&segment_path)
+            .output()
+            .await
+            .expect("run FFmpeg audio segment generator");
+        assert!(
+            generated.status.success(),
+            "FFmpeg audio segment generation failed: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        tokio::fs::read(segment_path)
+            .await
+            .expect("read generated audio segment")
+    }
+
     /// Serve one HLS media playlist and ranged media responses until aborted.
     /// Returns the playlist URL and every media Range header served.
     async fn serve_hls_probe_fixture(
@@ -3901,13 +4047,33 @@ video.m3u8
             2,
             "the probe must retry exactly once: {ranges:?}"
         );
-        assert!(
-            ranges[0].ends_with(&format!("-{}", HLS_PROBE_INITIAL_RESOURCE_BYTES - 1)),
+        let first_end = HLS_PROBE_INITIAL_RESOURCE_BYTES - 1;
+        let retry_end = HLS_PROBE_MAX_RESOURCE_BYTES - 1;
+        assert_eq!(
+            ranges[0],
+            format!("bytes=0-{first_end}"),
             "the first attempt stays small: {ranges:?}"
         );
+        assert_eq!(
+            ranges[1],
+            format!("bytes={}-{retry_end}", HLS_PROBE_INITIAL_RESOURCE_BYTES),
+            "the retry appends only the remainder: {ranges:?}"
+        );
+        let fetched: usize = ranges
+            .iter()
+            .map(|range| {
+                let (start, end) = range
+                    .strip_prefix("bytes=")
+                    .and_then(|range| range.split_once('-'))
+                    .expect("fixture range header");
+                let start = start.parse::<usize>().expect("range start");
+                let end = end.parse::<usize>().expect("range end");
+                end - start + 1
+            })
+            .sum();
         assert!(
-            ranges[1].ends_with(&format!("-{}", HLS_PROBE_MAX_RESOURCE_BYTES - 1)),
-            "the retry uses the larger bounded prefix: {ranges:?}"
+            fetched <= HLS_PROBE_MAX_RESOURCE_BYTES,
+            "the two attempts together stay within the cap: {fetched}"
         );
         drop(ranges);
         let choices = lookup.choices();
@@ -3916,6 +4082,106 @@ video.m3u8
             Some(64),
             "the retry must recover the video stream: {}",
             choices[0].label
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn media_playlist_probe_retries_a_declared_byte_range_from_its_offset() {
+        let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
+            eprintln!("skipping media probe test without an FFmpeg toolchain");
+            return;
+        };
+        let video = generate_probe_segment(&ffmpeg).await;
+        // The declared range starts mid-object and its fast prefix is only
+        // filler: the retry must resume at the declared offset, never at 0.
+        let offset = 188;
+        let mut segment = vec![0xAA_u8; offset];
+        while segment.len() <= offset + HLS_PROBE_INITIAL_RESOURCE_BYTES {
+            segment.extend_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+            segment.extend_from_slice(&[0xFF; 184]);
+        }
+        segment.extend_from_slice(&video);
+        let segment_length = segment.len();
+        let declared_length = segment_length - offset;
+        assert!(declared_length < HLS_PROBE_MAX_RESOURCE_BYTES);
+
+        let playlist = format!(
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\n#EXT-X-BYTERANGE:{declared_length}@{offset}\nseg0.ts\n#EXT-X-ENDLIST\n"
+        );
+        let (url, ranges, server) = serve_hls_probe_fixture(&playlist, segment).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local manifest client");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("media playlist lookup")
+            .expect("media playlist should produce a lookup");
+        server.abort();
+
+        let ranges = ranges.lock().expect("range log");
+        assert_eq!(
+            ranges.len(),
+            2,
+            "the probe must retry exactly once: {ranges:?}"
+        );
+        let first_end = offset + HLS_PROBE_INITIAL_RESOURCE_BYTES - 1;
+        let retry_start = first_end + 1;
+        assert_eq!(
+            ranges[0],
+            format!("bytes={offset}-{first_end}"),
+            "the first attempt stays inside the declared offset: {ranges:?}"
+        );
+        assert_eq!(
+            ranges[1],
+            format!("bytes={retry_start}-{}", segment_length - 1),
+            "the retry resumes at the declared offset: {ranges:?}"
+        );
+        drop(ranges);
+        let choices = lookup.choices();
+        assert_eq!(
+            choices[0].height,
+            Some(64),
+            "the retry must recover the video stream: {}",
+            choices[0].label
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn media_playlist_probe_does_not_retry_an_audio_only_segment() {
+        let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
+            eprintln!("skipping media probe test without an FFmpeg toolchain");
+            return;
+        };
+        let audio = generate_audio_probe_segment(&ffmpeg).await;
+        // Repeat the audio past the fast prefix so the first attempt is
+        // incomplete: streams, not truncation, must stop the retry.
+        let mut segment = Vec::new();
+        while segment.len() <= HLS_PROBE_INITIAL_RESOURCE_BYTES {
+            segment.extend_from_slice(&audio);
+        }
+        let playlist =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\nseg0.ts\n#EXT-X-ENDLIST\n";
+        let (url, ranges, server) = serve_hls_probe_fixture(playlist, segment).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local manifest client");
+        let lookup = lookup_with_http_fixture_client(&client, &url)
+            .await
+            .expect("media playlist lookup")
+            .expect("media playlist should produce a lookup");
+        server.abort();
+
+        assert_eq!(
+            ranges.lock().expect("range log").len(),
+            1,
+            "an audio-only listing is final and must not be retried"
+        );
+        assert_eq!(
+            lookup.choices()[0].height,
+            None,
+            "an audio-only segment yields no video height"
         );
     }
 

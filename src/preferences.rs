@@ -555,16 +555,6 @@ fn downloads_page(
         crate::extension_server::pairing(),
         crate::extension_server::pairing_path(),
     ) {
-        let pairing_description = if crate::extension_server::pairing_secret_recovered() {
-            gettext(
-                "The previous pairing code could not be read safely, so Grab generated a new one. Enter this code in the extension's settings to restore cookie forwarding.",
-            )
-        } else {
-            gettext(
-                "Enter this code in the extension's settings. Without it the extension sends links only, never cookies.",
-            )
-        };
-        ext_group.set_description(Some(&pairing_description));
         let code_row = adw::ActionRow::builder()
             .title(gettext("Pairing code"))
             .subtitle(pairing.code())
@@ -1132,7 +1122,6 @@ fn media_page(
     }
     let video_post_group = adw::PreferencesGroup::builder()
         .title(gettext("Post-processing"))
-        .description(gettext("Applied while finishing downloads"))
         .build();
     let embed_subs = adw::SwitchRow::builder()
         .title(gettext("Embed subtitles"))
@@ -1239,7 +1228,6 @@ fn media_page(
     video_post_group.add(&remux_row);
     let video_live_group = adw::PreferencesGroup::builder()
         .title(gettext("Live"))
-        .description(gettext("Live stream recording"))
         .build();
     let live_from_start = adw::SwitchRow::builder()
         .title(gettext("Live from start"))

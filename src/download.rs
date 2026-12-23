@@ -1251,7 +1251,9 @@ impl DownloadManager {
 
     fn alloc_id(&self) -> u64 {
         let id = self.next_id.get();
-        self.next_id.set(id + 1);
+        // u64::MAX is the invalid/epoch sentinel (see claim_persisted_id):
+        // saturate instead of wrapping back to 0 on a hand-edited queue.
+        self.next_id.set(id.saturating_add(1));
         id
     }
 
@@ -4135,6 +4137,8 @@ impl DownloadManager {
             .collect::<HashSet<_>>();
 
         for id in &owner_ids {
+            self.gates.borrow_mut().remove(id);
+            self.started.borrow_mut().remove(id);
             self.video_sources.borrow_mut().remove(id);
             self.gallery_jobs.borrow_mut().remove(id);
             self.gallery_file_row_index.borrow_mut().remove(id);

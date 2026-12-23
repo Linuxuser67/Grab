@@ -285,13 +285,19 @@ fn sec_fetch_site(url: &Url, referer: Option<&str>) -> &'static str {
                 if referer_host.parse::<std::net::IpAddr>().is_err()
                     && url_host.parse::<std::net::IpAddr>().is_err() =>
             {
-                psl::domain_str(referer_host)
-                    .zip(psl::domain_str(url_host))
-                    .is_some_and(|(referer_site, url_site)| referer_site == url_site)
+                site_of(referer_host) == site_of(url_host)
             }
             _ => false,
         };
     if same_site { "same-site" } else { "cross-site" }
+}
+
+/// Registrable site for a host, falling back to the host itself when the PSL
+/// has no entry (single-label hosts such as `localhost`). A trailing dot is
+/// registry noise.
+fn site_of(host: &str) -> &str {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    psl::domain_str(host).unwrap_or(host)
 }
 
 /// DNS resolver for the emulated retry client. It applies the same
@@ -541,6 +547,31 @@ mod tests {
             sec_fetch_site(&target, Some("http://cdn.example.test/page")),
             "cross-site",
             "a scheme change is cross-site under schemeful same-site"
+        );
+    }
+
+    #[test]
+    fn sec_fetch_site_treats_single_label_hosts_as_their_own_site() {
+        assert_eq!(site_of("localhost."), site_of("localhost"));
+        assert_eq!(site_of("localhost"), "localhost");
+        let target = Url::parse("http://localhost:8000/media.m3u8").expect("target URL");
+        assert_eq!(
+            sec_fetch_site(&target, Some("http://localhost:8000/page")),
+            "same-origin"
+        );
+        assert_eq!(
+            sec_fetch_site(&target, Some("http://localhost:9000/page")),
+            "same-site",
+            "a port change stays same-site"
+        );
+        assert_eq!(
+            sec_fetch_site(&target, Some("http://localhost.:9000/page")),
+            "same-site",
+            "a trailing dot is registry noise"
+        );
+        assert_eq!(
+            sec_fetch_site(&target, Some("http://other:9000/page")),
+            "cross-site"
         );
     }
 

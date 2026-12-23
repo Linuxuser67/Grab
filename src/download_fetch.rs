@@ -942,10 +942,11 @@ async fn attempt_multi(
                     claim
                         .verify_opened_file(&dest, &file, "downloaded file")
                         .await?;
-                    for idx in completed_indices.drain(..) {
-                        st.mark(idx);
-                        ctx.tx.send(EngineMsg::PieceDone(idx)).ok();
+                    let completed = std::mem::take(&mut completed_indices);
+                    for idx in &completed {
+                        st.mark(*idx);
                     }
+                    ctx.tx.send(EngineMsg::PieceDone(completed)).ok();
                     unsynced_bytes = 0;
                     ctx.tx.send(progress_msg(downloaded, Some(total))).ok();
                 }
@@ -962,10 +963,10 @@ async fn attempt_multi(
             claim
                 .verify_opened_file(&dest, &file, "downloaded file")
                 .await?;
-            for idx in completed_indices {
-                st.mark(idx);
-                ctx.tx.send(EngineMsg::PieceDone(idx)).ok();
+            for idx in &completed_indices {
+                st.mark(*idx);
             }
+            ctx.tx.send(EngineMsg::PieceDone(completed_indices)).ok();
             ctx.tx.send(progress_msg(downloaded, Some(total))).ok();
             Ok::<u64, AttemptFail>(written)
         }
@@ -1255,6 +1256,14 @@ async fn attempt_once(
         }
 
         let mut file = if partial {
+            // A fresh destination never sent a Range request: a 206 here is a
+            // server bug, not a resumable partial. open_partial would report
+            // the misleading Destination(Exists) for the unowned path.
+            if !claim.is_claimed() {
+                return Err(AttemptFail::Retryable(gettext(
+                    "Server returned an unexpected range",
+                )));
+            }
             claim.open_partial(&ctx.dest, start).await?
         } else {
             let was_claimed = claim.is_claimed();
@@ -3453,6 +3462,47 @@ mod destination_ownership_tests {
                 .is_empty(),
             "the changed partial must be empty before the UI clears its resume metadata"
         );
+    }
+
+    #[tokio::test]
+    async fn fresh_destination_rejects_a_206_instead_of_reporting_exists() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept request");
+            read_request(&mut stream).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-5/6\r\nContent-Length: 6\r\nConnection: close\r\n\r\nBODY!!",
+                )
+                .await
+                .expect("write 206 response");
+        });
+
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(
+            format!("http://{address}/download.bin"),
+            destination.clone(),
+            tx,
+        );
+        let mut claim = DestinationClaim::default();
+
+        let error = attempt_once(&context, None, &mut claim)
+            .await
+            .expect_err("a 206 for a fresh destination is not a resume");
+        assert!(
+            matches!(error, AttemptFail::Retryable(_)),
+            "expected a retryable range error, got {error:?}"
+        );
+        assert!(
+            !destination.exists(),
+            "a partial body must not create the fresh destination"
+        );
+        server.await.expect("server task");
     }
 
     #[tokio::test]

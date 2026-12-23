@@ -1076,7 +1076,7 @@ impl PublicResolutionSet {
     }
 
     pub(crate) fn contains(&self, host: &str) -> bool {
-        self.hosts.contains(host)
+        self.hosts.contains(&host_key(host))
     }
 }
 
@@ -2063,6 +2063,26 @@ mod tests {
         drop(children);
         assert!(!is_untrusted_handoff_host("example.com"));
         assert!(!is_untrusted_handoff_host("other-example.com"));
+        *lock_recover(cache) = previous;
+    }
+
+    #[test]
+    fn resolution_set_contains_uses_the_normalized_insert_key() {
+        let _test_lock = lock_untrusted_handoff_policy_for_test();
+        let cache = UNTRUSTED_HANDOFF_HOSTS.get_or_init(Default::default);
+        let previous = std::mem::take(&mut *lock_recover(cache));
+
+        let mut hosts = PublicResolutionSet::default();
+        let lease = acquire_public_resolution("Mixed.Example.").expect("public host lease");
+        hosts.insert(lease.host().to_string(), lease);
+        assert!(
+            hosts.contains("mixed.example"),
+            "contains must normalize like insert"
+        );
+        assert!(hosts.contains("MIXED.EXAMPLE."));
+        assert!(!hosts.contains("other.example"));
+
+        drop(hosts);
         *lock_recover(cache) = previous;
     }
 

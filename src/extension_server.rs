@@ -73,6 +73,7 @@ use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{Sender, error::TrySendError};
 use tokio::sync::oneshot;
 use tower::ServiceExt as _;
+use zeroize::Zeroize as _;
 
 const PORT: u16 = 9412;
 /// A URL plus JSON framing; the intake itself caps URLs at `download_intake::MAX_URL_LEN`.
@@ -133,6 +134,10 @@ const MAX_RECENT_HANDOFF_NONCES: usize = 4096;
 const MAX_RECENT_HLS_INSPECTION_NONCES: usize = 1024;
 const HLS_INSPECTION_RATE_PER_SECOND: f64 = 4.0;
 const HLS_INSPECTION_BURST: f64 = 24.0;
+/// Bound the unauthenticated `/hello` HMAC oracle. One handoff needs a single
+/// challenge, so a small burst is ample while a flood cannot burn CPU.
+const HELLO_RATE_PER_SECOND: f64 = 4.0;
+const HELLO_BURST: f64 = 8.0;
 /// Match the extension's four-worker HLS inspection batch while bounding
 /// authenticated callers that bypass the extension's client-side limit.
 const MAX_CONCURRENT_HLS_INSPECTIONS: usize = 4;
@@ -167,22 +172,26 @@ fn clear_handoff_replay_caches() {
     }
 }
 
-struct HlsInspectionRateLimiter {
+/// Token bucket for the unauthenticated endpoints: `tokens` refills at the
+/// endpoint's rate up to its burst.
+struct TokenBucket {
     tokens: f64,
     updated_at: Instant,
 }
 
-impl Default for HlsInspectionRateLimiter {
-    fn default() -> Self {
+impl TokenBucket {
+    fn new(burst: f64) -> Self {
         Self {
-            tokens: HLS_INSPECTION_BURST,
+            tokens: burst,
             updated_at: Instant::now(),
         }
     }
 }
 
-static HLS_INSPECTION_RATE_LIMITER: LazyLock<Mutex<HlsInspectionRateLimiter>> =
-    LazyLock::new(|| Mutex::new(HlsInspectionRateLimiter::default()));
+static HLS_INSPECTION_RATE_LIMITER: LazyLock<Mutex<TokenBucket>> =
+    LazyLock::new(|| Mutex::new(TokenBucket::new(HLS_INSPECTION_BURST)));
+static HELLO_RATE_LIMITER: LazyLock<Mutex<TokenBucket>> =
+    LazyLock::new(|| Mutex::new(TokenBucket::new(HELLO_BURST)));
 
 fn unix_time_ms() -> Option<u64> {
     SystemTime::now()
@@ -258,35 +267,60 @@ fn reserve_handoff_nonce(
     Ok(())
 }
 
+/// Consume one token from `limiter`, refilling at `rate_per_second` up to
+/// `burst`. A poisoned limiter is reset empty (fail-closed).
+fn reserve_rate_token(
+    limiter: &Mutex<TokenBucket>,
+    rate_per_second: f64,
+    burst: f64,
+    name: &str,
+) -> Result<(), StatusCode> {
+    let now = Instant::now();
+    let mut bucket = match limiter.lock() {
+        Ok(bucket) => bucket,
+        Err(poisoned) => {
+            tracing::error!("{name} rate limiter mutex poisoned; resetting fail-closed");
+            let mut bucket = poisoned.into_inner();
+            *bucket = TokenBucket {
+                tokens: 0.0,
+                updated_at: now,
+            };
+            limiter.clear_poison();
+            bucket
+        }
+    };
+    let elapsed = now
+        .saturating_duration_since(bucket.updated_at)
+        .as_secs_f64();
+    bucket.tokens = (bucket.tokens + elapsed * rate_per_second).min(burst);
+    bucket.updated_at = now;
+    if bucket.tokens < 1.0 {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    bucket.tokens -= 1.0;
+    Ok(())
+}
+
 /// Consume one read-only inspection token. The bounded burst accommodates a
 /// normal playlist batch; sustained inspection work is limited to four
 /// requests per second, independent of the /add replay cache.
 fn reserve_hls_inspection_rate_token() -> Result<(), StatusCode> {
-    let now = Instant::now();
-    let mut limiter = match HLS_INSPECTION_RATE_LIMITER.lock() {
-        Ok(limiter) => limiter,
-        Err(poisoned) => {
-            tracing::error!("HLS inspection rate limiter mutex poisoned; resetting fail-closed");
-            let mut limiter = poisoned.into_inner();
-            *limiter = HlsInspectionRateLimiter {
-                tokens: 0.0,
-                updated_at: now,
-            };
-            HLS_INSPECTION_RATE_LIMITER.clear_poison();
-            limiter
-        }
-    };
-    let elapsed = now
-        .saturating_duration_since(limiter.updated_at)
-        .as_secs_f64();
-    limiter.tokens =
-        (limiter.tokens + elapsed * HLS_INSPECTION_RATE_PER_SECOND).min(HLS_INSPECTION_BURST);
-    limiter.updated_at = now;
-    if limiter.tokens < 1.0 {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-    limiter.tokens -= 1.0;
-    Ok(())
+    reserve_rate_token(
+        &HLS_INSPECTION_RATE_LIMITER,
+        HLS_INSPECTION_RATE_PER_SECOND,
+        HLS_INSPECTION_BURST,
+        "HLS inspection",
+    )
+}
+
+/// Consume one `/hello` token before any HMAC over the pairing secret runs.
+fn reserve_hello_rate_token() -> Result<(), StatusCode> {
+    reserve_rate_token(
+        &HELLO_RATE_LIMITER,
+        HELLO_RATE_PER_SECOND,
+        HELLO_BURST,
+        "Hello",
+    )
 }
 
 /// Reserve a replay nonce for read-only inspection without touching the
@@ -397,32 +431,27 @@ impl Pairing {
         Ok(self.code())
     }
 
-    fn mac(&self, context: &[u8], message: &[u8]) -> HmacSha256 {
-        let mut mac =
-            HmacSha256::new_from_slice(&self.current()).expect("HMAC accepts keys of any length");
+    fn mac(&self, context: &[u8], message: &[u8]) -> Option<HmacSha256> {
+        let mut secret = self.current();
+        let initialized = HmacSha256::new_from_slice(&secret);
+        // The key was copied out of the lock; wipe that copy even if init fails.
+        secret.zeroize();
+        let mut mac = initialized.ok()?;
         mac.update(context);
         mac.update(message);
-        mac
+        Some(mac)
     }
 
     /// HMAC proof for `GET /hello` over the complete server-issued challenge.
-    fn proof(&self, challenge: &str) -> String {
-        hex_encode(
-            &self
-                .mac(SERVER_CONTEXT, challenge.as_bytes())
-                .finalize()
-                .into_bytes(),
-        )
+    fn proof(&self, challenge: &str) -> Option<String> {
+        self.mac(SERVER_CONTEXT, challenge.as_bytes())
+            .map(|mac| hex_encode(&mac.finalize().into_bytes()))
     }
 
     /// MAC the timestamp and random component of a stateless Hello challenge.
-    fn hello_challenge_mac(&self, payload: &str) -> String {
-        hex_encode(
-            &self
-                .mac(HELLO_CHALLENGE_CONTEXT, payload.as_bytes())
-                .finalize()
-                .into_bytes(),
-        )
+    fn hello_challenge_mac(&self, payload: &str) -> Option<String> {
+        self.mac(HELLO_CHALLENGE_CONTEXT, payload.as_bytes())
+            .map(|mac| hex_encode(&mac.finalize().into_bytes()))
     }
 
     /// Verify a server-issued challenge without process-global reservation state.
@@ -479,7 +508,11 @@ impl Pairing {
 
     /// Verify a request under an endpoint-specific HMAC context.
     fn verify_token_with_context(&self, context: &[u8], body: &[u8], token_hex: &str) -> bool {
-        hex_decode(token_hex).is_some_and(|tag| self.mac(context, body).verify_slice(&tag).is_ok())
+        let Some(tag) = hex_decode(token_hex) else {
+            return false;
+        };
+        self.mac(context, body)
+            .is_some_and(|mac| mac.verify_slice(&tag).is_ok())
     }
 }
 
@@ -733,23 +766,7 @@ fn lock_handoff_cookies() -> MutexGuard<'static, HandoffStore> {
         Err(poisoned) => {
             tracing::error!("handoff cookie store mutex poisoned; repairing its FIFO index");
             let mut store = poisoned.into_inner();
-            let mut ordered: Vec<(Instant, String)> = store
-                .by_key
-                .iter()
-                .map(|(key, entry)| (entry.request_instant, key.clone()))
-                .collect();
-            ordered.sort_by_key(|(request_instant, _)| *request_instant);
-            store.order = ordered.into_iter().map(|(_, key)| key).collect();
-            let hosts: HashSet<String> = store.suppressed_hosts.keys().cloned().collect();
-            let mut seen_hosts = HashSet::new();
-            store
-                .suppressed_order
-                .retain(|host| hosts.contains(host) && seen_hosts.insert(host.clone()));
-            for host in hosts {
-                if seen_hosts.insert(host.clone()) {
-                    store.suppressed_order.push_back(host);
-                }
-            }
+            repair_handoff_store(&mut store);
             // The map/FIFO invariant is repaired while this guard is held.
             // Clear poison now, so future calls do not repeat O(n) repair/logging.
             HANDOFF_COOKIES.clear_poison();
@@ -757,6 +774,42 @@ fn lock_handoff_cookies() -> MutexGuard<'static, HandoffStore> {
         }
     }
 }
+
+/// Rebuild the request-order index and the bounded suppression FIFO from the
+/// maps after a panic left them inconsistent. Hash map iteration order is
+/// arbitrary, so recovery sorts by timestamp (then host) instead of leaking it.
+fn repair_handoff_store(store: &mut HandoffStore) {
+    let mut ordered: Vec<(Instant, String)> = store
+        .by_key
+        .iter()
+        .map(|(key, entry)| (entry.request_instant, key.clone()))
+        .collect();
+    ordered.sort_by(|(left_at, left), (right_at, right)| {
+        left_at.cmp(right_at).then_with(|| left.cmp(right))
+    });
+    store.order = ordered.into_iter().map(|(_, key)| key).collect();
+
+    let hosts: HashSet<String> = store.suppressed_hosts.keys().cloned().collect();
+    // Oldest cutoff first, ties by host: eviction takes from the front.
+    let mut ordered_hosts: Vec<(Instant, String)> = store
+        .suppressed_hosts
+        .iter()
+        .map(|(host, suppressed)| (suppressed.at, host.clone()))
+        .collect();
+    ordered_hosts.sort_by(|(left_at, left), (right_at, right)| {
+        left_at.cmp(right_at).then_with(|| left.cmp(right))
+    });
+    let mut seen_hosts = HashSet::new();
+    store
+        .suppressed_order
+        .retain(|host| hosts.contains(host) && seen_hosts.insert(host.clone()));
+    for (_, host) in ordered_hosts {
+        if seen_hosts.insert(host.clone()) {
+            store.suppressed_order.push_back(host);
+        }
+    }
+}
+
 /// Cap on staged handoff entries; past it the oldest entry is evicted with
 /// its file. Matches the handoff queue depth: at most that many handoffs can
 /// be in flight ahead of the GTK thread.
@@ -1049,7 +1102,10 @@ fn reset_extension_server_test_state() {
         cache.expires_at_ms.clear();
     }
     if let Ok(mut limiter) = HLS_INSPECTION_RATE_LIMITER.lock() {
-        *limiter = HlsInspectionRateLimiter::default();
+        *limiter = TokenBucket::new(HLS_INSPECTION_BURST);
+    }
+    if let Ok(mut limiter) = HELLO_RATE_LIMITER.lock() {
+        *limiter = TokenBucket::new(HELLO_BURST);
     }
 }
 
@@ -2217,11 +2273,22 @@ async fn handle_hello(State(st): State<AppState>, headers: HeaderMap) -> Respons
     let Some(timestamp_ms) = unix_time_ms() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    // This endpoint MACs over the pairing secret for anyone on loopback:
+    // rate-limit before the HMAC work, like /inspect-hls.
+    if reserve_hello_rate_token().is_err() {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
 
     let payload = format!("{timestamp_ms}.{client_nonce}");
-    let challenge = format!("{payload}.{}", pairing.hello_challenge_mac(&payload));
+    let Some(challenge_mac) = pairing.hello_challenge_mac(&payload) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let challenge = format!("{payload}.{challenge_mac}");
+    let Some(proof) = pairing.proof(&challenge) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
     let mut response = Json(serde_json::json!({
-        "proof": pairing.proof(&challenge),
+        "proof": proof,
         "challenge": challenge,
     }))
     .into_response();

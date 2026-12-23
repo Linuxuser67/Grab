@@ -58,6 +58,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1" date="2026-12-23">
+      <description>
+        <ul>
+          <li>HLS and DASH run end to end on the broadcast-hls/broadcast-dash models: DASH gains SegmentList, SIDX, BaseURL selection, essential properties, request parameters, Location refresh and multi-Period live capture; HLS gains subtitle-playlist concatenation, encrypted initializations, LL-HLS parts and EXT-X-START joining; spec-invalid manifests are rejected instead of guessed at.</li>
+          <li>Downloads are hardened against hostile or flaky servers: source-page headers never cross origins, manifests and playlists are bounded, bot-filtered requests retry with a browser fingerprint, and proxies cannot bypass public-only resolution.</li>
+          <li>Finite HLS/DASH downloads show real progress (resource fractions and estimated byte totals), the HLS media probe is adaptive, paused live captures resume from the live edge, and add-card lookups stay bound to their own request.</li>
+          <li>Captions: HLS subtitle playlists become one WebVTT sidecar, direct downloads can embed captions, and embedding follows your subtitle language preference.</li>
+          <li>UI polish (file-type icons, extension install buttons in Preferences, stable progress percentages) plus dependency and toolchain updates; the minimum Rust version is now 1.100.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.18" type="development" date="2026-12-23">
       <description>
         <ul>

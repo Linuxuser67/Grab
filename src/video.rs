@@ -70,7 +70,9 @@ pub use crate::video_staging::{staging_root, sweep_dest_staging, sweep_state_sta
 /// Facade: tool provisioning lives in [`video_tools`](crate::video_tools) now.
 pub use crate::video_tools::{install_deno, install_ytdlp, latest_deno_tag, latest_ytdlp_tag};
 /// Facade: probe identity lives in [`video_types`](crate::video_types) now.
-pub use crate::video_types::{ProbeResult, VideoInfo, VideoOutcome, is_video_page, preview_fresh};
+pub use crate::video_types::{ProbeResult, VideoInfo, VideoOutcome, is_video_page};
+#[cfg(test)]
+pub use crate::video_types::preview_fresh;
 
 #[cfg(test)]
 pub(crate) mod test_support {

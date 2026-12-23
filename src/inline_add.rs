@@ -4358,11 +4358,7 @@ fn wire_video_preview(step: Rc<VideoStep>) {
                 refresh_manifest_audio_picker(&step, selected_key.as_ref());
                 // The combo only renames the manifest already shown: keep the
                 // request identity that seeded the name.
-                let generation = step
-                    .auto_name
-                    .borrow()
-                    .as_ref()
-                    .map(|auto| auto.generation);
+                let generation = step.auto_name.borrow().as_ref().map(|auto| auto.generation);
                 refresh_manifest_filename(&step, generation);
             }
         });
@@ -6062,11 +6058,7 @@ fn wire_video_preview_actions(
             let url = step_c.url_entry.text().trim().to_string();
             let resolved = probe.borrow().fresh_info(&url);
             if let Some(p) = resolved.as_ref() {
-                let seeded = default_name_for(
-                    &settings,
-                    p.title(),
-                    selected_audio_only(&step_c),
-                );
+                let seeded = default_name_for(&settings, p.title(), selected_audio_only(&step_c));
                 name.set_text(&seeded);
                 *step_c.auto_name.borrow_mut() = Some(AutoName {
                     generation: probe.borrow().generation,
@@ -8074,7 +8066,10 @@ mod tests {
             url: live_url.to_string(),
             text: live_name.to_string(),
         };
-        let live_source = (live_url.to_string(), "https://live.example/page".to_string());
+        let live_source = (
+            live_url.to_string(),
+            "https://live.example/page".to_string(),
+        );
         // Lookup B (HLS VOD) has no browser source of its own.
         let vod_default = crate::download::DownloadManager::manifest_filename_for_container(
             None,

@@ -2658,6 +2658,8 @@ fn unremove_restores_video_source() {
         detail: item.detail().to_string(),
         output_dir: item.output_dir().to_string(),
         segments: None,
+        etag: String::new(),
+        last_modified: String::new(),
         video_source: manager.video_source(id),
         started: false,
         public_only: item.public_only(),
@@ -2719,6 +2721,39 @@ fn removed_snapshot_captures_schedule_and_torrent_selection() {
         snap.torrent_selection,
         Some(vec![1, 3]),
         "Undo must keep the picked torrent files"
+    );
+}
+
+#[test]
+fn undo_restores_resume_validators() {
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("undo-validators");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let directory = tempfile::tempdir().expect("create Undo destination");
+    let item = DownloadItem::new(
+        9_900_003,
+        "https://example.test/file.bin",
+        "file.bin",
+        &directory.path().to_string_lossy(),
+    );
+    // Settled so the restored row never spawns an engine.
+    item.set_status(DownloadStatus::Done);
+    item.set_etag("\"v1\"");
+    item.set_last_modified("Wed, 21 Oct 2015 07:28:00 GMT");
+    manager.store().append(&item);
+    let id = item.id();
+    let snap = RemovedSnapshot::capture(&manager, &item);
+    manager.remove(id);
+    let restored = manager.unremove(snap);
+    assert_eq!(
+        restored.etag(),
+        "\"v1\"",
+        "Undo must keep the ETag so resume sends If-Range"
+    );
+    assert_eq!(
+        restored.last_modified(),
+        "Wed, 21 Oct 2015 07:28:00 GMT",
+        "Undo must keep the Last-Modified fallback"
     );
 }
 
@@ -2794,6 +2829,8 @@ fn unremove_during_its_own_discard_is_not_refused() {
         detail: String::new(),
         output_dir: String::new(),
         segments: None,
+        etag: String::new(),
+        last_modified: String::new(),
         video_source: manager.video_source(id),
         started: true,
         public_only: false,
@@ -4532,6 +4569,8 @@ fn unremove_restores_started_for_single_connection_partial() {
         detail: item.detail().to_string(),
         output_dir: item.output_dir().to_string(),
         segments: manager.segments_of(id),
+        etag: String::new(),
+        last_modified: String::new(),
         video_source: manager.video_source(id),
         started: manager.has_started(id),
         public_only: item.public_only(),
@@ -5686,6 +5725,37 @@ fn restored_status_mapping() {
         manager.remove(item.id());
     }
     manager.cancel_all();
+}
+
+#[test]
+fn spawn_failure_persists_failed_status() {
+    let (_q, _l) = test_locks();
+    let qf = test_queue_file("spawn-fail-persist");
+    let settings = test_settings();
+    // A junk speed limit fails the spawn before any worker starts.
+    settings.set_string("speed-limit", "junk").unwrap();
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let directory = tempfile::tempdir().expect("create download destination");
+    let dest = directory.path().to_string_lossy().into_owned();
+    let item = DownloadItem::new(61, "https://example.com/s.bin", "s.bin", &dest);
+    item.set_status(DownloadStatus::Queued);
+    manager.store().append(&item);
+    manager.start_next();
+    assert!(wait_for_preparation(
+        &manager,
+        item.id(),
+        Duration::from_secs(15)
+    ));
+    assert_eq!(item.status(), DownloadStatus::Failed);
+    let text = std::fs::read_to_string(&qf).expect("read persisted queue");
+    let queue: StoredQueue = serde_json::from_str(&text).expect("parse persisted queue");
+    assert_eq!(
+        queue.items[0].status,
+        DownloadStatus::Failed,
+        "a spawn failure must be persisted, not left Queued for auto-retry"
+    );
+    settings.set_string("speed-limit", "").unwrap();
+    let _ = std::fs::remove_file(&qf);
 }
 
 #[test]
@@ -10287,6 +10357,8 @@ fn released_reservation_wakes_parked_unremoved_row() {
         detail: String::new(),
         output_dir: String::new(),
         segments: None,
+        etag: String::new(),
+        last_modified: String::new(),
         video_source: Some(crate::media_types::VideoSource::Page {
             page_url: "https://vimeo.com/123456".to_string(),
             media_url: None,
@@ -10376,6 +10448,8 @@ fn an_unremove_of_a_settled_row_stays_settled_while_reserved() {
         detail: String::new(),
         output_dir: String::new(),
         segments: None,
+        etag: String::new(),
+        last_modified: String::new(),
         video_source: Some(crate::media_types::VideoSource::Page {
             page_url: "https://vimeo.com/123456".to_string(),
             media_url: None,
@@ -13871,6 +13945,8 @@ fn unremove_many_reports_partial_failures_with_one_refresh() {
         detail: "Finished".to_string(),
         output_dir: String::new(),
         segments: None,
+        etag: String::new(),
+        last_modified: String::new(),
         video_source: None,
         started: false,
         public_only: false,
@@ -13920,6 +13996,8 @@ fn unremove_many_restores_collection_members_with_one_queue_refresh() {
             detail: "Finished".to_string(),
             output_dir: String::new(),
             segments: None,
+            etag: String::new(),
+            last_modified: String::new(),
             video_source: None,
             started: false,
             public_only: false,

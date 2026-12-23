@@ -71,8 +71,9 @@ pub(crate) enum EngineMsg {
     ManifestFallback(String),
     /// A transient native transfer failed; owner-marked staging remains resumable.
     ManifestRetryable(String),
-    /// A multi worker finished one piece; the UI thread records it for resume.
-    PieceDone(u64),
+    /// A multi worker finished these pieces; the UI thread records them for
+    /// resume. Batched per durable write instead of one message per piece.
+    PieceDone(Vec<u64>),
     /// Retry the segmented attempt's completed prefix. The acknowledgment is true
     /// only when the bitmap was cleared and a shorter-than-prefix destination was
     /// reset to zero, allowing the caller to continue with single-stream.

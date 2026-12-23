@@ -1,8 +1,8 @@
 use super::*;
 use crate::download_fetch::{
-    AttemptFail, FetchCtx, StartMode, accepts_content_range, backoff_delay, fetch_piece,
-    filename_from_content_disposition, has_holes, open_partial, rejects_unexpected_restart,
-    response_total, run_download, stamp_request, truncate_to_prefix,
+    AttemptFail, DestinationClaim, FetchCtx, StartMode, accepts_content_range, backoff_delay,
+    fetch_piece, filename_from_content_disposition, has_holes, open_partial,
+    rejects_unexpected_restart, response_total, run_download, stamp_request, truncate_to_prefix,
 };
 use crate::download_intake::{MAX_URL_LEN, normalize_url};
 use crate::download_net::{
@@ -589,6 +589,20 @@ fn persisted_id_claims_reject_zero_and_max() {
     );
     assert_eq!(manager.claim_id_in(Some(9), &[]), 9);
     assert_eq!(manager.next_id.get(), 10);
+}
+
+#[test]
+fn id_allocation_saturates_instead_of_overflowing() {
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    manager.next_id.set(u64::MAX - 1);
+    assert_eq!(manager.alloc_id(), u64::MAX - 1);
+    assert_eq!(manager.next_id.get(), u64::MAX);
+    assert_eq!(manager.alloc_id(), u64::MAX);
+    assert_eq!(
+        manager.next_id.get(),
+        u64::MAX,
+        "the allocator must not wrap back to 0"
+    );
 }
 
 #[test]
@@ -6637,6 +6651,62 @@ fn segments_init_persist_failure_fails_row_without_ack() {
 }
 
 #[test]
+fn truncate_prefix_persist_failure_restores_the_in_memory_bitmap() {
+    let (_q, _l) = test_locks();
+    let blocker = std::env::temp_dir().join(format!(
+        "grab-q-blocker-truncate-{:?}.json",
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&blocker);
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    // SAFETY: test setup runs before any test thread spawns.
+    unsafe { std::env::set_var("GRAB_QUEUE_FILE", blocker.join("queue.json")) };
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 921_900 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/big.bin", "big.bin", "/tmp/dl");
+    item.set_status(DownloadStatus::Paused);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+    let mut st = SegmentState::new(4 * PIECE_MIN);
+    st.mark(0);
+    st.mark(2);
+    manager.segment_state.borrow_mut().insert(id, st);
+
+    let owned = std::env::temp_dir().join(format!("grab-truncate-owner-{id}"));
+    std::fs::write(&owned, b"x").unwrap();
+    let expected = crate::runtime::tokio_rt()
+        .block_on(DestinationClaim::capture(&owned))
+        .expect("capture destination")
+        .identity()
+        .expect("claimed identity");
+    let _ = std::fs::remove_file(&owned);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    let (ack_tx, mut ack_rx) = tokio::sync::oneshot::channel();
+    tx.send(EngineMsg::TruncatePrefix { expected, ack: ack_tx })
+        .expect("send truncate");
+    drop(tx);
+    drain_engine(&manager, id);
+
+    let bitmap = manager
+        .segment_state
+        .borrow()
+        .get(&id)
+        .map(|st| st.done.clone())
+        .expect("bitmap kept");
+    assert!(
+        bitmap[2],
+        "a failed persist must roll the in-memory bitmap back: {bitmap:?}"
+    );
+    assert!(
+        matches!(ack_rx.try_recv(), Ok(Ok(false))),
+        "no truncate may proceed without a durable bitmap"
+    );
+    let _ = std::fs::remove_file(&blocker);
+}
+
+#[test]
 fn bitmap_persists_across_managers() {
     let _lock = lock_queue_file();
     let qf = test_queue_file("segpersist");
@@ -9245,7 +9315,19 @@ fn clear_finished_drops_only_done() {
         DownloadStatus::Failed,
     );
     assert_eq!(m.finished_count(), 2);
+    // Session-only per-row state that must be released with the rows.
+    m.gates.borrow_mut().insert(1, crate::video::AttemptGate::new());
+    m.started.borrow_mut().insert(1);
+    m.started.borrow_mut().insert(3);
     assert_eq!(m.clear_finished(), 2);
+    assert!(
+        !m.gates.borrow().contains_key(&1) && !m.started.borrow().contains(&1),
+        "clearing a finished row must release its gate and started mark"
+    );
+    assert!(
+        m.started.borrow().contains(&3),
+        "live rows keep their started marks"
+    );
     assert_eq!(m.finished_count(), 0);
     assert_eq!(m.store().n_items(), 2);
     // The persisted queue carries only the survivors.

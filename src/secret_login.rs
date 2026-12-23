@@ -192,13 +192,14 @@ async fn forget_for_key(key: &str, username: &str) {
             keep.push(current);
         }
     }
+    let mut restore_failed = false;
     for login in &keep {
-        store(key, login).await;
+        restore_failed |= !store(key, login).await;
     }
-    if !keep.is_empty() && lookup_key(key).await.is_none() {
-        // The collect-clear-restore above is not atomic: if every re-store
-        // failed, the survivors are gone from the keyring. Surface it at
-        // warn rather than losing them silently.
+    if restore_failed {
+        // The collect-clear-restore above is not atomic: if a re-store
+        // failed, that survivor is gone from the keyring. Surface it at
+        // warn rather than losing it silently.
         tracing::warn!(
             key,
             kept = keep.len(),

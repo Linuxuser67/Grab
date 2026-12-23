@@ -9,7 +9,12 @@ fn stateless_hello_challenge_validates_mac_and_clock_window() {
     let nonce = "00112233445566778899aabbccddeeff";
     let make_challenge = |timestamp_ms: u64| {
         let payload = format!("{timestamp_ms}.{nonce}");
-        format!("{payload}.{}", pairing.hello_challenge_mac(&payload))
+        format!(
+            "{payload}.{}",
+            pairing
+                .hello_challenge_mac(&payload)
+                .expect("HMAC accepts any key length")
+        )
     };
 
     assert!(pairing.verify_hello_challenge(&make_challenge(now_ms), now_ms));
@@ -139,7 +144,9 @@ async fn start_with_limits(
 
 /// `X-Grab-Token` value signed for the supplied request context.
 fn token_with_context(body: &str, context: &[u8]) -> String {
-    let mac = Pairing::from_secret(TEST_SECRET).mac(context, body.as_bytes());
+    let mac = Pairing::from_secret(TEST_SECRET)
+        .mac(context, body.as_bytes())
+        .expect("HMAC accepts any key length");
     hex_encode(&mac.finalize().into_bytes())
 }
 
@@ -282,7 +289,12 @@ async fn stateless_hello_challenge_is_valid_and_reusable_with_distinct_add_nonce
         serde_json::from_str(response_body(&hello)).expect("Hello response JSON");
     let challenge = hello_json["challenge"].as_str().expect("challenge");
     let proof = hello_json["proof"].as_str().expect("proof");
-    assert_eq!(proof, Pairing::from_secret(TEST_SECRET).proof(challenge));
+    assert_eq!(
+        proof,
+        Pairing::from_secret(TEST_SECRET)
+            .proof(challenge)
+            .expect("HMAC accepts any key length")
+    );
     let fields: Vec<_> = challenge.split('.').collect();
     assert_eq!(fields.len(), 3, "challenge has timestamp, nonce and MAC");
     assert!(fields[0].bytes().all(|byte| byte.is_ascii_digit()));
@@ -429,7 +441,42 @@ async fn add_with_invalid_hello_challenge_requires_confirmation() {
     );
 }
 
-// Stateless Hello challenges do not use process-global cache or rate-limiter state.
+// Stateless Hello challenges do not use the process-global replay cache.
+
+#[test]
+fn hello_rate_limiter_bounds_the_unauthenticated_oracle() {
+    let _guard = exclusive_blocking();
+    for _ in 0..HELLO_BURST as usize {
+        reserve_hello_rate_token().expect("burst hello token");
+    }
+    assert_eq!(
+        reserve_hello_rate_token(),
+        Err(StatusCode::TOO_MANY_REQUESTS),
+        "a flood past the burst must be refused before any HMAC runs"
+    );
+}
+
+#[tokio::test]
+async fn hello_refuses_requests_when_the_rate_bucket_is_empty() {
+    let _guard = exclusive().await;
+    let srv = start(4).await;
+    let host = format!("127.0.0.1:{}", srv.port);
+    {
+        let mut limiter = HELLO_RATE_LIMITER.lock().unwrap();
+        limiter.tokens = 0.0;
+        // A future stamp makes refill zero (saturating), so the 429 is
+        // deterministic rather than racing the refill rate.
+        limiter.updated_at = Instant::now() + Duration::from_secs(3600);
+    }
+    let nonce = format!("{:032x}", fresh_test_nonce());
+    let headers = [
+        ("Host", host.as_str()),
+        ("X-Grab-Client-Nonce", nonce.as_str()),
+    ];
+    let response = request_to(srv.port, "GET", "/hello", &headers, "").await;
+    assert_eq!(status(&response), "429", "{response}");
+    *HELLO_RATE_LIMITER.lock().unwrap() = TokenBucket::new(HELLO_BURST);
+}
 
 #[tokio::test]
 async fn hls_inspection_refuses_requests_over_the_concurrency_limit() {
@@ -1903,6 +1950,40 @@ fn cookieless_suppression_ignores_hosts_without_a_staged_jar() {
 }
 
 #[test]
+fn handoff_store_repair_rebuilds_suppression_order_deterministically() {
+    let _guard = exclusive_blocking();
+    let mut store = HandoffStore::default();
+    let now = Instant::now();
+    // Distinct cutoffs, inserted in an order unrelated to them.
+    for (index, host) in ["c.example", "a.example", "b.example"].iter().enumerate() {
+        store.suppressed_hosts.insert(
+            (*host).to_string(),
+            SuppressedHost {
+                at: now + Duration::from_millis(index as u64),
+                approved_at: None,
+                pending: Vec::new(),
+            },
+        );
+    }
+    // A stale entry and a duplicate are dropped by the repair.
+    store.suppressed_order.push_back("gone.example".to_string());
+    store.suppressed_order.push_back("b.example".to_string());
+
+    repair_handoff_store(&mut store);
+    let expected: VecDeque<String> = ["b.example", "c.example", "a.example"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        store.suppressed_order, expected,
+        "recovery must append in cutoff order, not hash order"
+    );
+
+    repair_handoff_store(&mut store);
+    assert_eq!(store.suppressed_order, expected, "repair must be idempotent");
+}
+
+#[test]
 fn handoff_host_fallback_returns_newest_entry() {
     let _g = exclusive_blocking();
     // Stage two different URLs on the same host; the newer one must win
@@ -2081,10 +2162,12 @@ async fn hello_proves_knowledge_of_the_secret_with_a_server_issued_challenge() {
     let challenge = json["challenge"].as_str().expect("challenge");
     let proof = json["proof"].as_str().expect("proof");
     let pairing = Pairing::from_secret(TEST_SECRET);
-    assert_eq!(proof, pairing.proof(challenge));
+    assert_eq!(proof, pairing.proof(challenge).expect("HMAC accepts any key length"));
     assert_ne!(
         proof,
-        Pairing::from_secret([9; SECRET_LEN]).proof(challenge),
+        Pairing::from_secret([9; SECRET_LEN])
+            .proof(challenge)
+            .expect("HMAC accepts any key length"),
         "a different secret cannot prove the listener identity"
     );
 }
@@ -2191,6 +2274,7 @@ async fn wrong_or_unverifiable_token_falls_back_to_confirmation() {
     let wrong_secret = hex_encode(
         &Pairing::from_secret([9; SECRET_LEN])
             .mac(CLIENT_CONTEXT, BODY.as_bytes())
+            .expect("HMAC accepts any key length")
             .finalize()
             .into_bytes(),
     );

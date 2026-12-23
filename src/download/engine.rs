@@ -924,9 +924,11 @@ impl DownloadManager {
                         this.pump_segments_init(&item, id, &mut st, total, ack)
                             .await
                     }
-                    EngineMsg::PieceDone(idx) => {
+                    EngineMsg::PieceDone(pieces) => {
                         if let Some(st) = this.segment_state.borrow_mut().get_mut(&id) {
-                            st.mark(idx);
+                            for idx in pieces {
+                                st.mark(idx);
+                            }
                         }
                         PumpStep::Next
                     }
@@ -1947,17 +1949,27 @@ impl DownloadManager {
         let weak = Rc::downgrade(&this);
         // Commit the matching bitmap first: Undo/retry during the worker must never see a
         // prefix-truncated file paired with bits beyond the first gap.
-        let state = {
+        let (state, previous) = {
             let mut states = this.segment_state.borrow_mut();
-            states.get_mut(&id).map(|st| {
-                st.forget_beyond_prefix();
-                st.clone()
-            })
+            match states.get_mut(&id) {
+                Some(st) => {
+                    let previous = st.clone();
+                    st.forget_beyond_prefix();
+                    (Some(st.clone()), Some(previous))
+                }
+                None => (None, None),
+            }
         };
         if let Some(state) = state {
             if !this.persist_queue_sync() {
-                // Bitmap not durable: do not truncate against it. The
-                // segmented attempt continues with its intact bitmap.
+                // Bitmap not durable: roll the in-memory copy back and do not
+                // truncate against it. The segmented attempt keeps its
+                // intact bitmap.
+                if let Some(previous) = previous
+                    && let Some(st) = this.segment_state.borrow_mut().get_mut(&id)
+                {
+                    *st = previous;
+                }
                 let _ = ack.send(Ok(false));
                 return PumpStep::Next;
             }

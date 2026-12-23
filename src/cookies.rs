@@ -66,7 +66,7 @@ fn parse_netscape_line(line: &str) -> Option<(String, String)> {
     let secure = fields.next()?.trim();
     let expiry = fields.next()?.trim();
     let name = fields.next()?.trim();
-    let value = fields.next()?.trim();
+    let value = fields.next()?;
     if domain.is_empty() || name.is_empty() {
         return None;
     }
@@ -79,7 +79,7 @@ fn parse_netscape_line(line: &str) -> Option<(String, String)> {
     if !path.is_empty() && !path.starts_with('/') {
         return None;
     }
-    if [name, path, value]
+    if [domain, name, path, value]
         .iter()
         .any(|field| field.chars().any(char::is_control))
     {
@@ -672,6 +672,15 @@ mod tests {
     }
 
     #[test]
+    fn netscape_preserves_whitespace_in_cookie_values() {
+        // Values are passed through verbatim: spaces can legitimately be
+        // part of a cookie value and must not be trimmed.
+        let line = "example.com\tFALSE\t/\tFALSE\t0\tsid\t a b ";
+        let (_, cookie) = parse_netscape_line(line).unwrap();
+        assert_eq!(cookie, "sid= a b ");
+    }
+
+    #[test]
     fn netscape_domain_keeps_domain() {
         // subdomain TRUE → Domain cookie: Domain attribute present.
         let line = ".example.com\tTRUE\t/\tFALSE\t1893456000\tsid\tabc123";
@@ -804,6 +813,7 @@ mod tests {
             "example.com\tFALSE\t/\tFALSE\t0\tsid\tabc\rdef",
             "example.com\tFALSE\t/\tFALSE\t0\tsi\u{1}d\tabc123",
             "example.com\tFALSE\t/\u{1}api\tFALSE\t0\tsid\tabc123",
+            "exam\u{1}ple.com\tFALSE\t/\tFALSE\t0\tsid\tabc123",
         ];
         for line in lines {
             assert!(

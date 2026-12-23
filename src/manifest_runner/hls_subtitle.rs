@@ -20,7 +20,9 @@ const MAX_WEBVTT_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
 const LIVE_SUBTITLE_SIDECAR_NAME: &str = "live.vtt";
 /// Journal recording which live playlist units were already appended.
 const LIVE_SUBTITLE_PROGRESS_NAME: &str = "live.vtt.progress";
-const LIVE_SUBTITLE_PROGRESS_VERSION: &str = "v1";
+const LIVE_SUBTITLE_PROGRESS_VERSION: &str = "v2";
+/// Earlier journals carry no last-cue digest but still describe the sidecar.
+const LIVE_SUBTITLE_PROGRESS_VERSION_V1: &str = "v1";
 const MAX_LIVE_SUBTITLE_PROGRESS_BYTES: u64 = 256;
 /// Progress sentinel: the rendition is not a pure WebVTT cue track, so the
 /// staged playlist stays the subtitle input and no sidecar is built.
@@ -82,6 +84,32 @@ fn timestamp_map_state_filename(resource_filename: &str) -> String {
         "resource-{}.sha256",
         sha256_hex(resource_filename.as_bytes())
     )
+}
+
+/// Lowercase hexadecimal for a digest written to the progress journal.
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
+/// Decode the 32-byte digest written by [`hex_encode`], rejecting anything else.
+fn decode_hex_32(text: &str) -> Option<[u8; 32]> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut digest = [0_u8; 32];
+    for (slot, pair) in digest.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        *slot = ((high << 4) | low) as u8;
+    }
+    Some(digest)
 }
 
 /// SHA-256 in lowercase hexadecimal without relying on formatting traits for
@@ -252,34 +280,39 @@ pub(super) fn live_sidecar_path(staging: &Path) -> PathBuf {
 /// `segments` counts staged playlist units (LL parts and gaps included) that
 /// were already accounted for, `sidecar_bytes` is the exact appended length,
 /// `timeline_ms` is the accumulated playlist clock used for cues from segments
-/// without an X-TIMESTAMP-MAP, and `timestamp_map_applied` records whether any
-/// cue was placed on the source clock.
+/// without an X-TIMESTAMP-MAP, `timestamp_map_applied` records whether any
+/// cue was placed on the source clock, and `last_cue` digests the timing and
+/// text of the last appended cue so a repeated spanning cue stays deduplicated
+/// across a resume.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct LiveSubtitleProgress {
     segments: usize,
     sidecar_bytes: u64,
     timeline_ms: i128,
     timestamp_map_applied: bool,
+    last_cue: Option<[u8; 32]>,
 }
 
 impl LiveSubtitleProgress {
     fn encode(self) -> String {
+        let last_cue = self
+            .last_cue
+            .map_or_else(|| "-".to_string(), |digest| hex_encode(&digest));
         format!(
-            "{} {} {} {} {}\n",
+            "{} {} {} {} {} {}\n",
             LIVE_SUBTITLE_PROGRESS_VERSION,
             self.segments,
             self.sidecar_bytes,
             self.timeline_ms,
             u8::from(self.timestamp_map_applied),
+            last_cue,
         )
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
         let text = std::str::from_utf8(bytes).ok()?.trim();
         let mut fields = text.split_whitespace();
-        if fields.next()? != LIVE_SUBTITLE_PROGRESS_VERSION {
-            return None;
-        }
+        let version = fields.next()?;
         let segments = fields.next()?.parse().ok()?;
         let sidecar_bytes = fields.next()?.parse().ok()?;
         let timeline_ms = fields.next()?.parse().ok()?;
@@ -288,11 +321,20 @@ impl LiveSubtitleProgress {
             "1" => true,
             _ => return None,
         };
+        let last_cue = match version {
+            LIVE_SUBTITLE_PROGRESS_VERSION_V1 => None,
+            LIVE_SUBTITLE_PROGRESS_VERSION => match fields.next()? {
+                "-" => None,
+                digest => Some(decode_hex_32(digest)?),
+            },
+            _ => return None,
+        };
         fields.next().is_none().then_some(Self {
             segments,
             sidecar_bytes,
             timeline_ms,
             timestamp_map_applied,
+            last_cue,
         })
     }
 }
@@ -555,8 +597,15 @@ impl LiveSubtitleSidecar {
                     None => shift_webvtt_cues(&contents, self.progress.timeline_ms)?,
                 };
             for cue in webvtt_cue_blocks(&normalized)? {
+                let digest = cue_block_digest(&cue);
+                if self.progress.last_cue == Some(digest) {
+                    // HLS repeats a cue in every segment it spans; the
+                    // previous copy is already in the sidecar.
+                    continue;
+                }
                 cues.push_str(&cue);
                 cues.push_str("\n\n");
+                self.progress.last_cue = Some(digest);
             }
             self.progress.timeline_ms = self.progress.timeline_ms.saturating_add(duration_ms);
         }
@@ -715,6 +764,30 @@ fn webvtt_cue_blocks(contents: &[u8]) -> Result<Vec<String>, ManifestRunError> {
     }
     push_webvtt_cue_block(&mut blocks, &mut block);
     Ok(blocks)
+}
+
+/// Timing and text of a cue block, without an optional cue identifier: HLS
+/// repeats a spanning cue verbatim, so equal keys are the same cue.
+fn cue_block_key(block: &str) -> &str {
+    let mut start = 0;
+    for line in block.split('\n') {
+        if line.contains("-->") {
+            return &block[start..];
+        }
+        start += line.len() + 1;
+    }
+    block
+}
+
+fn cue_block_digest(block: &str) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+
+    let digest = Sha256::digest(cue_block_key(block).as_bytes());
+    let mut bytes = [0_u8; 32];
+    for (slot, byte) in bytes.iter_mut().zip(digest) {
+        *slot = byte;
+    }
+    bytes
 }
 
 fn push_webvtt_cue_block(blocks: &mut Vec<String>, block: &mut Vec<&str>) {
@@ -1209,6 +1282,18 @@ caption.vtt
         .expect("stage WebVTT cue segment");
     }
 
+    /// A segment whose cue keeps the same source-clock timing in every copy.
+    async fn stage_mapped_cue_segment(directory: &Path, name: &str, cue: &str) {
+        tokio::fs::write(
+            directory.join(name),
+            format!(
+                "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n\n00:00:00.000 --> 00:00:02.000\n{cue}\n"
+            ),
+        )
+        .await
+        .expect("stage timestamp-mapped WebVTT cue segment");
+    }
+
     async fn sidecar_text(directory: &Path) -> String {
         tokio::fs::read_to_string(directory.join("live.vtt"))
             .await
@@ -1247,6 +1332,66 @@ caption.vtt
         assert!(text.starts_with("WEBVTT\n\n"));
         assert_eq!(occurrences(&text, "first"), 1);
         assert_eq!(occurrences(&text, "second"), 1);
+    }
+
+    #[tokio::test]
+    async fn cue_spanning_two_segments_is_appended_once() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        stage_mapped_cue_segment(directory.path(), "10.vtt", "spanning").await;
+        stage_mapped_cue_segment(directory.path(), "11.vtt", "spanning").await;
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        let playlist = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXTINF:2,\n11.vtt\n",
+        );
+        sidecar
+            .append_new_segments(&playlist)
+            .await
+            .expect("append a spanning cue");
+
+        let text = sidecar_text(directory.path()).await;
+        assert_eq!(
+            occurrences(&text, "spanning"),
+            1,
+            "HLS repeats a spanning cue in every segment it covers"
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_capture_does_not_duplicate_the_boundary_cue() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        stage_mapped_cue_segment(directory.path(), "10.vtt", "boundary").await;
+        stage_mapped_cue_segment(directory.path(), "11.vtt", "boundary").await;
+        let first = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n",
+        );
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        sidecar
+            .append_new_segments(&first)
+            .await
+            .expect("append the first segment");
+        drop(sidecar);
+
+        let mut restored = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore the capture journal");
+        let grown = cue_playlist(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXTINF:2,\n11.vtt\n",
+        );
+        restored
+            .append_new_segments(&grown)
+            .await
+            .expect("append after resume");
+
+        let text = sidecar_text(directory.path()).await;
+        assert_eq!(
+            occurrences(&text, "boundary"),
+            1,
+            "the journal must retain the last cue across a resume"
+        );
     }
 
     #[tokio::test]

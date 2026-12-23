@@ -1531,9 +1531,12 @@ async fn probe_first_hls_segment(
             if total_bytes > HLS_PROBE_MAX_TOTAL_BYTES {
                 return None;
             }
-            tokio::fs::write(temp_dir.path().join(segment_local_filename.as_str()), &bytes)
-                .await
-                .ok()?;
+            tokio::fs::write(
+                temp_dir.path().join(segment_local_filename.as_str()),
+                &bytes,
+            )
+            .await
+            .ok()?;
             segment_bytes = bytes.len();
             segment_complete = complete;
             if let Some(retried) = probe_hls_playlist(&playlist_path, deadline).await {

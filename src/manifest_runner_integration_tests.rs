@@ -6871,8 +6871,8 @@ fn assert_referer_sensitive_request_pair(requests: &[String]) {
     );
     assert_eq!(
         fixture_request_header(&requests[0], "origin"),
-        Some("http://api.redgifs.com"),
-        "primary request keeps source Origin"
+        None,
+        "primary request sends no Origin on a GET subresource"
     );
     assert_eq!(
         fixture_request_header(&requests[1], "referer"),

@@ -1664,6 +1664,10 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
 }
 
 /// Build source-page headers shared by native HTTP requests.
+///
+/// Only the Referer: a browser sends no Origin on a plain GET subresource
+/// (Origin is for CORS and non-GET requests), so attaching one would be a
+/// non-browser tell without any authentication value.
 pub(crate) fn source_context_headers(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> reqwest::header::HeaderMap {
@@ -1675,12 +1679,6 @@ pub(crate) fn source_context_headers(
     {
         value.set_sensitive(true);
         headers.insert(reqwest::header::REFERER, value);
-    }
-    if let Some(mut value) = crate::referrer::http_origin_for_target(referer_context)
-        .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
-    {
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::ORIGIN, value);
     }
     headers
 }

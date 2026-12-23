@@ -37,8 +37,9 @@ pub(crate) enum EngineMsg {
     Progress {
         downloaded: u64,
         total: Option<u64>,
-        /// Completed/planned resources when the byte total is unknown but
-        /// the presentation is finite (manifest VOD).
+        /// Completed/planned resources for a finite manifest presentation.
+        /// Accompanied by a total, it marks that total as an estimate (exact
+        /// totals never carry a pair); counts still feed the block map.
         resources: Option<(u64, u64)>,
         /// Torrent upload counters (HTTP sends zeros).
         uploaded: u64,

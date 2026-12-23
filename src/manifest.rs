@@ -418,6 +418,9 @@ pub(crate) struct HlsPlan {
     /// Highest `EXT-X-BITRATE` (kbps) the source declared, kept because the
     /// localized journal drops per-segment bitrate.
     pub(crate) declared_bitrate_kbps: Option<u64>,
+    /// `BANDWIDTH` of the selected master variant, when this plan came from a
+    /// multivariant playlist. Used only to estimate a finite download's size.
+    pub(crate) variant_bandwidth_bps: Option<u64>,
 }
 
 impl HlsPlan {
@@ -529,6 +532,7 @@ impl HlsPlan {
             media_probe: None,
             encrypted_init_maps: Vec::new().into_boxed_slice(),
             declared_bitrate_kbps: None,
+            variant_bandwidth_bps: None,
             chapters: Vec::new().into_boxed_slice(),
         })
     }
@@ -5303,6 +5307,7 @@ fn build_hls_plan(
         media_probe: None,
         encrypted_init_maps: encrypted_init_maps.into_boxed_slice(),
         declared_bitrate_kbps: None,
+        variant_bandwidth_bps: None,
         chapters: Vec::new().into_boxed_slice(),
     })
 }

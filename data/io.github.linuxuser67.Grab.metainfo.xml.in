@@ -58,6 +58,18 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.15" type="development" date="2026-12-23">
+      <description>
+        <ul>
+          <li>Finite HLS and DASH downloads now show an estimated byte total (from declared segment durations and bitrate or representation bandwidth), so their rows get the usual percentage, downloaded/estimated amounts and ETA; live rows stay indeterminate.</li>
+          <li>Download robustness fixes from a full code review: Undo keeps the resume validators, terminal spawn failures are persisted, an unknown-length 200 is no longer accepted as complete, an unauthenticated local request can no longer suppress staged cookies, the session validator is replaced after an accepted 200 restart, an ignored-Range 200 falls back instead of failing as changed, discard waits for a stopping worker and its rollbacks, and cancel/pause supersedes the stopped attempt.</li>
+          <li>Queue restore is hardened: restored collections are bounded while deserializing, the legacy gallery page URL must match the validated row URL, and gallery deletion refuses symlinks and non-directories instead of following them.</li>
+          <li>More review hardening: Retry-After is honoured for 429/503, server-capped 206 ranges are continued, short secrets are no longer over-redacted, secrets are zeroized, /hello is rate-limited, PieceDone messages are batched, and cookie/resolution/allocation edge cases are fixed.</li>
+          <li>HLS subtitle playlists from the browser handoff are accepted: bounded per-segment concatenation into one WebVTT sidecar with cue dedupe and identity AES-128 support.</li>
+          <li>More file types get their own symbolic icons (flatpak, AppImage, deb/rpm/apk, iso, text, ebook, executable, disk image) using Adwaita glyphs that exist; the Advanced preferences page drops its group descriptions and the extension install buttons use the normal button style.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.14" type="development" date="2026-12-23">
       <description>
         <ul>

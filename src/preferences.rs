@@ -338,6 +338,22 @@ pub fn show(
     dialog.present(Some(parent));
 }
 
+/// Browser extension install links as (button label, URL). Chromium browsers
+/// have no Chrome Web Store listing yet, so they install from the releases.
+/// Labels are translated here so xgettext can extract the literals.
+fn extension_links() -> [(String, &'static str); 2] {
+    [
+        (
+            gettext("Firefox"),
+            "https://addons.mozilla.org/en-US/firefox/addon/grab-extension/",
+        ),
+        (
+            gettext("Chromium"),
+            "https://github.com/Linuxuser67/Grab-browser-extension/releases/latest",
+        ),
+    ]
+}
+
 fn downloads_page(
     parent: &impl gtk4::glib::object::IsA<gtk4::Widget>,
     settings: &crate::settings::AppSettings,
@@ -507,8 +523,36 @@ fn downloads_page(
     page.add(&sched_group);
     page.add(&power_group);
     page.add(&notif_group);
-    // Pairing code for the browser extension: without it the extension sends
-    // links only, never cookies (see extension_server).
+    // Browser extension: install links always, and the pairing code (without
+    // which the extension sends links only, never cookies) when available
+    // (see extension_server).
+    let ext_group = adw::PreferencesGroup::builder()
+        .title(gettext("Browser extension"))
+        .build();
+    // The install row is a plain label: only the flat buttons act, and each URL
+    // goes to the system browser.
+    let install_row = adw::ActionRow::builder()
+        .title(gettext("Browser Extension"))
+        .subtitle(gettext("Send links and cookies from your browser"))
+        .activatable(false)
+        .build();
+    let install_buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    for (label, url) in extension_links() {
+        let button = gtk4::Button::builder()
+            .label(label.as_str())
+            .css_classes(["flat"])
+            .halign(gtk4::Align::Start)
+            .valign(gtk4::Align::Center)
+            .build();
+        button.update_property(&[gtk4::accessible::Property::Label(&label)]);
+        button.connect_clicked(move |button| {
+            let root = button.root().and_downcast::<gtk4::Window>();
+            gtk4::UriLauncher::new(url).launch(root.as_ref(), gio::Cancellable::NONE, |_| {});
+        });
+        install_buttons.append(&button);
+    }
+    install_row.add_suffix(&install_buttons);
+    ext_group.add(&install_row);
     if let (Some(pairing), Some(pairing_path)) = (
         crate::extension_server::pairing(),
         crate::extension_server::pairing_path(),
@@ -522,10 +566,7 @@ fn downloads_page(
                 "Enter this code in the extension's settings. Without it the extension sends links only, never cookies.",
             )
         };
-        let ext_group = adw::PreferencesGroup::builder()
-            .title(gettext("Browser extension"))
-            .description(pairing_description)
-            .build();
+        ext_group.set_description(Some(&pairing_description));
         let code_row = adw::ActionRow::builder()
             .title(gettext("Pairing code"))
             .subtitle(pairing.code())
@@ -609,8 +650,8 @@ fn downloads_page(
         code_row.add_suffix(&copy_btn);
         code_row.add_suffix(&regen_btn);
         ext_group.add(&code_row);
-        advanced_page.add(&ext_group);
     }
+    advanced_page.add(&ext_group);
     page
 }
 
@@ -1575,5 +1616,39 @@ mod update_check_proxied_tests {
             "a failed manual-proxy resolution must skip loudly, not contact upstreams directly"
         );
         assert!(!update_check_proxied(Ok(None)), "direct mode still checks");
+    }
+}
+
+#[cfg(test)]
+mod extension_links_tests {
+    use super::extension_links;
+    use gettextrs::gettext;
+
+    #[test]
+    fn firefox_button_opens_mozilla_addons() {
+        let links = extension_links();
+        assert_eq!(links[0].0, gettext("Firefox"), "Firefox button label");
+        assert_eq!(
+            links[0].1, "https://addons.mozilla.org/en-US/firefox/addon/grab-extension/",
+            "Firefox installs from Mozilla Add-ons"
+        );
+    }
+
+    #[test]
+    fn chromium_button_opens_latest_release() {
+        let links = extension_links();
+        assert_eq!(links[1].0, gettext("Chromium"), "Chromium button label");
+        assert_eq!(
+            links[1].1, "https://github.com/Linuxuser67/Grab-browser-extension/releases/latest",
+            "Chromium browsers install from GitHub releases"
+        );
+    }
+
+    #[test]
+    fn labels_and_urls_are_present() {
+        for (label, url) in extension_links() {
+            assert!(!label.is_empty(), "every install button needs a label");
+            assert!(url.starts_with("https://"), "{url} must use https");
+        }
     }
 }

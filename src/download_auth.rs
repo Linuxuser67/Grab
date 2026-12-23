@@ -419,6 +419,11 @@ pub fn gallery_config_args(path: Option<&std::path::Path>) -> Vec<String> {
     }
 }
 
+/// Shortest secret variant worth redacting. A shorter string occurs inside
+/// ordinary words, so a blind replace would corrupt unrelated text without
+/// meaningfully protecting a weak password.
+const MIN_SCRUB_LEN: usize = 8;
+
 /// Replace any occurrence of the known password in surfaced backend text,
 /// including its common uppercase percent-encoded form (the shape a
 /// credentialed URL in backend stderr would take).
@@ -448,6 +453,7 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     ];
     variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
     variants.dedup();
+    variants.retain(|variant| variant.len() >= MIN_SCRUB_LEN);
     variants.iter().fold(text.to_string(), |text, variant| {
         text.replace(variant.as_str(), "(redacted)")
     })
@@ -1134,11 +1140,22 @@ mod tests {
     #[test]
     fn scrub_secret_replaces_known_password() {
         assert_eq!(
-            scrub_secret("failed with s3cret in text", Some("s3cret")),
+            scrub_secret("failed with s3cret-pass in text", Some("s3cret-pass")),
             "failed with (redacted) in text"
         );
         assert_eq!(scrub_secret("s3cret", Some("")), "s3cret");
         assert_eq!(scrub_secret("s3cret", None), "s3cret");
+    }
+
+    #[test]
+    fn scrub_secret_leaves_unrelated_text_alone_for_a_short_password() {
+        // Short variants are skipped: "cat" is a substring of ordinary words,
+        // so redacting it everywhere would mangle the message.
+        assert_eq!(scrub_secret("the cat sat", Some("cat")), "the cat sat");
+        assert_eq!(
+            scrub_secret("concatenate the value", Some("cat")),
+            "concatenate the value"
+        );
     }
 
     #[test]

@@ -529,8 +529,7 @@ fn downloads_page(
     let ext_group = adw::PreferencesGroup::builder()
         .title(gettext("Browser extension"))
         .build();
-    // The install row is a plain label: only the flat buttons act, and each URL
-    // goes to the system browser.
+    // The install row is a plain label; each URL goes to the system browser.
     let install_row = adw::ActionRow::builder()
         .title(gettext("Browser Extension"))
         .subtitle(gettext("Send links and cookies from your browser"))
@@ -540,7 +539,6 @@ fn downloads_page(
     for (label, url) in extension_links() {
         let button = gtk4::Button::builder()
             .label(label.as_str())
-            .css_classes(["flat"])
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Center)
             .build();

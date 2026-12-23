@@ -64,6 +64,43 @@ fn take_first_err(first_err: &Mutex<Option<String>>) -> String {
         .unwrap_or_else(|| gettext("Download interrupted"))
 }
 
+/// Replaceable If-Range session validator. A full 200 restart is a new
+/// transfer generation, so its accepted validator must be able to replace
+/// the previous object's value; `set_if_empty` keeps concurrent 206 workers
+/// first-wins within one generation.
+#[derive(Default)]
+pub(crate) struct SessionValidator(std::sync::RwLock<Option<String>>);
+
+impl SessionValidator {
+    pub(crate) fn get(&self) -> Option<String> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replace the validator (a new transfer generation).
+    pub(crate) fn set(&self, value: String) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+    }
+
+    /// Bind only when empty; false when another worker bound first.
+    pub(crate) fn set_if_empty(&self, value: String) -> bool {
+        let mut slot = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(value);
+        true
+    }
+}
+
 /// Shared inputs for one download's engine task.
 pub(crate) struct FetchCtx {
     /// Manual-redirect client and its associated public-DNS policy.
@@ -87,8 +124,9 @@ pub(crate) struct FetchCtx {
     pub(crate) tx: tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     /// Session validator for If-Range: ETag preferred, Last-Modified fallback.
     /// Set from the stored validator (resume) or the first response (fresh).
-    /// All requests in the session use it; OnceLock ensures first-wins.
-    pub(crate) if_range: std::sync::Arc<std::sync::OnceLock<String>>,
+    /// All requests in the session use it; an accepted full 200 restart
+    /// replaces it for the new transfer generation.
+    pub(crate) if_range: std::sync::Arc<SessionValidator>,
 }
 
 impl FetchCtx {
@@ -431,7 +469,7 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
                             .map(|s| s.to_string())
                             .or_else(|| validator.last_modified.clone());
                         if let Some(v) = if_range_val {
-                            let _ = ctx.if_range.set(v);
+                            ctx.if_range.set(v);
                         }
                     }
                     if plan_pieces(total, connections).is_empty() {
@@ -1044,7 +1082,7 @@ async fn attempt_once(
             let (_, complete_etag, complete_last_modified) = response_validators(&resp);
             let match416 = ctx.if_range.get().map(|session| {
                 validator_match(
-                    session,
+                    &session,
                     complete_etag.as_deref(),
                     complete_last_modified.as_deref(),
                 )
@@ -1080,7 +1118,7 @@ async fn attempt_once(
                     already_complete = hresp.status().is_success()
                         && head_length == Some(start)
                         && ctx.if_range.get().is_none_or(|session| {
-                            validator_match(session, etag.as_deref(), last_modified.as_deref())
+                            validator_match(&session, etag.as_deref(), last_modified.as_deref())
                                 != ValidatorMatch::Changed
                         })
                         && claim.verify(&ctx.dest).await.is_ok()
@@ -1137,7 +1175,7 @@ async fn attempt_once(
             // A server may ignore If-Range and serve 206 for a changed object.
             // Without this check the response would be appended to bytes from
             // the old version, silently splicing two different files together.
-            if let Some(session) = session_validator {
+            if let Some(session) = session_validator.as_deref() {
                 let (_, etag, last_modified) = response_validators(&resp);
                 if validator_changed(session, etag.as_deref(), last_modified.as_deref()) {
                     return Err(AttemptFail::Changed(gettext("File changed on server")));
@@ -1174,8 +1212,15 @@ async fn attempt_once(
         if !if_range_matched {
             send_validator(&ctx.tx, &resp);
         }
-        if ctx.if_range.get().is_none() {
-            response_validator(&resp).map(|v| ctx.if_range.set(v));
+        if let Some(validator) = response_validator(&resp) {
+            if partial {
+                // One 206 generation binds first-wins across its workers.
+                ctx.if_range.set_if_empty(validator);
+            } else {
+                // An accepted full 200 is a new generation: replace the old
+                // object's validator so a later restart sends the current one.
+                ctx.if_range.set(validator);
+            }
         }
 
         let mut file = if partial {
@@ -2680,10 +2725,10 @@ pub(crate) async fn fetch_piece(
             .guarded_client
             .get(&ctx.url)
             .header("Range", format!("bytes={start}-{end}"));
-        // If-Range: a changed object returns 200 instead of 206, which the
-        // Content-Range check below turns into a Changed failure.
+        // If-Range: a changed object returns 200 instead of 206. A 200 whose
+        // validator still matches means the host ignored Range (handled below).
         let session_validator = ctx.if_range.get();
-        if let Some(v) = session_validator {
+        if let Some(v) = session_validator.as_deref() {
             builder = builder.header("If-Range", v);
         }
         let req = stamp_request(builder, &ctx.user_agent, ctx.referer_context());
@@ -2700,9 +2745,19 @@ pub(crate) async fn fetch_piece(
         // binding here would let a rejected response poison the session.
         if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             let code = resp.status().as_u16();
-            // If-Range mismatch: the object changed → fail terminally, never retry a dead version.
-            if code == 200 && session_validator.is_some() {
-                return Err(Changed(gettext("File changed on server")));
+            // If-Range mismatch: the object changed → fail terminally, never
+            // retry a dead version. A 200 whose validator still matches means
+            // the host ignored Range instead: fall back to a single stream.
+            if code == 200
+                && let Some(session) = session_validator.as_deref()
+            {
+                let (_, etag, last_modified) = response_validators(&resp);
+                if validator_match(session, etag.as_deref(), last_modified.as_deref())
+                    != ValidatorMatch::Unchanged
+                {
+                    return Err(Changed(gettext("File changed on server")));
+                }
+                return Err(Throttled(gettext("Server ignored range request")));
             }
             // Per-IP limits speak 403/429/503 (509 on some hosts): downgrade at once instead of burning retries.
             if matches!(code, 403 | 429 | 503) || code == 509 {
@@ -2716,7 +2771,11 @@ pub(crate) async fn fetch_piece(
         // anyway). Treat as Changed to avoid splicing versions.
         if let Some(session_validator) = ctx.if_range.get() {
             let (_, etag, last_modified) = response_validators(&resp);
-            if validator_changed(session_validator, etag.as_deref(), last_modified.as_deref()) {
+            if validator_changed(
+                &session_validator,
+                etag.as_deref(),
+                last_modified.as_deref(),
+            ) {
                 return Err(Changed(gettext("File changed on server")));
             }
         }
@@ -2745,7 +2804,7 @@ pub(crate) async fn fetch_piece(
         if ctx.if_range.get().is_none() {
             match response_validator(&resp) {
                 Some(validator) => {
-                    if ctx.if_range.set(validator).is_ok() {
+                    if ctx.if_range.set_if_empty(validator) {
                         send_validator(&ctx.tx, &resp);
                     }
                 }
@@ -2885,9 +2944,9 @@ const PIECE_TRIES: u32 = 3;
 mod destination_ownership_tests {
     use super::{
         AttemptFail, DestinationClaim, DestinationProblem, FetchCtx, FileIdentity,
-        PrefixTruncation, PrefixTruncationError, attempt_once, ensure_sized, finish_download,
-        reset_changed_destination, single_loop, truncate_open_file_to_zero, truncate_to_prefix,
-        truncate_to_prefix_owned, wait_for_fallback_ack,
+        PrefixTruncation, PrefixTruncationError, SessionValidator, attempt_once, ensure_sized,
+        finish_download, reset_changed_destination, single_loop, truncate_open_file_to_zero,
+        truncate_to_prefix, truncate_to_prefix_owned, wait_for_fallback_ack,
     };
     use crate::download_net::{DEFAULT_USER_AGENT, DownloadOptions};
     use crate::download_pieces::SegmentState;
@@ -2915,7 +2974,7 @@ mod destination_ownership_tests {
             referer: None,
             timeout: Duration::from_secs(3),
             tx,
-            if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+            if_range: std::sync::Arc::new(SessionValidator::default()),
         }
     }
 
@@ -3184,7 +3243,7 @@ mod destination_ownership_tests {
             destination.clone(),
             tx,
         );
-        let _ = context.if_range.set("\"client-etag-v1\"".to_string());
+        context.if_range.set("\"client-etag-v1\"".to_string());
         let mut claim = DestinationClaim::capture(&destination)
             .await
             .expect("capture owned partial");
@@ -3252,7 +3311,7 @@ mod destination_ownership_tests {
             destination.clone(),
             tx,
         );
-        let _ = context.if_range.set("\"client-etag-v1\"".to_string());
+        context.if_range.set("\"client-etag-v1\"".to_string());
         let mut claim = DestinationClaim::capture(&destination)
             .await
             .expect("capture owned partial");
@@ -3266,6 +3325,56 @@ mod destination_ownership_tests {
                 .expect("read destination"),
             b"newobject!",
             "a changed same-length object must be re-fetched, not accepted as already complete"
+        );
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn accepted_200_restart_replaces_the_session_validator() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept restart request");
+            read_request(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nETag: \"server-etag-v2\"\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnewobject!")
+                .await
+                .expect("write 200 response");
+        });
+
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+        tokio::fs::write(&destination, b"old-")
+            .await
+            .expect("write owned partial");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(
+            format!("http://{address}/download.bin"),
+            destination.clone(),
+            tx,
+        );
+        context.if_range.set("\"client-etag-v1\"".to_string());
+        let mut claim = DestinationClaim::capture(&destination)
+            .await
+            .expect("capture owned partial");
+
+        attempt_once(&context, None, &mut claim)
+            .await
+            .expect("a matching-length 200 restart is accepted");
+
+        let bound = context.if_range.get();
+        assert_eq!(
+            bound.as_deref(),
+            Some("\"server-etag-v2\""),
+            "the accepted 200's validator must replace the old session validator"
+        );
+        assert_eq!(
+            tokio::fs::read(&destination)
+                .await
+                .expect("read destination"),
+            b"newobject!"
         );
         server.await.expect("server task");
     }
@@ -3329,7 +3438,7 @@ mod destination_ownership_tests {
             destination.clone(),
             tx,
         );
-        let _ = context.if_range.set("\"client-etag-v1\"".to_string());
+        context.if_range.set("\"client-etag-v1\"".to_string());
         let mut claim = DestinationClaim::capture(&destination)
             .await
             .expect("capture owned partial");
@@ -3597,9 +3706,9 @@ mod destination_ownership_tests {
 
 #[cfg(test)]
 mod signed_query_fresh_download_tests {
-    use super::{FetchCtx, StartMode, query_looks_one_shot, run_download};
+    use super::{FetchCtx, SessionValidator, StartMode, query_looks_one_shot, run_download};
     use crate::download_net::DownloadOptions;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -3780,7 +3889,7 @@ mod signed_query_fresh_download_tests {
             referer: None,
             timeout: Duration::from_secs(3),
             tx,
-            if_range: Arc::new(OnceLock::new()),
+            if_range: Arc::new(SessionValidator::default()),
         };
 
         run_download(ctx, 4, StartMode::Fresh).await;

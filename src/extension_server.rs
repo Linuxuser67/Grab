@@ -2630,8 +2630,9 @@ async fn handle_add(
     // Stage before queuing: the GTK side may start a probe the moment the
     // handoff is received, and every probe leg looks the cookies up by URL.
     // An authenticated handoff with no usable cookies discards the stale
-    // exact entry, and every cookieless handoff suppresses older same-host
-    // jars so the fallback cannot resurrect an earlier browser session.
+    // exact entry, and authenticated cookieless handoffs suppress older
+    // same-host jars so the fallback cannot resurrect an earlier browser
+    // session. Unauthenticated requests never influence that resolution.
     let (mut staged_path, accepted_cookie_count) = if authenticated {
         match stage_handoff_cookies(&req.url, &req.cookies).await {
             Some((staged_file, accepted)) => {
@@ -2668,7 +2669,10 @@ async fn handle_add(
         handoff.captions.clear();
         handoff.manifest_hint = None;
     }
-    let mut suppression = if staged_path.is_none() {
+    // Only a request whose pairing was verified may suppress older same-host
+    // jars: an unauthenticated POST is just a local process asking for a
+    // download and must not influence which browser cookies resolve.
+    let mut suppression = if handoff.authenticated && staged_path.is_none() {
         suppress_handoff_host_at(&req.url, request_instant)
     } else {
         None

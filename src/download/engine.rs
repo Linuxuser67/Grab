@@ -5,7 +5,7 @@ use super::{
     format_gettext_template,
 };
 use crate::download_fetch::{
-    FetchCtx, PrefixTruncation, PrefixTruncationError, StartMode, run_download,
+    FetchCtx, PrefixTruncation, PrefixTruncationError, SessionValidator, StartMode, run_download,
     truncate_open_file_to_zero_owned, truncate_to_prefix_owned,
 };
 use crate::download_net::DownloadOptions;
@@ -207,6 +207,10 @@ impl DownloadManager {
         self.discards
             .borrow_mut()
             .retain(|_, pending| !pending.finalizer.is_finished());
+        // Same for reapers whose aborted worker has finished.
+        self.stopping_reapers
+            .borrow_mut()
+            .retain(|_, reaper| !reaper.is_finished());
         while self.running_slot_ids().len() + self.preparing.borrow().len() < self.max_concurrent()
         {
             let stopping = self
@@ -570,7 +574,7 @@ impl DownloadManager {
             handoff_captions: item.handoff_captions(),
             opts,
             if_range: {
-                let lock = std::sync::Arc::new(std::sync::OnceLock::new());
+                let lock = std::sync::Arc::new(SessionValidator::default());
                 let etag = item.etag();
                 // If-Range requires a strong validator: weak ETags (W/"…")
                 // never match, so skip them and fall back to Last-Modified.
@@ -583,7 +587,7 @@ impl DownloadManager {
                     (!lm.is_empty()).then(|| lm.to_string())
                 };
                 if let Some(v) = validator {
-                    let _ = lock.set(v);
+                    lock.set(v);
                 }
                 lock
             },
@@ -1993,10 +1997,10 @@ impl DownloadManager {
                     if !this.persist_queue_sync() {
                         this.release_dest(&path);
                         let detail = gettext("Could not persist download queue");
-                        item.set_detail(detail.clone());
-                        item.set_status(DownloadStatus::Failed);
-                        this.torrent_pieces.borrow_mut().remove(&id);
-                        this.notify_finished(item, Err(detail));
+                        if mark_attempt_failed(item, &detail) {
+                            this.torrent_pieces.borrow_mut().remove(&id);
+                            this.notify_finished(item, Err(detail));
+                        }
                         st.done = true;
                         return PumpStep::Stop;
                     }
@@ -2120,10 +2124,10 @@ impl DownloadManager {
                     this.segment_state.borrow_mut().remove(&id);
                     if !this.persist_queue_sync() {
                         let detail = gettext("Could not persist download queue");
-                        item.set_detail(detail.clone());
-                        item.set_status(DownloadStatus::Failed);
-                        this.torrent_pieces.borrow_mut().remove(&id);
-                        this.notify_finished(item, Err(detail));
+                        if mark_attempt_failed(item, &detail) {
+                            this.torrent_pieces.borrow_mut().remove(&id);
+                            this.notify_finished(item, Err(detail));
+                        }
                         st.done = true;
                         return PumpStep::Stop;
                     }
@@ -2136,10 +2140,10 @@ impl DownloadManager {
                     if !this.persist_queue_sync() {
                         this.release_dest(&path);
                         let detail = gettext("Could not persist download queue");
-                        item.set_detail(detail.clone());
-                        item.set_status(DownloadStatus::Failed);
-                        this.torrent_pieces.borrow_mut().remove(&id);
-                        this.notify_finished(item, Err(detail));
+                        if mark_attempt_failed(item, &detail) {
+                            this.torrent_pieces.borrow_mut().remove(&id);
+                            this.notify_finished(item, Err(detail));
+                        }
                         st.done = true;
                         return PumpStep::Stop;
                     }
@@ -2180,10 +2184,10 @@ impl DownloadManager {
                                 "Could not reset unsafe segmented file before single-stream fallback: {error}",
                             )
                             .replace("{error}", &error.to_string());
-                            item.set_detail(detail.clone());
-                            item.set_status(DownloadStatus::Failed);
-                            this.torrent_pieces.borrow_mut().remove(&id);
-                            this.notify_finished(item, Err(detail));
+                            if mark_attempt_failed(item, &detail) {
+                                this.torrent_pieces.borrow_mut().remove(&id);
+                                this.notify_finished(item, Err(detail));
+                            }
                             st.done = true;
                             // Leave ack unsent: the worker stops instead of
                             // writing to an unreset partial. The existing path
@@ -2201,10 +2205,10 @@ impl DownloadManager {
                             let detail = gettext(
                                 "Segmented-file zero-reset worker failed before single-stream fallback",
                             );
-                            item.set_detail(detail.clone());
-                            item.set_status(DownloadStatus::Failed);
-                            this.torrent_pieces.borrow_mut().remove(&id);
-                            this.notify_finished(item, Err(detail));
+                            if mark_attempt_failed(item, &detail) {
+                                this.torrent_pieces.borrow_mut().remove(&id);
+                                this.notify_finished(item, Err(detail));
+                            }
                             st.done = true;
                             return PumpStep::Stop;
                         }
@@ -2229,10 +2233,10 @@ impl DownloadManager {
                         "Could not truncate segmented file before single-stream fallback: {error}",
                     )
                     .replace("{error}", &error.to_string());
-                    item.set_detail(detail.clone());
-                    item.set_status(DownloadStatus::Failed);
-                    this.torrent_pieces.borrow_mut().remove(&id);
-                    this.notify_finished(item, Err(detail));
+                    if mark_attempt_failed(item, &detail) {
+                        this.torrent_pieces.borrow_mut().remove(&id);
+                        this.notify_finished(item, Err(detail));
+                    }
                     st.done = true;
                     return PumpStep::Stop;
                 }
@@ -2249,10 +2253,10 @@ impl DownloadManager {
                     let detail = gettext(
                         "Segmented-file truncation worker failed before single-stream fallback",
                     );
-                    item.set_detail(detail.clone());
-                    item.set_status(DownloadStatus::Failed);
-                    this.torrent_pieces.borrow_mut().remove(&id);
-                    this.notify_finished(item, Err(detail));
+                    if mark_attempt_failed(item, &detail) {
+                        this.torrent_pieces.borrow_mut().remove(&id);
+                        this.notify_finished(item, Err(detail));
+                    }
                     st.done = true;
                     return PumpStep::Stop;
                 }
@@ -2261,10 +2265,10 @@ impl DownloadManager {
             this.segment_state.borrow_mut().remove(&id);
             if !this.persist_queue_sync() {
                 let detail = gettext("Could not persist download queue");
-                item.set_detail(detail.clone());
-                item.set_status(DownloadStatus::Failed);
-                this.torrent_pieces.borrow_mut().remove(&id);
-                this.notify_finished(item, Err(detail));
+                if mark_attempt_failed(item, &detail) {
+                    this.torrent_pieces.borrow_mut().remove(&id);
+                    this.notify_finished(item, Err(detail));
+                }
                 st.done = true;
                 return PumpStep::Stop;
             }

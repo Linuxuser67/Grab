@@ -1,8 +1,8 @@
 use super::*;
 use crate::download_fetch::{
-    AttemptFail, FetchCtx, StartMode, accepts_content_range, backoff_delay, fetch_piece,
-    filename_from_content_disposition, has_holes, open_partial, rejects_unexpected_restart,
-    response_total, run_download, stamp_request, truncate_to_prefix,
+    AttemptFail, FetchCtx, SessionValidator, StartMode, accepts_content_range, backoff_delay,
+    fetch_piece, filename_from_content_disposition, has_holes, open_partial,
+    rejects_unexpected_restart, response_total, run_download, stamp_request, truncate_to_prefix,
 };
 use crate::download_intake::{MAX_URL_LEN, normalize_url};
 use crate::download_net::{
@@ -4902,6 +4902,76 @@ fn pump_fallback_single_io_failure_reports_the_real_error() {
 }
 
 #[test]
+fn fallback_single_io_failure_keeps_a_cancelled_row_cancelled() {
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("fallback-cancelled-detail");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let dest = std::env::temp_dir().join(format!("grab-fallback-cancelled-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::create_dir_all(&dest).unwrap();
+    let file = dest.join("big.bin");
+    let mut state = SegmentState::new(4 * PIECE_MIN);
+    state.mark(0);
+    let prefix = state.prefix_len();
+    std::fs::write(
+        &file,
+        vec![0xa5; usize::try_from(prefix + 4096).expect("file size fits usize")],
+    )
+    .unwrap();
+    let id = 921_800 + std::process::id() as u64;
+    let item = DownloadItem::new(
+        id,
+        "https://example.com/big.bin",
+        "big.bin",
+        &dest.to_string_lossy(),
+    );
+    // The user cancelled while the fallback worker was still running.
+    item.set_status(DownloadStatus::Cancelled);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+    manager.segment_state.borrow_mut().insert(id, state);
+    let expected = crate::runtime::tokio_rt().block_on(async {
+        crate::download_fetch::DestinationClaim::capture(&file)
+            .await
+            .expect("capture destination claim")
+            .identity()
+            .expect("claim has an inode")
+    });
+    // A FIFO at the destination makes the truncation worker's open fail
+    // with ENXIO (Io) even when tests run as root, unlike permission bits.
+    std::fs::remove_file(&file).unwrap();
+    let fifo_c = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).expect("fifo path");
+    // SAFETY: fifo_c is NUL-terminated and outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o644) }, 0);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    let (ack_tx, mut ack_rx) = tokio::sync::mpsc::channel(1);
+    tx.send(EngineMsg::FallbackSingle {
+        expected,
+        ack: ack_tx,
+    })
+    .expect("send fallback-single");
+    drain_engine(&manager, id);
+
+    assert_eq!(
+        item.status(),
+        DownloadStatus::Cancelled,
+        "a late worker failure must not overwrite the user's cancel"
+    );
+    assert!(
+        !item.detail().contains("truncate segmented file"),
+        "the cancelled row must keep its own detail, got: {}",
+        item.detail()
+    );
+    assert!(
+        ack_rx.try_recv().is_err(),
+        "no ack must be sent on truncation failure"
+    );
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
 fn fallback_single_without_segment_state_persist_failure_fails_without_ack() {
     let (_q, _l) = test_locks();
     // Queue file parent is a regular file: writes fail even as root.
@@ -5366,6 +5436,45 @@ fn pause_starts_next_queued() {
 }
 
 #[test]
+fn park_and_cancel_supersede_the_stopped_attempt_generation() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("stopped-attempt-epoch");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 921_550 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/a.bin", "a.bin", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 4);
+
+    // Parking a real worker invalidates that worker's pump.
+    let holder = tokio_rt().spawn(async {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    manager.running.borrow_mut().insert(id, holder);
+    manager.park(id);
+    assert_eq!(
+        manager.epoch.borrow().get(&id).copied(),
+        Some(5),
+        "park must supersede the pump of the stopped worker"
+    );
+
+    // Cancelling the restarted worker does the same.
+    item.set_status(DownloadStatus::Downloading);
+    manager.epoch.borrow_mut().insert(id, 9);
+    let holder = tokio_rt().spawn(async {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    manager.running.borrow_mut().insert(id, holder);
+    manager.cancel(id);
+    assert_eq!(
+        manager.epoch.borrow().get(&id).copied(),
+        Some(10),
+        "cancel must supersede the pump of the stopped worker"
+    );
+    drain_engine(&manager, id);
+}
+
+#[test]
 fn immediate_resume_waits_for_aborted_worker_to_exit() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("resume-after-abort");
@@ -5472,6 +5581,89 @@ fn immediate_resume_waits_for_aborted_worker_to_exit() {
         "the resumed row should start after the previous worker has exited"
     );
     drain_engine(&manager, 64);
+}
+
+#[test]
+fn finish_discard_waits_for_a_stopping_worker_and_its_rollbacks() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("discard-waits-stopping");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 424_242;
+
+    // Hold the aborted worker inside its destructor so the discard finalizer
+    // has something real to await.
+    struct BlockingDrop(std::sync::mpsc::Receiver<()>);
+    impl Drop for BlockingDrop {
+        fn drop(&mut self) {
+            // Returns when the test releases it, or when the sender is gone.
+            let _ = self.0.recv();
+        }
+    }
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder = tokio_rt().spawn(async move {
+        let _gate = BlockingDrop(release_rx);
+        started_tx.send(()).expect("signal worker start");
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    // Do not abort before the worker's first poll: an unpolled task drops
+    // without constructing its guard, so the finalizer would have nothing
+    // to wait for.
+    started_rx.recv().expect("worker started");
+    manager.running.borrow_mut().insert(id, holder);
+    assert!(
+        manager.stop_engine(id, crate::video::StopIntent::Finish),
+        "a non-live worker stops by abort"
+    );
+    assert!(
+        manager.stopping_reapers.borrow().contains_key(&id),
+        "the reaper must be retained for the discard finalizer"
+    );
+
+    let gate = AttemptGate::new();
+    let dest = std::env::temp_dir().join(format!("grab-discard-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::create_dir_all(&dest).unwrap();
+    let reserved = dest.join("file.bin");
+    manager.reserve_dest(&reserved);
+    manager.finish_discard(id, reserved.clone(), gate.clone());
+    let mut finalizer = manager
+        .discards
+        .borrow_mut()
+        .remove(&id)
+        .expect("finish_discard tracks its finalizer")
+        .finalizer;
+
+    // The still-dropping worker may not be outrun by the sweep.
+    assert!(
+        tokio_rt()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_millis(200), &mut finalizer).await
+            })
+            .is_err(),
+        "the finalizer must wait for the stopping worker"
+    );
+    // Register a rollback while the worker still holds the finalizer: once
+    // the worker is gone it must keep waiting for this filesystem work.
+    gate.begin_rollback();
+    release_tx.send(()).expect("release the stopping worker");
+    assert!(
+        tokio_rt()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_millis(200), &mut finalizer).await
+            })
+            .is_err(),
+        "the finalizer must still wait for the registered rollback"
+    );
+    gate.finish_rollback();
+    tokio_rt().block_on(finalizer).expect("finalizer completes");
+    assert!(
+        !manager.dest_reserved(&reserved),
+        "the finalizer releases the destination reservation"
+    );
+    quiesce(&glib::MainContext::default());
+    let _ = std::fs::remove_dir_all(&dest);
 }
 
 #[test]
@@ -6205,7 +6397,7 @@ fn piece_rejects_changed_file_version() {
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
-        if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+        if_range: std::sync::Arc::new(SessionValidator::default()),
     };
     let total = payload.len() as u64;
     // Bogus total: server Content-Range disagrees, must fail Changed at once.
@@ -6296,7 +6488,7 @@ fn piece_retries_the_redirect_target_that_rejected_the_range() {
         user_agent: "Grab-Test-UA".to_string(),
         timeout: Duration::from_secs(30),
         tx,
-        if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+        if_range: std::sync::Arc::new(SessionValidator::default()),
     };
 
     let piece = tokio_rt()
@@ -6386,8 +6578,8 @@ fn piece_retries_a_rejected_range_with_a_browser_fingerprint() {
     let (address, server) =
         tokio_rt().block_on(spawn_bot_filter_server(payload.clone(), "\"session-etag\""));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
-    let _ = if_range.set("\"session-etag\"".to_string());
+    let if_range = std::sync::Arc::new(SessionValidator::default());
+    if_range.set("\"session-etag\"".to_string());
     let url = format!("http://{address}/v.bin");
     let ctx = FetchCtx {
         referer: None,
@@ -6413,8 +6605,9 @@ fn piece_retries_a_rejected_range_with_a_browser_fingerprint() {
         .expect("the emulated retry serves the piece");
 
     assert_eq!(piece, payload[..1024].to_vec());
+    let bound = if_range.get();
     assert_eq!(
-        if_range.get().map(String::as_str),
+        bound.as_deref(),
         Some("\"session-etag\""),
         "the retry must not rebind the session validator"
     );
@@ -6445,7 +6638,7 @@ fn single_download_retries_a_rejected_request_with_a_browser_fingerprint() {
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
-        if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+        if_range: std::sync::Arc::new(SessionValidator::default()),
     };
 
     tokio_rt().block_on(run_download(ctx, 1, StartMode::Single));
@@ -7271,7 +7464,7 @@ fn segmented_destination_mutation_stops_download(mutation: DestinationMutation) 
         referer: None,
         timeout: Duration::from_secs(30),
         tx,
-        if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+        if_range: std::sync::Arc::new(SessionValidator::default()),
     };
 
     let expected_problem = match mutation {
@@ -9077,7 +9270,7 @@ fn direct_mode_ignores_proxy_env() {
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
-        if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+        if_range: std::sync::Arc::new(SessionValidator::default()),
     };
     tokio_rt().block_on(run_download(ctx, 1, StartMode::Single));
     let got = std::fs::read(dl.join("v.bin")).unwrap_or_default();
@@ -9172,7 +9365,7 @@ fn single_connection_skips_probe() {
         user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
         timeout: Duration::from_secs(30),
         tx,
-        if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+        if_range: std::sync::Arc::new(SessionValidator::default()),
     };
     tokio_rt().block_on(run_download(ctx, 1, StartMode::Fresh));
     let got = std::fs::read(dl.join("v.bin")).unwrap_or_default();
@@ -11359,8 +11552,8 @@ fn piece_sends_if_range_when_validator_set() {
         server,
     } = spawn_fixture("ifrange", "v.bin", 300_000, "0", &[], 44);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
-    let _ = if_range.set("\"test-etag-123\"".to_string());
+    let if_range = std::sync::Arc::new(SessionValidator::default());
+    if_range.set("\"test-etag-123\"".to_string());
     let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
@@ -11415,9 +11608,9 @@ fn piece_rejects_200_after_if_range_mismatch() {
         45,
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
+    let if_range = std::sync::Arc::new(SessionValidator::default());
     // Our validator differs from the server's ETag.
-    let _ = if_range.set("\"client-etag\"".to_string());
+    if_range.set("\"client-etag\"".to_string());
     let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
@@ -11456,6 +11649,70 @@ fn piece_rejects_200_after_if_range_mismatch() {
     cleanup(&server, &dir);
 }
 
+/// 200 whose validator still matches the session is a host that ignored
+/// Range, not a changed object: fetch_piece must fall back to a single
+/// stream instead of failing the row as Changed.
+#[test]
+fn piece_falls_back_when_200_keeps_the_session_validator() {
+    let Fixture {
+        dir,
+        dl,
+        payload,
+        port,
+        server,
+    } = spawn_fixture(
+        "ifrange200match",
+        "v.bin",
+        300_000,
+        "0",
+        &["", "if-range-ignore", "\"server-etag\""],
+        48,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let if_range = std::sync::Arc::new(SessionValidator::default());
+    // The response ETag matches what we sent as If-Range.
+    if_range.set("\"server-etag\"".to_string());
+    let url = format!("http://127.0.0.1:{port}/v.bin");
+    let ctx = FetchCtx {
+        referer: None,
+        guarded_client: guarded_test_client(&url),
+        url,
+        dest: dl.join("v.bin"),
+        item_id: 0,
+        handoff_captions: Vec::new(),
+        opts: DownloadOptions {
+            ..Default::default()
+        },
+        cookies: None,
+        emulated: None,
+        user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
+        timeout: Duration::from_secs(30),
+        tx,
+        if_range,
+    };
+    let total = payload.len() as u64;
+    match tokio_rt().block_on(fetch_piece(&ctx, 0, 1023, total)) {
+        Err(AttemptFail::Throttled(_)) => {}
+        Ok(_) => abort(
+            &server,
+            "a matching 200 must fall back, not accept the full body as a piece",
+        ),
+        Err(AttemptFail::Changed(_)) => abort(
+            &server,
+            "a matching 200 must fall back, not fail the object as changed",
+        ),
+        Err(_) => abort(&server, "wrong error kind"),
+    }
+    // Prove the 200 path was taken: the fixture answers ranged If-Range
+    // requests in full in this mode.
+    let log = std::fs::read_to_string(dir.join("ranges.log")).unwrap_or_default();
+    assert!(
+        log.contains("if-range=\"server-etag\""),
+        "server never saw our If-Range. Log:\n{log}"
+    );
+    cleanup(&server, &dir);
+}
+
 /// 206 with mismatched validator yields Changed: when the server ignores
 /// If-Range (returns 206 anyway) but the response ETag differs from our
 /// session validator, fetch_piece must fail with Changed, not splice versions.
@@ -11478,9 +11735,9 @@ fn piece_rejects_206_with_mismatched_validator() {
         46,
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
+    let if_range = std::sync::Arc::new(SessionValidator::default());
     // Our validator differs from the server's ETag ("server-etag-v2").
-    let _ = if_range.set("\"client-etag-v1\"".to_string());
+    if_range.set("\"client-etag-v1\"".to_string());
     let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
@@ -11531,7 +11788,7 @@ fn piece_binds_first_validator_when_session_starts_empty() {
         47,
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let if_range = std::sync::Arc::new(std::sync::OnceLock::new());
+    let if_range = std::sync::Arc::new(SessionValidator::default());
     let url = format!("http://127.0.0.1:{port}/v.bin");
     let ctx = FetchCtx {
         referer: None,
@@ -11555,8 +11812,9 @@ fn piece_binds_first_validator_when_session_starts_empty() {
         Ok(_) => {}
         Err(_) => abort(&server, "piece fetch failed"),
     }
+    let bound = if_range.get();
     assert_eq!(
-        if_range.get().map(String::as_str),
+        bound.as_deref(),
         Some("\"server-etag\""),
         "the first piece must bind the session validator for later pieces"
     );
@@ -11599,7 +11857,7 @@ fn probe_validator_sent_before_workers() {
         user_agent: "grab-probe-ua-test/1.0".to_string(),
         timeout: Duration::from_secs(30),
         tx,
-        if_range: std::sync::Arc::new(std::sync::OnceLock::new()),
+        if_range: std::sync::Arc::new(SessionValidator::default()),
     };
     // Run the download in the background; we only care about the Validator message.
     let dl_clone = dl.clone();

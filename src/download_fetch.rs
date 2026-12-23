@@ -2169,9 +2169,12 @@ mod request_referer_tests {
 }
 
 /// Stamp one outbound request with its User-Agent and validated source
-/// context (origin-only Referer and Origin). Cookie-bearing downloads use a
-/// client with the jar as provider (see `http_client_with_jar`), which
-/// re-applies in-scope cookies on every hop.
+/// context (origin-only Referer). No Origin: a browser sends none on a plain
+/// GET media request (Origin is for CORS and non-GET requests), so attaching
+/// one would be a non-browser fingerprint that leaks the source origin with no
+/// authentication value. Cookie-bearing downloads use a client with the jar as
+/// provider (see `http_client_with_jar`), which re-applies in-scope cookies on
+/// every hop.
 pub(crate) fn stamp_request(
     mut req: reqwest::RequestBuilder,
     user_agent: &str,
@@ -2187,12 +2190,6 @@ pub(crate) fn stamp_request(
     {
         value.set_sensitive(true);
         req = req.header(reqwest::header::REFERER, value);
-    }
-    if let Some(origin) = crate::referrer::http_origin_for_target(referer_context)
-        && let Ok(mut value) = reqwest::header::HeaderValue::from_str(&origin)
-    {
-        value.set_sensitive(true);
-        req = req.header(reqwest::header::ORIGIN, value);
     }
     req
 }

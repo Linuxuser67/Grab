@@ -585,6 +585,7 @@ async fn execute_following_redirects(
         if !same_origin(request.url(), &next_url) {
             for header in [
                 reqwest::header::AUTHORIZATION,
+                // Defense in depth: no download request sets Origin today.
                 reqwest::header::ORIGIN,
                 reqwest::header::REFERER,
             ] {

@@ -793,10 +793,7 @@ async fn fetch_sidx_range(
 /// The box header is authoritative: the bytes already fetched may include
 /// media after the child index. A zero size means the box runs to the end of
 /// the referenced subsegment, and size 1 selects the 64-bit `largesize`.
-fn declared_sidx_box_size(
-    prefix: &[u8],
-    reference_length: u64,
-) -> Result<u64, SegmentIndexError> {
+fn declared_sidx_box_size(prefix: &[u8], reference_length: u64) -> Result<u64, SegmentIndexError> {
     let header = prefix.get(..8).ok_or_else(|| {
         SegmentIndexError::Unsupported("The DASH nested segment index is truncated".to_string())
     })?;
@@ -6409,7 +6406,10 @@ mod tests {
         let mut buffer = root;
         buffer.extend_from_slice(&nested);
         let media_start = buffer.len();
-        buffer.resize(media_start + usize::try_from(media_length).expect("media length"), 0);
+        buffer.resize(
+            media_start + usize::try_from(media_length).expect("media length"),
+            0,
+        );
         assert_eq!(buffer.len(), 400);
         let (server_base, server) = serve_ranged_buffer(buffer, 3).await;
 
@@ -6435,7 +6435,10 @@ mod tests {
             panic!("fixture uses SegmentBase addressing");
         };
         let first = root_length + nested_length;
-        assert_eq!(first, 100, "media starts after the child index, not the reference");
+        assert_eq!(
+            first, 100,
+            "media starts after the child index, not the reference"
+        );
         let ranges: Vec<(u64, u64)> = base
             .indexed_ranges
             .iter()

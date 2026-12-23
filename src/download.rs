@@ -1658,17 +1658,24 @@ impl DownloadManager {
         // output folder from the listing snapshot before it can be spawned.
         if let Some(base) = base {
             let candidate = std::path::Path::new(&dir).join(&base);
-            let candidate_s = candidate.to_string_lossy().into_owned();
+            let item_id = item.id();
+            // A queued row's destination file is also a collision: the torrent
+            // writes its output folder with overwrite:true, so a row that only
+            // recorded dest_dir/filename (no output_dir yet) must still count.
+            let row_taken = |name: &str| {
+                let path = std::path::Path::new(&dir).join(name);
+                self.items().any(|row| {
+                    row.id() != item_id
+                        && (row.output_dir() == path.to_string_lossy()
+                            || (row.dest_dir() == dir && row.filename() == name))
+                })
+            };
             let disk_taken = existing.iter().any(|entry| entry == &base);
-            let row_taken = self.items().any(|row| row.output_dir() == candidate_s);
-            if disk_taken || row_taken || self.dest_reserved(&candidate) {
+            if disk_taken || row_taken(&base) || self.dest_reserved(&candidate) {
                 let name = dedupe_filename(&base, |name| {
-                    let path = std::path::Path::new(&dir).join(name);
                     existing.iter().any(|entry| entry == name)
-                        || self.dest_reserved(&path)
-                        || self
-                            .items()
-                            .any(|row| row.output_dir() == path.to_string_lossy())
+                        || self.dest_reserved(&std::path::Path::new(&dir).join(name))
+                        || row_taken(name)
                 });
                 item.set_output_dir(
                     std::path::Path::new(&dir)
@@ -3683,7 +3690,16 @@ impl DownloadManager {
         if item.is_gallery()
             && let Some(job) = self.gallery_jobs.borrow_mut().get_mut(&id)
         {
-            job.dest_dir = renamed_dir;
+            job.dest_dir = renamed_dir.clone();
+        }
+        // Playlist owners: the persisted source carries the same on-disk
+        // subfolder plus the title used to restore the collection.
+        if item.is_collection_owner()
+            && let Some(crate::media_types::VideoSource::Playlist { state, .. }) =
+                self.video_sources.borrow_mut().get_mut(&id)
+        {
+            state.dest_dir = renamed_dir.to_string_lossy().into_owned();
+            state.title = item.filename();
         }
         self.persist_queue();
         self.changed();

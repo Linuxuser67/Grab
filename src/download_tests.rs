@@ -1023,21 +1023,17 @@ fn accepts_content_range_validates_206_start() {
 }
 
 #[test]
-fn accepts_content_range_requires_open_ended_to_eof() {
-    // Single-stream resume must reach EOF: a mid-range segment
-    // (500-500 of 1000) is not a complete resume body.
-    assert!(!accepts_content_range(
-        Some("bytes 500-500/1000"),
-        500,
-        None
-    ));
+fn accepts_content_range_allows_a_server_capped_partial_range() {
+    // Servers may cap a range below EOF; the caller resumes from the
+    // returned end, so a short-but-valid range (500-500 of 1000) is accepted.
+    assert!(accepts_content_range(Some("bytes 500-500/1000"), 500, None));
     assert!(accepts_content_range(Some("bytes 500-999/1000"), 500, None));
 }
 
 #[test]
 fn accepts_content_range_rejects_overflowing_last_byte() {
-    // last_byte == u64::MAX: `last + 1` would overflow (panic in debug
-    // builds); a range ending at MAX cannot complete a total of MAX.
+    // A range ending at u64::MAX cannot be a partial of a total of MAX:
+    // last_byte must stay strictly below the complete length.
     assert!(!accepts_content_range(
         Some("bytes 0-18446744073709551615/18446744073709551615"),
         0,
@@ -3707,6 +3703,54 @@ fn single_file_torrent_collision_trashes_only_the_metadata_file() {
     manager.cancel_all();
     drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
+    settings.set_int("max-concurrent", 3).unwrap();
+}
+
+#[test]
+fn torrent_output_folder_dedupes_a_queued_row_destination() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("torrent-row-dedupe");
+    let settings = test_settings();
+    settings.set_int("max-concurrent", 1).unwrap();
+    let dir = glib::user_data_dir().join(format!("grab-torrent-row-dedupe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    settings
+        .set_string("download-dir", &dir.to_string_lossy())
+        .unwrap();
+
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings.clone());
+    let holder = tokio_rt().spawn(async {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    manager.running.borrow_mut().insert(99, holder);
+    // A queued row already owns <dir>/foo as its destination file. The torrent
+    // engine writes its output folder with overwrite:true, so intake must
+    // dedupe even though the row has no output_dir recorded yet.
+    let queued = DownloadItem::new(77, "https://example.test/foo", "foo", &dir.to_string_lossy());
+    queued.set_status(DownloadStatus::Queued);
+    store.append(&queued);
+
+    let item = glib::MainContext::default()
+        .block_on(manager.enqueue_torrent_file_async(
+            single_torrent_bytes(),
+            "source.torrent",
+            None,
+            None,
+        ))
+        .unwrap();
+    assert_eq!(
+        std::path::PathBuf::from(item.output_dir()),
+        dir.join("foo (1)"),
+        "a queued row's destination file must force the torrent output folder to dedupe"
+    );
+
+    manager.cancel_all();
+    crate::torrent::delete_archive_for_url(&item.url());
+    drain_sizing(&manager);
+    let _ = std::fs::remove_dir_all(&dir);
+    settings.set_string("download-dir", "").unwrap();
     settings.set_int("max-concurrent", 3).unwrap();
 }
 
@@ -13774,6 +13818,61 @@ fn failed_playlist_owner_settles_queued_children_instead_of_leaving_them_waiting
             .all(|file| file.status == DownloadStatus::Failed)
     );
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn renaming_a_playlist_owner_updates_its_persisted_destination_and_title() {
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("playlist-rename-state");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    manager.shutdown_started.set(true);
+
+    let root = tempfile::tempdir().expect("create playlist destination");
+    let destination = root.path().join("Old playlist");
+    std::fs::create_dir(&destination).expect("create playlist folder");
+    let owner = manager
+        .enqueue_video_playlist_staged(crate::download::VideoPlaylistEnqueue {
+            page_url: "https://example.com/rename-playlist".to_string(),
+            title: "Old playlist".to_string(),
+            dest_dir: destination
+                .to_str()
+                .expect("UTF-8 playlist folder")
+                .to_string(),
+            files: vec![crate::media_types::VideoPlaylistFile {
+                id: "one".to_string(),
+                title: "Entry one".to_string(),
+                page_url: "https://example.com/rename-playlist/one".to_string(),
+                status: DownloadStatus::Queued,
+                progress: 0.0,
+                path: None,
+            }],
+            quality: "best".to_string(),
+            audio_only: false,
+            referer: None,
+        })
+        .expect("initial selection");
+
+    glib::MainContext::default()
+        .block_on(manager.rename_download(owner.id(), "Renamed playlist"))
+        .expect("rename the playlist owner");
+
+    let Some(crate::media_types::VideoSource::Playlist { state, .. }) =
+        manager.video_source(owner.id())
+    else {
+        panic!("the renamed owner must retain its playlist source");
+    };
+    assert_eq!(
+        state.dest_dir,
+        root.path()
+            .join("Renamed playlist")
+            .to_string_lossy()
+            .into_owned(),
+        "the persisted playlist folder must follow the rename"
+    );
+    assert_eq!(
+        state.title, "Renamed playlist",
+        "the persisted playlist title must follow the rename"
+    );
 }
 
 #[test]

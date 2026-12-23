@@ -27,6 +27,25 @@ pub(crate) fn backoff_delay(failures: u32) -> Duration {
     Duration::from_millis(sleep_ms)
 }
 
+/// Longest server-requested wait we honour: a broken or hostile
+/// `Retry-After` must not park a download for hours.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// Parse `Retry-After` (delta-seconds or HTTP-date) into a wait capped at
+/// [`MAX_RETRY_AFTER`]. Past dates and malformed values yield `None`, so the
+/// caller keeps its own backoff.
+fn retry_after_delay(value: Option<&str>) -> Option<Duration> {
+    let value = value?.trim();
+    let delay = match value.parse::<u64>() {
+        Ok(seconds) => Duration::from_secs(seconds),
+        Err(_) => {
+            let when = httpdate::parse_http_date(value).ok()?;
+            when.duration_since(std::time::SystemTime::now()).ok()?
+        }
+    };
+    Some(delay.min(MAX_RETRY_AFTER))
+}
+
 /// Forward a parseable Last-Modified header to the pump (at most one per HTTP response).
 fn send_last_modified(tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>, resp: &DirectResponse) {
     if let Some(v) = resp.last_modified()
@@ -1117,6 +1136,18 @@ async fn attempt_once(
             restarted = true;
             continue;
         }
+        // Throttle statuses carry an optional Retry-After: honour it (capped)
+        // and classify them as Throttled so the retry loop keeps its policy.
+        if matches!(status.as_u16(), 429 | 503) {
+            if let Some(delay) = retry_after_delay(resp.retry_after()) {
+                tokio::time::sleep(delay).await;
+            }
+            return Err(AttemptFail::Throttled(format!(
+                "HTTP {}: {}",
+                status.as_u16(),
+                status.canonical_reason().unwrap_or("error")
+            )));
+        }
         // Only a full (200) or partial (206) body can be accepted here:
         // any other 2xx (e.g. 204) would truncate/complete wrongly.
         if !matches!(status.as_u16(), 200 | 206) {
@@ -1301,6 +1332,11 @@ async fn attempt_once(
         claim.verify(&ctx.dest).await?;
         return match total {
             Some(total) if downloaded != total => {
+                // A server may cap a range below the object end. Continue from
+                // the new offset instead of spending a retry while bytes land.
+                if partial && downloaded > start {
+                    continue;
+                }
                 Err(AttemptFail::Retryable(gettext("Incomplete download")))
             }
             _ => Ok(()),
@@ -2140,6 +2176,19 @@ impl DirectResponse {
         }
     }
 
+    fn retry_after(&self) -> Option<&str> {
+        match self {
+            Self::Reqwest(response) => response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Self::Emulated(response) => response
+                .headers()
+                .get(primp::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+        }
+    }
+
     fn into_body_stream(self) -> DirectBodyStream {
         match self {
             Self::Reqwest(response) => Box::pin(
@@ -2622,8 +2671,10 @@ pub(crate) fn rejects_unexpected_restart(
 }
 
 /// Whether a 206 response's Content-Range is acceptable: must start at our
-/// offset and (if we know it) match the expected total. A missing, unparseable,
-/// or mismatched range is rejected — appending it would silently corrupt the file.
+/// offset and (if we know it) match the expected total. The range may end
+/// before the object does (servers cap range sizes); callers resume from the
+/// returned end. A missing, unparseable, or mismatched range is rejected —
+/// appending it would silently corrupt the file.
 pub(crate) fn accepts_content_range(
     content_range: Option<&str>,
     start: u64,
@@ -2636,7 +2687,7 @@ pub(crate) fn accepts_content_range(
             last_byte,
             complete_length: Some(total),
         }) if first_byte == start
-            && last_byte.checked_add(1) == Some(total)
+            && last_byte < total
             && expected_total.is_none_or(|expected| expected == total)
     )
 }
@@ -2664,6 +2715,7 @@ impl AttemptFail {
 }
 
 /// Fetch one `[start, end]` piece, retrying stalls (verifies the Content-Range total; never suggests server filenames).
+/// A server may cap a range before `end`; the remaining bytes are requested until the piece is complete.
 pub(crate) async fn fetch_piece(
     ctx: &FetchCtx,
     start: u64,
@@ -2673,133 +2725,144 @@ pub(crate) async fn fetch_piece(
     let timeout = ctx.timeout;
     use AttemptFail::{Changed, Retryable, Throttled};
     let mut last_err = Retryable(gettext("Empty response"));
-    for _ in 0..PIECE_TRIES {
-        let mut builder = ctx
-            .guarded_client
-            .get(&ctx.url)
-            .header("Range", format!("bytes={start}-{end}"));
-        // If-Range: a changed object returns 200 instead of 206, which the
-        // Content-Range check below turns into a Changed failure.
-        let session_validator = ctx.if_range.get();
-        if let Some(v) = session_validator {
-            builder = builder.header("If-Range", v);
-        }
-        let req = stamp_request(builder, &ctx.user_agent, ctx.referer_context());
-        let resp = match execute_with_timeout(ctx, req, timeout).await {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = Retryable(e);
-                continue;
+    let mut body = Vec::with_capacity((end - start + 1).min(2 * piece_len(total)) as usize);
+    let mut cursor = start;
+    'tries: for _ in 0..PIECE_TRIES {
+        while cursor <= end {
+            let mut builder = ctx
+                .guarded_client
+                .get(&ctx.url)
+                .header("Range", format!("bytes={cursor}-{end}"));
+            // If-Range: a changed object returns 200 instead of 206, which the
+            // Content-Range check below turns into a Changed failure.
+            let session_validator = ctx.if_range.get();
+            if let Some(v) = session_validator {
+                builder = builder.header("If-Range", v);
             }
-        };
-        send_last_modified(&ctx.tx, &resp);
-        // Validator binding is deferred until the 206 + Content-Range
-        // validation below passes (see bind site after the range match):
-        // binding here would let a rejected response poison the session.
-        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-            let code = resp.status().as_u16();
-            // If-Range mismatch: the object changed → fail terminally, never retry a dead version.
-            if code == 200 && session_validator.is_some() {
-                return Err(Changed(gettext("File changed on server")));
-            }
-            // Per-IP limits speak 403/429/503 (509 on some hosts): downgrade at once instead of burning retries.
-            if matches!(code, 403 | 429 | 503) || code == 509 {
-                return Err(Throttled(format!("Range rejected: HTTP {code}")));
-            }
-            last_err = Retryable(format!("Range rejected: HTTP {code}"));
-            continue;
-        }
-        // 206 with a different validator than our session: the object changed
-        // mid-download but the server didn't honor If-Range (returned 206
-        // anyway). Treat as Changed to avoid splicing versions.
-        if let Some(session_validator) = ctx.if_range.get() {
-            let (_, etag, last_modified) = response_validators(&resp);
-            if validator_changed(session_validator, etag.as_deref(), last_modified.as_deref()) {
-                return Err(Changed(gettext("File changed on server")));
-            }
-        }
-        let cr = resp.content_range();
-        match parse_content_range(cr.unwrap_or_default()) {
-            Some(ParsedContentRange::Satisfied {
-                first_byte,
-                last_byte,
-                complete_length: Some(response_total),
-            }) if first_byte == start && last_byte == end && response_total == total => {}
-            Some(ParsedContentRange::Satisfied {
-                complete_length: Some(response_total),
-                ..
-            }) if response_total != total => {
-                return Err(Changed(gettext("File changed on server")));
-            }
-            // Unparseable or wrong range: the host ignores ranges, so downgrade instead of retrying to Failed.
-            _ => {
-                return Err(Throttled(gettext("Server ignored range request")));
-            }
-        }
-        // First-wins binding, only after validation passed: the first
-        // piece binds the session validator so later pieces are checked
-        // against it and reported once. No usable validator keeps the
-        // legacy report-only behavior.
-        if ctx.if_range.get().is_none() {
-            match response_validator(&resp) {
-                Some(validator) => {
-                    if ctx.if_range.set(validator).is_ok() {
-                        send_validator(&ctx.tx, &resp);
-                    }
+            let req = stamp_request(builder, &ctx.user_agent, ctx.referer_context());
+            let resp = match execute_with_timeout(ctx, req, timeout).await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Retryable(e);
+                    continue 'tries;
                 }
-                None => send_validator(&ctx.tx, &resp),
-            }
-        }
-        let mut body = Vec::with_capacity((end - start + 1).min(2 * piece_len(total)) as usize);
-        let mut stream = resp.into_body_stream();
-        // Silence deadline, not a total one: slow-but-progressing pieces survive, stalled ones fail after 10x timeout.
-        let quiet_limit = timeout.saturating_mul(10);
-        let mut last_progress = Instant::now();
-        // One pinned next() future across timer wake-ups: the inner
-        // per-read timeout only re-checks the quiet deadline, so a
-        // trickling server (chunk every timeout+ε) survives to the
-        // documented 10x silence budget instead of failing each poll.
-        let next_chunk = stream.next();
-        tokio::pin!(next_chunk);
-        let failed: Option<AttemptFail> = loop {
-            if last_progress.elapsed() >= quiet_limit {
-                break Some(Retryable(gettext("Piece stalled")));
-            }
-            let idle = tokio::time::sleep(quiet_limit.saturating_sub(last_progress.elapsed()));
-            tokio::pin!(idle);
-            tokio::select! {
-                _ = &mut idle => {
-                    break Some(Retryable(gettext("Piece stalled")))
+            };
+            send_last_modified(&ctx.tx, &resp);
+            // Validator binding is deferred until the 206 + Content-Range
+            // validation below passes (see bind site after the range match):
+            // binding here would let a rejected response poison the session.
+            if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                let code = resp.status().as_u16();
+                // If-Range mismatch: the object changed → fail terminally, never retry a dead version.
+                if code == 200 && session_validator.is_some() {
+                    return Err(Changed(gettext("File changed on server")));
                 }
-                next = tokio::time::timeout(timeout, &mut next_chunk) => match next {
-                    Ok(Some(Ok(c))) => {
-                        if body.len() + c.len() > (end - start + 1) as usize {
-                            break Some(Retryable(gettext("Server sent too much data")));
-                        }
-                        body.extend_from_slice(&c);
-                        // Only real data resets the silence clock (keep-alives must not mask stalls).
-                        if !c.is_empty() {
-                            last_progress = Instant::now();
+                // Per-IP limits speak 403/429/503 (509 on some hosts): downgrade at once instead of burning retries.
+                if matches!(code, 403 | 429 | 503) || code == 509 {
+                    return Err(Throttled(format!("Range rejected: HTTP {code}")));
+                }
+                last_err = Retryable(format!("Range rejected: HTTP {code}"));
+                continue 'tries;
+            }
+            // 206 with a different validator than our session: the object changed
+            // mid-download but the server didn't honor If-Range (returned 206
+            // anyway). Treat as Changed to avoid splicing versions.
+            if let Some(session_validator) = ctx.if_range.get() {
+                let (_, etag, last_modified) = response_validators(&resp);
+                if validator_changed(session_validator, etag.as_deref(), last_modified.as_deref()) {
+                    return Err(Changed(gettext("File changed on server")));
+                }
+            }
+            let cr = resp.content_range();
+            let served_end = match parse_content_range(cr.unwrap_or_default()) {
+                // The requested start must be honoured, but the server may stop
+                // short of `end`; the loop requests the remainder.
+                Some(ParsedContentRange::Satisfied {
+                    first_byte,
+                    last_byte,
+                    complete_length: Some(response_total),
+                }) if first_byte == cursor && last_byte <= end && response_total == total => {
+                    last_byte
+                }
+                Some(ParsedContentRange::Satisfied {
+                    complete_length: Some(response_total),
+                    ..
+                }) if response_total != total => {
+                    return Err(Changed(gettext("File changed on server")));
+                }
+                // Unparseable or wrong range: the host ignores ranges, so downgrade instead of retrying to Failed.
+                _ => {
+                    return Err(Throttled(gettext("Server ignored range request")));
+                }
+            };
+            // First-wins binding, only after validation passed: the first
+            // piece binds the session validator so later pieces are checked
+            // against it and reported once. No usable validator keeps the
+            // legacy report-only behavior.
+            if ctx.if_range.get().is_none() {
+                match response_validator(&resp) {
+                    Some(validator) => {
+                        if ctx.if_range.set(validator).is_ok() {
+                            send_validator(&ctx.tx, &resp);
                         }
                     }
-                    Ok(Some(Err(e))) => {
-                        break Some(Retryable(format!("Download interrupted: {e}")))
-                    }
-                    Ok(None) => break None,
-                    // Per-read poll elapsed: the quiet deadline above
-                    // governs; the pinned future is preserved.
-                    Err(_) => continue,
-                },
+                    None => send_validator(&ctx.tx, &resp),
+                }
             }
-        };
-        if let Some(e) = failed {
-            last_err = e;
-            continue;
-        }
-        // A truncated stream must never record as a done piece (zeros on disk would be skipped on every later resume).
-        if body.len() as u64 != end - start + 1 {
-            last_err = Retryable(gettext("Incomplete piece"));
-            continue;
+            let expected_len = served_end - cursor + 1;
+            let mut piece = Vec::with_capacity(expected_len as usize);
+            let mut stream = resp.into_body_stream();
+            // Silence deadline, not a total one: slow-but-progressing pieces survive, stalled ones fail after 10x timeout.
+            let quiet_limit = timeout.saturating_mul(10);
+            let mut last_progress = Instant::now();
+            // One pinned next() future across timer wake-ups: the inner
+            // per-read timeout only re-checks the quiet deadline, so a
+            // trickling server (chunk every timeout+ε) survives to the
+            // documented 10x silence budget instead of failing each poll.
+            let next_chunk = stream.next();
+            tokio::pin!(next_chunk);
+            let failed: Option<AttemptFail> = loop {
+                if last_progress.elapsed() >= quiet_limit {
+                    break Some(Retryable(gettext("Piece stalled")));
+                }
+                let idle = tokio::time::sleep(quiet_limit.saturating_sub(last_progress.elapsed()));
+                tokio::pin!(idle);
+                tokio::select! {
+                    _ = &mut idle => {
+                        break Some(Retryable(gettext("Piece stalled")))
+                    }
+                    next = tokio::time::timeout(timeout, &mut next_chunk) => match next {
+                        Ok(Some(Ok(c))) => {
+                            if piece.len() + c.len() > expected_len as usize {
+                                break Some(Retryable(gettext("Server sent too much data")));
+                            }
+                            piece.extend_from_slice(&c);
+                            // Only real data resets the silence clock (keep-alives must not mask stalls).
+                            if !c.is_empty() {
+                                last_progress = Instant::now();
+                            }
+                        }
+                        Ok(Some(Err(e))) => {
+                            break Some(Retryable(format!("Download interrupted: {e}")))
+                        }
+                        Ok(None) => break None,
+                        // Per-read poll elapsed: the quiet deadline above
+                        // governs; the pinned future is preserved.
+                        Err(_) => continue,
+                    },
+                }
+            };
+            if let Some(e) = failed {
+                last_err = e;
+                continue 'tries;
+            }
+            // A truncated stream must never record as a done piece (zeros on disk would be skipped on every later resume).
+            if piece.len() as u64 != expected_len {
+                last_err = Retryable(gettext("Incomplete piece"));
+                continue 'tries;
+            }
+            body.extend_from_slice(&piece);
+            cursor = served_end + 1;
         }
         return Ok(body);
     }
@@ -2882,10 +2945,11 @@ const PIECE_TRIES: u32 = 3;
 #[cfg(test)]
 mod destination_ownership_tests {
     use super::{
-        AttemptFail, DestinationClaim, DestinationProblem, FetchCtx, FileIdentity,
-        PrefixTruncation, PrefixTruncationError, attempt_once, ensure_sized, finish_download,
-        reset_changed_destination, single_loop, truncate_open_file_to_zero, truncate_to_prefix,
-        truncate_to_prefix_owned, wait_for_fallback_ack,
+        AttemptFail, DestinationClaim, DestinationProblem, FetchCtx, FileIdentity, MAX_RETRY_AFTER,
+        PrefixTruncation, PrefixTruncationError, accepts_content_range, attempt_once, ensure_sized,
+        fetch_piece, finish_download, reset_changed_destination, retry_after_delay, single_loop,
+        truncate_open_file_to_zero, truncate_to_prefix, truncate_to_prefix_owned,
+        wait_for_fallback_ack,
     };
     use crate::download_net::{DEFAULT_USER_AGENT, DownloadOptions};
     use crate::download_pieces::SegmentState;
@@ -2985,6 +3049,122 @@ mod destination_ownership_tests {
             !claim.is_claimed(),
             "a failed pre-open attempt must not acquire ownership"
         );
+    }
+
+    #[test]
+    fn accepts_a_capped_partial_range_from_the_requested_start() {
+        assert!(accepts_content_range(
+            Some("bytes 100-199/1000"),
+            100,
+            Some(1000)
+        ));
+        assert!(accepts_content_range(
+            Some("bytes 100-999/1000"),
+            100,
+            Some(1000)
+        ));
+        assert!(!accepts_content_range(
+            Some("bytes 99-199/1000"),
+            100,
+            Some(1000)
+        ));
+        assert!(!accepts_content_range(
+            Some("bytes 100-999/1001"),
+            100,
+            Some(1000)
+        ));
+    }
+
+    #[test]
+    fn retry_after_parses_seconds_and_http_dates_with_a_cap() {
+        assert_eq!(retry_after_delay(Some("2")), Some(Duration::from_secs(2)));
+        assert_eq!(retry_after_delay(Some("120")), Some(MAX_RETRY_AFTER));
+        assert_eq!(retry_after_delay(None), None);
+        assert_eq!(retry_after_delay(Some("soon")), None);
+        let future = httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(5));
+        let delay = retry_after_delay(Some(&future)).expect("future HTTP-date");
+        assert!(
+            delay > Duration::from_secs(2) && delay <= MAX_RETRY_AFTER,
+            "{delay:?}"
+        );
+        let past = httpdate::fmt_http_date(std::time::SystemTime::now() - Duration::from_secs(5));
+        assert_eq!(retry_after_delay(Some(&past)), None);
+    }
+
+    #[tokio::test]
+    async fn a_throttled_single_stream_response_honours_retry_after() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let address = listener.local_addr().expect("listener address");
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+
+        let server = tokio::spawn(async move {
+            let (mut request, _) = listener.accept().await.expect("request");
+            read_request(&mut request).await;
+            request
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write throttled response");
+        });
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(format!("http://{address}/download.bin"), destination, tx);
+        let mut claim = DestinationClaim::default();
+        let started = std::time::Instant::now();
+        let result = attempt_once(&context, None, &mut claim).await;
+        server.await.expect("server task");
+
+        assert!(
+            matches!(result, Err(AttemptFail::Throttled(_))),
+            "429 must classify as Throttled on the single-stream path"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_secs(1),
+            "the server's Retry-After must be honoured"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_piece_continues_after_a_server_capped_range() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let address = listener.local_addr().expect("listener address");
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.expect("first request");
+            read_request(&mut first).await;
+            first
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/10\r\nContent-Length: 4\r\nConnection: close\r\n\r\n0123",
+                )
+                .await
+                .expect("write capped response");
+            drop(first);
+            let (mut second, _) = listener.accept().await.expect("second request");
+            read_request(&mut second).await;
+            second
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\nConnection: close\r\n\r\n456789",
+                )
+                .await
+                .expect("write remainder");
+        });
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(format!("http://{address}/download.bin"), destination, tx);
+        let bytes = fetch_piece(&context, 0, 9, 10)
+            .await
+            .expect("complete the capped piece");
+        server.await.expect("server task");
+
+        assert_eq!(bytes, b"0123456789".to_vec());
     }
 
     #[tokio::test]

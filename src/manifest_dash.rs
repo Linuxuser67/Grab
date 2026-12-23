@@ -6404,7 +6404,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn xlinked_bare_multiple_periods_are_wrapped_and_merged() {
-        let linked = r#"<Period id="p1" duration="PT1S"><AdaptationSet id="1" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="one-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period><Period id="p2" duration="PT1S"><AdaptationSet id="2" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="two-$Number$.m4s"/><Representation id="v2" bandwidth="2000"/></AdaptationSet></Period>"#;
+        let linked = r#"<Period id="p1" start="PT0S" duration="PT1S"><AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/><AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028"><SegmentTemplate timescale="1" startNumber="1" duration="1" initialization="init.mp4" media="one-$Number$.m4s"/><Representation id="v1" bandwidth="1000000" width="1280" height="720"/></AdaptationSet></Period><Period id="p2" start="PT1S" duration="PT1S"><AssetIdentifier schemeIdUri="urn:example:asset" value="asset-1"/><AdaptationSet id="10" contentType="video" mimeType="video/mp4" codecs="avc1.640028"><SupplementalProperty schemeIdUri="urn:mpeg:dash:period-continuity:2015" value="p1"/><SegmentTemplate timescale="1" startNumber="2" duration="1" presentationTimeOffset="1" initialization="init.mp4" media="two-$Number$.m4s"/><Representation id="v1" bandwidth="1000000" width="1280" height="720"/></AdaptationSet></Period>"#;
         let (address, server) = serve_once("200 OK", linked).await;
         let body = format!(
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period id="placeholder" duration="PT2S" xlink:href="http://{address}/periods.xml" xlink:actuate="onLoad"/></MPD>"#
@@ -6427,7 +6427,7 @@ mod tests {
 
         let manifest = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
             .expect("the merged multi-Period MPD parses");
-        assert_eq!(manifest.video_representations.len(), 2);
+        assert_eq!(manifest.video_representations.len(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]

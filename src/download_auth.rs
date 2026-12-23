@@ -6,13 +6,21 @@
 //! `{:?}` of a job cannot leak it into logs.
 
 use gettextrs::gettext;
+use zeroize::Zeroize as _;
 
 const MAX_USERNAME_LEN: usize = 128;
 const MAX_PASSWORD_LEN: usize = 512;
 
-/// A login password. `Debug` is redacted unconditionally.
+/// A login password. `Debug` is redacted unconditionally and the bytes are
+/// wiped when the last owner is dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginPassword(String);
+
+impl Drop for LoginPassword {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 fn valid_password(password: &str) -> bool {
     // No control characters (config-file/log safety); tab stays allowed —
@@ -340,6 +348,30 @@ impl StagedLoginConfig {
     }
 }
 
+/// Overwrite a staged credential file with zeros before it is unlinked, so the
+/// plaintext does not linger in the filesystem's free pages. Best effort: the
+/// caller still removes the path when this fails.
+fn wipe_file(path: &std::path::Path) {
+    use std::io::{Seek as _, Write as _};
+    let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(path) else {
+        return;
+    };
+    let Ok(len) = file.metadata().map(|metadata| metadata.len()) else {
+        return;
+    };
+    let zeros = [0_u8; 4096];
+    let _ = file.seek(std::io::SeekFrom::Start(0));
+    let mut remaining = len;
+    while remaining > 0 {
+        let chunk = usize::try_from(remaining.min(zeros.len() as u64)).unwrap_or(zeros.len());
+        if file.write_all(&zeros[..chunk]).is_err() {
+            return;
+        }
+        remaining -= chunk as u64;
+    }
+    let _ = file.sync_all();
+}
+
 impl Drop for StagedLoginConfig {
     fn drop(&mut self) {
         // Synchronous: staging is guaranteed tmpfs (the XDG_RUNTIME_DIR
@@ -347,6 +379,7 @@ impl Drop for StagedLoginConfig {
         // and a detached spawn_blocking could be skipped entirely when
         // drop races process exit, leaving plaintext credentials behind.
         let path = std::mem::take(&mut self.0);
+        wipe_file(&path);
         let _ = std::fs::remove_file(path);
     }
 }
@@ -419,6 +452,11 @@ pub fn gallery_config_args(path: Option<&std::path::Path>) -> Vec<String> {
     }
 }
 
+/// Shortest secret variant worth redacting. A shorter string occurs inside
+/// ordinary words, so a blind replace would corrupt unrelated text without
+/// meaningfully protecting a weak password.
+const MIN_SCRUB_LEN: usize = 8;
+
 /// Replace any occurrence of the known password in surfaced backend text,
 /// including its common uppercase percent-encoded form (the shape a
 /// credentialed URL in backend stderr would take).
@@ -448,6 +486,7 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     ];
     variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
     variants.dedup();
+    variants.retain(|variant| variant.len() >= MIN_SCRUB_LEN);
     variants.iter().fold(text.to_string(), |text, variant| {
         text.replace(variant.as_str(), "(redacted)")
     })
@@ -919,6 +958,20 @@ mod tests {
     }
 
     #[test]
+    fn wipe_file_zeroes_contents_before_removal() {
+        let path = std::env::temp_dir().join(format!("grab-wipe-test-{}", std::process::id()));
+        let secret = b"--password s3cret\n";
+        std::fs::write(&path, secret).unwrap();
+        wipe_file(&path);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            vec![0_u8; secret.len()],
+            "staged credentials must be overwritten, not just unlinked"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn staged_ytdlp_config_writes_then_deletes() {
         let runtime =
             std::env::temp_dir().join(format!("grab-login-staging-test-{}", std::process::id()));
@@ -1134,11 +1187,22 @@ mod tests {
     #[test]
     fn scrub_secret_replaces_known_password() {
         assert_eq!(
-            scrub_secret("failed with s3cret in text", Some("s3cret")),
+            scrub_secret("failed with s3cret-pass in text", Some("s3cret-pass")),
             "failed with (redacted) in text"
         );
         assert_eq!(scrub_secret("s3cret", Some("")), "s3cret");
         assert_eq!(scrub_secret("s3cret", None), "s3cret");
+    }
+
+    #[test]
+    fn scrub_secret_leaves_unrelated_text_alone_for_a_short_password() {
+        // Short variants are skipped: "cat" is a substring of ordinary words,
+        // so redacting it everywhere would mangle the message.
+        assert_eq!(scrub_secret("the cat sat", Some("cat")), "the cat sat");
+        assert_eq!(
+            scrub_secret("concatenate the value", Some("cat")),
+            "concatenate the value"
+        );
     }
 
     #[test]

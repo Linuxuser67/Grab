@@ -1,7 +1,7 @@
 use super::*;
 use crate::download_fetch::{
-    AttemptFail, FetchCtx, SessionValidator, StartMode, accepts_content_range, backoff_delay,
-    fetch_piece, filename_from_content_disposition, has_holes, open_partial,
+    AttemptFail, DestinationClaim, FetchCtx, SessionValidator, StartMode, accepts_content_range,
+    backoff_delay, fetch_piece, filename_from_content_disposition, has_holes, open_partial,
     rejects_unexpected_restart, response_total, run_download, stamp_request, truncate_to_prefix,
 };
 use crate::download_intake::{MAX_URL_LEN, normalize_url};
@@ -592,6 +592,20 @@ fn persisted_id_claims_reject_zero_and_max() {
 }
 
 #[test]
+fn id_allocation_saturates_instead_of_overflowing() {
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    manager.next_id.set(u64::MAX - 1);
+    assert_eq!(manager.alloc_id(), u64::MAX - 1);
+    assert_eq!(manager.next_id.get(), u64::MAX);
+    assert_eq!(manager.alloc_id(), u64::MAX);
+    assert_eq!(
+        manager.next_id.get(),
+        u64::MAX,
+        "the allocator must not wrap back to 0"
+    );
+}
+
+#[test]
 fn legacy_restore_id_allocation_skips_prelisted_staging_names() {
     let settings = test_settings();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
@@ -1023,21 +1037,17 @@ fn accepts_content_range_validates_206_start() {
 }
 
 #[test]
-fn accepts_content_range_requires_open_ended_to_eof() {
-    // Single-stream resume must reach EOF: a mid-range segment
-    // (500-500 of 1000) is not a complete resume body.
-    assert!(!accepts_content_range(
-        Some("bytes 500-500/1000"),
-        500,
-        None
-    ));
+fn accepts_content_range_allows_a_server_capped_partial_range() {
+    // Servers may cap a range below EOF; the caller resumes from the
+    // returned end, so a short-but-valid range (500-500 of 1000) is accepted.
+    assert!(accepts_content_range(Some("bytes 500-500/1000"), 500, None));
     assert!(accepts_content_range(Some("bytes 500-999/1000"), 500, None));
 }
 
 #[test]
 fn accepts_content_range_rejects_overflowing_last_byte() {
-    // last_byte == u64::MAX: `last + 1` would overflow (panic in debug
-    // builds); a range ending at MAX cannot complete a total of MAX.
+    // A range ending at u64::MAX cannot be a partial of a total of MAX:
+    // last_byte must stay strictly below the complete length.
     assert!(!accepts_content_range(
         Some("bytes 0-18446744073709551615/18446744073709551615"),
         0,
@@ -3744,6 +3754,59 @@ fn single_file_torrent_collision_trashes_only_the_metadata_file() {
     manager.cancel_all();
     drain_sizing(&manager);
     let _ = std::fs::remove_dir_all(&dir);
+    settings.set_int("max-concurrent", 3).unwrap();
+}
+
+#[test]
+fn torrent_output_folder_dedupes_a_queued_row_destination() {
+    let (_lock, _loop) = test_locks();
+    let _qf = test_queue_file("torrent-row-dedupe");
+    let settings = test_settings();
+    settings.set_int("max-concurrent", 1).unwrap();
+    let dir = glib::user_data_dir().join(format!("grab-torrent-row-dedupe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    settings
+        .set_string("download-dir", &dir.to_string_lossy())
+        .unwrap();
+
+    let store = gio::ListStore::new::<DownloadItem>();
+    let manager = DownloadManager::new(store.clone(), settings.clone());
+    let holder = tokio_rt().spawn(async {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    manager.running.borrow_mut().insert(99, holder);
+    // A queued row already owns <dir>/foo as its destination file. The torrent
+    // engine writes its output folder with overwrite:true, so intake must
+    // dedupe even though the row has no output_dir recorded yet.
+    let queued = DownloadItem::new(
+        77,
+        "https://example.test/foo",
+        "foo",
+        &dir.to_string_lossy(),
+    );
+    queued.set_status(DownloadStatus::Queued);
+    store.append(&queued);
+
+    let item = glib::MainContext::default()
+        .block_on(manager.enqueue_torrent_file_async(
+            single_torrent_bytes(),
+            "source.torrent",
+            None,
+            None,
+        ))
+        .unwrap();
+    assert_eq!(
+        std::path::PathBuf::from(item.output_dir()),
+        dir.join("foo (1)"),
+        "a queued row's destination file must force the torrent output folder to dedupe"
+    );
+
+    manager.cancel_all();
+    crate::torrent::delete_archive_for_url(&item.url());
+    drain_sizing(&manager);
+    let _ = std::fs::remove_dir_all(&dir);
+    settings.set_string("download-dir", "").unwrap();
     settings.set_int("max-concurrent", 3).unwrap();
 }
 
@@ -6900,6 +6963,65 @@ fn segments_init_persist_failure_fails_row_without_ack() {
 }
 
 #[test]
+fn truncate_prefix_persist_failure_restores_the_in_memory_bitmap() {
+    let (_q, _l) = test_locks();
+    let blocker = std::env::temp_dir().join(format!(
+        "grab-q-blocker-truncate-{:?}.json",
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&blocker);
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    // SAFETY: test setup runs before any test thread spawns.
+    unsafe { std::env::set_var("GRAB_QUEUE_FILE", blocker.join("queue.json")) };
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 921_900 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/big.bin", "big.bin", "/tmp/dl");
+    item.set_status(DownloadStatus::Paused);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+    let mut st = SegmentState::new(4 * PIECE_MIN);
+    st.mark(0);
+    st.mark(2);
+    manager.segment_state.borrow_mut().insert(id, st);
+
+    let owned = std::env::temp_dir().join(format!("grab-truncate-owner-{id}"));
+    std::fs::write(&owned, b"x").unwrap();
+    let expected = crate::runtime::tokio_rt()
+        .block_on(DestinationClaim::capture(&owned))
+        .expect("capture destination")
+        .identity()
+        .expect("claimed identity");
+    let _ = std::fs::remove_file(&owned);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    let (ack_tx, mut ack_rx) = tokio::sync::oneshot::channel();
+    tx.send(EngineMsg::TruncatePrefix {
+        expected,
+        ack: ack_tx,
+    })
+    .expect("send truncate");
+    drop(tx);
+    drain_engine(&manager, id);
+
+    let bitmap = manager
+        .segment_state
+        .borrow()
+        .get(&id)
+        .map(|st| st.done.clone())
+        .expect("bitmap kept");
+    assert!(
+        bitmap[2],
+        "a failed persist must roll the in-memory bitmap back: {bitmap:?}"
+    );
+    assert!(
+        matches!(ack_rx.try_recv(), Ok(Ok(false))),
+        "no truncate may proceed without a durable bitmap"
+    );
+    let _ = std::fs::remove_file(&blocker);
+}
+
+#[test]
 fn bitmap_persists_across_managers() {
     let _lock = lock_queue_file();
     let qf = test_queue_file("segpersist");
@@ -9508,7 +9630,21 @@ fn clear_finished_drops_only_done() {
         DownloadStatus::Failed,
     );
     assert_eq!(m.finished_count(), 2);
+    // Session-only per-row state that must be released with the rows.
+    m.gates
+        .borrow_mut()
+        .insert(1, crate::video::AttemptGate::new());
+    m.started.borrow_mut().insert(1);
+    m.started.borrow_mut().insert(3);
     assert_eq!(m.clear_finished(), 2);
+    assert!(
+        !m.gates.borrow().contains_key(&1) && !m.started.borrow().contains(&1),
+        "clearing a finished row must release its gate and started mark"
+    );
+    assert!(
+        m.started.borrow().contains(&3),
+        "live rows keep their started marks"
+    );
     assert_eq!(m.finished_count(), 0);
     assert_eq!(m.store().n_items(), 2);
     // The persisted queue carries only the survivors.
@@ -14106,6 +14242,61 @@ fn failed_playlist_owner_settles_queued_children_instead_of_leaving_them_waiting
             .all(|file| file.status == DownloadStatus::Failed)
     );
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn renaming_a_playlist_owner_updates_its_persisted_destination_and_title() {
+    let (_q, _l) = test_locks();
+    let _qf = test_queue_file("playlist-rename-state");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    manager.shutdown_started.set(true);
+
+    let root = tempfile::tempdir().expect("create playlist destination");
+    let destination = root.path().join("Old playlist");
+    std::fs::create_dir(&destination).expect("create playlist folder");
+    let owner = manager
+        .enqueue_video_playlist_staged(crate::download::VideoPlaylistEnqueue {
+            page_url: "https://example.com/rename-playlist".to_string(),
+            title: "Old playlist".to_string(),
+            dest_dir: destination
+                .to_str()
+                .expect("UTF-8 playlist folder")
+                .to_string(),
+            files: vec![crate::media_types::VideoPlaylistFile {
+                id: "one".to_string(),
+                title: "Entry one".to_string(),
+                page_url: "https://example.com/rename-playlist/one".to_string(),
+                status: DownloadStatus::Queued,
+                progress: 0.0,
+                path: None,
+            }],
+            quality: "best".to_string(),
+            audio_only: false,
+            referer: None,
+        })
+        .expect("initial selection");
+
+    glib::MainContext::default()
+        .block_on(manager.rename_download(owner.id(), "Renamed playlist"))
+        .expect("rename the playlist owner");
+
+    let Some(crate::media_types::VideoSource::Playlist { state, .. }) =
+        manager.video_source(owner.id())
+    else {
+        panic!("the renamed owner must retain its playlist source");
+    };
+    assert_eq!(
+        state.dest_dir,
+        root.path()
+            .join("Renamed playlist")
+            .to_string_lossy()
+            .into_owned(),
+        "the persisted playlist folder must follow the rename"
+    );
+    assert_eq!(
+        state.title, "Renamed playlist",
+        "the persisted playlist title must follow the rename"
+    );
 }
 
 #[test]

@@ -1467,6 +1467,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "yt-dlp",
+ "zeroize",
  "zip",
 ]
 

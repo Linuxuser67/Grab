@@ -3062,7 +3062,7 @@ mod tests {
         write_test_script(
             &binary,
             &format!(
-                "#!/bin/sh\\npwd > '{}'\\nprintf 'extension_picky\\n'\\n",
+                "#!/bin/sh\npwd > '{}'\nprintf 'extension_picky\n'\n",
                 working_directory.display()
             ),
         );

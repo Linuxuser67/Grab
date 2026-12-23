@@ -3054,6 +3054,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ffmpeg_hls_feature_probe_uses_a_temporary_working_directory() {
+        let base = unique_dir("ffmpeg-hls-probe-working-directory");
+        std::fs::create_dir_all(&base).unwrap();
+        let binary = base.join("ffmpeg");
+        let working_directory = base.join("working-directory");
+        write_test_script(
+            &binary,
+            &format!(
+                "#!/bin/sh\\npwd > '{}'\\nprintf 'extension_picky\\n'\\n",
+                working_directory.display()
+            ),
+        );
+
+        assert!(
+            probe_ffmpeg_hls_extension_picky(&binary)
+                .await
+                .expect("fake FFmpeg feature probe"),
+            "the fake binary advertises extension_picky"
+        );
+        let actual = std::fs::read_to_string(&working_directory).unwrap();
+        assert_eq!(
+            PathBuf::from(actual.trim()),
+            std::env::temp_dir(),
+            "the help probe must not run in the repository working directory"
+        );
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[tokio::test]
     async fn feature_probe_helpers_preserve_spawn_error_detail() {
         let binary = unique_dir("feature-probe-spawn").join("missing-tool");
         assert!(!binary.exists());

@@ -566,8 +566,11 @@ const MAX_SIDX_DEPTH: u8 = 4;
 /// Cap on nested index resources fetched for one representation.
 const MAX_SIDX_FETCHES: usize = 64;
 
-/// One SIDX header: the offset of its first reference and its raw entries.
+/// One SIDX header: its declared box size, the offset of its first
+/// reference, and its raw entries.
 struct SidxEntries {
+    /// Declared total box size; the buffered bytes may extend past it.
+    box_size: u64,
     first_offset: u64,
     references: Vec<(u8, u32)>,
 }
@@ -578,14 +581,16 @@ fn parse_sidx_entries(index_bytes: &[u8]) -> Result<SidxEntries, DashError> {
     // Decode so the typed SegmentIndex data is available; the caller bounds
     // the index bytes, so the allocation stays bounded too.
     let boxes = mp4box::get_boxes(&mut reader, size, true).map_err(|_| DashError::Parse)?;
-    let sidx = boxes
+    let (sidx, box_size) = boxes
         .iter()
         .find_map(|box_| match box_.structured_data.as_ref() {
-            Some(mp4box::registry::StructuredData::SegmentIndex(sidx)) => Some(sidx),
+            Some(mp4box::registry::StructuredData::SegmentIndex(sidx)) => Some((sidx, box_.size)),
             _ => None,
         })
         .ok_or(DashError::Parse)?;
     Ok(SidxEntries {
+        // A zero size means the box runs to the end of the buffered resource.
+        box_size: if box_size == 0 { size } else { box_size },
         first_offset: sidx.first_offset,
         references: sidx
             .references
@@ -608,9 +613,8 @@ fn media_ranges_from_sidx(
     index_start: u64,
 ) -> Result<Vec<ManifestByteRange>, DashError> {
     let entries = parse_sidx_entries(index_bytes)?;
-    let size = u64::try_from(index_bytes.len()).map_err(|_| DashError::InvalidSegment)?;
     let mut next = index_start
-        .checked_add(size)
+        .checked_add(entries.box_size)
         .and_then(|box_end| box_end.checked_add(entries.first_offset))
         .ok_or(DashError::InvalidSegment)?;
     let mut ranges = Vec::with_capacity(entries.references.len().min(MAX_SIDX_REFERENCES));
@@ -659,11 +663,10 @@ async fn expand_sidx_references(
     }
     let entries = parse_sidx_entries(index_bytes)
         .map_err(|error| SegmentIndexError::Unsupported(error.to_string()))?;
-    let size = u64::try_from(index_bytes.len()).map_err(|_| {
-        SegmentIndexError::Unsupported("The DASH segment index is oversized".to_string())
-    })?;
+    // The header's declared size locates the box end even when the buffered
+    // bytes also cover the media that follows it.
     let mut next = index_start
-        .checked_add(size)
+        .checked_add(entries.box_size)
         .and_then(|box_end| box_end.checked_add(entries.first_offset))
         .ok_or_else(|| {
             SegmentIndexError::Unsupported("The DASH segment index range overflows".to_string())
@@ -739,8 +742,18 @@ async fn expand_sidx_references(
     Ok(ranges)
 }
 
-/// Read one nested SIDX range, which is addressed by absolute offset in the
-/// same resource as its parent.
+/// First read of a nested index: the box header plus a version-0 SIDX header
+/// through its reference count. A larger child index is read with one more
+/// bounded request for the rest of its declared box.
+const SIDX_PREFIX_BYTES: usize = 32;
+
+/// Read the child SIDX of one nested reference, which is addressed by
+/// absolute offset in the same resource as its parent.
+///
+/// The reference may cover the child index plus its media, so the read stops
+/// at the child box's declared size instead of the reference length: a small
+/// prefix reveals that size, and only the rest of the box is fetched. Both
+/// reads share the caller's deadline and nested-index byte budget.
 async fn fetch_sidx_range(
     client: &reqwest::Client,
     url: &Url,
@@ -748,29 +761,107 @@ async fn fetch_sidx_range(
     budget: &mut SidxExpansionBudget,
     deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, SegmentIndexError> {
-    let length = usize::try_from(range.length).map_err(|_| {
+    let prefix_cap = u64::try_from(SIDX_PREFIX_BYTES).map_err(|_| {
+        SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
+    })?;
+    let prefix_length = range.length.min(prefix_cap);
+    let mut bytes =
+        fetch_sidx_prefix(client, url, range.offset, prefix_length, budget, deadline).await?;
+    let box_size = declared_sidx_box_size(&bytes, range.length)?;
+    let box_length = usize::try_from(box_size).map_err(|_| {
+        SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
+    })?;
+    if bytes.len() < box_length {
+        let read = u64::try_from(bytes.len()).map_err(|_| {
+            SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
+        })?;
+        let offset = range.offset.checked_add(read).ok_or_else(|| {
+            SegmentIndexError::Unsupported("The DASH nested index range is invalid".to_string())
+        })?;
+        let remaining = u64::try_from(box_length - bytes.len()).map_err(|_| {
+            SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
+        })?;
+        let rest = fetch_sidx_prefix(client, url, offset, remaining, budget, deadline).await?;
+        bytes.extend_from_slice(&rest);
+    }
+    bytes.truncate(box_length);
+    Ok(bytes)
+}
+
+/// Declared size of the SIDX box at the start of a nested reference.
+///
+/// The box header is authoritative: the bytes already fetched may include
+/// media after the child index. A zero size means the box runs to the end of
+/// the referenced subsegment, and size 1 selects the 64-bit `largesize`.
+fn declared_sidx_box_size(
+    prefix: &[u8],
+    reference_length: u64,
+) -> Result<u64, SegmentIndexError> {
+    let header = prefix.get(..8).ok_or_else(|| {
+        SegmentIndexError::Unsupported("The DASH nested segment index is truncated".to_string())
+    })?;
+    if &header[4..8] != b"sidx" {
+        return Err(SegmentIndexError::Unsupported(
+            "The DASH nested segment index is not a SIDX box".to_string(),
+        ));
+    }
+    let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let (box_size, header_size) = match size32 {
+        0 => (reference_length, 8),
+        1 => {
+            let large = prefix.get(8..16).ok_or_else(|| {
+                SegmentIndexError::Unsupported(
+                    "The DASH nested segment index is truncated".to_string(),
+                )
+            })?;
+            let size = u64::from_be_bytes(large.try_into().map_err(|_| {
+                SegmentIndexError::Unsupported(
+                    "The DASH nested segment index is truncated".to_string(),
+                )
+            })?);
+            (size, 16)
+        }
+        size => (u64::from(size), 8),
+    };
+    if box_size < header_size || box_size > reference_length {
+        return Err(SegmentIndexError::Unsupported(
+            "The DASH nested segment index exceeds its reference".to_string(),
+        ));
+    }
+    Ok(box_size)
+}
+
+/// Read one bounded piece of a nested reference, charging it to the shared
+/// nested-index byte budget.
+async fn fetch_sidx_prefix(
+    client: &reqwest::Client,
+    url: &Url,
+    offset: u64,
+    length: u64,
+    budget: &mut SidxExpansionBudget,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, SegmentIndexError> {
+    let bounded = usize::try_from(length).map_err(|_| {
         SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
     })?;
     budget.nested_bytes = budget
         .nested_bytes
-        .checked_add(length)
+        .checked_add(bounded)
         .filter(|bytes| *bytes <= MAX_INDEX_BYTES)
         .ok_or_else(|| {
             SegmentIndexError::Unsupported(
                 "The DASH nested segment indexes exceed their byte limit".to_string(),
             )
         })?;
-    let end = range
-        .offset
-        .checked_add(range.length)
+    let end = offset
+        .checked_add(length)
         .and_then(|end| end.checked_sub(1))
         .ok_or_else(|| {
             SegmentIndexError::Unsupported("The DASH nested index range is invalid".to_string())
         })?;
-    let request = client.get(url.clone()).header(
-        reqwest::header::RANGE,
-        format!("bytes={}-{end}", range.offset),
-    );
+    let request = client
+        .get(url.clone())
+        .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"));
     let response = tokio::time::timeout_at(deadline, request.send())
         .await
         .map_err(|_| {
@@ -792,7 +883,7 @@ async fn fetch_sidx_range(
         deadline,
         crate::manifest_intake::read_bounded_response_with_limit(
             response,
-            length,
+            bounded,
             "DASH nested segment index",
         ),
     )
@@ -806,7 +897,7 @@ async fn fetch_sidx_range(
         }
         other => SegmentIndexError::Fetch(other.to_string()),
     })?;
-    if bytes.len() != length {
+    if bytes.len() != bounded {
         return Err(SegmentIndexError::Unsupported(
             "The DASH nested segment index is shorter than its declared range".to_string(),
         ));
@@ -6201,11 +6292,11 @@ mod tests {
     }
 
     /// Serve ranged reads from one byte buffer on loopback, one request per
-    /// connection, for exactly `requests` requests.
+    /// connection, for exactly `requests` requests, returning the served ranges.
     async fn serve_ranged_buffer(
         buffer: Vec<u8>,
         requests: usize,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    ) -> (String, tokio::task::JoinHandle<Vec<(u64, u64)>>) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -6213,6 +6304,7 @@ mod tests {
             .expect("bind ranged index fixture");
         let address = listener.local_addr().expect("fixture address");
         let server = tokio::spawn(async move {
+            let mut served = Vec::with_capacity(requests);
             for _ in 0..requests {
                 let (mut socket, _) = listener.accept().await.expect("accept index request");
                 let mut request = Vec::new();
@@ -6231,9 +6323,11 @@ mod tests {
                     .find_map(|line| line.strip_prefix("range: bytes="))
                     .expect("index requests are ranged");
                 let (first, last) = range.split_once('-').expect("range bounds");
-                let first: usize = first.trim().parse().expect("range start");
-                let last: usize = last.trim().parse().expect("range end");
-                let body = buffer.get(first..=last).expect("served index range");
+                let first: u64 = first.trim().parse().expect("range start");
+                let last: u64 = last.trim().parse().expect("range end");
+                let start = usize::try_from(first).expect("range start");
+                let end = usize::try_from(last).expect("range end");
+                let body = buffer.get(start..=end).expect("served index range");
                 let response = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     buffer.len(),
@@ -6244,7 +6338,9 @@ mod tests {
                     .await
                     .expect("write index headers");
                 socket.write_all(body).await.expect("write index body");
+                served.push((first, last));
             }
+            served
         });
         (format!("http://{address}/"), server)
     }
@@ -6258,7 +6354,7 @@ mod tests {
         let nested_length = u64::from(nested_length);
         let mut buffer = root;
         buffer.extend_from_slice(&nested);
-        let (server_base, server) = serve_ranged_buffer(buffer, 2).await;
+        let (server_base, server) = serve_ranged_buffer(buffer, 3).await;
 
         let body = format!(
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-{last}"/></Representation></AdaptationSet></Period></MPD>"#,
@@ -6276,7 +6372,7 @@ mod tests {
         plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
             .await
             .expect("expand the nested segment index");
-        server.await.expect("nested index fixture task");
+        let served = server.await.expect("nested index fixture task");
 
         let DashAddressing::Base(base) = &plan.video_representations[0].source.addressing else {
             panic!("fixture uses SegmentBase addressing");
@@ -6288,6 +6384,74 @@ mod tests {
             .map(|range| (range.offset, range.length))
             .collect();
         assert_eq!(ranges, vec![(first, 100), (first + 100, 200)]);
+        let prefix = u64::try_from(SIDX_PREFIX_BYTES).expect("prefix length");
+        assert_eq!(
+            served,
+            vec![
+                (0, root_length - 1),
+                (root_length, root_length + prefix - 1),
+                (root_length + prefix, first - 1),
+            ],
+            "the nested index is read in bounded pieces up to its box end"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn nested_segment_index_reference_covering_media_starts_after_the_child_box() {
+        let nested = sidx_box(0, &[(100, 4), (200, 4)]);
+        let nested_length = u32::try_from(nested.len()).expect("nested index length");
+        // The child index is followed by the media its references cover, so the
+        // parent reference spans the index and that media.
+        let media_length = 300_u32;
+        let root = sidx_box_with_references(0, &[(1, nested_length + media_length, 0)]);
+        let root_length = u64::try_from(root.len()).expect("root index length");
+        let nested_length = u64::from(nested_length);
+        let mut buffer = root;
+        buffer.extend_from_slice(&nested);
+        let media_start = buffer.len();
+        buffer.resize(media_start + usize::try_from(media_length).expect("media length"), 0);
+        assert_eq!(buffer.len(), 400);
+        let (server_base, server) = serve_ranged_buffer(buffer, 3).await;
+
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-{last}"/></Representation></AdaptationSet></Period></MPD>"#,
+            last = root_length - 1
+        );
+        let mut plan = parse_dash_manifest(BASE_URL, &body).expect("nested SegmentBase plan");
+        // The parser requires HTTPS; the loopback fixture serves plain HTTP.
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("{server_base}video.mp4")).expect("loopback base URL");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local index client");
+
+        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .await
+            .expect("expand the nested segment index");
+        let served = server.await.expect("nested index fixture task");
+
+        let DashAddressing::Base(base) = &plan.video_representations[0].source.addressing else {
+            panic!("fixture uses SegmentBase addressing");
+        };
+        let first = root_length + nested_length;
+        assert_eq!(first, 100, "media starts after the child index, not the reference");
+        let ranges: Vec<(u64, u64)> = base
+            .indexed_ranges
+            .iter()
+            .map(|range| (range.offset, range.length))
+            .collect();
+        assert_eq!(ranges, vec![(first, 100), (first + 100, 200)]);
+        let prefix = u64::try_from(SIDX_PREFIX_BYTES).expect("prefix length");
+        assert_eq!(
+            served,
+            vec![
+                (0, root_length - 1),
+                (root_length, root_length + prefix - 1),
+                (root_length + prefix, first - 1),
+            ],
+            "the nested read stops at the child index, not the end of its reference"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

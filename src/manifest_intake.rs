@@ -2095,6 +2095,16 @@ async fn send_manifest_request_once(
         .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))
 }
 
+/// Source-page headers stay valid only for a retry on the origin they were
+/// built for, and never after the header-free fallback shape was used.
+fn retry_includes_source_headers(
+    requested_url: &Url,
+    retry_url: &Url,
+    used_source_header_fallback: bool,
+) -> bool {
+    !used_source_header_fallback && requested_url.origin() == retry_url.origin()
+}
+
 async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
@@ -2104,15 +2114,20 @@ async fn fetch_manifest_once_with_options(
     deadline: LookupDeadline,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     let response = send_manifest_request_once(client, requested_url, deadline.remaining()?).await?;
+    let mut used_source_header_fallback = false;
     let response = if response.status() == reqwest::StatusCode::FORBIDDEN {
         if let Some(fallback_client) = source_header_fallback {
+            // Retry the URL that rejected us: the guarded client may have
+            // followed redirects, and the fallback client follows them too,
+            // but a resent original URL may already be spent.
+            let retry_url = response.url().clone();
             drop(response);
             tracing::debug!(
-                host = %requested_url.host_str().unwrap_or_default(),
+                host = %retry_url.host_str().unwrap_or_default(),
                 "retrying forbidden manifest request without source-page headers"
             );
-            send_manifest_request_once(fallback_client, requested_url, deadline.remaining()?)
-                .await?
+            used_source_header_fallback = true;
+            send_manifest_request_once(fallback_client, &retry_url, deadline.remaining()?).await?
         } else {
             response
         }
@@ -2127,24 +2142,29 @@ async fn fetch_manifest_once_with_options(
     {
         // The origin scored the TLS/HTTP2 fingerprint as a bot. One retry
         // through a browser profile carries the same cookies and headers.
+        // Retry the URL that rejected us: the guarded client may have
+        // followed redirects, and the emulated client follows none.
+        let retry_url = response.url().clone();
+        let include_source_headers =
+            retry_includes_source_headers(requested_url, &retry_url, used_source_header_fallback);
         tracing::debug!(
-            host = %requested_url.host_str().unwrap_or_default(),
+            host = %retry_url.host_str().unwrap_or_default(),
             status = status.as_u16(),
             "retrying rejected manifest request with a browser fingerprint"
         );
         drop(response);
         match emulated
             .get_bytes(
-                requested_url,
+                &retry_url,
                 options.max_bytes,
                 deadline.remaining()?,
-                source_header_fallback.is_none(),
+                include_source_headers,
             )
             .await
         {
             Ok((emulated_status, body, server_now)) if emulated_status.is_success() => {
                 // No redirect is followed by the emulated client.
-                return Ok((requested_url.clone(), body, server_now));
+                return Ok((retry_url, body, server_now));
             }
             Ok((emulated_status, _, _)) => {
                 tracing::debug!(
@@ -2940,6 +2960,117 @@ video.m3u8
             "retries must consume the lookup budget instead of extending it: {elapsed:?}"
         );
         server.abort();
+    }
+
+    #[test]
+    fn retry_source_headers_require_the_requested_origin() {
+        let requested = Url::parse("https://media.example.test/start.m3u8").expect("requested URL");
+        let same_origin =
+            Url::parse("https://media.example.test/final.m3u8").expect("same-origin URL");
+        let other_host = Url::parse("https://cdn.example.test/final.m3u8").expect("other-host URL");
+        let other_port =
+            Url::parse("https://media.example.test:8443/final.m3u8").expect("other-port URL");
+
+        assert!(retry_includes_source_headers(
+            &requested,
+            &same_origin,
+            false
+        ));
+        assert!(!retry_includes_source_headers(
+            &requested,
+            &other_host,
+            false
+        ));
+        assert!(!retry_includes_source_headers(
+            &requested,
+            &other_port,
+            false
+        ));
+        assert!(
+            !retry_includes_source_headers(&requested, &same_origin, true),
+            "the header-free fallback shape must not regain source headers"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn redirect_then_rejection_retries_the_final_url() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind redirect fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let expected_paths = ["/start.m3u8", "/final.m3u8", "/final.m3u8"];
+            for (attempt, expected_path) in expected_paths.iter().enumerate() {
+                let (mut socket, _) = listener.accept().await.expect("accept redirect request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let read = socket
+                        .read(&mut chunk)
+                        .await
+                        .expect("read redirect request");
+                    assert_ne!(read, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("request path");
+                assert_eq!(
+                    path, *expected_path,
+                    "attempt {attempt} must target the expected URL"
+                );
+                let response: Vec<u8> = match attempt {
+                    0 => b"HTTP/1.1 302 Found\r\nLocation: /final.m3u8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                    1 => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                    _ => {
+                        let body = "#EXTM3U\n#EXT-X-ENDLIST\n";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .into_bytes()
+                    }
+                };
+                socket
+                    .write_all(&response)
+                    .await
+                    .expect("write redirect response");
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build redirect fixture client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build the emulated retry client");
+        let url = Url::parse(&format!("http://{address}/start.m3u8")).expect("redirect URL");
+        let options = ManifestFetchOptions {
+            transport_policy: ManifestTransportPolicy::HttpFixture,
+            request_timeout: Duration::from_secs(5),
+            max_attempts: 1,
+            mode: ManifestFetchMode::Download,
+            max_bytes: MAX_MANIFEST_BYTES,
+        };
+        let (final_url, body, _) =
+            fetch_manifest_with_options(&client, None, Some(&emulated), url, options)
+                .await
+                .expect("the retry fetches the redirected URL");
+        server.await.expect("redirect fixture task");
+
+        assert_eq!(
+            final_url.as_str(),
+            format!("http://{address}/final.m3u8").as_str()
+        );
+        assert_eq!(body.as_slice(), b"#EXTM3U\n#EXT-X-ENDLIST\n".as_slice());
     }
 
     #[tokio::test(flavor = "current_thread")]

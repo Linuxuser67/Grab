@@ -30,6 +30,9 @@ pub(crate) struct EmulatedClient {
     /// the request header types stay primp's.
     headers: Vec<(String, Vec<u8>)>,
     jar: Option<Arc<reqwest::cookie::Jar>>,
+    /// The attempt proxy's no-proxy list when a proxy is configured. Matching
+    /// URLs bypass it and must keep the local guarded lookup.
+    proxy_no_proxy: Option<String>,
 }
 
 impl EmulatedClient {
@@ -66,7 +69,8 @@ impl EmulatedClient {
             // resolve the destination itself, bypassing the resolver below.
             .no_proxy()
             .dns_resolver(EmulatedResolver);
-        if let Some(resolved) = proxy {
+        let mut proxy_no_proxy = None;
+        if let Some(resolved) = proxy.filter(|resolved| !resolved.proxies.is_empty()) {
             let proxy = match primp::Proxy::all(resolved.cli_url.clone()) {
                 Ok(proxy) => proxy.no_proxy(primp::NoProxy::from_string(&resolved.no_proxy_env)),
                 Err(error) => {
@@ -75,19 +79,38 @@ impl EmulatedClient {
                 }
             };
             builder = builder.proxy(proxy);
+            proxy_no_proxy = Some(resolved.no_proxy_env.clone());
         }
-        let client = match builder.build() {
+        let mut client = match builder.build() {
             Ok(client) => client,
             Err(error) => {
                 tracing::debug!(error = %error, "emulated manifest retry unavailable");
                 return None;
             }
         };
+        // The impersonation profile describes a top-level navigation. This
+        // client only fetches subresources, so drop the navigation-only
+        // defaults; execute() only fills headers still absent per request.
+        for name in ["upgrade-insecure-requests", "sec-fetch-user"] {
+            client
+                .headers_mut()
+                .remove(primp::header::HeaderName::from_static(name));
+        }
         Some(Self {
             client,
             headers,
             jar,
+            proxy_no_proxy,
         })
+    }
+
+    /// Whether the attempt's proxy handles this URL. A proxy resolves the
+    /// destination itself (socks5h at the proxy), so a local lookup would
+    /// leak the hostname.
+    fn proxy_applies(&self, url: &Url) -> bool {
+        self.proxy_no_proxy
+            .as_deref()
+            .is_some_and(|no_proxy| !crate::download_net::no_proxy_matches(no_proxy, url))
     }
 
     /// Start one GET with the attempt's source headers and cookies.
@@ -110,9 +133,13 @@ impl EmulatedClient {
         url: &Url,
         include_source_headers: bool,
     ) -> primp::RequestBuilder {
+        let mut referer = None;
         for (name, value) in &self.headers {
             if !include_source_headers && matches!(name.as_str(), "referer" | "origin") {
                 continue;
+            }
+            if name == "referer" {
+                referer = std::str::from_utf8(value).ok();
             }
             if let (Ok(name), Ok(value)) = (
                 primp::header::HeaderName::from_bytes(name.as_bytes()),
@@ -121,6 +148,9 @@ impl EmulatedClient {
                 request = request.header(name, value);
             }
         }
+        // This is a media/manifest subresource, not a page load: replace the
+        // profile's navigation metadata with what a fetch() sends.
+        request = request.headers(subresource_fetch_headers(url, referer));
         if let Some(jar) = self.jar.as_ref()
             && let Some(cookie) = jar.cookies(url)
         {
@@ -138,8 +168,12 @@ impl EmulatedClient {
         timeout: Duration,
     ) -> Result<primp::Response, String> {
         // primp consults /etc/hosts before the custom resolver; re-check the
-        // guarded answer here so a hosts-file shortcut cannot bypass it.
-        if let Some(host) = url.host_str() {
+        // guarded answer here so a hosts-file shortcut cannot bypass it. A
+        // proxy resolves the destination itself, so only direct requests may
+        // be looked up here.
+        if !self.proxy_applies(url)
+            && let Some(host) = url.host_str()
+        {
             let public_only = !crate::download_net::is_local_or_private_host(host);
             crate::download_net::lookup_guarded_addresses(host, public_only)
                 .await
@@ -208,6 +242,56 @@ impl EmulatedClient {
         }
         Ok((status, body, server_now))
     }
+}
+
+/// Fetch-metadata headers for a subresource request, replacing the
+/// navigation defaults the impersonation profile sends.
+fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header::HeaderMap {
+    let mut headers = primp::header::HeaderMap::new();
+    headers.insert(
+        primp::header::ACCEPT,
+        primp::header::HeaderValue::from_static("*/*"),
+    );
+    headers.insert(
+        primp::header::HeaderName::from_static("sec-fetch-mode"),
+        primp::header::HeaderValue::from_static("cors"),
+    );
+    headers.insert(
+        primp::header::HeaderName::from_static("sec-fetch-dest"),
+        primp::header::HeaderValue::from_static("empty"),
+    );
+    headers.insert(
+        primp::header::HeaderName::from_static("sec-fetch-site"),
+        primp::header::HeaderValue::from_static(sec_fetch_site(url, referer)),
+    );
+    headers
+}
+
+/// `sec-fetch-site` for a subresource fetch: the initiator (the Referer's
+/// origin) against the request URL, using schemeful same-site.
+fn sec_fetch_site(url: &Url, referer: Option<&str>) -> &'static str {
+    let Some(referer) = referer.and_then(|referer| Url::parse(referer).ok()) else {
+        return "none";
+    };
+    if referer.origin() == url.origin() {
+        return "same-origin";
+    }
+    let same_site = referer.scheme() == url.scheme()
+        && match (referer.host_str(), url.host_str()) {
+            (Some(referer_host), Some(url_host)) if referer_host.eq_ignore_ascii_case(url_host) => {
+                true
+            }
+            (Some(referer_host), Some(url_host))
+                if referer_host.parse::<std::net::IpAddr>().is_err()
+                    && url_host.parse::<std::net::IpAddr>().is_err() =>
+            {
+                psl::domain_str(referer_host)
+                    .zip(psl::domain_str(url_host))
+                    .is_some_and(|(referer_site, url_site)| referer_site == url_site)
+            }
+            _ => false,
+        };
+    if same_site { "same-site" } else { "cross-site" }
 }
 
 /// DNS resolver for the emulated retry client. It applies the same
@@ -303,5 +387,223 @@ mod tests {
             !client.headers.iter().any(|(name, _)| name == "user-agent"),
             "the impersonation profile owns the User-Agent"
         );
+    }
+
+    fn test_proxy(proxy_url: &str, no_proxy: &str) -> crate::net_types::ResolvedProxy {
+        crate::net_types::ResolvedProxy {
+            proxies: vec![reqwest::Proxy::all(proxy_url).expect("valid test proxy")],
+            cli_url: proxy_url.to_string(),
+            no_proxy_env: no_proxy.to_string(),
+        }
+    }
+
+    #[test]
+    fn proxy_applies_respects_no_proxy_entries() {
+        let proxy = test_proxy(
+            "socks5h://127.0.0.1:9",
+            "localhost,127.0.0.1,::1,.example.com,10.0.0.0/8",
+        );
+        let client =
+            EmulatedClient::new(Some(&proxy), None, None).expect("emulated client with proxy");
+        for bypassed in [
+            "http://127.0.0.1:8080/media",
+            "http://localhost/media",
+            "http://[::1]:8080/media",
+            "https://cdn.example.com/media",
+            "http://10.1.2.3/media",
+        ] {
+            let url = Url::parse(bypassed).expect("bypassed URL");
+            assert!(
+                !client.proxy_applies(&url),
+                "{bypassed} must bypass the proxy"
+            );
+        }
+        for proxied in [
+            "https://example.test/media",
+            "https://notexample.com/media",
+            "http://192.168.1.1/media",
+        ] {
+            let url = Url::parse(proxied).expect("proxied URL");
+            assert!(client.proxy_applies(&url), "{proxied} must use the proxy");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn proxied_retry_does_not_resolve_the_destination_locally() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        const DESTINATION: &str = "primp-audit.invalid";
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind fake SOCKS proxy");
+        let address = listener.local_addr().expect("proxy address");
+        let server = tokio::spawn(async move {
+            let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("the emulated client must contact the proxy")
+                .expect("accept proxy connection");
+            let (mut socket, _) = accepted;
+            let mut greeting = [0_u8; 3];
+            socket
+                .read_exact(&mut greeting)
+                .await
+                .expect("read SOCKS greeting");
+            assert_eq!(greeting, [0x05, 0x01, 0x00]);
+            socket
+                .write_all(&[0x05, 0x00])
+                .await
+                .expect("accept no-auth method");
+
+            let mut head = [0_u8; 4];
+            socket
+                .read_exact(&mut head)
+                .await
+                .expect("read SOCKS request head");
+            assert_eq!(head[0], 0x05);
+            assert_eq!(head[1], 0x01);
+            assert_eq!(head[2], 0x00);
+            assert_eq!(
+                head[3], 0x03,
+                "the destination must be sent as a domain name"
+            );
+            let mut length = [0_u8; 1];
+            socket
+                .read_exact(&mut length)
+                .await
+                .expect("read domain length");
+            let mut host = vec![0_u8; usize::from(length[0])];
+            socket.read_exact(&mut host).await.expect("read domain");
+            assert_eq!(
+                host,
+                DESTINATION.as_bytes(),
+                "the proxy must receive the unresolved name"
+            );
+            let mut port = [0_u8; 2];
+            socket
+                .read_exact(&mut port)
+                .await
+                .expect("read destination port");
+            assert_eq!(&port, b"\x00\x50", "the URL defaults to HTTP port 80");
+            socket
+                .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                .await
+                .expect("accept SOCKS request");
+
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read tunneled request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .expect("write tunneled response");
+        });
+
+        let proxy = test_proxy(&format!("socks5h://{address}"), "localhost,127.0.0.1,::1");
+        let client =
+            EmulatedClient::new(Some(&proxy), None, None).expect("emulated client with proxy");
+        let url = Url::parse(&format!("http://{DESTINATION}/media.m3u8"))
+            .expect("unresolvable destination URL");
+        let response = client
+            .send(client.request(&url, true), &url, Duration::from_secs(5))
+            .await
+            .expect("the proxy resolves the destination");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        server.await.expect("fake SOCKS proxy task");
+    }
+
+    #[test]
+    fn sec_fetch_site_names_the_initiator_relationship() {
+        let target = Url::parse("https://cdn.example.test/media.m3u8").expect("target URL");
+        assert_eq!(sec_fetch_site(&target, None), "none");
+        assert_eq!(
+            sec_fetch_site(&target, Some("https://cdn.example.test/page")),
+            "same-origin"
+        );
+        assert_eq!(
+            sec_fetch_site(&target, Some("https://www.example.test/page")),
+            "same-site"
+        );
+        assert_eq!(
+            sec_fetch_site(&target, Some("https://other.test/page")),
+            "cross-site"
+        );
+        assert_eq!(
+            sec_fetch_site(&target, Some("http://cdn.example.test/page")),
+            "cross-site",
+            "a scheme change is cross-site under schemeful same-site"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn subresource_retry_sends_fetch_metadata_not_navigation_headers() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind header fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept header request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read header request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            for expected in [
+                "accept: */*",
+                "sec-fetch-mode: cors",
+                "sec-fetch-dest: empty",
+                "sec-fetch-site: cross-site",
+                "referer: http://source.example.test/",
+            ] {
+                assert!(
+                    request.lines().any(|line| line.trim() == expected),
+                    "missing {expected}: {request}"
+                );
+            }
+            for unexpected in [
+                "upgrade-insecure-requests",
+                "sec-fetch-user",
+                "sec-fetch-mode: navigate",
+                "sec-fetch-dest: document",
+            ] {
+                assert!(
+                    !request.contains(unexpected),
+                    "navigation header {unexpected} leaked: {request}"
+                );
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write header response");
+        });
+
+        let url = Url::parse(&format!("http://{address}/media.m3u8")).expect("fixture URL");
+        let context = crate::referrer::RefererContext {
+            source: "http://source.example.test/page",
+            target: url.as_str(),
+        };
+        let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
+        client
+            .send(client.request(&url, true), &url, Duration::from_secs(5))
+            .await
+            .expect("header request");
+        server.await.expect("header fixture task");
     }
 }

@@ -416,6 +416,16 @@ pub(crate) enum RowMedia {
     Document,
     /// Archive download (zip, tar, 7z, …).
     Archive,
+    /// Installable package (flatpak, deb, rpm, appimage, apk, …).
+    Package,
+    /// Executable or installer (exe, msi, dmg, pkg).
+    Executable,
+    /// Disc image (iso, img).
+    DiskImage,
+    /// Plain text-like data (txt, json, srt, md, xml, yaml, csv, log, …).
+    Text,
+    /// E-book (epub, mobi, azw3).
+    Ebook,
     /// Plain direct file of unknown type.
     File,
 }
@@ -436,6 +446,11 @@ impl RowMedia {
             RowMedia::AudioFile => "audio-x-generic-symbolic",
             RowMedia::Document => "application-pdf-symbolic",
             RowMedia::Archive => "package-x-generic-symbolic",
+            RowMedia::Package => "package-x-generic-symbolic",
+            RowMedia::Executable => "application-x-executable-symbolic",
+            RowMedia::DiskImage => "media-optical-symbolic",
+            RowMedia::Text => "text-x-generic-symbolic",
+            RowMedia::Ebook => "x-office-document-symbolic",
             RowMedia::File => "application-octet-stream-symbolic",
         }
     }
@@ -461,10 +476,22 @@ fn file_media_for_extension(filename: &str) -> Option<RowMedia> {
             Some(RowMedia::AudioFile)
         }
         // Documents
-        "pdf" | "epub" | "djvu" | "xps" => Some(RowMedia::Document),
+        "pdf" | "djvu" | "xps" => Some(RowMedia::Document),
+        // E-books
+        "epub" | "mobi" | "azw3" => Some(RowMedia::Ebook),
         // Archives
         "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "rar" | "tgz" | "tbz2" | "txz" => {
             Some(RowMedia::Archive)
+        }
+        // Installable packages
+        "flatpak" | "appimage" | "deb" | "rpm" | "apk" => Some(RowMedia::Package),
+        // Executables and installers
+        "exe" | "msi" | "dmg" | "pkg" => Some(RowMedia::Executable),
+        // Disc images
+        "iso" | "img" => Some(RowMedia::DiskImage),
+        // Plain text-like data
+        "txt" | "json" | "srt" | "md" | "xml" | "yaml" | "yml" | "csv" | "log" => {
+            Some(RowMedia::Text)
         }
         _ => None,
     }
@@ -485,11 +512,18 @@ fn file_media_for_mime_type(mime_type: &str) -> Option<RowMedia> {
         "image" => Some(RowMedia::Image),
         "video" => Some(RowMedia::VideoFile),
         "audio" => Some(RowMedia::AudioFile),
+        "text" => Some(RowMedia::Text),
         _ => match mime_type.as_str() {
-            "application/pdf"
-            | "application/epub+zip"
-            | "application/x-djvu"
-            | "application/vnd.ms-xpsdocument" => Some(RowMedia::Document),
+            "application/pdf" | "application/x-djvu" | "application/vnd.ms-xpsdocument" => {
+                Some(RowMedia::Document)
+            }
+            "application/epub+zip"
+            | "application/x-mobipocket-ebook"
+            | "application/vnd.amazon.ebook" => Some(RowMedia::Ebook),
+            "application/x-msdownload" | "application/x-msi" => Some(RowMedia::Executable),
+            "application/json" | "application/xml" | "application/yaml" | "application/x-yaml" => {
+                Some(RowMedia::Text)
+            }
             "application/zip"
             | "application/x-tar"
             | "application/gzip"
@@ -1372,6 +1406,11 @@ pub(crate) fn build_row(
         RowMedia::AudioFile => gettext("Audio file"),
         RowMedia::Document => gettext("Document"),
         RowMedia::Archive => gettext("Archive"),
+        RowMedia::Package => gettext("Package"),
+        RowMedia::Executable => gettext("Application"),
+        RowMedia::DiskImage => gettext("Disc image"),
+        RowMedia::Text => gettext("Text file"),
+        RowMedia::Ebook => gettext("E-book"),
         RowMedia::File => gettext("Download"),
     })]);
 

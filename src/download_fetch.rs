@@ -1299,7 +1299,9 @@ async fn attempt_once(
             AttemptFail::Retryable(format!("Cannot sync file: {error}"))
         })?;
         claim.verify(&ctx.dest).await?;
-        return match total {
+        // An unknown-length body (chunked 200 without Content-Length) still has
+        // to match the total we already know, or a short body counts as done.
+        return match total.or(expected_total) {
             Some(total) if downloaded != total => {
                 Err(AttemptFail::Retryable(gettext("Incomplete download")))
             }
@@ -2929,6 +2931,39 @@ mod destination_ownership_tests {
         }
     }
 
+    /// Serve one chunked 200 (no Content-Length) carrying `body`, then close.
+    async fn spawn_chunked_server(
+        body: &'static [u8],
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind chunked test listener");
+        let address = listener.local_addr().expect("chunked listener address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept chunked request");
+            read_request(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n")
+                .await
+                .expect("write chunked head");
+            stream
+                .write_all(b"Connection: close\r\n\r\n")
+                .await
+                .expect("write chunked head end");
+            let chunk = format!("{:x}\r\n", body.len());
+            stream
+                .write_all(chunk.as_bytes())
+                .await
+                .expect("write chunked size");
+            stream.write_all(body).await.expect("write chunked body");
+            stream
+                .write_all(b"\r\n0\r\n\r\n")
+                .await
+                .expect("write chunked end");
+        });
+        (address, server)
+    }
+
     #[tokio::test]
     async fn a_retry_does_not_claim_a_destination_created_after_a_preopen_failure() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -3353,6 +3388,55 @@ mod destination_ownership_tests {
                 .expect("read replacement"),
             b"foreign sentinel"
         );
+    }
+
+    #[tokio::test]
+    async fn unknown_length_200_short_of_the_expected_total_is_incomplete() {
+        let (address, server) = spawn_chunked_server(b"short").await;
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(
+            format!("http://{address}/download.bin"),
+            destination.clone(),
+            tx,
+        );
+        let mut claim = DestinationClaim::default();
+        let error = attempt_once(&context, Some(64), &mut claim)
+            .await
+            .expect_err("a chunked body shorter than the known total must not complete");
+        assert!(
+            matches!(
+                error,
+                AttemptFail::Retryable(ref message) if message == "Incomplete download"
+            ),
+            "expected the incomplete-download failure, got {error:?}"
+        );
+        server.await.expect("chunked server task");
+    }
+
+    #[tokio::test]
+    async fn unknown_length_200_matching_the_expected_total_completes() {
+        let (address, server) = spawn_chunked_server(b"exact").await;
+        let directory = tempfile::tempdir().expect("create destination directory");
+        let destination = directory.path().join("download.bin");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let context = test_context(
+            format!("http://{address}/download.bin"),
+            destination.clone(),
+            tx,
+        );
+        let mut claim = DestinationClaim::default();
+        attempt_once(&context, Some(5), &mut claim)
+            .await
+            .expect("a chunked body exactly matching the known total completes");
+        assert_eq!(
+            tokio::fs::read(&destination)
+                .await
+                .expect("read destination"),
+            b"exact"
+        );
+        server.await.expect("chunked server task");
     }
 
     #[test]

@@ -461,6 +461,17 @@ impl DownloadManager {
         }
     }
 
+    /// Fail a row that never reached its worker: detail before status (the
+    /// status notify opens the dialog), persist the terminal status so a
+    /// crash cannot reload it as Queued, then let the scheduler move on.
+    fn fail_spawn(self: &Rc<Self>, item: &DownloadItem, detail: impl Into<String>) {
+        item.set_detail(detail.into());
+        item.set_status(DownloadStatus::Failed);
+        self.persist_queue();
+        self.changed();
+        self.start_next();
+    }
+
     fn spawn_prepared(self: &Rc<Self>, item: DownloadItem, prepared: PreparedSpawn) {
         let opts = DownloadOptions::from_settings(&self.settings);
         // Re-stash per attempt: a stale Last-Modified must never apply when the new run's server sends none.
@@ -469,10 +480,10 @@ impl DownloadManager {
         // Fail fast on junk; later edits apply without re-queueing.
         let limit = opts.limit_rate.trim();
         if !limit.is_empty() && limit != "0" && parse_rate(limit).is_none() {
-            item.set_detail(gettext("Invalid speed limit: {limit}").replace("{limit}", limit));
-            item.set_status(DownloadStatus::Failed);
-            self.changed();
-            self.start_next();
+            self.fail_spawn(
+                &item,
+                gettext("Invalid speed limit: {limit}").replace("{limit}", limit),
+            );
             return;
         }
         publish_rate_limit(&self.settings);
@@ -515,11 +526,7 @@ impl DownloadManager {
                     return self.spawn_video_playlist(item);
                 }
                 _ => {
-                    let detail = gettext("Could not prepare video source");
-                    item.set_detail(detail);
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
+                    self.fail_spawn(&item, gettext("Could not prepare video source"));
                     return;
                 }
             },
@@ -541,10 +548,7 @@ impl DownloadManager {
         let proxy = match opts.proxy_config() {
             Ok(proxy) => proxy,
             Err(e) => {
-                item.set_detail(e);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, e);
                 return;
             }
         };
@@ -554,10 +558,7 @@ impl DownloadManager {
         ) {
             Ok(pair) => pair,
             Err(e) => {
-                item.set_detail(e);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, e);
                 return;
             }
         };
@@ -2336,12 +2337,7 @@ impl DownloadManager {
             match crate::torrent::blocklist_url_of(&settings.torrent_blocklist_url()) {
                 Ok(url) => url,
                 Err(e) => {
-                    // Set detail BEFORE status: the status notify pops the
-                    // failure dialog, which reads detail.
-                    item.set_detail(e.to_string());
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
+                    self.fail_spawn(&item, e.to_string());
                     return;
                 }
             };
@@ -2349,10 +2345,7 @@ impl DownloadManager {
         let proxy = match DownloadOptions::from_settings(settings).proxy_config() {
             Ok(proxy) => proxy,
             Err(e) => {
-                item.set_detail(e);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, e);
                 return;
             }
         };
@@ -2373,10 +2366,7 @@ impl DownloadManager {
         ) {
             Ok(net) => net,
             Err(e) => {
-                item.set_detail(e.to_string());
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, e.to_string());
                 return;
             }
         };
@@ -2385,10 +2375,7 @@ impl DownloadManager {
             match crate::torrent::archive_path_for_url(&magnet) {
                 Some(path) => crate::torrent::TorrentSource::File(path),
                 None => {
-                    item.set_detail(gettext("Torrent file is missing from the archive"));
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
+                    self.fail_spawn(&item, gettext("Torrent file is missing from the archive"));
                     return;
                 }
             }
@@ -2486,10 +2473,7 @@ impl DownloadManager {
         let proxy = match opts.proxy_config() {
             Ok(proxy) => proxy,
             Err(error) => {
-                item.set_detail(error);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, error);
                 return;
             }
         };
@@ -2499,13 +2483,13 @@ impl DownloadManager {
             Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
                 Ok(g) => Some(g),
                 Err(e) => {
-                    item.set_detail(format_gettext_template(
-                        &gettext("Could not stage sign-in credentials: {error}"),
-                        &[("error", e.as_str())],
-                    ));
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
+                    self.fail_spawn(
+                        &item,
+                        format_gettext_template(
+                            &gettext("Could not stage sign-in credentials: {error}"),
+                            &[("error", e.as_str())],
+                        ),
+                    );
                     return;
                 }
             },
@@ -2677,10 +2661,7 @@ impl DownloadManager {
                 state,
             }) => (page_url, quality, audio_only, state),
             _ => {
-                item.set_detail(gettext("Could not prepare playlist source"));
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, gettext("Could not prepare playlist source"));
                 return;
             }
         };
@@ -2688,10 +2669,7 @@ impl DownloadManager {
         let proxy = match opts.proxy_config() {
             Ok(proxy) => proxy,
             Err(error) => {
-                item.set_detail(error);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, error);
                 return;
             }
         };
@@ -2701,13 +2679,13 @@ impl DownloadManager {
             Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
                 Ok(g) => Some(g),
                 Err(e) => {
-                    item.set_detail(format_gettext_template(
-                        &gettext("Could not stage sign-in credentials: {error}"),
-                        &[("error", e.as_str())],
-                    ));
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
+                    self.fail_spawn(
+                        &item,
+                        format_gettext_template(
+                            &gettext("Could not stage sign-in credentials: {error}"),
+                            &[("error", e.as_str())],
+                        ),
+                    );
                     return;
                 }
             },
@@ -2822,10 +2800,7 @@ impl DownloadManager {
         let proxy = match opts.proxy_config() {
             Ok(proxy) => proxy,
             Err(error) => {
-                item.set_detail(error);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, error);
                 return;
             }
         };
@@ -2838,10 +2813,7 @@ impl DownloadManager {
             .is_some_and(crate::download_net::is_untrusted_handoff_host)
             && let Err(error) = crate::subprocess_proxy::validate_proxy_compatibility()
         {
-            item.set_detail(error);
-            item.set_status(DownloadStatus::Failed);
-            self.changed();
-            self.start_next();
+            self.fail_spawn(&item, error);
             return;
         }
 
@@ -2950,11 +2922,7 @@ impl DownloadManager {
         let job = match self.gallery_jobs.borrow().get(&item.id()).cloned() {
             Some(j) => j,
             None => {
-                // Detail before status: the status notify fires synchronously.
-                item.set_detail(gettext("Gallery job not found"));
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, gettext("Gallery job not found"));
                 return;
             }
         };
@@ -2962,10 +2930,7 @@ impl DownloadManager {
         let proxy = match DownloadOptions::from_settings(&self.settings).proxy_config() {
             Ok(proxy) => proxy,
             Err(e) => {
-                item.set_detail(e);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
+                self.fail_spawn(&item, e);
                 return;
             }
         };

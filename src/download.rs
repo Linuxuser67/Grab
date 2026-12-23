@@ -728,6 +728,10 @@ pub(crate) struct RemovedSnapshot {
     pub detail: String,
     pub output_dir: String,
     pub segments: Option<SegmentState>,
+    /// Resume validators (empty = none), so Undo keeps If-Range instead of
+    /// splicing a changed remote file onto the restored partial.
+    pub etag: String,
+    pub last_modified: String,
     /// Staged video source, so Undo on a video row keeps the Page marker instead of demoting it.
     pub video_source: Option<crate::media_types::VideoSource>,
     /// Whether the engine ever started this row: an Undo-restored partial is
@@ -765,6 +769,8 @@ impl RemovedSnapshot {
             detail: item.detail().to_string(),
             output_dir: item.output_dir().to_string(),
             segments: manager.segments_of(id),
+            etag: item.etag(),
+            last_modified: item.last_modified(),
             video_source: manager.video_source(id),
             started: manager.has_started(id),
             public_only: item.public_only(),
@@ -3860,6 +3866,10 @@ impl DownloadManager {
         item.set_public_only(snap.public_only);
         item.set_referer(snap.referer);
         item.set_scheduled_at(snap.scheduled_at);
+        // Restore the resume validators with the partial: without If-Range,
+        // Undo could splice a changed remote file onto its old bytes.
+        item.set_etag(snap.etag);
+        item.set_last_modified(snap.last_modified);
         if let Some(files) = &snap.torrent_selection {
             crate::torrent::stage_selection(&snap.url, files.clone());
         }

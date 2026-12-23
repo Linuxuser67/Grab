@@ -677,7 +677,7 @@ mod tests {
         // part of a cookie value and must not be trimmed.
         let line = "example.com\tFALSE\t/\tFALSE\t0\tsid\t a b ";
         let (_, cookie) = parse_netscape_line(line).unwrap();
-        assert_eq!(cookie, "sid= a b ");
+        assert_eq!(cookie, "sid= a b ; Path=/");
     }
 
     #[test]

@@ -383,14 +383,14 @@ pub fn build_window(
 
     let ever_shown = install_close_request(&window, &manager);
 
-    let (banner, banner_bar) = build_failure_banner(&manager, &toasts);
+    let banner = build_failure_banner(&manager, &toasts);
 
     let sync_inhibit = build_inhibit_sync(&manager, &settings);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.add_top_bar(&search_clamp);
-    toolbar.add_top_bar(&banner_bar);
+    toolbar.add_top_bar(&banner);
     toolbar.add_bottom_bar(&parts.switcher_bar);
     // The add card's gallery/playlist picker pages can be much taller than
     // a toolbar. Keeping it as a top bar can produce an invalid `for_size`
@@ -1342,7 +1342,7 @@ fn install_close_request(
 fn build_failure_banner(
     manager: &Rc<DownloadManager>,
     toasts: &Rc<adw::ToastOverlay>,
-) -> (adw::Banner, gtk4::Box) {
+) -> adw::Banner {
     let banner = adw::Banner::new(&gettext("Some downloads failed"));
     banner.set_widget_name("download-failure-banner");
     banner.set_button_label(Some(&gettext("Retry Failed")));
@@ -1361,13 +1361,7 @@ fn build_failure_banner(
         });
     }
     banner.set_revealed(false);
-    // AdwToolbarView only reserves vertical spacing for recognised bar types.
-    // AdwBanner is not one, so host it in a .toolbar box and let the toolbar
-    // view space it above and below instead of hand-set margins.
-    let banner_bar = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    banner_bar.add_css_class("toolbar");
-    banner_bar.append(&banner);
-    (banner, banner_bar)
+    banner
 }
 
 fn build_inhibit_sync(

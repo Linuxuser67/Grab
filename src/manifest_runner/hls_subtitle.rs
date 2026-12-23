@@ -104,7 +104,7 @@ fn decode_hex_32(text: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut digest = [0_u8; 32];
-    for (slot, pair) in digest.iter_mut().zip(bytes.chunks_exact(2)) {
+    for (slot, pair) in digest.iter_mut().zip(bytes.as_chunks::<2>().0) {
         let high = (pair[0] as char).to_digit(16)?;
         let low = (pair[1] as char).to_digit(16)?;
         *slot = ((high << 4) | low) as u8;
@@ -295,7 +295,9 @@ struct LiveSubtitleProgress {
 
 impl LiveSubtitleProgress {
     fn encode(self) -> String {
-        let last_cue = self.last_cue.map_or_else(|| "-".to_string(), |digest| hex_encode(&digest));
+        let last_cue = self
+            .last_cue
+            .map_or_else(|| "-".to_string(), |digest| hex_encode(&digest));
         format!(
             "{} {} {} {} {} {}\n",
             LIVE_SUBTITLE_PROGRESS_VERSION,

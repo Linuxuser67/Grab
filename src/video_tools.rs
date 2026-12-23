@@ -964,8 +964,19 @@ async fn ffmpeg_supports_hls_extension_picky_cached(key: PathBuf) -> bool {
 
 async fn probe_ffmpeg_hls_extension_picky(ffmpeg_bin: &Path) -> Result<bool, ToolProbeError> {
     use std::process::Stdio;
+    // Resolve a relative executable before changing the working directory.
+    let ffmpeg_bin = if ffmpeg_bin.is_absolute() {
+        ffmpeg_bin.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| ToolProbeError::Spawn(error.to_string()))?
+            .join(ffmpeg_bin)
+    };
     let mut command = tokio::process::Command::new(ffmpeg_bin);
+    // Some FFmpeg builds can create a file from an unrecognized help topic.
+    // Never let an option probe write into Cargo's repository working tree.
     command
+        .current_dir(std::env::temp_dir())
         .args(["-hide_banner", "-h", "demuxer=hls"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

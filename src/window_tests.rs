@@ -305,20 +305,88 @@ fn row_media_document_and_archive() {
 fn row_media_icon_names_are_real_adwaita_symbolic_names() {
     // Each name checked against /usr/share/icons/Adwaita/symbolic: a missing
     // name would render a broken-image icon in every row.
-    assert_eq!(RowMedia::Live.icon_name(), "media-record-symbolic");
-    assert_eq!(RowMedia::Audio.icon_name(), "audio-headphones-symbolic");
-    assert_eq!(RowMedia::Torrent.icon_name(), "network-workgroup-symbolic");
-    assert_eq!(RowMedia::Video.icon_name(), "video-display-symbolic");
-    assert_eq!(RowMedia::Gallery.icon_name(), "folder-pictures-symbolic");
-    assert_eq!(RowMedia::Image.icon_name(), "image-x-generic-symbolic");
-    assert_eq!(RowMedia::VideoFile.icon_name(), "video-x-generic-symbolic");
-    assert_eq!(RowMedia::AudioFile.icon_name(), "audio-x-generic-symbolic");
-    assert_eq!(RowMedia::Document.icon_name(), "application-pdf-symbolic");
-    assert_eq!(RowMedia::Archive.icon_name(), "package-x-generic-symbolic");
+    const VERIFIED: &[&str] = &[
+        "media-record-symbolic",
+        "audio-headphones-symbolic",
+        "network-workgroup-symbolic",
+        "video-display-symbolic",
+        "folder-pictures-symbolic",
+        "image-x-generic-symbolic",
+        "video-x-generic-symbolic",
+        "audio-x-generic-symbolic",
+        "application-pdf-symbolic",
+        "package-x-generic-symbolic",
+        "media-optical-symbolic",
+        "text-x-generic-symbolic",
+        "x-office-document-symbolic",
+        "application-octet-stream-symbolic",
+    ];
+    for media in [
+        RowMedia::Live,
+        RowMedia::Audio,
+        RowMedia::Torrent,
+        RowMedia::Video,
+        RowMedia::Gallery,
+        RowMedia::Image,
+        RowMedia::VideoFile,
+        RowMedia::AudioFile,
+        RowMedia::Document,
+        RowMedia::Archive,
+        RowMedia::Package,
+        RowMedia::DiskImage,
+        RowMedia::Text,
+        RowMedia::Ebook,
+        RowMedia::File,
+    ] {
+        assert!(
+            VERIFIED.contains(&media.icon_name()),
+            "{media:?} uses an unverified icon name: {}",
+            media.icon_name()
+        );
+    }
+}
+
+#[test]
+fn row_media_extra_file_types_get_specific_icons() {
+    for (filename, expected) in [
+        ("app.flatpak", RowMedia::Package),
+        ("app.AppImage", RowMedia::Package),
+        ("app.deb", RowMedia::Package),
+        ("app.rpm", RowMedia::Package),
+        ("app.apk", RowMedia::Package),
+        ("disc.iso", RowMedia::DiskImage),
+        ("notes.txt", RowMedia::Text),
+        ("data.json", RowMedia::Text),
+        ("movie.srt", RowMedia::Text),
+        ("book.epub", RowMedia::Ebook),
+    ] {
+        assert_eq!(
+            row_media(false, false, false, false, false, filename),
+            expected,
+            "{filename}"
+        );
+    }
+    // A named MIME type keeps the ebook glyph even without an extension.
     assert_eq!(
-        RowMedia::File.icon_name(),
-        "application-octet-stream-symbolic"
+        row_media_with_mime_type(
+            false,
+            false,
+            false,
+            false,
+            false,
+            "book",
+            "application/epub+zip"
+        ),
+        RowMedia::Ebook
     );
+    // Unknown extensions keep the generic fallback.
+    for filename in ["f.bin", "f.unknown"] {
+        assert_eq!(
+            row_media(false, false, false, false, false, filename),
+            RowMedia::File,
+            "{filename}"
+        );
+    }
 }
 
 #[test]

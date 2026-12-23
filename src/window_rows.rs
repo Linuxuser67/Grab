@@ -416,6 +416,14 @@ pub(crate) enum RowMedia {
     Document,
     /// Archive download (zip, tar, 7z, …).
     Archive,
+    /// Installable package (flatpak, deb, rpm, appimage, apk, …).
+    Package,
+    /// Disc image (iso).
+    DiskImage,
+    /// Plain text-like data (txt, json, srt, …).
+    Text,
+    /// E-book (epub).
+    Ebook,
     /// Plain direct file of unknown type.
     File,
 }
@@ -436,6 +444,10 @@ impl RowMedia {
             RowMedia::AudioFile => "audio-x-generic-symbolic",
             RowMedia::Document => "application-pdf-symbolic",
             RowMedia::Archive => "package-x-generic-symbolic",
+            RowMedia::Package => "package-x-generic-symbolic",
+            RowMedia::DiskImage => "media-optical-symbolic",
+            RowMedia::Text => "text-x-generic-symbolic",
+            RowMedia::Ebook => "x-office-document-symbolic",
             RowMedia::File => "application-octet-stream-symbolic",
         }
     }
@@ -461,11 +473,19 @@ fn file_media_for_extension(filename: &str) -> Option<RowMedia> {
             Some(RowMedia::AudioFile)
         }
         // Documents
-        "pdf" | "epub" | "djvu" | "xps" => Some(RowMedia::Document),
+        "pdf" | "djvu" | "xps" => Some(RowMedia::Document),
+        // E-books
+        "epub" => Some(RowMedia::Ebook),
         // Archives
         "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "rar" | "tgz" | "tbz2" | "txz" => {
             Some(RowMedia::Archive)
         }
+        // Installable packages
+        "flatpak" | "appimage" | "deb" | "rpm" | "apk" => Some(RowMedia::Package),
+        // Disc images
+        "iso" => Some(RowMedia::DiskImage),
+        // Plain text-like data
+        "txt" | "json" | "srt" => Some(RowMedia::Text),
         _ => None,
     }
 }
@@ -486,10 +506,10 @@ fn file_media_for_mime_type(mime_type: &str) -> Option<RowMedia> {
         "video" => Some(RowMedia::VideoFile),
         "audio" => Some(RowMedia::AudioFile),
         _ => match mime_type.as_str() {
-            "application/pdf"
-            | "application/epub+zip"
-            | "application/x-djvu"
-            | "application/vnd.ms-xpsdocument" => Some(RowMedia::Document),
+            "application/pdf" | "application/x-djvu" | "application/vnd.ms-xpsdocument" => {
+                Some(RowMedia::Document)
+            }
+            "application/epub+zip" => Some(RowMedia::Ebook),
             "application/zip"
             | "application/x-tar"
             | "application/gzip"
@@ -1372,6 +1392,10 @@ pub(crate) fn build_row(
         RowMedia::AudioFile => gettext("Audio file"),
         RowMedia::Document => gettext("Document"),
         RowMedia::Archive => gettext("Archive"),
+        RowMedia::Package => gettext("Package"),
+        RowMedia::DiskImage => gettext("Disc image"),
+        RowMedia::Text => gettext("Text file"),
+        RowMedia::Ebook => gettext("E-book"),
         RowMedia::File => gettext("Download"),
     })]);
 

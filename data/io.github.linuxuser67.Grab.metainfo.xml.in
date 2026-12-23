@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.16" type="development" date="2026-12-23">
+      <description>
+        <ul>
+          <li>The HLS media probe is adaptive: a fast 1 MiB first attempt, then one retry that fetches only the remainder up to 4 MiB (8 MiB total) when ffprobe found no streams. Audio-only playlists are final, declared byte ranges resume from their offset, and the shared 10 s deadline still bounds both attempts.</li>
+          <li>Add-card lookups are bound to their own request: with two overlapping lookups for the same URL, an older probe can no longer supply the title or source of the one you add, and an auto-seeded filename is only replaced by a newer lookup if you have not edited it.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.15" type="development" date="2026-12-23">
       <description>
         <ul>

@@ -282,13 +282,17 @@ impl Drop for InflightGuard {
 }
 
 /// Pure resolve state for the video probe pipeline: generation counter,
-/// in-flight marker, last resolved URL and probe result. GTK-free, so it
-/// unit-tests without a display; shared behind one `Rc<RefCell<_>>`.
+/// in-flight marker, and the last resolved request (URL plus probe result,
+/// tagged with the generation that produced it). GTK-free, so it unit-tests
+/// without a display; shared behind one `Rc<RefCell<_>>`.
 #[derive(Default)]
 pub(crate) struct ProbeState {
     generation: u64,
     inflight: Option<(String, u64, bool)>,
     last_ok: String,
+    /// Generation that produced `info`: a result from a superseded lookup
+    /// stays on screen but is never submitted under the newer request.
+    info_generation: u64,
     info: Option<crate::video::ProbeResult>,
 }
 
@@ -309,6 +313,25 @@ impl ProbeState {
     /// Twin check without starting: is a resolve already running?
     fn is_inflight(&self, url: &str, probe_unlisted: bool) -> bool {
         inflight_suppresses(&self.inflight, url, self.generation, probe_unlisted)
+    }
+
+    /// Record a completed resolve under the request that owns it. The
+    /// generation travels with the result, so a later kick can never mistake
+    /// it for its own (even when the URL is unchanged).
+    fn set_info(&mut self, my: u64, url: String, info: crate::video::ProbeResult) {
+        self.info_generation = my;
+        self.last_ok = url;
+        self.info = Some(info);
+    }
+
+    /// The resolved preview only when it belongs to the current request:
+    /// same URL and same generation. A newer kick makes an older completion
+    /// stale even for the same URL.
+    fn fresh_info(&self, url: &str) -> Option<crate::video::ProbeResult> {
+        if self.info_generation != self.generation || self.last_ok != url {
+            return None;
+        }
+        self.info.clone()
     }
 
     /// Clear the in-flight marker when it belongs to `my` generation; a
@@ -335,6 +358,7 @@ impl ProbeState {
         self.generation = self.generation.wrapping_add(1);
         self.inflight = None;
         self.last_ok.clear();
+        self.info_generation = self.generation;
         self.info = None;
     }
 }
@@ -1458,6 +1482,10 @@ pub(crate) struct VideoStep {
     /// the block animates in/out instead of snapping.
     pub(crate) group_revealer: gtk4::Revealer,
     pub(crate) name: adw::EntryRow,
+    /// The name row's auto-seeded text and the request that seeded it. A
+    /// seed is only that request's title while the row still holds it; the
+    /// user's own edit no longer matches and always wins.
+    pub(crate) auto_name: RefCell<Option<AutoName>>,
     pub(crate) revert: gtk4::Button,
     /// Optional per-download sign-in: the switch reveals the username and
     /// password rows. Card-local session state — read at probe/submit time,
@@ -1715,13 +1743,19 @@ fn wipe_step_credentials(step: &VideoStep, previous_url: &str) {
     forget_step_login(step, old_host, old_username);
 }
 
+/// A browser-handoff value (referer, captions, manifest hint) applies only
+/// while its bound URL is the one being submitted: a lookup for another URL
+/// must never inherit it.
+fn value_for_url<'a, T>(bound: Option<&'a (String, T)>, url: &str) -> Option<&'a T> {
+    bound
+        .filter(|(bound_url, _)| bound_url == url)
+        .map(|(_, value)| value)
+}
+
 /// Copy captions only when the preview still belongs to the exact URL.
 fn handoff_captions_for_url(step: &VideoStep, url: &str) -> Vec<crate::extension_server::Caption> {
-    step.handoff_captions
-        .borrow()
-        .as_ref()
-        .filter(|(bound_url, _)| bound_url == url)
-        .map(|(_, captions)| captions.clone())
+    value_for_url(step.handoff_captions.borrow().as_ref(), url)
+        .cloned()
         .unwrap_or_default()
 }
 
@@ -1730,11 +1764,7 @@ fn handoff_manifest_hint_for_url(
     step: &VideoStep,
     url: &str,
 ) -> Option<crate::extension_server::ManifestHint> {
-    step.handoff_manifest_hint
-        .borrow()
-        .as_ref()
-        .filter(|(bound_url, _)| bound_url == url)
-        .map(|(_, hint)| *hint)
+    value_for_url(step.handoff_manifest_hint.borrow().as_ref(), url).copied()
 }
 
 /// Pair the collection's hidden button with the URL-entry queue-all action.
@@ -1984,10 +2014,55 @@ fn selected_manifest_output_container(
         .and_then(|source| source.output_container)
 }
 
+/// A name row value auto-filled from one lookup. The generation and URL are
+/// the request identity: another request (even for the same URL) must never
+/// submit this title, while the row still holds the seeded text unchanged.
+pub(crate) struct AutoName {
+    generation: u64,
+    url: String,
+    text: String,
+}
+
+/// True when the row holds another request's untouched auto-seed.
+fn name_is_foreign(auto: Option<&AutoName>, current: &str, generation: u64, url: &str) -> bool {
+    auto.is_some_and(|auto| {
+        auto.text == current && (auto.generation != generation || auto.url != url)
+    })
+}
+
+/// The name to submit for the request `(generation, url)`: the row text
+/// unless it is another request's untouched auto-seed, in which case the
+/// caller falls back to its own title default.
+fn submitted_name<'a>(
+    auto: Option<&AutoName>,
+    current: &'a str,
+    generation: u64,
+    url: &str,
+) -> Option<&'a str> {
+    let current = current.trim();
+    (!current.is_empty() && !name_is_foreign(auto, current, generation, url)).then_some(current)
+}
+
+/// Seed the name row from the request `(generation, url)`: replaces an
+/// untouched seed from another request and never clobbers a user edit.
+fn seed_auto_name(step: &VideoStep, generation: u64, url: &str, seeded: String) {
+    let current = step.name.text();
+    let current = current.trim();
+    let foreign = name_is_foreign(step.auto_name.borrow().as_ref(), current, generation, url);
+    if current.is_empty() || foreign {
+        step.name.set_text(&seeded);
+        *step.auto_name.borrow_mut() = Some(AutoName {
+            generation,
+            url: url.to_string(),
+            text: seeded,
+        });
+    }
+}
+
 /// Keep the preview filename synchronized with the selected manifest variant.
 /// HLS masters use known MP4-compatible CODECS metadata; missing or unknown
 /// codec declarations retain the Matroska default without fetching child playlists.
-fn refresh_manifest_filename(step: &VideoStep) {
+fn refresh_manifest_filename(step: &VideoStep, generation: Option<u64>) {
     let source_url = step
         .manifest
         .borrow()
@@ -1998,14 +2073,34 @@ fn refresh_manifest_filename(step: &VideoStep) {
     };
     let container = selected_manifest_output_container(step)
         .unwrap_or(crate::media_types::ManifestContainer::Mkv);
-    let filename = step.name.text();
-    let filename = filename.trim();
+    let current = step.name.text();
+    let current = current.trim();
+    let auto = step.auto_name.borrow();
+    let same_request = generation.is_some_and(|generation| {
+        auto.as_ref().is_some_and(|auto| {
+            auto.generation == generation && auto.url == source_url && auto.text == current
+        })
+    });
+    let foreign = generation
+        .is_some_and(|generation| name_is_foreign(auto.as_ref(), current, generation, &source_url));
+    // A non-empty name nobody auto-seeded here is the user's own: keep its stem.
+    let user_owned = !current.is_empty() && !same_request && !foreign;
+    drop(auto);
     let requested_name = crate::download::DownloadManager::manifest_filename_for_container(
-        (!filename.is_empty()).then_some(filename),
+        user_owned.then_some(current),
         &source_url,
         container,
     );
     step.name.set_text(&requested_name);
+    if let Some(generation) = generation
+        && !user_owned
+    {
+        *step.auto_name.borrow_mut() = Some(AutoName {
+            generation,
+            url: source_url,
+            text: requested_name,
+        });
+    }
 }
 
 /// Show a parsed manifest and enable Add for the validated representation.
@@ -2014,6 +2109,7 @@ fn show_manifest_ready(
     lookup_add: &Rc<RefCell<Option<gtk4::Button>>>,
     manifest: Option<crate::manifest_intake::ManifestLookup>,
     preferred_quality: &str,
+    generation: u64,
 ) {
     if let Some(manifest) = manifest {
         step.manifest.replace(Some(manifest));
@@ -2045,7 +2141,7 @@ fn show_manifest_ready(
     step.manifest_format.set_visible(true);
     drop(manifest_state);
     refresh_manifest_audio_picker(step, selected_video_key.as_ref());
-    refresh_manifest_filename(step);
+    refresh_manifest_filename(step, Some(generation));
     step.name.set_visible(true);
     // The existing revert action is tied to yt-dlp title metadata.
     step.revert.set_visible(false);
@@ -2103,6 +2199,7 @@ fn reset_video_step(step: &VideoStep) {
     abort_lookup(step);
     step.handoff_captions.borrow_mut().take();
     step.handoff_manifest_hint.borrow_mut().take();
+    step.auto_name.borrow_mut().take();
     clear_manifest_preview(step);
     // Drop the format options and the current pick.
     step.options.borrow_mut().clear();
@@ -2321,11 +2418,7 @@ fn inherit_public_resolution_for_card(step: &VideoStep, parent_url: &str, child_
 
 /// Whether the combo's current pick is the Audio only row.
 fn source_referer_for(step: &VideoStep, submitted_url: &str) -> Option<String> {
-    step.source_referer
-        .borrow()
-        .as_ref()
-        .filter(|(bound_url, _)| bound_url == submitted_url)
-        .map(|(_, referer)| referer.clone())
+    value_for_url(step.source_referer.borrow().as_ref(), submitted_url).cloned()
 }
 
 /// Permit the transfer-time backend switch only for an opaque URL or `.txt`
@@ -2345,6 +2438,14 @@ fn selected_audio_only(step: &VideoStep) -> bool {
         .unwrap_or(false)
 }
 
+/// Enqueue inputs for a probed single: when the row should start and which
+/// lookup request produced the title being submitted.
+#[derive(Clone, Copy)]
+struct SubmitOptions {
+    scheduled_at: Option<i64>,
+    generation: u64,
+}
+
 fn submit_probed_single(
     manager: &Rc<DownloadManager>,
     dest: &Rc<RefCell<String>>,
@@ -2352,8 +2453,10 @@ fn submit_probed_single(
     step: &Rc<VideoStep>,
     lookup_add: &Rc<RefCell<Option<gtk4::Button>>>,
     v: &crate::video::VideoInfo,
-    scheduled_at: Option<i64>,
+    options: SubmitOptions,
 ) {
+    let scheduled_at = options.scheduled_at;
+    let generation = options.generation;
     let submitted_url = step.url_entry.text().to_string();
     if !inherit_public_resolution_for_card(step, &submitted_url, &v.page_url) {
         show_video_error(
@@ -2363,7 +2466,16 @@ fn submit_probed_single(
         set_lookup_add(lookup_add, true);
         return;
     }
-    let typed = step.name.text().trim().to_string();
+    // A name auto-seeded by another request is not this video's title: fall
+    // back to the title default instead of submitting the other lookup's name.
+    let typed = submitted_name(
+        step.auto_name.borrow().as_ref(),
+        step.name.text().as_str(),
+        generation,
+        &submitted_url,
+    )
+    .unwrap_or_default()
+    .to_string();
     let audio_only = selected_audio_only(step);
     // Default name from the video title and id; the intake sanitizes it.
     let settings = manager.settings();
@@ -2459,6 +2571,8 @@ struct VideoSubmitContext<'a> {
     step: &'a Rc<VideoStep>,
     lookup_add: &'a Rc<RefCell<Option<gtk4::Button>>>,
     nav: &'a adw::NavigationView,
+    /// Request identity of the probe being submitted.
+    generation: u64,
 }
 
 /// Dispatch a fresh preview to its submit path: singles keep their chosen
@@ -2476,6 +2590,7 @@ fn submit_probe(
     let step = context.step;
     let lookup_add = context.lookup_add;
     let nav = context.nav;
+    let generation = context.generation;
     match probe {
         crate::video::ProbeResult::Single(v) => {
             submit_probed_single(
@@ -2485,7 +2600,10 @@ fn submit_probe(
                 step,
                 lookup_add,
                 &v,
-                scheduled_at,
+                SubmitOptions {
+                    scheduled_at,
+                    generation,
+                },
             );
         }
         crate::video::ProbeResult::Playlist(pl) => {
@@ -4038,6 +4156,7 @@ fn build_video_preview(
         action_revealer: action_revealer.clone(),
         group_revealer: video_revealer.clone(),
         name: video_name,
+        auto_name: RefCell::new(None),
         revert: video_revert_btn,
         signin_switch,
         login_username,
@@ -4237,7 +4356,10 @@ fn wire_video_preview(step: Rc<VideoStep>) {
             selection.replace(selected_key.clone());
             if let Some(step) = step_weak.upgrade() {
                 refresh_manifest_audio_picker(&step, selected_key.as_ref());
-                refresh_manifest_filename(&step);
+                // The combo only renames the manifest already shown: keep the
+                // request identity that seeded the name.
+                let generation = step.auto_name.borrow().as_ref().map(|auto| auto.generation);
+                refresh_manifest_filename(&step, generation);
             }
         });
     }
@@ -4607,10 +4729,7 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                 if url.is_empty() || (!crate::video::is_video_page(&url) && !probing) {
                     // A stale probe for another URL must not linger: editing to a fresh
                     // URL would show the old preview.
-                    let stale = {
-                        let st = probe_b.borrow();
-                        !crate::video::preview_fresh(&st.info, st.last_ok.as_str(), &url)
-                    };
+                    let stale = probe_b.borrow().fresh_info(&url).is_none();
                     if stale {
                         hide_video_step(&step_b);
                         probe_b.borrow_mut().info.take();
@@ -4624,23 +4743,26 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                     .as_ref()
                     .is_some_and(|manifest| manifest.source_url == url);
                 if fresh_manifest {
-                    show_manifest_ready(&step_b, &lookup_add_b, None, &settings_b.video_quality());
+                    show_manifest_ready(
+                        &step_b,
+                        &lookup_add_b,
+                        None,
+                        &settings_b.video_quality(),
+                        my,
+                    );
                     return;
                 }
-                let fresh = {
-                    let st = probe_b.borrow();
-                    crate::video::preview_fresh(&st.info, st.last_ok.as_str(), &url)
-                };
-                if fresh {
+                let fresh = probe_b.borrow().fresh_info(&url);
+                if let Some(fresh) = fresh {
                     // A fresh playlist resolve hides the format picker (pins
                     // don't apply across items); a single shows it — unless
                     // auto-add is on, which submits single videos immediately
                     // with the pre-selected quality.
-                    match probe_b.borrow().info.clone() {
-                        Some(crate::video::ProbeResult::Playlist(pl)) => {
+                    match fresh {
+                        crate::video::ProbeResult::Playlist(pl) => {
                             show_video_playlist(&step_b, &pl, &settings_b.video_quality())
                         }
-                        Some(crate::video::ProbeResult::Single(v)) => {
+                        crate::video::ProbeResult::Single(v) => {
                             if settings_b.auto_add_downloads() {
                                 submit_probed_single(
                                     &manager_b,
@@ -4649,13 +4771,15 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                     &step_b,
                                     &lookup_add_b,
                                     &v,
-                                    scheduled_at_b.get(),
+                                    SubmitOptions {
+                                        scheduled_at: scheduled_at_b.get(),
+                                        generation: my,
+                                    },
                                 );
                             } else {
                                 show_video_ready(&step_b);
                             }
                         }
-                        None => show_video_ready(&step_b),
                     }
                     set_lookup_add(&lookup_add_b, true);
                     return;
@@ -4806,13 +4930,21 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 &lookup_add_b,
                                 Some(manifest),
                                 &preferred_quality,
+                                my,
                             );
 
                             if submit_source.automatically_enqueues_manifest()
                                 && settings_b.auto_add_downloads()
                             {
                                 if let Some(source) = preferred_source {
-                                    let filename = step_b.name.text().trim().to_string();
+                                    let filename = submitted_name(
+                                        step_b.auto_name.borrow().as_ref(),
+                                        step_b.name.text().as_str(),
+                                        my,
+                                        &url,
+                                    )
+                                    .unwrap_or_default()
+                                    .to_string();
                                     let captions = handoff_captions_for_url(&step_b, &url);
                                     let enqueue_manager = Rc::clone(&manager_b);
                                     let error_step = Rc::clone(&step_b);
@@ -5072,21 +5204,19 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                 // Group header carries the identity (title + page); rows
                                 // below carry the choices. Both sinks parse Pango markup:
                                 // URLs carry `&`, titles anything.
-                                // Seed the file name once from the title default.
-                                // Never clobbers an edit here.
-                                if step_b.name.text().trim().is_empty() {
-                                    // Seeded before the format rebuild;
-                                    // audio-only is always off by design
-                                    // at seed time.
-                                    let base = default_name_for(&settings_b, &v.title, false);
-                                    step_b.name.set_text(&base);
-                                }
-                                probe_b.borrow_mut().last_ok = url;
+                                // Seed the file name from this request's title default:
+                                // another lookup's untouched seed is replaced, an edit is
+                                // never clobbered. Audio-only is always off at seed time.
+                                let base = default_name_for(&settings_b, &v.title, false);
+                                seed_auto_name(&step_b, my, &url, base);
+                                // Store the result before the format rebuild: its
+                                // notify handler reads the request's own info.
+                                probe_b.borrow_mut().set_info(
+                                    my,
+                                    url,
+                                    crate::video::ProbeResult::Single(v.clone()),
+                                );
                                 rebuild_format_options(&step_b, &v, &settings_b.video_quality());
-                                // Store a copy for retry; auto-add submits
-                                // immediately with the pre-selected quality.
-                                probe_b.borrow_mut().info =
-                                    Some(crate::video::ProbeResult::Single(v.clone()));
                                 if settings_b.auto_add_downloads() {
                                     submit_probed_single(
                                         &manager_b,
@@ -5095,7 +5225,10 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                         &step_b,
                                         &lookup_add_b,
                                         &v,
-                                        scheduled_at_b.get(),
+                                        SubmitOptions {
+                                            scheduled_at: scheduled_at_b.get(),
+                                            generation: my,
+                                        },
                                     );
                                 } else {
                                     show_video_ready(&step_b);
@@ -5112,9 +5245,11 @@ fn build_video_lookup_kicker(context: VideoLookupContext) -> VideoLookupKick {
                                     set_lookup_add(&lookup_add_b, true);
                                     return;
                                 }
-                                probe_b.borrow_mut().last_ok = url;
-                                probe_b.borrow_mut().info =
-                                    Some(crate::video::ProbeResult::Playlist(pl.clone()));
+                                probe_b.borrow_mut().set_info(
+                                    my,
+                                    url,
+                                    crate::video::ProbeResult::Playlist(pl.clone()),
+                                );
                                 show_video_playlist(&step_b, &pl, &settings_b.video_quality());
                                 set_lookup_add(&lookup_add_b, true);
                                 // Auto-add's lookup is the submit: a playlist
@@ -5376,7 +5511,15 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                     source.content_type_identified = content_type_identified;
                 }
                 if let Some(source) = selected_source {
-                    let filename = step2.name.text().trim().to_string();
+                    let generation = probe.borrow().generation;
+                    let filename = submitted_name(
+                        step2.auto_name.borrow().as_ref(),
+                        step2.name.text().as_str(),
+                        generation,
+                        &url,
+                    )
+                    .unwrap_or_default()
+                    .to_string();
                     let captions = handoff_captions_for_url(&step2, &url);
                     let enqueue_manager = Rc::clone(&m);
                     let error_step = Rc::clone(&step2);
@@ -5422,16 +5565,9 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
             if crate::video::is_video_page(&url) {
                 // Same freshness gate as the kick skip: the stored page URL is
                 // canonicalized, so only the round-trip key (which text was resolved) decides.
-                let ready = {
-                    let st = probe.borrow();
-                    if crate::video::preview_fresh(&st.info, st.last_ok.as_str(), &url) {
-                        st.info.clone()
-                    } else {
-                        None
-                    }
-                };
+                let ready = probe.borrow().fresh_info(&url);
                 match ready {
-                    Some(probe) => {
+                    Some(resolved) => {
                         let context = VideoSubmitContext {
                             manager: &m,
                             dest: &dd,
@@ -5439,10 +5575,11 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                             step: &step2,
                             lookup_add: &lookup_add_submit,
                             nav: &nav2,
+                            generation: probe.borrow().generation,
                         };
                         submit_probe(
                             &context,
-                            probe,
+                            resolved,
                             scheduled_at.get(),
                             playlist_queue_all_for_submit(source),
                         );
@@ -5469,11 +5606,8 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
             // fresh preview queues like a listed video page (canonical page, never the typed
             // link); anything else skips straight to the plain intake below.
             if crate::video::is_http_url(&url) && !crate::video::is_direct_file_url(&url) {
-                let fresh = {
-                    let st = probe.borrow();
-                    crate::video::preview_fresh(&st.info, st.last_ok.as_str(), &url)
-                };
-                if !fresh {
+                let fresh = probe.borrow().fresh_info(&url);
+                if fresh.is_none() {
                     // Resubmit while already probing: say so instead of
                     // stacking a twin resolve.
                     if probe.borrow().is_inflight(&url, true) {
@@ -5489,10 +5623,9 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                 } else {
                     // Fresh preview on a link that probed video-shaped (e.g. a dai.ly short
                     // link): queue it like a listed video page — without this the press fell
-                    // through to a bare return. preview_fresh implies Single or Playlist, so
+                    // through to a bare return. fresh_info implies Single or Playlist, so
                     // this is exhaustive.
-                    let cached = probe.borrow().info.clone();
-                    match cached {
+                    match fresh {
                         Some(crate::video::ProbeResult::Single(v)) => {
                             submit_probed_single(
                                 &m,
@@ -5501,7 +5634,10 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                                 &step2,
                                 &lookup_add_submit,
                                 &v,
-                                scheduled_at.get(),
+                                SubmitOptions {
+                                    scheduled_at: scheduled_at.get(),
+                                    generation: probe.borrow().generation,
+                                },
                             );
                         }
                         Some(playlist @ crate::video::ProbeResult::Playlist(_)) => {
@@ -5512,6 +5648,7 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
                                 step: &step2,
                                 lookup_add: &lookup_add_submit,
                                 nav: &nav2,
+                                generation: probe.borrow().generation,
                             };
                             submit_probe(
                                 &context,
@@ -5918,13 +6055,16 @@ fn wire_video_preview_actions(
         let (name, step_c, probe) = (step.name.clone(), Rc::clone(&step), Rc::clone(&probe));
         let settings = manager.settings().clone();
         step.revert.connect_clicked(move |_| {
-            let st = probe.borrow();
-            if let Some(p) = st.info.as_ref() {
-                name.set_text(&default_name_for(
-                    &settings,
-                    p.title(),
-                    selected_audio_only(&step_c),
-                ));
+            let url = step_c.url_entry.text().trim().to_string();
+            let resolved = probe.borrow().fresh_info(&url);
+            if let Some(p) = resolved.as_ref() {
+                let seeded = default_name_for(&settings, p.title(), selected_audio_only(&step_c));
+                name.set_text(&seeded);
+                *step_c.auto_name.borrow_mut() = Some(AutoName {
+                    generation: probe.borrow().generation,
+                    url,
+                    text: seeded,
+                });
                 name.grab_focus();
             }
         });
@@ -5937,14 +6077,22 @@ fn wire_video_preview_actions(
         let (name, step_c, probe) = (step.name.clone(), Rc::clone(&step), Rc::clone(&probe));
         let settings = manager.settings().clone();
         step.format.connect_selected_notify(move |_| {
-            let st = probe.borrow();
-            if let Some(p) = st.info.as_ref() {
+            let url = step_c.url_entry.text().trim().to_string();
+            let generation = probe.borrow().generation;
+            let resolved = probe.borrow().fresh_info(&url);
+            if let Some(p) = resolved.as_ref() {
                 let active = selected_audio_only(&step_c);
                 let current = name.text().to_string();
                 if current.trim().is_empty()
                     || current == default_name_for(&settings, p.title(), !active)
                 {
-                    name.set_text(&default_name_for(&settings, p.title(), active));
+                    let seeded = default_name_for(&settings, p.title(), active);
+                    name.set_text(&seeded);
+                    *step_c.auto_name.borrow_mut() = Some(AutoName {
+                        generation,
+                        url,
+                        text: seeded,
+                    });
                 }
             }
         });
@@ -7741,14 +7889,18 @@ mod tests {
         );
     }
 
-    fn dummy_probe() -> crate::video::ProbeResult {
+    fn single(title: &str, page_url: &str) -> crate::video::ProbeResult {
         crate::video::ProbeResult::Single(crate::video::VideoInfo {
-            title: "Test title".into(),
-            page_url: "https://youtu.be/x".into(),
+            title: title.into(),
+            page_url: page_url.into(),
             formats: Box::new([]),
             is_live: false,
             fetchable: true,
         })
+    }
+
+    fn dummy_probe() -> crate::video::ProbeResult {
+        single("Test title", "https://youtu.be/x")
     }
 
     #[test]
@@ -7843,6 +7995,130 @@ mod tests {
         assert!(st.kick("https://youtu.be/a".to_string(), false).is_none());
         assert!(st.kick("https://youtu.be/b".to_string(), false).is_none());
         assert!(st.kick("https://youtu.be/a".to_string(), true).is_none());
+    }
+
+    #[test]
+    fn overlapping_lookups_keep_their_own_probe_result() {
+        let url = "https://example.test/media";
+        let mut probe = ProbeState::default();
+
+        // Lookup A (the yt-dlp live-recording probe) completes.
+        let a = probe.kick(url.to_string(), false).expect("A runs");
+        probe.set_info(a, url.to_string(), single("Live recording", url));
+        probe.finish(a);
+        assert_eq!(
+            probe.fresh_info(url).map(|p| p.title().to_string()),
+            Some("Live recording".to_string())
+        );
+
+        // Lookup B (the HLS VOD probe) starts for the same URL while A's
+        // preview is still in the row.
+        let b = probe.kick(url.to_string(), true).expect("B runs");
+        assert!(
+            probe.fresh_info(url).is_none(),
+            "a newer request supersedes A's result even for the same URL"
+        );
+
+        // B completes with a different title: Add sees B's result only.
+        probe.set_info(b, url.to_string(), single("VOD title", url));
+        assert_eq!(
+            probe.fresh_info(url).map(|p| p.title().to_string()),
+            Some("VOD title".to_string())
+        );
+    }
+
+    /// The queued row's identity for one Add press: title from the row (or
+    /// the request's own default), URL from the request, source only when
+    /// the handoff was received for that URL.
+    #[derive(Debug, PartialEq)]
+    struct QueuedIdentity {
+        title: String,
+        url: String,
+        source: Option<String>,
+    }
+
+    fn queued_identity(
+        auto: Option<&AutoName>,
+        current_name: &str,
+        generation: u64,
+        url: &str,
+        source: Option<&(String, String)>,
+        fallback_title: &str,
+    ) -> QueuedIdentity {
+        QueuedIdentity {
+            title: submitted_name(auto, current_name, generation, url)
+                .unwrap_or(fallback_title)
+                .to_string(),
+            url: url.to_string(),
+            source: value_for_url(source, url).cloned(),
+        }
+    }
+
+    #[test]
+    fn add_on_one_of_two_overlapping_lookups_keeps_its_own_identity() {
+        let live_url = "https://example.test/live";
+        let vod_url = "https://example.test/vod.m3u8";
+        // Lookup A (yt-dlp live recording) completed first: it seeded the
+        // name row and left a browser source bound to its own URL.
+        let live_name = "Live recording.mp4";
+        let auto = AutoName {
+            generation: 1,
+            url: live_url.to_string(),
+            text: live_name.to_string(),
+        };
+        let live_source = (
+            live_url.to_string(),
+            "https://live.example/page".to_string(),
+        );
+        // Lookup B (HLS VOD) has no browser source of its own.
+        let vod_default = crate::download::DownloadManager::manifest_filename_for_container(
+            None,
+            vod_url,
+            crate::media_types::ManifestContainer::Mkv,
+        );
+
+        // The user presses Add on B while A's title still fills the row.
+        let queued = queued_identity(
+            Some(&auto),
+            live_name,
+            2,
+            vod_url,
+            Some(&live_source),
+            &vod_default,
+        );
+
+        assert_eq!(queued.title, vod_default, "B keeps its own title, not A's");
+        assert_eq!(queued.url, vod_url);
+        assert_eq!(queued.source, None, "A's source is bound to A's URL");
+        assert_ne!(queued.title, live_name);
+
+        // A handoff received for B is the source B submits.
+        let vod_source = (vod_url.to_string(), "https://vod.example/page".to_string());
+        let queued = queued_identity(
+            Some(&auto),
+            live_name,
+            2,
+            vod_url,
+            Some(&vod_source),
+            &vod_default,
+        );
+        assert_eq!(queued.source.as_deref(), Some("https://vod.example/page"));
+
+        // The request that seeded the name keeps it untouched...
+        let queued = queued_identity(
+            Some(&auto),
+            live_name,
+            1,
+            live_url,
+            Some(&live_source),
+            live_name,
+        );
+        assert_eq!(queued.title, live_name);
+        assert_eq!(queued.source.as_deref(), Some("https://live.example/page"));
+
+        // ...and a name the user typed always wins.
+        let queued = queued_identity(Some(&auto), "My copy", 2, vod_url, None, &vod_default);
+        assert_eq!(queued.title, "My copy");
     }
 
     #[test]

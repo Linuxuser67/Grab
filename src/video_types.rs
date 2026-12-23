@@ -90,6 +90,7 @@ pub fn is_video_page(url: &str) -> bool {
 /// URLs (youtu.be → youtube.com/watch), so comparing the stored canonical URL
 /// against the typed text would trap Add in a re-resolve loop. The round-trip
 /// key (which exact text was resolved) is the stable one.
+#[cfg(test)]
 pub fn preview_fresh(info: &Option<ProbeResult>, last_ok: &str, url: &str) -> bool {
     !url.is_empty() && last_ok == url && info.is_some()
 }

@@ -2929,7 +2929,7 @@ async fn confirm_reports_decline_and_drops_cookies() {
 }
 
 #[tokio::test]
-async fn unauthenticated_decline_preserves_staged_entry_but_approval_hides_it() {
+async fn unauthenticated_decline_and_approval_preserve_the_staged_entry() {
     let _g = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
@@ -2981,8 +2981,9 @@ async fn unauthenticated_decline_preserves_staged_entry_but_approval_hides_it() 
         "declining an unauthenticated handoff must not delete the staged file"
     );
 
-    // Approving the same unpaired handoff does hide the older paired jar
-    // from the request it authorized; the file itself is still kept.
+    // Approving the same unpaired handoff must not hide the older paired jar
+    // either: an unauthenticated request never influences cookie resolution.
+    // The file itself is still kept.
     let (port, h2) = (srv.port, host.clone());
     let task = tokio::spawn(async move {
         request_to(
@@ -3001,9 +3002,10 @@ async fn unauthenticated_decline_preserves_staged_entry_but_approval_hides_it() 
         .send(HandoffOutcome::Queued)
         .unwrap();
     assert_eq!(status(&task.await.unwrap()), "200");
-    assert!(
-        handoff_cookie_args(url).is_empty(),
-        "an approved unpaired handoff must not reuse a paired jar"
+    assert_eq!(
+        handoff_cookie_args(url).len(),
+        2,
+        "an approved unpaired handoff must not hide a paired jar"
     );
     assert!(staged.exists(), "suppression must not delete the old file");
     clear_handoff_cookies();

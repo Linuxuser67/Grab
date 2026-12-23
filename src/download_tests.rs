@@ -5561,11 +5561,17 @@ fn finish_discard_waits_for_a_stopping_worker_and_its_rollbacks() {
         }
     }
 
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let holder = tokio_rt().spawn(async move {
         let _gate = BlockingDrop(release_rx);
+        started_tx.send(()).expect("signal worker start");
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
+    // Do not abort before the worker's first poll: an unpolled task drops
+    // without constructing its guard, so the finalizer would have nothing
+    // to wait for.
+    started_rx.recv().expect("worker started");
     manager.running.borrow_mut().insert(id, holder);
     assert!(
         manager.stop_engine(id, crate::video::StopIntent::Finish),

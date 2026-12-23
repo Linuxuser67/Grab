@@ -1001,6 +1001,19 @@ pub(crate) async fn resolve_patch_locations(
     Ok(Some(patched))
 }
 
+/// Drop `PatchLocation` when its patch cannot be applied, so the full MPD
+/// still plans: a stale patch hint must not end a live capture. A document
+/// that cannot be read here stays fatal when the caller plans it.
+pub(crate) fn strip_patch_locations(body: &str) -> Result<String, DashError> {
+    let mut document = patch::MpdDocument::parse(body)?;
+    document.remove_patch_locations();
+    let stripped = document.to_xml()?;
+    if stripped.len() > MAX_MANIFEST_BYTES {
+        return Err(DashError::LimitExceeded);
+    }
+    Ok(stripped)
+}
+
 async fn fetch_patch_document(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,

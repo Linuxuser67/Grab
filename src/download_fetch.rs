@@ -1893,7 +1893,7 @@ mod request_referer_tests {
     }
 
     #[test]
-    fn stamp_request_adds_origin_to_cookie_provider_requests() {
+    fn stamp_request_sends_referer_without_origin() {
         let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
         let target = "https://media.example.test/video";
         let client = crate::download_net::http_client_with_jar(None, jar, None, target)
@@ -1909,12 +1909,10 @@ mod request_referer_tests {
         .build()
         .expect("build stamped request");
 
-        assert_eq!(
-            request
-                .headers()
-                .get(reqwest::header::ORIGIN)
-                .and_then(|value| value.to_str().ok()),
-            Some("https://source.example.test")
+        // A browser sends no Origin on a plain media GET: only Referer.
+        assert!(
+            !request.headers().contains_key(reqwest::header::ORIGIN),
+            "stamp_request must not synthesize an Origin header"
         );
         assert_eq!(
             request
@@ -1925,13 +1923,6 @@ mod request_referer_tests {
         );
         // These requests run on the auto-redirect client: only sensitive
         // values are stripped when a hop crosses hosts.
-        assert!(
-            request
-                .headers()
-                .get(reqwest::header::ORIGIN)
-                .is_some_and(|value| value.is_sensitive()),
-            "ORIGIN must be sensitive so redirects cannot forward it"
-        );
         assert!(
             request
                 .headers()
@@ -2031,14 +2022,11 @@ mod request_referer_tests {
         let redirected_request = redirected_server.await.expect("redirect server task");
         {
             let request = &initial_request;
-            let origin = request
-                .lines()
-                .find(|line| line.to_ascii_lowercase().starts_with("origin:"))
-                .expect("request has an Origin header");
-            assert_eq!(
-                origin.split_once(':').expect("header separator").1.trim(),
-                format!("http://{first_address}"),
-                "the validated source origin must survive the redirect without its path or query"
+            assert!(
+                !request
+                    .lines()
+                    .any(|line| line.to_ascii_lowercase().starts_with("origin:")),
+                "a stamped GET sends no Origin: {initial_request}"
             );
             let referer = request
                 .lines()
@@ -2066,6 +2054,74 @@ mod request_referer_tests {
                 .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
             "Referer must not survive a cross-port redirect: {redirected_request}"
         );
+    }
+
+    #[tokio::test]
+    async fn stamped_direct_request_sends_referer_but_no_origin() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind stamped request origin");
+        let address = listener.local_addr().expect("stamped origin address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                    .await
+                    .expect("stamped request arrives")
+                    .expect("accept stamped request");
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    stream.read(&mut buffer),
+                )
+                .await
+                .expect("stamped request headers arrive")
+                .expect("read stamped request");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write stamped response");
+            String::from_utf8(request).expect("HTTP request is UTF-8")
+        });
+
+        let target = format!("http://{address}/media");
+        let request = super::stamp_request(
+            reqwest::Client::new().get(&target),
+            "Grab-Test-UA",
+            Some(RefererContext {
+                source: "http://source.example.test/watch?token=private",
+                target: &target,
+            }),
+        )
+        .build()
+        .expect("build stamped request");
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            reqwest::Client::new().execute(request),
+        )
+        .await
+        .expect("stamped request within the timeout")
+        .expect("send stamped request");
+        assert!(response.status().is_success());
+
+        let request = server.await.expect("stamped server task");
+        let header = |name: &str| {
+            request.lines().find_map(|line| {
+                let (header, value) = line.split_once(':')?;
+                header.eq_ignore_ascii_case(name).then_some(value.trim())
+            })
+        };
+        assert_eq!(header("referer"), Some("http://source.example.test/"));
+        assert_eq!(header("origin"), None, "a stamped GET sends no Origin");
+        assert_eq!(header("user-agent"), Some("Grab-Test-UA"));
     }
 
     #[test]
@@ -2113,9 +2169,12 @@ mod request_referer_tests {
 }
 
 /// Stamp one outbound request with its User-Agent and validated source
-/// context (origin-only Referer and Origin). Cookie-bearing downloads use a
-/// client with the jar as provider (see `http_client_with_jar`), which
-/// re-applies in-scope cookies on every hop.
+/// context (origin-only Referer). No Origin: a browser sends none on a plain
+/// GET media request (Origin is for CORS and non-GET requests), so attaching
+/// one would be a non-browser fingerprint that leaks the source origin with no
+/// authentication value. Cookie-bearing downloads use a client with the jar as
+/// provider (see `http_client_with_jar`), which re-applies in-scope cookies on
+/// every hop.
 pub(crate) fn stamp_request(
     mut req: reqwest::RequestBuilder,
     user_agent: &str,
@@ -2131,12 +2190,6 @@ pub(crate) fn stamp_request(
     {
         value.set_sensitive(true);
         req = req.header(reqwest::header::REFERER, value);
-    }
-    if let Some(origin) = crate::referrer::http_origin_for_target(referer_context)
-        && let Ok(mut value) = reqwest::header::HeaderValue::from_str(&origin)
-    {
-        value.set_sensitive(true);
-        req = req.header(reqwest::header::ORIGIN, value);
     }
     req
 }

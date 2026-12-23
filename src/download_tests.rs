@@ -6684,8 +6684,11 @@ fn truncate_prefix_persist_failure_restores_the_in_memory_bitmap() {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
     let (ack_tx, mut ack_rx) = tokio::sync::oneshot::channel();
-    tx.send(EngineMsg::TruncatePrefix { expected, ack: ack_tx })
-        .expect("send truncate");
+    tx.send(EngineMsg::TruncatePrefix {
+        expected,
+        ack: ack_tx,
+    })
+    .expect("send truncate");
     drop(tx);
     drain_engine(&manager, id);
 
@@ -9316,7 +9319,9 @@ fn clear_finished_drops_only_done() {
     );
     assert_eq!(m.finished_count(), 2);
     // Session-only per-row state that must be released with the rows.
-    m.gates.borrow_mut().insert(1, crate::video::AttemptGate::new());
+    m.gates
+        .borrow_mut()
+        .insert(1, crate::video::AttemptGate::new());
     m.started.borrow_mut().insert(1);
     m.started.borrow_mut().insert(3);
     assert_eq!(m.clear_finished(), 2);

@@ -885,7 +885,7 @@ async fn attempt_multi(
                     claim
                         .verify_opened_file(&dest, &file, "downloaded file")
                         .await?;
-                    let completed: Vec<u64> = completed_indices.drain(..).collect();
+                    let completed = std::mem::take(&mut completed_indices);
                     for idx in &completed {
                         st.mark(*idx);
                     }

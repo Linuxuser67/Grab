@@ -1980,7 +1980,10 @@ fn handoff_store_repair_rebuilds_suppression_order_deterministically() {
     );
 
     repair_handoff_store(&mut store);
-    assert_eq!(store.suppressed_order, expected, "repair must be idempotent");
+    assert_eq!(
+        store.suppressed_order, expected,
+        "repair must be idempotent"
+    );
 }
 
 #[test]
@@ -2162,7 +2165,12 @@ async fn hello_proves_knowledge_of_the_secret_with_a_server_issued_challenge() {
     let challenge = json["challenge"].as_str().expect("challenge");
     let proof = json["proof"].as_str().expect("proof");
     let pairing = Pairing::from_secret(TEST_SECRET);
-    assert_eq!(proof, pairing.proof(challenge).expect("HMAC accepts any key length"));
+    assert_eq!(
+        proof,
+        pairing
+            .proof(challenge)
+            .expect("HMAC accepts any key length")
+    );
     assert_ne!(
         proof,
         Pairing::from_secret([9; SECRET_LEN])

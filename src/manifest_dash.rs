@@ -1280,11 +1280,8 @@ async fn fetch_xlink_document(
     if wrapped.len() > MAX_MANIFEST_BYTES {
         return Err(DashError::LimitExceeded);
     }
-    broadcast_dash::Mpd::parse_with(wrapped.as_bytes(), &dash_parse_limits()).map_err(|_error| {
-        #[cfg(test)]
-        eprintln!("XLink wrapped fragment parse failed: {_error:?}; document: {wrapped}");
-        DashError::Parse
-    })
+    broadcast_dash::Mpd::parse_with(wrapped.as_bytes(), &dash_parse_limits())
+        .map_err(|_| DashError::Parse)
 }
 
 fn strip_xml_declaration(document: &str) -> Result<&str, DashError> {
@@ -6406,7 +6403,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn xlinked_bare_multiple_periods_are_wrapped_and_merged() {
-        let linked = r#"<Period id="p1" duration="PT1S"><AdaptationSet id="a1" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="one-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period><Period id="p2" duration="PT1S"><AdaptationSet id="a2" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="two-$Number$.m4s"/><Representation id="v2" bandwidth="2000"/></AdaptationSet></Period>"#;
+        let linked = r#"<Period id="p1" duration="PT1S"><AdaptationSet id="1" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="one-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period><Period id="p2" duration="PT1S"><AdaptationSet id="2" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="two-$Number$.m4s"/><Representation id="v2" bandwidth="2000"/></AdaptationSet></Period>"#;
         let (address, server) = serve_once("200 OK", linked).await;
         let body = format!(
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period id="placeholder" duration="PT2S" xlink:href="http://{address}/periods.xml" xlink:actuate="onLoad"/></MPD>"#
@@ -6434,7 +6431,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn xlinked_bare_adaptation_set_is_wrapped_and_merged() {
-        let linked = r#"<AdaptationSet id="a1" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet>"#;
+        let linked = r#"<AdaptationSet id="1" contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet>"#;
         let (address, server) = serve_once("200 OK", linked).await;
         let body = format!(
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT1S"><Period id="p1" duration="PT1S"><AdaptationSet xlink:href="http://{address}/adaptation.xml" xlink:actuate="onLoad"/></Period></MPD>"#

@@ -120,6 +120,9 @@ struct PumpState {
     // Phase owns the detail text while set (torrent init: metadata/peers).
     // Progress ticks preserve it until bytes flow, then resume normal detail.
     phase_owned: bool,
+    // Last byte total, retained across bytes-only messages so the fraction
+    // does not blink; the flag marks a manifest estimate for the `~` prefix.
+    last_total: Option<(u64, bool)>,
     // Row URL and selected-files suffix are fixed at intake for the row's lifetime.
     url: String,
     sel_suffix: String,
@@ -139,6 +142,7 @@ impl PumpState {
             done: false,
             last_seed_persist_at: Instant::now(),
             phase_owned: false,
+            last_total: None,
             url: String::new(),
             sel_suffix: String::new(),
             selection: None,
@@ -1091,6 +1095,12 @@ impl DownloadManager {
         if st.phase_owned && downloaded > 0 {
             st.phase_owned = false;
         }
+        // Retain the last byte total: a manifest estimate arrives once at plan
+        // time and later ticks may carry `total: None`. A total sent with a
+        // resource pair is the manifest's estimate (exact totals carry none).
+        if let Some(total) = total {
+            st.last_total = Some((total, resources.is_some()));
+        }
         if st.phase_owned && downloaded == 0 {
             return PumpStep::Next;
         }
@@ -1124,8 +1134,15 @@ impl DownloadManager {
             }
             item.set_detail(gettext("Seeding{up}").replace("{up}", &up_suffix));
         } else {
-            match total {
-                Some(t) if t > 0 => {
+            match st.last_total {
+                Some((t, estimated)) if t > 0 => {
+                    // Counts still feed the block map while the byte estimate
+                    // owns the detail text.
+                    if let Some((completed, planned)) =
+                        resources.filter(|(_, planned)| *planned > 0)
+                    {
+                        item.merge_manifest_counts(completed, planned);
+                    }
                     let frac = (downloaded as f64 / t as f64).clamp(0.0, 1.0);
                     item.set_progress(frac);
                     if !st.phase_owned {
@@ -1137,7 +1154,7 @@ impl DownloadManager {
                         item.set_detail(
                             gettext("{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}")
                                 .replace("{pct}", &((frac * 100.0) as u64).to_string())
-                                .replace("{amounts}", &format_amounts(downloaded, t))
+                                .replace("{amounts}", &format_amounts(downloaded, t, estimated))
                                 .replace("{speed}", &speed)
                                 .replace("{eta}", &eta)
                                 .replace("{filter}", &st.sel_suffix)

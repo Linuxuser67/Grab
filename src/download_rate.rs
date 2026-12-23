@@ -116,10 +116,16 @@ impl PaceState {
 
 /// "{downloaded} of {total}" for progress rows (Files copy-dialog convention).
 /// The connector word is translatable; the byte sizes come localized from GLib.
-pub(crate) fn format_amounts(downloaded: u64, total: u64) -> String {
+/// An estimated total is prefixed with `~` so it is not mistaken for an exact size.
+pub(crate) fn format_amounts(downloaded: u64, total: u64, estimated: bool) -> String {
+    let total = if estimated {
+        format!("~{}", fmt_bytes(total))
+    } else {
+        fmt_bytes(total)
+    };
     gettext("{downloaded} of {total}")
         .replace("{downloaded}", &fmt_bytes(downloaded))
-        .replace("{total}", &fmt_bytes(total))
+        .replace("{total}", &total)
 }
 
 /// Human ETA (longest whole unit) for the HIG's "About {eta} left" phrasing. Pure for tests.

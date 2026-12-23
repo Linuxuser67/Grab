@@ -1276,6 +1276,7 @@ impl LlHlsPlanBuilder {
             media_probe: None,
             chapters: Vec::new().into_boxed_slice(),
             declared_bitrate_kbps: None,
+            variant_bandwidth_bps: None,
         })
     }
 }

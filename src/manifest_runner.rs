@@ -3149,6 +3149,19 @@ pub(crate) async fn run_manifest_download(
         ) => return Ok(ManifestOutcome::Aborted),
     };
     let mut _finish_stop_sender = None;
+    // Finite presentations get one estimated byte total so the row can show a
+    // standard fraction; live captures stay indeterminate.
+    if !finish_requested
+        && !live_hls
+        && !live_dash
+        && let Some(total) = estimated_manifest_total(&tracks)
+    {
+        tx.send(progress_message_with_total(
+            downloaded.load(Ordering::Relaxed),
+            total,
+        ))
+        .ok();
+    }
     let mut caption_tasks = tokio::task::JoinSet::new();
     if !live_hls && !live_dash && job.source.subtitle_key.is_none() && !job.captions.is_empty() {
         let handoff_url = job.source.url.clone();
@@ -5081,6 +5094,7 @@ async fn resolve_tracks_with_fallback(
         ManifestDownloadPlan::HlsMaster(plan) => {
             let crate::manifest_plan::HlsMasterDownloadPlan {
                 video_url,
+                video_bandwidth,
                 audio_url,
                 subtitle_url,
                 subtitle_language,
@@ -5092,7 +5106,7 @@ async fn resolve_tracks_with_fallback(
             if let Some(audio_url) = audio_url.as_ref() {
                 guard_manifest_child_url(&source.url, audio_url, guarded_child_hosts)?;
             }
-            let video = crate::manifest_intake::lookup_hls_media_with_variables(
+            let mut video = crate::manifest_intake::lookup_hls_media_with_variables(
                 client,
                 source_header_fallback,
                 emulated,
@@ -5101,6 +5115,7 @@ async fn resolve_tracks_with_fallback(
                 independent_segments,
             )
             .await?;
+            video.variant_bandwidth_bps = Some(video_bandwidth);
             guard_hls_resources(&source.url, &video, guarded_child_hosts)?;
             let audio = match audio_url {
                 Some(url) => {
@@ -6529,6 +6544,105 @@ fn progress_message_with_resources(downloaded: u64, resources: Option<(u64, u64)
         uploaded: 0,
         upload_bps: 0,
     }
+}
+
+/// Progress carrying the estimated byte total of a finite presentation.
+///
+/// The zero resource pair marks the total as an estimate in the pump and is
+/// ignored by the block map (zero planned). Exact byte totals never carry one.
+fn progress_message_with_total(downloaded: u64, total: u64) -> EngineMsg {
+    EngineMsg::Progress {
+        downloaded,
+        total: Some(total),
+        resources: Some((0, 0)),
+        uploaded: 0,
+        upload_bps: 0,
+    }
+}
+
+/// Bytes implied by a media duration at a bitrate, saturating at `u64::MAX`.
+fn estimated_media_bytes(duration: Duration, bits_per_second: u64) -> u64 {
+    let bits = duration
+        .as_secs()
+        .saturating_mul(bits_per_second)
+        .saturating_add(
+            u64::from(duration.subsec_nanos()).saturating_mul(bits_per_second) / 1_000_000_000,
+        );
+    bits / 8
+}
+
+/// Estimated bytes for one finite HLS rendition: summed EXTINF durations at the
+/// declared EXT-X-BITRATE, else the selected variant bandwidth, else the probe.
+fn hls_plan_estimated_bytes(plan: &HlsPlan) -> Option<u64> {
+    if plan.is_live {
+        return None;
+    }
+    let bits_per_second = plan
+        .declared_bitrate_kbps
+        .and_then(|kbps| kbps.checked_mul(1000))
+        .filter(|bps| *bps > 0)
+        .or(plan.variant_bandwidth_bps)
+        .or_else(|| {
+            plan.media_probe
+                .as_ref()
+                .and_then(|probe| probe.bandwidth_bps)
+        })?;
+    let duration = plan
+        .local_playlist()
+        .segments
+        .iter()
+        .fold(Duration::ZERO, |total, segment| {
+            total.saturating_add(
+                Duration::try_from_secs_f64(segment.duration.get()).unwrap_or_default(),
+            )
+        });
+    Some(estimated_media_bytes(duration, bits_per_second)).filter(|bytes| *bytes > 0)
+}
+
+/// Estimated bytes for one finite DASH representation: duration times
+/// `@bandwidth`. Dynamic presentations have no known end and get none.
+fn dash_plan_estimated_bytes(plan: &DashRepresentationPlan) -> Option<u64> {
+    if !matches!(&plan.presentation, DashPresentation::Static) {
+        return None;
+    }
+    let bits_per_second = plan
+        .representation
+        .bandwidth
+        .filter(|bandwidth| *bandwidth > 0)?;
+    Some(estimated_media_bytes(plan.duration, bits_per_second)).filter(|bytes| *bytes > 0)
+}
+
+/// One estimated byte total for a finite presentation, or none when it is live
+/// or no selected track declares a bitrate. Capped at the native transfer limit.
+fn estimated_manifest_total(tracks: &Tracks) -> Option<u64> {
+    let (video, audio, subtitle) = match tracks {
+        Tracks::Hls {
+            video,
+            audio,
+            subtitle,
+            ..
+        } => (
+            hls_plan_estimated_bytes(video),
+            audio.as_deref().and_then(hls_plan_estimated_bytes),
+            subtitle.as_deref().and_then(hls_plan_estimated_bytes),
+        ),
+        Tracks::Dash {
+            video,
+            audio,
+            subtitle,
+            ..
+        } => (
+            dash_plan_estimated_bytes(video),
+            audio.as_deref().and_then(dash_plan_estimated_bytes),
+            subtitle.as_deref().and_then(dash_plan_estimated_bytes),
+        ),
+        Tracks::DashLiveOffline { .. } => (None, None, None),
+    };
+    let total = [video, audio, subtitle]
+        .into_iter()
+        .flatten()
+        .fold(0u64, u64::saturating_add);
+    (total > 0).then_some(total.min(MAX_MANIFEST_DOWNLOAD_BYTES))
 }
 
 fn safe_resource_filename(filename: &str) -> bool {
@@ -14179,6 +14293,124 @@ mod encrypted_init_tests {
         assert!(
             std::fs::symlink_metadata(init_path.with_extension("bin.ct")).is_ok(),
             "the ciphertext is kept so retries never decrypt plaintext"
+        );
+    }
+}
+
+#[cfg(test)]
+mod estimated_total_tests {
+    use super::*;
+
+    fn hls_plan(body: &[u8]) -> HlsPlan {
+        crate::manifest::plan_hls_media_playlist("https://cdn.example.test/media.m3u8", body)
+            .expect("test HLS playlist should plan")
+    }
+
+    fn hls_tracks(video: HlsPlan, audio: Option<HlsPlan>) -> Tracks {
+        Tracks::Hls {
+            video: Box::new(video),
+            audio: audio.map(Box::new),
+            subtitle: None,
+            subtitle_language: None,
+            subtitle_metadata: None,
+            subtitle_format: SubtitleFormat::Text,
+        }
+    }
+
+    fn dash_plan(body: &str) -> DashRepresentationPlan {
+        let parsed = crate::manifest::dash::parse_dash_manifest(
+            "https://cdn.example.test/manifest.mpd",
+            body,
+        )
+        .expect("test DASH manifest should parse");
+        crate::manifest::dash::plan_dash_representation(
+            &parsed,
+            &parsed.video_representations[0].key,
+        )
+        .expect("test DASH representation should expand")
+    }
+
+    #[test]
+    fn hls_estimate_uses_extinf_durations_and_declared_bitrate() {
+        let plan = hls_plan(
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-BITRATE:800\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXT-X-ENDLIST\n",
+        );
+        assert_eq!(plan.declared_bitrate_kbps, Some(800));
+        assert_eq!(hls_plan_estimated_bytes(&plan), Some(2_000_000));
+    }
+
+    #[test]
+    fn hls_estimate_falls_back_to_the_selected_variant_bandwidth() {
+        let mut plan = hls_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXT-X-ENDLIST\n",
+        );
+        assert_eq!(hls_plan_estimated_bytes(&plan), None, "no bitrate source");
+        plan.variant_bandwidth_bps = Some(1_000_000);
+        assert_eq!(hls_plan_estimated_bytes(&plan), Some(2_500_000));
+
+        // The declared EXT-X-BITRATE is preferred over the variant bandwidth.
+        plan.declared_bitrate_kbps = Some(800);
+        assert_eq!(hls_plan_estimated_bytes(&plan), Some(2_000_000));
+    }
+
+    #[test]
+    fn hls_live_plan_has_no_estimate() {
+        let plan = hls_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-BITRATE:800\n#EXTINF:2,\na.ts\n",
+        );
+        assert!(plan.is_live);
+        assert_eq!(hls_plan_estimated_bytes(&plan), None);
+        assert_eq!(estimated_manifest_total(&hls_tracks(plan, None)), None);
+    }
+
+    #[test]
+    fn dash_estimate_uses_duration_and_bandwidth() {
+        let plan = dash_plan(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S"><Period duration="PT10S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="5" media="v-$Number$.m4s"/><Representation id="v1" bandwidth="800000"/></AdaptationSet></Period></MPD>"#,
+        );
+        assert_eq!(plan.duration, Duration::from_secs(10));
+        assert_eq!(dash_plan_estimated_bytes(&plan), Some(1_000_000));
+    }
+
+    #[test]
+    fn dash_dynamic_plan_has_no_estimate() {
+        let parsed = crate::manifest::dash::parse_dash_manifest_at(
+            "https://cdn.example.test/manifest.mpd",
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT1S" timeShiftBufferDepth="PT20S"><Period start="PT0S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentTemplate timescale="1" startNumber="1" duration="4" initialization="init.webm" media="seg-$Number$.webm" availabilityTimeOffset="4" availabilityTimeComplete="false"/><Representation id="v1" bandwidth="800000"/></AdaptationSet></Period></MPD>"#,
+            std::time::UNIX_EPOCH + Duration::from_secs(120),
+        )
+        .expect("dynamic DASH should parse");
+        let plan = crate::manifest::dash::plan_dash_representation(
+            &parsed,
+            &parsed.video_representations[0].live_key,
+        )
+        .expect("dynamic representation should expand");
+        assert_eq!(dash_plan_estimated_bytes(&plan), None);
+    }
+
+    #[test]
+    fn estimates_sum_tracks_saturate_and_stay_within_the_transfer_limit() {
+        let video = hls_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-BITRATE:800\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXT-X-ENDLIST\n",
+        );
+        let audio = hls_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-BITRATE:400\n#EXTINF:5,\na.aac\n#EXTINF:5,\nb.aac\n#EXT-X-ENDLIST\n",
+        );
+        assert_eq!(
+            estimated_manifest_total(&hls_tracks(video, Some(audio))),
+            Some(2_500_000)
+        );
+
+        // Extreme inputs saturate instead of wrapping, and the aggregate is
+        // capped at the native transfer limit.
+        assert_eq!(estimated_media_bytes(Duration::MAX, u64::MAX), u64::MAX / 8);
+        let mut huge = hls_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXT-X-ENDLIST\n",
+        );
+        huge.declared_bitrate_kbps = Some(u64::MAX / 1000);
+        assert_eq!(
+            estimated_manifest_total(&hls_tracks(huge, None)),
+            Some(MAX_MANIFEST_DOWNLOAD_BYTES)
         );
     }
 }

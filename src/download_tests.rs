@@ -2922,10 +2922,14 @@ fn error_banner_ignores_cancelled() {
 
 #[test]
 fn formats_amounts() {
-    assert_eq!(format_amounts(0, 1024), "0 bytes of 1.0\u{a0}kB");
+    assert_eq!(format_amounts(0, 1024, false), "0 bytes of 1.0\u{a0}kB");
     assert_eq!(
-        format_amounts(5 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
+        format_amounts(5 * 1024 * 1024, 2 * 1024 * 1024 * 1024, false),
         "5.2\u{a0}MB of 2.1\u{a0}GB"
+    );
+    assert_eq!(
+        format_amounts(5 * 1024 * 1024, 2 * 1024 * 1024 * 1024, true),
+        "5.2\u{a0}MB of ~2.1\u{a0}GB"
     );
 }
 
@@ -8064,6 +8068,77 @@ fn manifest_live_progress_without_counts_stays_indeterminate() {
     assert_eq!(item.manifest_counts(), None);
     assert_eq!(item.progress(), 0.0);
     assert!(manager.piece_bitmap(id).is_empty());
+}
+
+#[test]
+fn manifest_estimated_total_is_retained_and_clamped() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-estimated-total");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_223_700 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Progress {
+        downloaded: 50,
+        total: Some(100),
+        resources: Some((0, 0)),
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send estimated progress");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while ((item.progress() - 0.5).abs() > 1e-9 || !item.detail().contains("~100 bytes"))
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        (item.progress() - 0.5).abs() < 1e-9,
+        "the estimate must move the bar, got {}",
+        item.progress()
+    );
+    assert!(
+        item.detail().contains("~100 bytes"),
+        "an estimated total must be marked, got: {}",
+        item.detail()
+    );
+
+    // A following bytes-only message keeps the estimate instead of blinking
+    // back to an indeterminate row, and the fraction is clamped at 100%.
+    tx.send(EngineMsg::Progress {
+        downloaded: 150,
+        total: None,
+        resources: None,
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send bytes-only progress");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.progress() < 1.0 && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(item.progress(), 1.0, "downloaded bytes are clamped at 100%");
+    assert!(
+        item.detail().contains("~100 bytes"),
+        "the retained estimate must not blink away, got: {}",
+        item.detail()
+    );
+    drop(tx);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]

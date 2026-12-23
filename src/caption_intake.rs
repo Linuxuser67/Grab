@@ -942,13 +942,9 @@ async fn stage_caption_playlist(
                     lease_caption_resource(&key_url, &mut leases, &mut leased_hosts)?;
                     let mut key_caption = caption.clone();
                     key_caption.url = key_url.to_string();
-                    let fetched = fetch_caption_with_referer(
-                        client,
-                        &key_caption,
-                        source_referer,
-                        deadline,
-                    )
-                    .await?;
+                    let fetched =
+                        fetch_caption_with_referer(client, &key_caption, source_referer, deadline)
+                            .await?;
                     if fetched.len() != 16 {
                         return Err("caption playlist AES-128 key is not 16 bytes".to_string());
                     }
@@ -973,13 +969,8 @@ async fn stage_caption_playlist(
         lease_caption_resource(&segment_url, &mut leases, &mut leased_hosts)?;
         let mut segment_caption = caption.clone();
         segment_caption.url = segment_url.to_string();
-        let mut bytes = fetch_caption_with_referer(
-            client,
-            &segment_caption,
-            source_referer,
-            deadline,
-        )
-        .await?;
+        let mut bytes =
+            fetch_caption_with_referer(client, &segment_caption, source_referer, deadline).await?;
         fetched_bytes = fetched_bytes.saturating_add(bytes.len());
         if fetched_bytes > MAX_CAPTION_BYTES {
             return Err("caption playlist exceeds the caption size limit".to_string());
@@ -1746,10 +1737,7 @@ fn push_webvtt_cue_block(blocks: &mut Vec<String>, block: &mut Vec<&str>) {
     if block.is_empty() {
         return;
     }
-    let is_metadata = block
-        .first()
-        .copied()
-        .is_some_and(is_metadata_block_header);
+    let is_metadata = block.first().copied().is_some_and(is_metadata_block_header);
     if !is_metadata && block.iter().any(|line| line.contains("-->")) {
         blocks.push(block.join("\n"));
     }
@@ -2370,10 +2358,7 @@ mod tests {
         assert_eq!(staged.len(), 1);
         assert_eq!(staged[0].language, "en");
         assert_eq!(
-            staged[0]
-                .path
-                .extension()
-                .and_then(std::ffi::OsStr::to_str),
+            staged[0].path.extension().and_then(std::ffi::OsStr::to_str),
             Some("vtt")
         );
         let text = std::fs::read_to_string(&staged[0].path).expect("staged playlist caption");
@@ -2392,8 +2377,7 @@ mod tests {
     async fn media_playlist_with_ts_segments_is_not_a_subtitle_caption() {
         let playlist = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg.ts\n#EXT-X-ENDLIST\n";
         let ts_segment = [0x47_u8, 0x40, 0x00, 0x10, 0xff, 0xff, 0xff, 0xff];
-        let (url, server) =
-            fixture_server(vec![response(playlist), response(&ts_segment)]).await;
+        let (url, server) = fixture_server(vec![response(playlist), response(&ts_segment)]).await;
         let directory = tempfile::tempdir().expect("staging dir");
         let track = caption(&url, "en", "vtt");
 

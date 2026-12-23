@@ -1158,8 +1158,10 @@ impl DownloadManager {
                             let fraction = (completed as f64 / planned as f64).clamp(0.0, 1.0);
                             item.set_progress(fraction);
                             item.set_detail(
-                                gettext("{pct}% • {done} • {speed}{filter}{up}")
+                                gettext("{pct}% ({completed}/{planned}) • {done} • {speed}{filter}{up}")
                                     .replace("{pct}", &((fraction * 100.0) as u64).to_string())
+                                    .replace("{completed}", &completed.to_string())
+                                    .replace("{planned}", &planned.to_string())
                                     .replace("{done}", &fmt_bytes(downloaded))
                                     .replace("{speed}", &speed)
                                     .replace("{filter}", &st.sel_suffix)

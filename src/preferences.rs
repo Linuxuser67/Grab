@@ -343,9 +343,12 @@ pub fn show(
 /// Labels are translated here so xgettext can extract the literals.
 fn extension_links() -> [(String, &'static str); 2] {
     [
-        (gettext("Firefox"), "https://addons.mozilla.org/en-US/firefox/addon/grab-extension/"),
         (
-            gettext("Chrome, Edge, Opera…"),
+            gettext("Firefox"),
+            "https://addons.mozilla.org/en-US/firefox/addon/grab-extension/",
+        ),
+        (
+            gettext("Chromium"),
             "https://github.com/Linuxuser67/Grab-browser-extension/releases/latest",
         ),
     ]
@@ -639,8 +642,7 @@ fn downloads_page(
             button.update_property(&[gtk4::accessible::Property::Label(&label)]);
             button.connect_clicked(move |button| {
                 let root = button.root().and_downcast::<gtk4::Window>();
-                gtk4::UriLauncher::new(url)
-                    .launch(root.as_ref(), gio::Cancellable::NONE, |_| {});
+                gtk4::UriLauncher::new(url).launch(root.as_ref(), gio::Cancellable::NONE, |_| {});
             });
             install_buttons.append(&button);
         }
@@ -1618,13 +1620,14 @@ mod update_check_proxied_tests {
 #[cfg(test)]
 mod extension_links_tests {
     use super::extension_links;
+    use gettextrs::gettext;
 
     #[test]
     fn firefox_button_opens_mozilla_addons() {
         let links = extension_links();
+        assert_eq!(links[0].0, gettext("Firefox"), "Firefox button label");
         assert_eq!(
-            links[0].1,
-            "https://addons.mozilla.org/en-US/firefox/addon/grab-extension/",
+            links[0].1, "https://addons.mozilla.org/en-US/firefox/addon/grab-extension/",
             "Firefox installs from Mozilla Add-ons"
         );
     }
@@ -1632,9 +1635,9 @@ mod extension_links_tests {
     #[test]
     fn chromium_button_opens_latest_release() {
         let links = extension_links();
+        assert_eq!(links[1].0, gettext("Chromium"), "Chromium button label");
         assert_eq!(
-            links[1].1,
-            "https://github.com/Linuxuser67/Grab-browser-extension/releases/latest",
+            links[1].1, "https://github.com/Linuxuser67/Grab-browser-extension/releases/latest",
             "Chromium browsers install from GitHub releases"
         );
     }

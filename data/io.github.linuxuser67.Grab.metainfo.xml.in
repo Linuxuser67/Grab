@@ -58,6 +58,18 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.14" type="development" date="2026-12-23">
+      <description>
+        <ul>
+          <li>The browser-fingerprint retry is safer and more effective: it never resolves a destination locally when a SOCKS5h proxy will resolve it (with full NO_PROXY matching), it retries the URL that actually rejected the request after redirects, it sends fetch-style headers instead of page-navigation ones, and the referrer policy survives the retry.</li>
+          <li>More DASH fixes: byte-range index responses are validated, bare XLink elements are accepted, nested SIDX media is planned after the child box instead of the reference, and a failed MPD patch falls back to the full MPD instead of ending the capture.</li>
+          <li>HLS appends a repeated live subtitle cue once, and re-identifies a changed master variant instead of aborting the native attempt.</li>
+          <li>WebM: FFmpeg WebVTT subtitle tracks are supported and eight-byte element sizes no longer overflow.</li>
+          <li>Preferences gains browser-extension install buttons (Firefox and Chromium); the failure banner is a real top bar that spans the window and later failures no longer spawn extra toasts; the progress percentage stays stable between byte-only updates.</li>
+          <li>FFmpeg help probes are isolated from the repository root.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.13" type="development" date="2026-12-22">
       <description>
         <ul>

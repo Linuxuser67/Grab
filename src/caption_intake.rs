@@ -2541,8 +2541,8 @@ mod tests {
             "{request}"
         );
         assert!(
-            request.contains("origin: http://source.example.test"),
-            "{request}"
+            !request.contains("origin:"),
+            "a caption GET sends no Origin: {request}"
         );
         assert!(!request.contains("token=secret"), "{request}");
         assert!(!request.contains("/watch/private"), "{request}");
@@ -2601,15 +2601,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_origin_redirect_keeps_caption_request_headers() {
+    async fn same_origin_redirect_keeps_referer_without_origin() {
         let redirect = b"HTTP/1.1 302 Found\r\nLocation: /caption/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
         let (url, server) = fixture_server(vec![redirect, response(b"WEBVTT\n")]).await;
         let client = fixture_client();
-        let mut track = caption(&format!("{url}/start"), "en", "vtt");
-        track.headers = vec![(
-            "Origin".to_string(),
-            "http://player.example.test".to_string(),
-        )];
+        let track = caption(&format!("{url}/start"), "en", "vtt");
         let directory = tempfile::tempdir().expect("staging dir");
 
         let staged = stage_with_client_and_referer(
@@ -2625,15 +2621,17 @@ mod tests {
         assert_eq!(staged.len(), 1);
         let requests = server.await.expect("same-origin redirect requests");
         assert_eq!(requests.len(), 2);
-        let second = requests[1].to_ascii_lowercase();
-        assert!(
-            second.contains("origin: http://player.example.test"),
-            "{second}"
-        );
-        assert!(
-            second.contains("referer: http://source.example.test/"),
-            "{second}"
-        );
+        for request in requests {
+            let request = request.to_ascii_lowercase();
+            assert!(
+                request.contains("referer: http://source.example.test/"),
+                "Referer must survive a same-origin redirect: {request}"
+            );
+            assert!(
+                !request.contains("origin:"),
+                "a caption GET sends no Origin, redirect or not: {request}"
+            );
+        }
     }
 
     #[tokio::test]

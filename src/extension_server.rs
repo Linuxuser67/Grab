@@ -1567,7 +1567,7 @@ fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
     // current same-host fallback). If nothing current resolves but the
     // exact entry exists (suppressed), still take it: removing the old
     // jar is what lets prune_suppression reclaim the host suppression.
-    let resolved_key = if store.by_key.get(&key).is_some_and(&current) {
+    let resolved_key = if store.by_key.get(&key).is_some_and(current) {
         Some(key.clone())
     } else {
         store
@@ -1576,7 +1576,7 @@ fn take_resolved_handoff_cookie_path(url: &str) -> Option<PathBuf> {
             .rev()
             .find_map(|candidate| {
                 (same_handoff_origin(candidate, url)
-                    && store.by_key.get(candidate).is_some_and(&current))
+                    && store.by_key.get(candidate).is_some_and(current))
                 .then(|| candidate.clone())
             })
             .or_else(|| store.by_key.contains_key(&key).then(|| key.clone()))

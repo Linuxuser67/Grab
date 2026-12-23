@@ -172,10 +172,22 @@ fn single_torrent_file_for_trash(
 fn execute_delete_operation(operation: DeleteOperation) -> Result<(), String> {
     match operation {
         DeleteOperation::Gallery { target, filename } => {
-            if let Some(path) = target
-                && path.is_dir()
-            {
-                trash_path(&path, &filename)?;
+            if let Some(path) = target {
+                // Never follow a planted symlink and never trash a
+                // non-directory: the recorded gallery folder is ours only if
+                // it is a real directory. Only a vanished target is harmless.
+                match std::fs::symlink_metadata(&path) {
+                    Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                        return Err(format!(
+                            "Could not move {filename} to Trash: destination is not a directory"
+                        ));
+                    }
+                    Ok(_) => trash_path(&path, &filename)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!("Could not move {filename} to Trash: {error}"));
+                    }
+                }
             }
         }
         DeleteOperation::Torrent {
@@ -578,5 +590,57 @@ impl DownloadManager {
         completion_rx.await.map_err(|_| {
             format!("Could not move {filename} to Trash: completion was interrupted")
         })?
+    }
+}
+
+#[cfg(test)]
+mod gallery_delete_tests {
+    use super::{DeleteOperation, execute_delete_operation};
+
+    fn gallery_target(target: Option<std::path::PathBuf>) -> DeleteOperation {
+        DeleteOperation::Gallery {
+            target,
+            filename: "Gallery".to_string(),
+        }
+    }
+
+    #[test]
+    fn gallery_delete_treats_only_a_missing_target_as_done() {
+        let directory = tempfile::tempdir().expect("create temp directory");
+        let missing = directory.path().join("missing");
+
+        assert!(execute_delete_operation(gallery_target(Some(missing))).is_ok());
+        assert!(execute_delete_operation(gallery_target(None)).is_ok());
+    }
+
+    #[test]
+    fn gallery_delete_refuses_a_non_directory_target() {
+        let directory = tempfile::tempdir().expect("create temp directory");
+        let file = directory.path().join("not-a-dir");
+        std::fs::write(&file, b"keep").expect("write file");
+
+        let result = execute_delete_operation(gallery_target(Some(file.clone())));
+
+        assert!(result.is_err(), "a non-directory must not be trashed");
+        assert!(file.is_file(), "the refused file stays in place");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gallery_delete_refuses_a_symlinked_target() {
+        let directory = tempfile::tempdir().expect("create temp directory");
+        let real = directory.path().join("real");
+        std::fs::create_dir(&real).expect("create real directory");
+        std::fs::write(real.join("keep.txt"), b"keep").expect("write payload");
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+
+        let result = execute_delete_operation(gallery_target(Some(link)));
+
+        assert!(result.is_err(), "a symlink must not be followed or trashed");
+        assert!(
+            real.join("keep.txt").is_file(),
+            "the link target is untouched"
+        );
     }
 }

@@ -140,6 +140,7 @@ pub(crate) fn is_valid_segment_bitmap(segments: &SegmentState) -> bool {
 /// boolean array and still deserialize.
 mod segment_bitmap_serde {
     use super::{SegmentState, expected_segment_bits};
+    use crate::download_pieces::MAX_SEGMENTED_TOTAL;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use serde::de::{self, SeqAccess, Visitor};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -188,12 +189,22 @@ mod segment_bitmap_serde {
                 {
                     // Stream the legacy array instead of buffering it as
                     // serde's untagged enum would, which multiplies memory
-                    // near the queue read ceiling.
-                    let mut bits = Vec::with_capacity(sequence.size_hint().unwrap_or(0));
+                    // near the queue read ceiling. A tampered array can be
+                    // arbitrarily long, so keep only what a valid bitmap holds.
+                    let max_bits = expected_segment_bits(MAX_SEGMENTED_TOTAL).unwrap_or(0);
+                    let mut bits =
+                        Vec::with_capacity(sequence.size_hint().unwrap_or(0).min(max_bits));
+                    let mut oversized = false;
                     while let Some(done) = sequence.next_element::<bool>()? {
-                        bits.push(done);
+                        if bits.len() < max_bits {
+                            bits.push(done);
+                        } else {
+                            oversized = true;
+                        }
                     }
-                    Ok(Done::Legacy(bits))
+                    // An over-long array is misshapen, not a valid prefix:
+                    // drop it like any other damaged bitmap.
+                    Ok(Done::Legacy(if oversized { Vec::new() } else { bits }))
                 }
             }
 
@@ -290,6 +301,77 @@ mod segment_bitmap_serde {
     }
 }
 
+/// Bounded deserialization for queue collections that are trusted only after
+/// truncation. Queue JSON is untrusted: a short array element can expand into a
+/// much larger in-memory value, so these collections are capped while
+/// streaming instead of being materialized in full and truncated afterwards.
+mod bounded_seq {
+    use crate::gallery_argv::{MAX_STORED_CAPTION_SIDECARS, MAX_STORED_SELECTED_FILES};
+    use serde::Deserialize as _;
+    use serde::de::{SeqAccess, Visitor};
+
+    struct BoundedSeq<T, const MAX: usize>(Vec<T>);
+
+    impl<'de, T, const MAX: usize> serde::Deserialize<'de> for BoundedSeq<T, MAX>
+    where
+        T: serde::Deserialize<'de>,
+    {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct BoundedVisitor<T, const MAX: usize>(std::marker::PhantomData<T>);
+
+            impl<'de, T, const MAX: usize> Visitor<'de> for BoundedVisitor<T, MAX>
+            where
+                T: serde::Deserialize<'de>,
+            {
+                type Value = BoundedSeq<T, MAX>;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    write!(formatter, "a sequence of at most {} elements", MAX)
+                }
+
+                fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+                where
+                    A: SeqAccess<'de>,
+                {
+                    let capacity = sequence.size_hint().unwrap_or(0).min(MAX);
+                    let mut kept = Vec::with_capacity(capacity);
+                    // Keep consuming after the cap: the rest of the sequence
+                    // must still be validated and skipped, never buffered.
+                    while let Some(element) = sequence.next_element::<T>()? {
+                        if kept.len() < MAX {
+                            kept.push(element);
+                        }
+                    }
+                    Ok(BoundedSeq(kept))
+                }
+            }
+
+            deserializer.deserialize_seq(BoundedVisitor(std::marker::PhantomData))
+        }
+    }
+
+    pub(super) fn selected_files<'de, D>(deserializer: D) -> Result<Option<Vec<usize>>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let selected =
+            Option::<BoundedSeq<usize, MAX_STORED_SELECTED_FILES>>::deserialize(deserializer)?;
+        Ok(selected.map(|bounded| bounded.0))
+    }
+
+    pub(super) fn caption_sidecars<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let captions =
+            BoundedSeq::<String, MAX_STORED_CAPTION_SIDECARS>::deserialize(deserializer)?;
+        Ok(captions.0)
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct StoredItem {
     /// Manager id, also staging key; absent before v3 (fresh id on restore). Persisted so retained recordings stay reachable after restart.
@@ -308,7 +390,7 @@ pub(crate) struct StoredItem {
     #[serde(default, with = "segment_bitmap_serde")]
     pub(crate) segments: Option<SegmentState>,
     /// Multi-file torrent selection (v2+); re-staged on restore or resume would download everything.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "bounded_seq::selected_files")]
     pub(crate) selected_files: Option<Vec<usize>>,
     /// Recorded engine output folder for torrents (v2+).
     #[serde(default)]
@@ -348,7 +430,7 @@ pub(crate) struct StoredItem {
     pub(crate) gallery: Option<serde_json::Value>,
     /// Exact language-format suffixes of browser caption sidecars published for this media file.
     /// Additive metadata; older queue entries default to an empty list.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "bounded_seq::caption_sidecars")]
     pub(crate) caption_sidecars: Vec<String>,
     /// Cumulative active seeding time in seconds (additive; legacy queues default to zero).
     #[serde(default)]

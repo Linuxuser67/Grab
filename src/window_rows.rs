@@ -444,14 +444,14 @@ impl RowMedia {
             RowMedia::Image => "image-x-generic-symbolic",
             RowMedia::VideoFile => "video-x-generic-symbolic",
             RowMedia::AudioFile => "audio-x-generic-symbolic",
-            RowMedia::Document => "application-pdf-symbolic",
+            RowMedia::Document => "x-office-document-symbolic",
             RowMedia::Archive => "package-x-generic-symbolic",
             RowMedia::Package => "package-x-generic-symbolic",
             RowMedia::Executable => "application-x-executable-symbolic",
             RowMedia::DiskImage => "media-optical-symbolic",
             RowMedia::Text => "text-x-generic-symbolic",
             RowMedia::Ebook => "x-office-document-symbolic",
-            RowMedia::File => "application-octet-stream-symbolic",
+            RowMedia::File => "text-x-generic-symbolic",
         }
     }
 }

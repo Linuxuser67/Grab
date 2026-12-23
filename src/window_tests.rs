@@ -314,13 +314,11 @@ fn row_media_icon_names_are_real_adwaita_symbolic_names() {
         "image-x-generic-symbolic",
         "video-x-generic-symbolic",
         "audio-x-generic-symbolic",
-        "application-pdf-symbolic",
         "package-x-generic-symbolic",
         "application-x-executable-symbolic",
         "media-optical-symbolic",
         "text-x-generic-symbolic",
         "x-office-document-symbolic",
-        "application-octet-stream-symbolic",
     ];
     for media in [
         RowMedia::Live,

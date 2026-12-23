@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.1~beta.17" type="development" date="2026-12-23">
+      <description>
+        <ul>
+          <li>Direct-download retries with the browser fingerprint no longer resend the source page's Referer or Origin, so a CDN that rejects a hotlink referer cannot reject the retry for the same header; the retry keeps the cookie jar, Range and If-Range.</li>
+          <li>Grab no longer sends an Origin header on ordinary media GET requests (browsers do not either); the origin-only Referer is unchanged.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.1~beta.16" type="development" date="2026-12-23">
       <description>
         <ul>

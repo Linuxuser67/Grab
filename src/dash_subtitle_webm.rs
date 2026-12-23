@@ -123,8 +123,8 @@ impl ParseState {
 /// Extract a selected Matroska/WebM WebVTT track into private WebVTT staging.
 ///
 /// Returns false for a valid track with no non-empty cues. Anything outside
-/// the bounded `S_TEXT/WEBVTT` profile is rejected so the caller can keep the
-/// existing fallback.
+/// the bounded Matroska `S_TEXT/WEBVTT` or WebM `D_WEBVTT` subtitle/caption
+/// profiles is rejected so the caller can keep the existing fallback.
 ///
 /// # Errors
 ///

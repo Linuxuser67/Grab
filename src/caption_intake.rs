@@ -1152,18 +1152,9 @@ async fn fetch_caption_with_referer(
         value.set_sensitive(true);
         headers.insert(reqwest::header::REFERER, value);
     }
-    if !headers.contains_key(reqwest::header::ORIGIN)
-        && let Some(source) = source_referer
-        && let Some(origin) =
-            crate::referrer::http_origin_for_target(Some(crate::referrer::RefererContext {
-                source,
-                target: requested.as_str(),
-            }))
-    {
-        let mut value = HeaderValue::from_str(&origin).map_err(|error| error.to_string())?;
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::ORIGIN, value);
-    }
+    // No Origin: a browser sends none on a plain GET (Origin is for CORS and
+    // non-GET requests). An explicit Origin from caption metadata still rides
+    // along and is stripped on cross-origin redirects below.
 
     tokio::time::timeout_at(deadline, async {
         let mut redirect_leases = Vec::new();
@@ -1231,6 +1222,7 @@ async fn send_caption_request_with_redirects(
 
         if !same_caption_origin(&current, &next) {
             headers.remove(reqwest::header::AUTHORIZATION);
+            // Defense in depth: only explicit caption metadata sets Origin.
             headers.remove(reqwest::header::ORIGIN);
             headers.remove(reqwest::header::REFERER);
         }

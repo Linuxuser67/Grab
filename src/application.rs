@@ -2023,7 +2023,7 @@ mod tests {
         let emulated =
             crate::download_emulation::EmulatedClient::new_referer_only(None, None, Some(context))
                 .expect("build referer-only torrent retry client");
-        let result = fetch_remote_torrent_bytes_with_emulated(
+        let result = super::fetch_remote_torrent_bytes_with_emulated(
             &test_guarded_client(&url),
             headers,
             &url,

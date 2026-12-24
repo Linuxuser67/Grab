@@ -2427,11 +2427,7 @@ async fn execute_with_timeout(
                 url = %retry.url,
                 "retrying rejected direct request with a browser fingerprint"
             );
-            match tokio::time::timeout_at(
-                plan.deadline,
-                retry.send(emulated, plan.remaining),
-            )
-            .await
+            match tokio::time::timeout_at(plan.deadline, retry.send(emulated, plan.remaining)).await
             {
                 Ok(Ok(emulated_response))
                     if emulated_response.status().is_success()

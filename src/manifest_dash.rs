@@ -733,7 +733,8 @@ async fn fetch_sidx_resource(
         if !status.is_success() {
             return Ok((status, Vec::new()));
         }
-        let bytes = read_emulated_sidx_response(response, max_bytes, context, plan.deadline).await?;
+        let bytes =
+            read_emulated_sidx_response(response, max_bytes, context, plan.deadline).await?;
         return Ok((status, bytes));
     }
     if !status.is_success() {

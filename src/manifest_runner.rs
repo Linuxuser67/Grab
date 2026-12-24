@@ -6269,11 +6269,8 @@ async fn send_emulated_resource_request(
 ) -> Result<primp::Response, ManifestRunError> {
     // Retry the URL that rejected us: the guarded client may have followed
     // redirects before the 403, and the emulated client follows none.
-    let mut request = emulated.request_with_origin(
-        &plan.url,
-        plan.include_referer,
-        plan.include_origin,
-    );
+    let mut request =
+        emulated.request_with_origin(&plan.url, plan.include_referer, plan.include_origin);
     if let Some(range) = resource.range {
         request = request.header(
             primp::header::RANGE,

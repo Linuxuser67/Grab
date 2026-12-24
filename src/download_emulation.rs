@@ -178,11 +178,7 @@ impl EmulatedClient {
     }
 
     /// Start one HEAD with the attempt's source headers and cookies.
-    pub(crate) fn head_request(
-        &self,
-        url: &Url,
-        include_referer: bool,
-    ) -> primp::RequestBuilder {
+    pub(crate) fn head_request(&self, url: &Url, include_referer: bool) -> primp::RequestBuilder {
         self.request_with(self.client.head(url.as_str()), url, include_referer, false)
     }
 

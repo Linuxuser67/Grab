@@ -401,7 +401,7 @@ async fn route_open_uri(
                 }
             };
         let headers =
-            crate::download_net::source_context_headers(handoff.referer.as_deref().map(|source| {
+            crate::download_net::source_referer_headers(handoff.referer.as_deref().map(|source| {
                 crate::referrer::RefererContext {
                     source,
                     target: uri.as_str(),

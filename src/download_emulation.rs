@@ -29,6 +29,8 @@ pub(crate) struct EmulatedClient {
     /// Source-context headers (Referer) and the browser UA, as raw bytes so
     /// the request header types stay primp's.
     headers: Vec<(String, Vec<u8>)>,
+    /// Whether this client models CORS subresource Origin on each request.
+    include_origin: bool,
     jar: Option<Arc<reqwest::cookie::Jar>>,
     /// The attempt proxy's no-proxy list when a proxy is configured. Matching
     /// URLs bypass it and must keep the local guarded lookup.
@@ -45,11 +47,22 @@ impl EmulatedClient {
         jar: Option<Arc<reqwest::cookie::Jar>>,
         referer_context: Option<crate::referrer::RefererContext<'_>>,
     ) -> Option<Self> {
+        Self::new_with_origin(proxy, jar, referer_context, true)
+    }
+
+    fn new_with_origin(
+        proxy: Option<&crate::net_types::ResolvedProxy>,
+        jar: Option<Arc<reqwest::cookie::Jar>>,
+        referer_context: Option<crate::referrer::RefererContext<'_>>,
+        include_origin: bool,
+    ) -> Option<Self> {
         // The impersonation profile owns the User-Agent: overriding it (for
         // example with a handoff browser's version) would contradict the
         // sec-ch-ua and TLS identity primp sends.
         let mut headers = Vec::new();
-        let source_headers = crate::download_net::source_context_headers(referer_context);
+        // Store only the sanitized Referer. Origin is derived for the actual
+        // request URL in request_with(), not fixed to the initial URL.
+        let source_headers = crate::download_net::source_referer_headers(referer_context);
         for (name, value) in source_headers.iter() {
             headers.push((name.as_str().to_string(), value.as_bytes().to_vec()));
         }
@@ -99,6 +112,7 @@ impl EmulatedClient {
         Some(Self {
             client,
             headers,
+            include_origin,
             jar,
             proxy_no_proxy,
         })
@@ -135,7 +149,7 @@ impl EmulatedClient {
     ) -> primp::RequestBuilder {
         let mut referer = None;
         for (name, value) in &self.headers {
-            if !include_source_headers && matches!(name.as_str(), "referer" | "origin") {
+            if !include_source_headers && name == "referer" {
                 continue;
             }
             if name == "referer" {
@@ -151,6 +165,19 @@ impl EmulatedClient {
         // This is a media/manifest subresource, not a page load: replace the
         // profile's navigation metadata with what a fetch() sends.
         request = request.headers(subresource_fetch_headers(url, referer));
+        if self.include_origin
+            && include_source_headers
+            && let Some(referer) = referer
+            && let Some(origin) =
+                crate::referrer::http_origin_for_target(Some(crate::referrer::RefererContext {
+                    source: referer,
+                    target: url.as_str(),
+                }))
+            && let Ok(mut value) = primp::header::HeaderValue::from_str(&origin)
+        {
+            value.set_sensitive(true);
+            request = request.header(primp::header::ORIGIN, value);
+        }
         if let Some(jar) = self.jar.as_ref()
             && let Some(cookie) = jar.cookies(url)
         {
@@ -252,6 +279,11 @@ fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header:
         primp::header::ACCEPT,
         primp::header::HeaderValue::from_static("*/*"),
     );
+    // Without a valid initiator, a fetch has no sec-fetch-site value.
+    // In particular, "site: none" cannot accompany "mode: cors".
+    let Some(referer) = referer.filter(|value| Url::parse(value).is_ok()) else {
+        return headers;
+    };
     headers.insert(
         primp::header::HeaderName::from_static("sec-fetch-mode"),
         primp::header::HeaderValue::from_static("cors"),
@@ -262,7 +294,7 @@ fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header:
     );
     headers.insert(
         primp::header::HeaderName::from_static("sec-fetch-site"),
-        primp::header::HeaderValue::from_static(sec_fetch_site(url, referer)),
+        primp::header::HeaderValue::from_static(sec_fetch_site(url, Some(referer))),
     );
     headers
 }
@@ -391,7 +423,17 @@ mod tests {
         assert!(client.headers.iter().any(|(name, _)| name == "referer"));
         assert!(
             !client.headers.iter().any(|(name, _)| name == "origin"),
-            "a GET subresource sends no Origin"
+            "Origin is derived per request rather than stored at construction"
+        );
+        let same_origin = crate::referrer::RefererContext {
+            source: "https://cdn.example.test/page",
+            target: "https://cdn.example.test/manifest.mpd",
+        };
+        let client = EmulatedClient::new(None, None, Some(same_origin))
+            .expect("the emulated client builds without a proxy");
+        assert!(
+            !client.headers.iter().any(|(name, _)| name == "origin"),
+            "a same-origin emulated fetch sends no Origin"
         );
         assert!(
             !client.headers.iter().any(|(name, _)| name == "user-agent"),
@@ -555,6 +597,28 @@ mod tests {
     }
 
     #[test]
+    fn subresource_fetch_headers_omit_fetch_metadata_without_a_referer() {
+        let target = Url::parse("https://cdn.example.test/media.m3u8").expect("target URL");
+        for referer in [None, Some("not a url")] {
+            let headers = subresource_fetch_headers(&target, referer);
+            assert_eq!(
+                headers
+                    .get(primp::header::ACCEPT)
+                    .and_then(|value| value.to_str().ok()),
+                Some("*/*"),
+                "Accept stays when no referer is available"
+            );
+            for name in ["sec-fetch-mode", "sec-fetch-dest", "sec-fetch-site"] {
+                assert!(
+                    !headers.contains_key(primp::header::HeaderName::from_static(name)),
+                    "no referer means no {name}: a browser never sends \
+                     sec-fetch-site none with mode cors"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn sec_fetch_site_treats_single_label_hosts_as_their_own_site() {
         assert_eq!(site_of("localhost."), site_of("localhost"));
         assert_eq!(site_of("localhost"), "localhost");
@@ -606,6 +670,7 @@ mod tests {
                 "sec-fetch-dest: empty",
                 "sec-fetch-site: cross-site",
                 "referer: http://source.example.test/",
+                "origin: http://source.example.test",
             ] {
                 assert!(
                     request.lines().any(|line| line.trim() == expected),

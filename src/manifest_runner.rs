@@ -6150,12 +6150,14 @@ async fn send_manifest_resource_request(
             "retrying rejected manifest resource with a browser fingerprint"
         );
         let rejected_url = response.url().clone();
+        let include_source_headers =
+            resource_retry_client.is_none() && resource.url.origin() == rejected_url.origin();
         match send_emulated_resource_request(
             emulated,
             resource,
             &rejected_url,
             description,
-            resource_retry_client.is_none(),
+            include_source_headers,
         )
         .await
         {

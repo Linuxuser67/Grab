@@ -9528,6 +9528,10 @@ fn stamp_request_omits_unknown_source_and_reduces_known_source_to_origin() {
         Some("https://www.example.test/"),
         "only the known source origin may be forwarded"
     );
+    assert!(
+        !with_source.headers().contains_key("origin"),
+        "a stamped direct download never synthesizes Origin, cross-origin or not"
+    );
 }
 
 #[test]

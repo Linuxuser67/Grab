@@ -1152,9 +1152,21 @@ async fn fetch_caption_with_referer(
         value.set_sensitive(true);
         headers.insert(reqwest::header::REFERER, value);
     }
-    // No Origin: a browser sends none on a plain GET (Origin is for CORS and
-    // non-GET requests). An explicit Origin from caption metadata still rides
-    // along and is stripped on cross-origin redirects below.
+    // Caption renditions are fetched as CORS subresources. Preserve an
+    // explicit site-supplied Origin; otherwise synthesize it only when the
+    // source page and requested rendition are cross-origin.
+    if !headers.contains_key(reqwest::header::ORIGIN)
+        && let Some(source) = source_referer
+        && let Some(origin) =
+            crate::referrer::http_origin_for_target(Some(crate::referrer::RefererContext {
+                source,
+                target: requested.as_str(),
+            }))
+    {
+        let mut value = HeaderValue::from_str(&origin).map_err(|error| error.to_string())?;
+        value.set_sensitive(true);
+        headers.insert(reqwest::header::ORIGIN, value);
+    }
 
     tokio::time::timeout_at(deadline, async {
         let mut redirect_leases = Vec::new();
@@ -2533,8 +2545,8 @@ mod tests {
             "{request}"
         );
         assert!(
-            !request.contains("origin:"),
-            "a caption GET sends no Origin: {request}"
+            request.contains("origin: http://source.example.test"),
+            "a cross-origin caption fetch sends the source Origin: {request}"
         );
         assert!(!request.contains("token=secret"), "{request}");
         assert!(!request.contains("/watch/private"), "{request}");
@@ -2593,7 +2605,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_origin_redirect_keeps_referer_without_origin() {
+    async fn same_origin_redirect_keeps_referer_and_origin() {
         let redirect = b"HTTP/1.1 302 Found\r\nLocation: /caption/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
         let (url, server) = fixture_server(vec![redirect, response(b"WEBVTT\n")]).await;
         let client = fixture_client();
@@ -2620,10 +2632,39 @@ mod tests {
                 "Referer must survive a same-origin redirect: {request}"
             );
             assert!(
-                !request.contains("origin:"),
-                "a caption GET sends no Origin, redirect or not: {request}"
+                request.contains("origin: http://source.example.test"),
+                "the cross-origin Origin survives a same-origin redirect: {request}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn same_origin_caption_request_sends_no_origin() {
+        let (url, server) = fixture_server(vec![response(b"WEBVTT\n")]).await;
+        let directory = tempfile::tempdir().expect("staging dir");
+        let track = caption(&url, "en", "vtt");
+        let source = format!("{url}/watch?token=secret");
+        let staged = stage_with_client_and_referer(
+            &fixture_client(),
+            &[&track],
+            directory.path(),
+            Some(&source),
+            tokio::time::Instant::now() + CAPTION_FETCH_BUDGET,
+            None,
+        )
+        .await;
+
+        assert_eq!(staged.len(), 1);
+        let requests = server.await.expect("fixture server");
+        let request = requests.first().expect("one request").to_ascii_lowercase();
+        assert!(
+            request.contains("referer: http://127.0.0.1:"),
+            "Referer survives a same-origin caption fetch: {request}"
+        );
+        assert!(
+            !request.contains("origin:"),
+            "a same-origin caption fetch sends no Origin: {request}"
+        );
     }
 
     #[tokio::test]

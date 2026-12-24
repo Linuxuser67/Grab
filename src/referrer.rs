@@ -78,6 +78,29 @@ pub(crate) fn http_origin_for_target(context: Option<RefererContext<'_>>) -> Opt
         return None;
     }
 
+    let source_origin = source.origin();
+    if source_origin == target.origin() {
+        return None;
+    }
+    source_origin
+        .is_tuple()
+        .then(|| source_origin.ascii_serialization())
+}
+
+/// Return the source Origin used by yt-dlp's extractor request context.
+///
+/// yt-dlp historically receives the source origin even when the extractor page
+/// itself is same-origin. Keep that argv behavior separate from browser Fetch,
+/// which omits Origin for same-origin subresources.
+pub(crate) fn ytdlp_origin_for_target(context: Option<RefererContext<'_>>) -> Option<String> {
+    let RefererContext { source, target } = context?;
+    let source = parse_source(source)?;
+    let target = url::Url::parse(target).ok()?;
+    if !matches!(target.scheme(), "http" | "https")
+        || (source.scheme() == "https" && target.scheme() == "http")
+    {
+        return None;
+    }
     let origin = source.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
 }

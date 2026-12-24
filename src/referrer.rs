@@ -78,8 +78,13 @@ pub(crate) fn http_origin_for_target(context: Option<RefererContext<'_>>) -> Opt
         return None;
     }
 
-    let origin = source.origin();
-    origin.is_tuple().then(|| origin.ascii_serialization())
+    let source_origin = source.origin();
+    if source_origin == target.origin() {
+        return None;
+    }
+    source_origin
+        .is_tuple()
+        .then(|| source_origin.ascii_serialization())
 }
 
 /// Identity of the source context used by an outbound request.

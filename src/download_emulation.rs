@@ -58,7 +58,6 @@ pub(crate) fn plan_emulated_retry(
     Ok(None)
 }
 
-
 /// Fetch metadata differs between media subresources and top-level downloads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EmulatedRequestKind {

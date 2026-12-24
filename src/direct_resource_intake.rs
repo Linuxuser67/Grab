@@ -555,8 +555,8 @@ mod tests {
                 false,
                 tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
             )
-                .await
-                .expect("inspect HLS response headers"),
+            .await
+            .expect("inspect HLS response headers"),
             DirectResourceOutcome::Manifest(ManifestHint::Hls)
         );
         server.await.expect("MIME fixture server task");
@@ -619,8 +619,8 @@ mod tests {
                 false,
                 tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
             )
-                .await
-                .expect("inspect retried response headers"),
+            .await
+            .expect("inspect retried response headers"),
             DirectResourceOutcome::DirectFile("video/mp4".to_string())
         );
         server.await.expect("retry fixture server task");
@@ -693,8 +693,8 @@ mod tests {
                 false,
                 tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
             )
-                .await
-                .expect("inspect redirected probe"),
+            .await
+            .expect("inspect redirected probe"),
             DirectResourceOutcome::DirectFile("video/mp4".to_string())
         );
         server.await.expect("redirect fixture task");
@@ -928,8 +928,8 @@ mod tests {
             false,
             tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
         )
-            .await
-            .expect("inspect response headers");
+        .await
+        .expect("inspect response headers");
 
         assert_eq!(
             result,
@@ -999,8 +999,8 @@ mod tests {
             true,
             tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
         )
-            .await
-            .expect("inspect HEAD response headers");
+        .await
+        .expect("inspect HEAD response headers");
 
         assert_eq!(
             result,
@@ -1077,8 +1077,8 @@ mod tests {
             true,
             tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
         )
-            .await
-            .expect("inspect rejected HEAD response");
+        .await
+        .expect("inspect rejected HEAD response");
 
         assert_eq!(
             result,

@@ -886,9 +886,7 @@ async fn fetch_sidx_range(
         SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
     })?;
     let prefix_length = range.length.min(prefix_cap);
-    let mut bytes =
-        fetch_sidx_prefix(request, url, range.offset, prefix_length, budget)
-    .await?;
+    let mut bytes = fetch_sidx_prefix(request, url, range.offset, prefix_length, budget).await?;
     let box_size = declared_sidx_box_size(&bytes, range.length)?;
     let box_length = usize::try_from(box_size).map_err(|_| {
         SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())

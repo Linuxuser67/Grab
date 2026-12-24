@@ -393,21 +393,20 @@ pub(crate) enum SegmentIndexError {
 }
 
 impl DashManifestPlan {
-    /// Fetch each indexed `SegmentBase`'s index once, from the media file's
-    /// `indexRange` or a separate `RepresentationIndex`, and expand it into
-    /// media byte ranges. The request is bounded and uses the caller's guarded
-    /// client; nested indexes are followed within the same budget.
-    pub(crate) async fn expand_segment_indexes(
+    /// Expand indexes with one optional browser-fingerprint retry for 403/429.
+    pub(crate) async fn expand_segment_indexes_with_emulated(
         &mut self,
         client: &reqwest::Client,
+        emulated: Option<&crate::download_emulation::EmulatedClient>,
     ) -> Result<(), SegmentIndexError> {
-        self.expand_segment_indexes_within(client, SEGMENT_INDEX_BUDGET)
+        self.expand_segment_indexes_within(client, emulated, SEGMENT_INDEX_BUDGET)
             .await
     }
 
     async fn expand_segment_indexes_within(
         &mut self,
         client: &reqwest::Client,
+        emulated: Option<&crate::download_emulation::EmulatedClient>,
         budget: Duration,
     ) -> Result<(), SegmentIndexError> {
         let deadline = tokio::time::Instant::now() + budget;
@@ -449,53 +448,21 @@ impl DashManifestPlan {
                         None => continue,
                     },
                 };
-                let mut request = client.get(index_url.clone());
                 // Expand the SIDX as if its bytes sat at `index_start` in the
                 // representation byte space; a whole external index starts at 0.
-                let index_start = match index_range {
-                    Some(index_range) => {
-                        let end = index_range
-                            .offset
-                            .checked_add(index_range.length)
-                            .and_then(|end| end.checked_sub(1))
-                            .ok_or_else(|| {
-                                SegmentIndexError::Unsupported(
-                                    "The DASH segment index range is invalid".to_string(),
-                                )
-                            })?;
-                        request = request.header(
-                            reqwest::header::RANGE,
-                            format!("bytes={}-{end}", index_range.offset),
-                        );
-                        index_range.offset
-                    }
-                    None => 0,
-                };
-                let response = tokio::time::timeout_at(deadline, request.send())
-                    .await
-                    .map_err(|_| {
-                        SegmentIndexError::Fetch(
-                            "Timed out fetching the DASH segment index".to_string(),
-                        )
-                    })?
-                    .map_err(|error| {
-                        SegmentIndexError::Fetch(format!(
-                            "Could not fetch the DASH segment index: {error}"
-                        ))
-                    })?;
-                let status = response.status();
+                let index_start = index_range.map_or(0, |range| range.offset);
+                let (status, bytes) = fetch_sidx_resource(
+                    client,
+                    emulated,
+                    &index_url,
+                    index_range,
+                    MAX_INDEX_BYTES,
+                    "DASH segment index",
+                    deadline,
+                )
+                .await?;
                 if !status.is_success() {
-                    let message = format!(
-                        "The DASH segment index request returned HTTP {}",
-                        status.as_u16()
-                    );
-                    if status == reqwest::StatusCode::REQUEST_TIMEOUT
-                        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                        || status.is_server_error()
-                    {
-                        return Err(SegmentIndexError::Fetch(message));
-                    }
-                    return Err(SegmentIndexError::Unsupported(message));
+                    return Err(sidx_status_error(status, "segment index"));
                 }
                 if index_range.is_some() && status != reqwest::StatusCode::PARTIAL_CONTENT {
                     return Err(SegmentIndexError::Unsupported(
@@ -503,33 +470,18 @@ impl DashManifestPlan {
                             .to_string(),
                     ));
                 }
-                let bytes = tokio::time::timeout_at(
-                    deadline,
-                    crate::manifest_intake::read_bounded_response_with_limit(
-                        response,
-                        MAX_INDEX_BYTES,
-                        "DASH segment index",
-                    ),
-                )
-                .await
-                .map_err(|_| {
-                    SegmentIndexError::Fetch("Timed out reading the DASH segment index".to_string())
-                })?
-                .map_err(|error| match error {
-                    crate::manifest_intake::ManifestIntakeError::Unsupported(message) => {
-                        SegmentIndexError::Unsupported(message)
-                    }
-                    other => SegmentIndexError::Fetch(other.to_string()),
-                })?;
                 let mut expansion = SidxExpansionBudget::default();
                 let indexed_ranges = expand_sidx_references(
-                    client,
+                    SidxRequestContext {
+                        client,
+                        emulated,
+                        deadline,
+                    },
                     &index_url,
                     &bytes,
                     index_start,
                     0,
                     &mut expansion,
-                    deadline,
                 )
                 .await?;
                 base.indexed_ranges = indexed_ranges;
@@ -655,6 +607,152 @@ fn media_ranges_from_sidx(
     Ok(ranges)
 }
 
+/// Classify a failed SIDX HTTP status using the same transient/permanent
+/// distinction as manifest transfers.
+fn sidx_status_error(status: reqwest::StatusCode, context: &str) -> SegmentIndexError {
+    let message = format!(
+        "The DASH {context} request returned HTTP {}",
+        status.as_u16()
+    );
+    if status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+    {
+        SegmentIndexError::Fetch(message)
+    } else {
+        SegmentIndexError::Unsupported(message)
+    }
+}
+
+/// Fetch one SIDX resource with an optional single 403/429 browser-emulated
+/// retry. Ranges, byte limits, redirects, and nested reads share one deadline.
+async fn fetch_sidx_resource(
+    client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    url: &Url,
+    range: Option<ManifestByteRange>,
+    max_bytes: usize,
+    context: &'static str,
+    deadline: tokio::time::Instant,
+) -> Result<(reqwest::StatusCode, Vec<u8>), SegmentIndexError> {
+    let range_header = range
+        .map(|range| {
+            let end = range
+                .offset
+                .checked_add(range.length)
+                .and_then(|end| end.checked_sub(1))
+                .ok_or_else(|| {
+                    SegmentIndexError::Unsupported(
+                        "The DASH segment index range is invalid".to_string(),
+                    )
+                })?;
+            Ok::<_, SegmentIndexError>(format!("bytes={}-{end}", range.offset))
+        })
+        .transpose()?;
+
+    let mut request = client.get(url.clone());
+    if let Some(header) = range_header.as_deref() {
+        request = request.header(reqwest::header::RANGE, header);
+    }
+    let response = tokio::time::timeout_at(deadline, request.send())
+        .await
+        .map_err(|_| SegmentIndexError::Fetch(format!("Timed out fetching the {context}")))?
+        .map_err(|error| {
+            SegmentIndexError::Fetch(format!("Could not fetch the {context}: {error}"))
+        })?;
+    let status = response.status();
+    if matches!(
+        status,
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+    ) && let Some(emulated) = emulated
+    {
+        // The guarded native client has already validated every redirect. Retry
+        // only its final rejected URL, and do not re-add source context if the
+        // redirect crossed origins. EmulatedClient follows no redirects.
+        let rejected_url = response.url().clone();
+        let include_source_headers = url.origin() == rejected_url.origin();
+        drop(response);
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(SegmentIndexError::Fetch(format!(
+                "Timed out retrying the {context}"
+            )));
+        }
+        let mut retry = emulated.request(&rejected_url, include_source_headers);
+        if let Some(header) = range_header.as_deref() {
+            retry = retry.header(primp::header::RANGE, header);
+        }
+        let response =
+            tokio::time::timeout_at(deadline, emulated.send(retry, &rejected_url, remaining))
+                .await
+                .map_err(|_| SegmentIndexError::Fetch(format!("Timed out retrying the {context}")))?
+                .map_err(|error| {
+                    SegmentIndexError::Fetch(format!("Could not retry the {context}: {error}"))
+                })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Ok((status, Vec::new()));
+        }
+        let bytes = read_emulated_sidx_response(response, max_bytes, context, deadline).await?;
+        return Ok((status, bytes));
+    }
+    if !status.is_success() {
+        return Ok((status, Vec::new()));
+    }
+    let bytes = tokio::time::timeout_at(
+        deadline,
+        crate::manifest_intake::read_bounded_response_with_limit(response, max_bytes, context),
+    )
+    .await
+    .map_err(|_| SegmentIndexError::Fetch(format!("Timed out reading the {context}")))?
+    .map_err(|error| match error {
+        crate::manifest_intake::ManifestIntakeError::Unsupported(message) => {
+            SegmentIndexError::Unsupported(message)
+        }
+        other => SegmentIndexError::Fetch(other.to_string()),
+    })?;
+    Ok((status, bytes))
+}
+
+/// Read an emulated SIDX response without buffering beyond the caller's cap.
+async fn read_emulated_sidx_response(
+    response: primp::Response,
+    max_bytes: usize,
+    context: &str,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, SegmentIndexError> {
+    use futures_util::StreamExt as _;
+
+    if response
+        .content_length()
+        .is_some_and(|length| usize::try_from(length).map_or(true, |length| length > max_bytes))
+    {
+        return Err(SegmentIndexError::Unsupported(format!(
+            "The {context} exceeds its byte limit"
+        )));
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    loop {
+        let next = tokio::time::timeout_at(deadline, stream.next())
+            .await
+            .map_err(|_| SegmentIndexError::Fetch(format!("Timed out reading the {context}")))?;
+        let Some(chunk) = next else {
+            break;
+        };
+        let chunk = chunk.map_err(|error| {
+            SegmentIndexError::Fetch(format!("Could not read the {context}: {error}"))
+        })?;
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(SegmentIndexError::Unsupported(format!(
+                "The {context} exceeds its byte limit"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// Byte and request budget shared by every nested index of one representation.
 #[derive(Default)]
 struct SidxExpansionBudget {
@@ -662,16 +760,24 @@ struct SidxExpansionBudget {
     nested_bytes: usize,
 }
 
+/// Shared request state for one SIDX tree. Keeping the client, optional
+/// browser retry, and deadline together makes nested traversal use one policy.
+#[derive(Clone, Copy)]
+struct SidxRequestContext<'a> {
+    client: &'a reqwest::Client,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
+    deadline: tokio::time::Instant,
+}
+
 /// Expand one SIDX into media byte ranges, following nested index references
 /// (`reference_type == 1`) with bounded ranged reads from the same resource.
 async fn expand_sidx_references(
-    client: &reqwest::Client,
+    request: SidxRequestContext<'_>,
     url: &Url,
     index_bytes: &[u8],
     index_start: u64,
     depth: u8,
     budget: &mut SidxExpansionBudget,
-    deadline: tokio::time::Instant,
 ) -> Result<Vec<ManifestByteRange>, SegmentIndexError> {
     if depth > MAX_SIDX_DEPTH {
         return Err(SegmentIndexError::Unsupported(
@@ -722,15 +828,14 @@ async fn expand_sidx_references(
                             "The DASH segment index references too many nested indexes".to_string(),
                         )
                     })?;
-                let nested = fetch_sidx_range(client, url, range, budget, deadline).await?;
+                let nested = fetch_sidx_range(request, url, range, budget).await?;
                 let mut nested_ranges = Box::pin(expand_sidx_references(
-                    client,
+                    request,
                     url,
                     &nested,
                     range.offset,
                     depth + 1,
                     budget,
-                    deadline,
                 ))
                 .await?;
                 if ranges
@@ -772,18 +877,16 @@ const SIDX_PREFIX_BYTES: usize = 32;
 /// prefix reveals that size, and only the rest of the box is fetched. Both
 /// reads share the caller's deadline and nested-index byte budget.
 async fn fetch_sidx_range(
-    client: &reqwest::Client,
+    request: SidxRequestContext<'_>,
     url: &Url,
     range: ManifestByteRange,
     budget: &mut SidxExpansionBudget,
-    deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, SegmentIndexError> {
     let prefix_cap = u64::try_from(SIDX_PREFIX_BYTES).map_err(|_| {
         SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
     })?;
     let prefix_length = range.length.min(prefix_cap);
-    let mut bytes =
-        fetch_sidx_prefix(client, url, range.offset, prefix_length, budget, deadline).await?;
+    let mut bytes = fetch_sidx_prefix(request, url, range.offset, prefix_length, budget).await?;
     let box_size = declared_sidx_box_size(&bytes, range.length)?;
     let box_length = usize::try_from(box_size).map_err(|_| {
         SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
@@ -798,7 +901,7 @@ async fn fetch_sidx_range(
         let remaining = u64::try_from(box_length - bytes.len()).map_err(|_| {
             SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
         })?;
-        let rest = fetch_sidx_prefix(client, url, offset, remaining, budget, deadline).await?;
+        let rest = fetch_sidx_prefix(request, url, offset, remaining, budget).await?;
         bytes.extend_from_slice(&rest);
     }
     bytes.truncate(box_length);
@@ -848,12 +951,11 @@ fn declared_sidx_box_size(prefix: &[u8], reference_length: u64) -> Result<u64, S
 /// Read one bounded piece of a nested reference, charging it to the shared
 /// nested-index byte budget.
 async fn fetch_sidx_prefix(
-    client: &reqwest::Client,
+    request: SidxRequestContext<'_>,
     url: &Url,
     offset: u64,
     length: u64,
     budget: &mut SidxExpansionBudget,
-    deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, SegmentIndexError> {
     let bounded = usize::try_from(length).map_err(|_| {
         SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
@@ -867,50 +969,27 @@ async fn fetch_sidx_prefix(
                 "The DASH nested segment indexes exceed their byte limit".to_string(),
             )
         })?;
-    let end = offset
-        .checked_add(length)
-        .and_then(|end| end.checked_sub(1))
-        .ok_or_else(|| {
-            SegmentIndexError::Unsupported("The DASH nested index range is invalid".to_string())
-        })?;
-    let request = client
-        .get(url.clone())
-        .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"));
-    let response = tokio::time::timeout_at(deadline, request.send())
-        .await
-        .map_err(|_| {
-            SegmentIndexError::Fetch("Timed out fetching the DASH nested segment index".to_string())
-        })?
-        .map_err(|error| {
-            SegmentIndexError::Fetch(format!(
-                "Could not fetch the DASH nested segment index: {error}"
-            ))
-        })?;
+    let range = ManifestByteRange { offset, length };
+    let (status, bytes) = fetch_sidx_resource(
+        request.client,
+        request.emulated,
+        url,
+        Some(range),
+        bounded,
+        "DASH nested segment index",
+        request.deadline,
+    )
+    .await?;
     // The nested bytes are addressed by absolute offset: a server that ignores
     // Range would return the start of the resource instead.
-    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+    if !status.is_success() {
+        return Err(sidx_status_error(status, "nested segment index"));
+    }
+    if status != reqwest::StatusCode::PARTIAL_CONTENT {
         return Err(SegmentIndexError::Unsupported(
             "The DASH nested segment index request was not ranged".to_string(),
         ));
     }
-    let bytes = tokio::time::timeout_at(
-        deadline,
-        crate::manifest_intake::read_bounded_response_with_limit(
-            response,
-            bounded,
-            "DASH nested segment index",
-        ),
-    )
-    .await
-    .map_err(|_| {
-        SegmentIndexError::Fetch("Timed out reading the DASH nested segment index".to_string())
-    })?
-    .map_err(|error| match error {
-        crate::manifest_intake::ManifestIntakeError::Unsupported(message) => {
-            SegmentIndexError::Unsupported(message)
-        }
-        other => SegmentIndexError::Fetch(other.to_string()),
-    })?;
     if bytes.len() != bounded {
         return Err(SegmentIndexError::Unsupported(
             "The DASH nested segment index is shorter than its declared range".to_string(),
@@ -6192,7 +6271,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the segment index");
         server.await.expect("index fixture task");
@@ -6267,6 +6346,81 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn segment_index_retries_forbidden_response_with_browser_emulation() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let index = sidx_box(10, &[(100, 4), (200, 4)]);
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind retry index fixture");
+        let address = listener.local_addr().expect("retry index address");
+        let server_index = index.clone();
+        let server = tokio::spawn(async move {
+            for (status, body) in [
+                ("403 Forbidden", Vec::new()),
+                ("206 Partial Content", server_index),
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept index request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let read = socket.read(&mut chunk).await.expect("read index request");
+                    assert_ne!(read, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                assert!(
+                    request.starts_with("get /index.sidx "),
+                    "both index attempts must target the declared URL: {request}"
+                );
+                assert!(
+                    request.contains("range: bytes=0-999"),
+                    "the retry must preserve the exact SIDX range: {request}"
+                );
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write index response headers");
+                socket
+                    .write_all(&body)
+                    .await
+                    .expect("write index response body");
+            }
+        });
+
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase><RepresentationIndex sourceURL="index.sidx" range="0-999"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#;
+        let mut plan = parse_dash_manifest(BASE_URL, body).expect("DASH fixture plan");
+        plan.video_representations[0].source.base_url =
+            Url::parse(&format!("http://{address}/video.mp4")).expect("loopback base URL");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local index client");
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build browser-emulated index client");
+
+        let result = plan
+            .expand_segment_indexes_with_emulated(&client, Some(&emulated))
+            .await;
+        if result.is_err() {
+            server.abort();
+        } else {
+            server.await.expect("both index requests served");
+        }
+        assert!(
+            result.is_ok(),
+            "a one-shot emulated retry should recover a 403 SIDX fetch: {result:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn representation_index_expansion_fetches_the_index_resource() {
         let index = sidx_box(10, &[(100, 4), (200, 4)]);
         let (server_base, server) = serve_index_once(index.clone(), None).await;
@@ -6282,7 +6436,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the external segment index");
         server.await.expect("external index fixture task");
@@ -6324,7 +6478,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the ranged external segment index");
         server.await.expect("ranged index fixture task");
@@ -6424,7 +6578,7 @@ mod tests {
             .expect("build local index client");
 
         let result = plan
-            .expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await;
         server.await.expect("ignored-range fixture task");
 
@@ -6452,7 +6606,7 @@ mod tests {
             .expect("build local index client");
 
         let result = plan
-            .expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await;
         server.await.expect("transient-status fixture task");
 
@@ -6497,7 +6651,7 @@ mod tests {
             .expect("build local index client");
 
         let result = plan
-            .expand_segment_indexes_within(&client, Duration::from_millis(100))
+            .expand_segment_indexes_within(&client, None, Duration::from_millis(100))
             .await;
 
         match result {
@@ -6588,7 +6742,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the nested segment index");
         let served = server.await.expect("nested index fixture task");
@@ -6648,7 +6802,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the nested segment index");
         let served = server.await.expect("nested index fixture task");

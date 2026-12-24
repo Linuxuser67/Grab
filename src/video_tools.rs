@@ -1295,16 +1295,27 @@ fn parse_deno_release_metadata(body: &str, arch: &str) -> Option<ReleaseAsset> {
     })
 }
 
-fn ytdlp_download_url(tag: &str, _arch: &str) -> Option<String> {
-    valid_release_tag(tag).then(|| {
-        format!(
-            "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/{tag}/yt-dlp_linux"
-        )
-    })
+fn ytdlp_asset_name_for_arch(arch: &str) -> Option<&'static str> {
+    match arch {
+        "x86_64" => Some("yt-dlp_linux"),
+        "aarch64" => Some("yt-dlp_linux_aarch64"),
+        _ => None,
+    }
+}
+
+fn ytdlp_download_url(tag: &str, arch: &str) -> Option<String> {
+    if !valid_release_tag(tag) {
+        return None;
+    }
+    let asset = ytdlp_asset_name_for_arch(arch)?;
+    Some(format!(
+        "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/{tag}/{asset}"
+    ))
 }
 
 fn parse_ytdlp_release_metadata(body: &str, arch: &str) -> Option<ReleaseAsset> {
-    parse_pinned_release_asset(body, "yt-dlp_linux", |tag| ytdlp_download_url(tag, arch))
+    let asset = ytdlp_asset_name_for_arch(arch)?;
+    parse_pinned_release_asset(body, asset, |tag| ytdlp_download_url(tag, arch))
 }
 
 async fn latest_deno_release(deadline: tokio::time::Instant) -> Option<ReleaseAsset> {
@@ -3807,6 +3818,7 @@ mod release_metadata_tests {
             Some(arm_url.as_str())
         );
         assert!(parse_ytdlp_release_metadata(&arm_body, "riscv64").is_none());
+        assert!(ytdlp_download_url(tag, "riscv64").is_none());
     }
 
     #[test]

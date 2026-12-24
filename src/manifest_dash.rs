@@ -712,7 +712,8 @@ async fn fetch_sidx_resource(
         // only its final rejected URL, and do not re-add source context if the
         // redirect crossed origins. EmulatedClient follows no redirects.
         let rejected_url = response.url().clone();
-        let include_source_headers = url.origin() == rejected_url.origin();
+        let include_referer =
+            crate::manifest_intake::retry_includes_referer(url, &rejected_url, false);
         drop(response);
         let remaining = request_context
             .deadline
@@ -722,7 +723,7 @@ async fn fetch_sidx_resource(
                 "Timed out retrying the {context}"
             )));
         }
-        let mut retry = emulated.request_with_origin(&rejected_url, include_source_headers);
+        let mut retry = emulated.request_with_origin(&rejected_url, include_referer, false);
         if let Some(header) = range_header.as_deref() {
             retry = retry.header(primp::header::RANGE, header);
         }
@@ -6427,6 +6428,7 @@ mod tests {
         let address = listener.local_addr().expect("retry index address");
         let server_index = index.clone();
         let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
             for (status, body) in [
                 ("403 Forbidden", Vec::new()),
                 ("206 Partial Content", server_index),
@@ -6463,7 +6465,9 @@ mod tests {
                     .write_all(&body)
                     .await
                     .expect("write index response body");
+                requests.push(request);
             }
+            requests
         });
 
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase><RepresentationIndex sourceURL="index.sidx" range="0-999"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#;
@@ -6474,20 +6478,44 @@ mod tests {
             .no_proxy()
             .build()
             .expect("build local index client");
-        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
-            .expect("build browser-emulated index client");
+        let index_url = format!("http://{address}/index.sidx");
+        let emulated = crate::download_emulation::EmulatedClient::new(
+            None,
+            None,
+            Some(crate::referrer::RefererContext {
+                source: "http://source.example.test/watch",
+                target: &index_url,
+            }),
+        )
+        .expect("build browser-emulated index client");
 
         let result = plan
             .expand_segment_indexes_with_context(&client, Some(&emulated), None)
             .await;
-        if result.is_err() {
+        let requests = if result.is_err() {
             server.abort();
+            Vec::new()
         } else {
-            server.await.expect("both index requests served");
-        }
+            server.await.expect("both index requests served")
+        };
         assert!(
             result.is_ok(),
             "a one-shot emulated retry should recover a 403 SIDX fetch: {result:?}"
+        );
+        assert_eq!(requests.len(), 2, "one native request and one emulated retry");
+        assert!(
+            requests[1]
+                .lines()
+                .any(|line| line.trim() == "origin: http://source.example.test"),
+            "the emulated SIDX retry must carry Origin for its cross-origin target: {}",
+            requests[1]
+        );
+        assert!(
+            requests[1]
+                .lines()
+                .any(|line| line.trim() == "referer: http://source.example.test/"),
+            "same-origin retries retain the sanitized Referer: {}",
+            requests[1]
         );
     }
 

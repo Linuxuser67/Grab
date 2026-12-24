@@ -310,19 +310,6 @@ pub struct PlaylistItem {
     pub playlist_index: u32,
 }
 
-/// Probed collection: picker lists items, queue gets one row per choice.
-/// Boxed strings/slice: built once at probe, never grown afterwards.
-#[derive(Clone, Debug)]
-pub struct PlaylistInfo {
-    pub title: Box<str>,
-    /// The collection URL that was probed.
-    pub page_url: Box<str>,
-    pub kind: PlaylistKind,
-    /// Entries reported by the extractor, before the picker cap.
-    pub total: usize,
-    pub items: Box<[PlaylistItem]>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,4 +323,17 @@ mod tests {
         assert_eq!(combo_index(&["a", "b"], "b", 99), 1);
         assert_eq!(combo_index(&[], "missing", 3), 0);
     }
+}
+
+/// Probed collection: picker lists items, queue gets one row per choice.
+/// Boxed strings/slice: built once at probe, never grown afterwards.
+#[derive(Clone, Debug)]
+pub struct PlaylistInfo {
+    pub title: Box<str>,
+    /// The collection URL that was probed.
+    pub page_url: Box<str>,
+    pub kind: PlaylistKind,
+    /// Entries reported by the extractor, before the picker cap.
+    pub total: usize,
+    pub items: Box<[PlaylistItem]>,
 }

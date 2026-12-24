@@ -924,6 +924,125 @@ mod browser_referer_tests {
         );
     }
 
+    #[tokio::test]
+    async fn guarded_manifest_redirect_omits_origin_when_final_target_matches_source_origin() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        let source_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind source-origin listener");
+        let source_addr = source_listener.local_addr().expect("source address");
+        let playlist_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind playlist listener");
+        let playlist_addr = playlist_listener.local_addr().expect("playlist address");
+        let source_page = format!("http://{source_addr}/watch");
+        let playlist_url = format!("http://{playlist_addr}/master.m3u8");
+        let location = format!("http://{source_addr}/segment.ts");
+        let redirect_response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let final_response =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+        let playlist_server = tokio::spawn(async move {
+            let (socket, _) = playlist_listener
+                .accept()
+                .await
+                .expect("accept playlist request");
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let count = socket
+                    .read_line(&mut line)
+                    .await
+                    .expect("read playlist request");
+                assert_ne!(count, 0, "playlist request ended before headers");
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(redirect_response.as_bytes())
+                .await
+                .expect("write playlist redirect");
+            request
+        });
+        let source_server = tokio::spawn(async move {
+            let (socket, _) = source_listener
+                .accept()
+                .await
+                .expect("accept final segment request");
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let count = socket
+                    .read_line(&mut line)
+                    .await
+                    .expect("read final segment request");
+                assert_ne!(count, 0, "segment request ended before headers");
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(final_response)
+                .await
+                .expect("write final segment response");
+            request
+        });
+
+        let referer_context = RefererContext {
+            source: &source_page,
+            target: &playlist_url,
+        };
+        let (primary, fallback) = guarded_manifest_clients_with_shared_dns_policy(
+            None,
+            None,
+            None,
+            Some(referer_context),
+            &playlist_url,
+        )
+        .expect("build guarded manifest clients");
+        let request = primary
+            .get(&playlist_url)
+            .build()
+            .expect("build initial playlist request");
+        let response = primary
+            .execute_with_source_origin_and_fallback(request, Some(&source_page), fallback.as_ref())
+            .await
+            .expect("follow playlist redirect to source-origin segment");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+        let playlist_request = playlist_server.await.expect("playlist fixture task");
+        let segment_request = source_server.await.expect("source fixture task");
+        assert!(
+            playlist_request.lines().any(|line| {
+                line.to_ascii_lowercase()
+                    == format!("origin: http://{source_addr}")
+            }),
+            "cross-origin playlist request sends source Origin: {playlist_request}"
+        );
+        assert!(
+            !segment_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("origin:")),
+            "redirected same-origin segment request must drop Origin: {segment_request}"
+        );
+        assert!(
+            !segment_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
+            "cross-origin redirect must also keep Referer stripped: {segment_request}"
+        );
+    }
+
     #[test]
     fn native_client_source_headers_include_only_referer() {
         let headers = source_referer_headers(Some(RefererContext {

@@ -712,16 +712,11 @@ async fn fetch_sidx_resource(
             false,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        .map_err(|_| {
-            SegmentIndexError::Fetch(format!("Timed out retrying the {context}"))
-        })?
+        .map_err(|_| SegmentIndexError::Fetch(format!("Timed out retrying the {context}")))?
     {
         drop(response);
-        let mut retry = emulated.request_with_origin(
-            &plan.url,
-            plan.include_referer,
-            plan.include_origin,
-        );
+        let mut retry =
+            emulated.request_with_origin(&plan.url, plan.include_referer, plan.include_origin);
         if let Some(header) = range_header.as_deref() {
             retry = retry.header(primp::header::RANGE, header);
         }

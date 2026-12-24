@@ -81,9 +81,7 @@ pub(crate) fn plan_emulated_retry(
             !used_source_header_fallback && same_origin,
             !used_source_header_fallback,
         ),
-        RetryHeaderPolicy::RefererOnly => {
-            (!used_source_header_fallback && same_origin, false)
-        }
+        RetryHeaderPolicy::RefererOnly => (!used_source_header_fallback && same_origin, false),
         RetryHeaderPolicy::Headerless => (false, false),
     };
 

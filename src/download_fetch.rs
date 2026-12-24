@@ -2391,7 +2391,8 @@ async fn execute_with_timeout(
     let requested_url = built.url().clone();
     let retry = DirectRetry::from_request(&built);
     let deadline = tokio::time::Instant::now() + timeout;
-    let response = match tokio::time::timeout_at(deadline, ctx.guarded_client.execute(built)).await {
+    let response = match tokio::time::timeout_at(deadline, ctx.guarded_client.execute(built)).await
+    {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             return Err(match error {

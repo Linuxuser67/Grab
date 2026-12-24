@@ -145,19 +145,21 @@ async fn fetch_remote_torrent_bytes_with_emulated(
             // only the final rejected URL; navigation retries keep Referer only.
             drop(response);
             let request = emulated.request(&plan.url, plan.include_referer);
-            let response =
-                tokio::time::timeout_at(deadline, emulated.send(request, &plan.url, plan.remaining))
-                    .await
-                    .map_err(|_| TorrentFetchError::TimedOut)?
-                    .map_err(|error| {
-                        if error == "The emulated retry timed out" {
-                            TorrentFetchError::TimedOut
-                        } else {
-                            TorrentFetchError::Failed(
-                                "Could not retry the .torrent link with browser emulation".to_string(),
-                            )
-                        }
-                    })?;
+            let response = tokio::time::timeout_at(
+                deadline,
+                emulated.send(request, &plan.url, plan.remaining),
+            )
+            .await
+            .map_err(|_| TorrentFetchError::TimedOut)?
+            .map_err(|error| {
+                if error == "The emulated retry timed out" {
+                    TorrentFetchError::TimedOut
+                } else {
+                    TorrentFetchError::Failed(
+                        "Could not retry the .torrent link with browser emulation".to_string(),
+                    )
+                }
+            })?;
             if !response.status().is_success() {
                 return Err(TorrentFetchError::Failed(format!(
                     "The .torrent retry returned HTTP {}",
@@ -165,7 +167,8 @@ async fn fetch_remote_torrent_bytes_with_emulated(
                 )));
             }
             let content_length = response.content_length();
-            return read_torrent_response_body(response.bytes_stream(), content_length, deadline).await;
+            return read_torrent_response_body(response.bytes_stream(), content_length, deadline)
+                .await;
         }
     }
 

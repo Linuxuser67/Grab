@@ -6041,17 +6041,28 @@ impl<'a> ResourceByteReservation<'a> {
     }
 }
 
+/// One bounded manifest-resource request attempt.
+struct ManifestResourceRequestContext<'a> {
+    client: &'a reqwest::Client,
+    origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
+    include_source_headers: bool,
+    deadline: tokio::time::Instant,
+}
+
 /// Send one manifest-resource request with the existing timeout and safe error text.
 async fn send_manifest_resource_request_once(
-    client: &reqwest::Client,
-    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
-    include_source_headers: bool,
+    context: ManifestResourceRequestContext<'_>,
     resource: &Resource,
     description: &'static str,
     timeout_message: &'static str,
     failure_message: &'static str,
-    deadline: tokio::time::Instant,
 ) -> Result<reqwest::Response, ManifestRunError> {
+    let ManifestResourceRequestContext {
+        client,
+        origin_context,
+        include_source_headers,
+        deadline,
+    } = context;
     let request = build_resource_request(client, resource, description)?
         .build()
         .map_err(|error| ManifestRunError::Unsupported(format!("{failure_message}: {error}")))?;
@@ -6169,14 +6180,16 @@ async fn send_manifest_resource_request(
 ) -> Result<ManifestResourceResponse, ManifestRunError> {
     let deadline = tokio::time::Instant::now() + RESOURCE_IDLE_TIMEOUT;
     let response = send_manifest_resource_request_once(
-        clients.primary,
-        clients.origin_context,
-        true,
+        ManifestResourceRequestContext {
+            client: clients.primary,
+            origin_context: clients.origin_context,
+            include_source_headers: true,
+            deadline,
+        },
         resource,
         description,
         timeout_message,
         failure_message,
-        deadline,
     )
     .await?;
 
@@ -6200,14 +6213,16 @@ async fn send_manifest_resource_request(
             "retrying rejected manifest resource without source-page headers"
         );
         let response = send_manifest_resource_request_once(
-            retry_client,
-            clients.origin_context,
-            false,
+            ManifestResourceRequestContext {
+                client: retry_client,
+                origin_context: clients.origin_context,
+                include_source_headers: false,
+                deadline,
+            },
             resource,
             description,
             timeout_message,
             failure_message,
-            deadline,
         )
         .await?;
         let plan = crate::download_emulation::plan_emulated_retry(

@@ -118,7 +118,15 @@ async fn fetch_remote_torrent_bytes_with_emulated(
     let response = tokio::time::timeout_at(deadline, guarded_client.execute(request))
         .await
         .map_err(|_| TorrentFetchError::TimedOut)?
-        .map_err(failed)?;
+        .map_err(|error| {
+            if error.to_ascii_lowercase().contains("timed out")
+                || error.to_ascii_lowercase().contains("timeout")
+            {
+                TorrentFetchError::TimedOut
+            } else {
+                TorrentFetchError::Failed("Could not fetch the .torrent link".to_string())
+            }
+        })?;
 
     if matches!(
         response.status(),

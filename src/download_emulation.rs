@@ -379,6 +379,7 @@ struct EmulatedResolver {
 impl EmulatedResolver {
     fn with_proxy(mut self, proxy: Option<&crate::net_types::ResolvedProxy>) -> Self {
         if let Some(host) = proxy
+            .filter(|resolved| !resolved.proxies.is_empty())
             .and_then(|resolved| Url::parse(&resolved.cli_url).ok())
             .and_then(|url| url.host_str().map(normalize_proxy_hostname))
         {

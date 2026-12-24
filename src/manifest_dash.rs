@@ -393,18 +393,6 @@ pub(crate) enum SegmentIndexError {
 }
 
 impl DashManifestPlan {
-    /// Fetch each indexed `SegmentBase`'s index once, from the media file's
-    /// `indexRange` or a separate `RepresentationIndex`, and expand it into
-    /// media byte ranges. The request is bounded and uses the caller's guarded
-    /// client; nested indexes are followed within the same budget.
-    pub(crate) async fn expand_segment_indexes(
-        &mut self,
-        client: &reqwest::Client,
-    ) -> Result<(), SegmentIndexError> {
-        self.expand_segment_indexes_within(client, None, SEGMENT_INDEX_BUDGET)
-            .await
-    }
-
     /// Expand indexes with one optional browser-fingerprint retry for 403/429.
     pub(crate) async fn expand_segment_indexes_with_emulated(
         &mut self,
@@ -484,14 +472,16 @@ impl DashManifestPlan {
                 }
                 let mut expansion = SidxExpansionBudget::default();
                 let indexed_ranges = expand_sidx_references(
-                    client,
-                    emulated,
+                    SidxRequestContext {
+                        client,
+                        emulated,
+                        deadline,
+                    },
                     &index_url,
                     &bytes,
                     index_start,
                     0,
                     &mut expansion,
-                    deadline,
                 )
                 .await?;
                 base.indexed_ranges = indexed_ranges;
@@ -770,17 +760,24 @@ struct SidxExpansionBudget {
     nested_bytes: usize,
 }
 
+/// Shared request state for one SIDX tree. Keeping the client, optional
+/// browser retry, and deadline together makes nested traversal use one policy.
+#[derive(Clone, Copy)]
+struct SidxRequestContext<'a> {
+    client: &'a reqwest::Client,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
+    deadline: tokio::time::Instant,
+}
+
 /// Expand one SIDX into media byte ranges, following nested index references
 /// (`reference_type == 1`) with bounded ranged reads from the same resource.
 async fn expand_sidx_references(
-    client: &reqwest::Client,
-    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    request: SidxRequestContext<'_>,
     url: &Url,
     index_bytes: &[u8],
     index_start: u64,
     depth: u8,
     budget: &mut SidxExpansionBudget,
-    deadline: tokio::time::Instant,
 ) -> Result<Vec<ManifestByteRange>, SegmentIndexError> {
     if depth > MAX_SIDX_DEPTH {
         return Err(SegmentIndexError::Unsupported(
@@ -831,17 +828,14 @@ async fn expand_sidx_references(
                             "The DASH segment index references too many nested indexes".to_string(),
                         )
                     })?;
-                let nested =
-                    fetch_sidx_range(client, emulated, url, range, budget, deadline).await?;
+                let nested = fetch_sidx_range(request, url, range, budget).await?;
                 let mut nested_ranges = Box::pin(expand_sidx_references(
-                    client,
-                    emulated,
+                    request,
                     url,
                     &nested,
                     range.offset,
                     depth + 1,
                     budget,
-                    deadline,
                 ))
                 .await?;
                 if ranges
@@ -883,26 +877,17 @@ const SIDX_PREFIX_BYTES: usize = 32;
 /// prefix reveals that size, and only the rest of the box is fetched. Both
 /// reads share the caller's deadline and nested-index byte budget.
 async fn fetch_sidx_range(
-    client: &reqwest::Client,
-    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    request: SidxRequestContext<'_>,
     url: &Url,
     range: ManifestByteRange,
     budget: &mut SidxExpansionBudget,
-    deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, SegmentIndexError> {
     let prefix_cap = u64::try_from(SIDX_PREFIX_BYTES).map_err(|_| {
         SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
     })?;
     let prefix_length = range.length.min(prefix_cap);
-    let mut bytes = fetch_sidx_prefix(
-        client,
-        emulated,
-        url,
-        range.offset,
-        prefix_length,
-        budget,
-        deadline,
-    )
+    let mut bytes =
+        fetch_sidx_prefix(request, url, range.offset, prefix_length, budget)
     .await?;
     let box_size = declared_sidx_box_size(&bytes, range.length)?;
     let box_length = usize::try_from(box_size).map_err(|_| {
@@ -918,8 +903,7 @@ async fn fetch_sidx_range(
         let remaining = u64::try_from(box_length - bytes.len()).map_err(|_| {
             SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
         })?;
-        let rest =
-            fetch_sidx_prefix(client, emulated, url, offset, remaining, budget, deadline).await?;
+        let rest = fetch_sidx_prefix(request, url, offset, remaining, budget).await?;
         bytes.extend_from_slice(&rest);
     }
     bytes.truncate(box_length);
@@ -969,13 +953,11 @@ fn declared_sidx_box_size(prefix: &[u8], reference_length: u64) -> Result<u64, S
 /// Read one bounded piece of a nested reference, charging it to the shared
 /// nested-index byte budget.
 async fn fetch_sidx_prefix(
-    client: &reqwest::Client,
-    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    request: SidxRequestContext<'_>,
     url: &Url,
     offset: u64,
     length: u64,
     budget: &mut SidxExpansionBudget,
-    deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, SegmentIndexError> {
     let bounded = usize::try_from(length).map_err(|_| {
         SegmentIndexError::Unsupported("The DASH nested index range is oversized".to_string())
@@ -991,13 +973,13 @@ async fn fetch_sidx_prefix(
         })?;
     let range = ManifestByteRange { offset, length };
     let (status, bytes) = fetch_sidx_resource(
-        client,
-        emulated,
+        request.client,
+        request.emulated,
         url,
         Some(range),
         bounded,
         "DASH nested segment index",
-        deadline,
+        request.deadline,
     )
     .await?;
     // The nested bytes are addressed by absolute offset: a server that ignores
@@ -6415,9 +6397,7 @@ mod tests {
             }
         });
 
-        let body = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase><RepresentationIndex sourceURL="index.sidx" range="0-999"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#
-        );
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase><RepresentationIndex sourceURL="index.sidx" range="0-999"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#;
         let mut plan = parse_dash_manifest(BASE_URL, &body).expect("DASH fixture plan");
         plan.video_representations[0].source.base_url =
             Url::parse(&format!("http://{address}/video.mp4")).expect("loopback base URL");

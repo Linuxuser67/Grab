@@ -33,7 +33,10 @@ pub(crate) enum RetryHeaderPolicy {
 
 /// Why an eligible request could not be retried within its original deadline.
 #[cfg(test)]
-#[expect(dead_code, reason = "the test-first scaffold deliberately returns no retry plan")]
+#[expect(
+    dead_code,
+    reason = "the test-first scaffold deliberately returns no retry plan"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetryPlanError {
     DeadlineExpired,
@@ -41,7 +44,10 @@ pub(crate) enum RetryPlanError {
 
 /// One retry decision, tied to the original request deadline and final rejected URL.
 #[cfg(test)]
-#[expect(dead_code, reason = "the test-first scaffold deliberately returns no retry plan")]
+#[expect(
+    dead_code,
+    reason = "the test-first scaffold deliberately returns no retry plan"
+)]
 #[derive(Clone, Debug)]
 pub(crate) struct EmulatedRetryPlan {
     pub(crate) url: Url,

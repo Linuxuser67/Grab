@@ -248,6 +248,16 @@ struct PlaylistStreamSummary {
     total_size: u64,
 }
 
+/// Join the playlist's progress and stderr drains after the yt-dlp child exits.
+async fn join_playlist_drains(
+    progress: tokio::task::JoinHandle<PlaylistStreamSummary>,
+    logs: tokio::task::JoinHandle<String>,
+) -> (PlaylistStreamSummary, String) {
+    let summary = progress.await.unwrap_or_default();
+    let log_tail = logs.await.unwrap_or_default();
+    (summary, log_tail)
+}
+
 async fn run_video_playlist_download_inner(
     job: VideoJob,
     state: crate::media_types::VideoPlaylistState,
@@ -699,8 +709,7 @@ async fn run_video_playlist_download_inner(
         }
     };
 
-    let summary = progress.await.unwrap_or_default();
-    let log_tail = logs.await.unwrap_or_default();
+    let (summary, log_tail) = join_playlist_drains(progress, logs).await;
 
     // A crash can occur after a file is moved but before its event is read.
     // A fresh --print event is authoritative; otherwise an unreported output

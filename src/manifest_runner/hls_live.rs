@@ -4835,7 +4835,7 @@ mod live_subtitle_tests {
             b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nbefore stall\n",
         )
         .await;
-        let mut track = committed_subtitle_track(&directory, &plan);
+        let track = committed_subtitle_track(&directory, &plan);
         write_live_playlist(&directory, &track.accumulator)
             .await
             .expect("persist committed subtitle playlist");

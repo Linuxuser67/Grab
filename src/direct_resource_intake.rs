@@ -189,8 +189,8 @@ async fn inspect_response_headers(
         probed = send_probe(fallback, probed.final_url.as_str(), head_only).await?;
         used_source_header_fallback = true;
     }
-    if let Some(emulated) = clients.emulated.as_ref()
-        && let Ok(Some(plan)) = crate::download_emulation::plan_emulated_retry(
+    if let Some(emulated) = clients.emulated.as_ref() {
+        let plan = crate::download_emulation::plan_emulated_retry(
             probed.status,
             &requested_url,
             &probed.final_url,
@@ -198,18 +198,21 @@ async fn inspect_response_headers(
             used_source_header_fallback,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        && let Some(retried) = send_emulated_probe(
-            emulated,
-            &plan.url,
-            head_only,
-            plan.include_referer,
-            plan.include_origin,
-            plan.remaining,
-        )
-        .await
-        && (retried.status.is_success() || is_retryable_probe_status(retried.status))
-    {
-        probed = retried;
+        .map_err(|_| "The direct-resource probe timed out".to_string())?;
+        if let Some(plan) = plan
+            && let Some(retried) = send_emulated_probe(
+                emulated,
+                &plan.url,
+                head_only,
+                plan.include_referer,
+                plan.include_origin,
+                plan.remaining,
+            )
+            .await
+            && (retried.status.is_success() || is_retryable_probe_status(retried.status))
+        {
+            probed = retried;
+        }
     }
 
     if !probed.status.is_success() {

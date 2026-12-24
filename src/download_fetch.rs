@@ -2408,9 +2408,8 @@ async fn execute_with_timeout(
         }
         Err(_) => return Err(gettext("Connection timed out")),
     };
-    if let Some(emulated) = ctx.emulated.as_ref()
-        && let Some(mut retry) = retry
-        && let Ok(Some(plan)) = crate::download_emulation::plan_emulated_retry(
+    if let Some(emulated) = ctx.emulated.as_ref() {
+        let plan = crate::download_emulation::plan_emulated_retry(
             response.status(),
             &requested_url,
             response.url(),
@@ -2418,31 +2417,33 @@ async fn execute_with_timeout(
             false,
             crate::download_emulation::RetryHeaderPolicy::Headerless,
         )
-    {
-        // The guarded client follows redirects, so retry the final URL that
-        // actually rejected the request. Direct-file retries stay headerless.
-        retry.url = plan.url;
-        tracing::debug!(
-            url = %retry.url,
-            "retrying rejected direct request with a browser fingerprint"
-        );
-        match retry.send(emulated, plan.remaining).await {
-            Ok(emulated_response)
-                if emulated_response.status().is_success()
-                    || is_retryable_direct_status(emulated_response.status()) =>
-            {
-                return Ok(DirectResponse::Emulated(emulated_response));
-            }
-            Ok(emulated_response) => {
-                // Never replace the guarded attempt's response with a worse
-                // one: the emulated client does not follow redirects.
-                tracing::debug!(
-                    status = emulated_response.status().as_u16(),
-                    "browser-fingerprint direct retry was rejected too"
-                );
-            }
-            Err(error) => {
-                tracing::debug!(error = %error, "browser-fingerprint direct retry failed");
+        .map_err(|_| gettext("Connection timed out"))?;
+        if let (Some(mut retry), Some(plan)) = (retry, plan) {
+            // The guarded client follows redirects, so retry the final URL that
+            // actually rejected the request. Direct-file retries stay headerless.
+            retry.url = plan.url;
+            tracing::debug!(
+                url = %retry.url,
+                "retrying rejected direct request with a browser fingerprint"
+            );
+            match retry.send(emulated, plan.remaining).await {
+                Ok(emulated_response)
+                    if emulated_response.status().is_success()
+                        || is_retryable_direct_status(emulated_response.status()) =>
+                {
+                    return Ok(DirectResponse::Emulated(emulated_response));
+                }
+                Ok(emulated_response) => {
+                    // Never replace the guarded attempt's response with a worse
+                    // one: the emulated client does not follow redirects.
+                    tracing::debug!(
+                        status = emulated_response.status().as_u16(),
+                        "browser-fingerprint direct retry was rejected too"
+                    );
+                }
+                Err(error) => {
+                    tracing::debug!(error = %error, "browser-fingerprint direct retry failed");
+                }
             }
         }
     }

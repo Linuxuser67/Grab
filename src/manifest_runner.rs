@@ -6189,8 +6189,7 @@ async fn send_manifest_resource_request(
         false,
         crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
     )
-    .ok()
-    .flatten();
+    .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?;
 
     let (response, plan) = if initial_plan.is_some()
         && let Some(retry_client) = clients.without_source_headers
@@ -6219,8 +6218,7 @@ async fn send_manifest_resource_request(
             true,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        .ok()
-        .flatten();
+        .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?;
         (response, plan)
     } else {
         (response, initial_plan)

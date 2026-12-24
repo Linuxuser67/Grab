@@ -663,7 +663,7 @@ mod browser_referer_tests {
     }
 
     #[tokio::test]
-    async fn native_http_client_sends_referer_but_not_origin() {
+    async fn native_http_client_sends_referer_and_cross_origin_origin() {
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -729,7 +729,11 @@ mod browser_referer_tests {
             })
         };
         assert_eq!(header("referer"), Some("http://source.example.test/"));
-        assert_eq!(header("origin"), None, "a GET subresource sends no Origin");
+        assert_eq!(
+            header("origin"),
+            Some("http://source.example.test"),
+            "a cross-origin CORS-mode GET sends the source Origin"
+        );
     }
 
     #[test]
@@ -764,15 +768,24 @@ mod browser_referer_tests {
     }
 
     #[test]
-    fn native_client_source_headers_include_referer_without_origin() {
+    fn native_client_source_headers_include_referer_and_cross_origin_origin() {
         let headers = source_context_headers(Some(RefererContext {
             source: "https://example.test:443/watch/private?token=secret#player",
             target: "https://media.example.test/master.m3u8",
         }));
 
+        assert_eq!(
+            headers
+                .get(reqwest::header::ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+            Some("https://example.test"),
+            "a cross-origin fetch sends the serialized source Origin"
+        );
         assert!(
-            !headers.contains_key(reqwest::header::ORIGIN),
-            "a browser sends no Origin on a GET subresource"
+            headers
+                .get(reqwest::header::ORIGIN)
+                .is_some_and(|value| value.is_sensitive()),
+            "ORIGIN must be sensitive so redirects cannot forward it"
         );
         assert_eq!(
             headers
@@ -794,6 +807,25 @@ mod browser_referer_tests {
                 .get(reqwest::header::REFERER)
                 .is_some_and(|value| value.is_sensitive()),
             "REFERER must be sensitive so redirects cannot forward it"
+        );
+    }
+
+    #[test]
+    fn native_client_source_headers_omit_origin_for_same_origin_target() {
+        let headers = source_context_headers(Some(RefererContext {
+            source: "https://example.test/watch/private?token=secret#player",
+            target: "https://example.test/master.m3u8",
+        }));
+
+        assert!(
+            !headers.contains_key(reqwest::header::ORIGIN),
+            "a same-origin fetch sends no Origin"
+        );
+        assert_eq!(
+            headers
+                .get(reqwest::header::REFERER)
+                .and_then(|value| value.to_str().ok()),
+            Some("https://example.test/")
         );
     }
 

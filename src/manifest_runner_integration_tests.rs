@@ -6871,8 +6871,8 @@ fn assert_referer_sensitive_request_pair(requests: &[String]) {
     );
     assert_eq!(
         fixture_request_header(&requests[0], "origin"),
-        None,
-        "primary request sends no Origin on a GET subresource"
+        Some("http://api.redgifs.com"),
+        "primary cross-origin request sends the source Origin"
     );
     assert_eq!(
         fixture_request_header(&requests[1], "referer"),
@@ -7679,6 +7679,123 @@ async fn resource_request_connect_refused_is_retryable_not_unsupported() {
     assert!(
         matches!(result, Err(ManifestRunError::Retryable(_))),
         "a refused connection must classify Retryable so the native path retries: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn manifest_resource_emulated_retry_omits_source_headers_after_cross_origin_redirect() {
+    use tokio::io::AsyncWriteExt as _;
+
+    async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 1024];
+            let count = socket.read(&mut chunk).await.expect("read HTTP request");
+            assert_ne!(count, 0, "request ended before HTTP headers");
+            request.extend_from_slice(&chunk[..count]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                return String::from_utf8_lossy(&request).into_owned();
+            }
+            assert!(request.len() <= 16 * 1024, "request headers stay bounded");
+        }
+    }
+
+    // The redirect target: 403 for the native request, then capture the
+    // emulated retry and answer it successfully.
+    let target_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind redirect target fixture");
+    let target_address = target_listener
+        .local_addr()
+        .expect("redirect target fixture address");
+    let target_server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for index in 0..2 {
+            let accepted =
+                tokio::time::timeout(Duration::from_secs(5), target_listener.accept()).await;
+            let (mut socket, _) = accepted
+                .expect("redirect target request arrives")
+                .expect("accept redirect target request");
+            let request = read_request_headers(&mut socket).await;
+            let response = if index == 0 {
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA"
+            };
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write redirect target response");
+            requests.push(request);
+        }
+        requests
+    });
+
+    // The requested origin: one redirect to a different port (origin).
+    let origin_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind requested origin fixture");
+    let origin_address = origin_listener
+        .local_addr()
+        .expect("requested origin fixture address");
+    let origin_server = tokio::spawn(async move {
+        let accepted =
+            tokio::time::timeout(Duration::from_secs(5), origin_listener.accept()).await;
+        let (mut socket, _) = accepted
+            .expect("requested origin request arrives")
+            .expect("accept requested origin request");
+        let _ = read_request_headers(&mut socket).await;
+        let response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{target_address}/segment.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        socket
+            .write_all(response.as_bytes())
+            .await
+            .expect("write redirect response");
+    });
+
+    let resource_url =
+        Url::parse(&format!("http://{origin_address}/segment.bin")).expect("resource URL");
+    let resource = Resource {
+        url: resource_url.clone(),
+        range: None,
+        filename: "segment.bin".to_string(),
+        key: false,
+    };
+    let emulated = crate::download_emulation::EmulatedClient::new(
+        None,
+        None,
+        Some(crate::referrer::RefererContext {
+            source: "http://source.example.test/watch",
+            target: resource_url.as_str(),
+        }),
+    )
+    .expect("build emulated client with source headers");
+
+    let response = send_manifest_resource_request(
+        &fixture_client(),
+        None,
+        Some(&emulated),
+        &resource,
+        "stream segment",
+        "Timed out while requesting a stream segment",
+        "Could not retrieve a stream segment",
+    )
+    .await
+    .expect("the emulated retry answers the rejected segment");
+
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    origin_server.await.expect("requested origin fixture task");
+    let requests = target_server.await.expect("redirect target fixture task");
+    assert_eq!(requests.len(), 2, "one native and one emulated request");
+    let retry = requests[1].to_ascii_lowercase();
+    assert!(
+        !retry.contains("referer:"),
+        "source headers must not be re-added after a cross-origin redirect: {retry}"
+    );
+    assert!(
+        !retry.contains("origin:"),
+        "Origin must not be re-added after a cross-origin redirect: {retry}"
     );
 }
 

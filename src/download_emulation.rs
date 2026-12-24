@@ -390,8 +390,22 @@ mod tests {
             .expect("the emulated client builds without a proxy");
         assert!(client.headers.iter().any(|(name, _)| name == "referer"));
         assert!(
+            client
+                .headers
+                .iter()
+                .any(|(name, value)| name == "origin" && value.as_slice() == b"https://example.test"),
+            "a cross-origin emulated fetch sends the source Origin: {:?}",
+            client.headers
+        );
+        let same_origin = crate::referrer::RefererContext {
+            source: "https://cdn.example.test/page",
+            target: "https://cdn.example.test/manifest.mpd",
+        };
+        let client = EmulatedClient::new(None, None, Some(same_origin))
+            .expect("the emulated client builds without a proxy");
+        assert!(
             !client.headers.iter().any(|(name, _)| name == "origin"),
-            "a GET subresource sends no Origin"
+            "a same-origin emulated fetch sends no Origin"
         );
         assert!(
             !client.headers.iter().any(|(name, _)| name == "user-agent"),
@@ -555,6 +569,28 @@ mod tests {
     }
 
     #[test]
+    fn subresource_fetch_headers_omit_fetch_metadata_without_a_referer() {
+        let target = Url::parse("https://cdn.example.test/media.m3u8").expect("target URL");
+        for referer in [None, Some("not a url")] {
+            let headers = subresource_fetch_headers(&target, referer);
+            assert_eq!(
+                headers
+                    .get(primp::header::ACCEPT)
+                    .and_then(|value| value.to_str().ok()),
+                Some("*/*"),
+                "Accept stays when no referer is available"
+            );
+            for name in ["sec-fetch-mode", "sec-fetch-dest", "sec-fetch-site"] {
+                assert!(
+                    !headers.contains_key(primp::header::HeaderName::from_static(name)),
+                    "no referer means no {name}: a browser never sends \
+                     sec-fetch-site none with mode cors"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn sec_fetch_site_treats_single_label_hosts_as_their_own_site() {
         assert_eq!(site_of("localhost."), site_of("localhost"));
         assert_eq!(site_of("localhost"), "localhost");
@@ -606,6 +642,7 @@ mod tests {
                 "sec-fetch-dest: empty",
                 "sec-fetch-site: cross-site",
                 "referer: http://source.example.test/",
+                "origin: http://source.example.test",
             ] {
                 assert!(
                     request.lines().any(|line| line.trim() == expected),

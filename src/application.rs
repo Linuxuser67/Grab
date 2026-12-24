@@ -136,8 +136,8 @@ async fn fetch_remote_torrent_bytes_with_emulated(
     {
         // The guarded client has already checked redirects and DNS. Retry only
         // its final rejected URL; a cross-origin redirect drops source context.
-        let requested_url = url::Url::parse(url)
-            .map_err(|error| TorrentFetchError::Failed(error.to_string()))?;
+        let requested_url =
+            url::Url::parse(url).map_err(|error| TorrentFetchError::Failed(error.to_string()))?;
         let rejected_url = response.url().clone();
         let include_source_headers = requested_url.origin() == rejected_url.origin();
         drop(response);
@@ -147,13 +147,11 @@ async fn fetch_remote_torrent_bytes_with_emulated(
             return Err(TorrentFetchError::TimedOut);
         }
         let request = emulated.request(&rejected_url, include_source_headers);
-        let response = tokio::time::timeout_at(
-            deadline,
-            emulated.send(request, &rejected_url, remaining),
-        )
-        .await
-        .map_err(|_| TorrentFetchError::TimedOut)?
-        .map_err(TorrentFetchError::Failed)?;
+        let response =
+            tokio::time::timeout_at(deadline, emulated.send(request, &rejected_url, remaining))
+                .await
+                .map_err(|_| TorrentFetchError::TimedOut)?
+                .map_err(TorrentFetchError::Failed)?;
         if !response.status().is_success() {
             return Err(TorrentFetchError::Failed(format!(
                 "The .torrent retry returned HTTP {}",
@@ -462,12 +460,14 @@ async fn route_open_uri(
                     return Routed::Failed;
                 }
             };
-        let referer_context = handoff.referer.as_deref().map(|source| {
-            crate::referrer::RefererContext {
-                source,
-                target: uri.as_str(),
-            }
-        });
+        let referer_context =
+            handoff
+                .referer
+                .as_deref()
+                .map(|source| crate::referrer::RefererContext {
+                    source,
+                    target: uri.as_str(),
+                });
         let headers = crate::download_net::source_referer_headers(referer_context);
         let emulated = crate::download_emulation::EmulatedClient::new_referer_only(
             proxy.as_ref(),

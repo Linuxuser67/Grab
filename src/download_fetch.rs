@@ -436,12 +436,12 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
     }
     // Browser-fingerprint retry for a direct transfer a bot filter rejects.
     // Built after the jar and UA are final so the retry carries the attempt's
-    // cookies; it deliberately sends no source-page Referer/Origin (a browser
-    // subresource GET sends none, and that context was what got rejected).
+    // cookies. This is a top-level file request: retain navigation fetch
+    // metadata, but do not replay source-page Referer or Origin.
     // A proxy failure just leaves the retry off.
     let emulated = {
         let proxy = ctx.opts.proxy_config().ok().flatten();
-        crate::download_emulation::EmulatedClient::new(
+        crate::download_emulation::EmulatedClient::new_navigation(
             proxy.as_ref(),
             ctx.cookies.clone(),
             ctx.referer_context(),
@@ -2511,7 +2511,7 @@ mod direct_retry_header_tests {
         };
         let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
         jar.add_cookie_str("session=retry-secret; Path=/", &url);
-        let emulated = EmulatedClient::new(None, Some(jar), Some(context))
+        let emulated = EmulatedClient::new_navigation(None, Some(jar), Some(context))
             .expect("build browser-emulated client");
         let request = stamp_request(
             reqwest::Client::new().get(url.clone()),

@@ -22,6 +22,13 @@ const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV158;
 /// callers' own deadlines still bound stalls and totals.
 const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// Fetch metadata differs between media subresources and top-level downloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmulatedRequestKind {
+    Subresource,
+    Navigation,
+}
+
 /// One attempt's browser-emulated client.
 #[derive(Clone)]
 pub(crate) struct EmulatedClient {
@@ -29,6 +36,8 @@ pub(crate) struct EmulatedClient {
     /// Source-context headers (Referer) and the browser UA, as raw bytes so
     /// the request header types stay primp's.
     headers: Vec<(String, Vec<u8>)>,
+    /// Fetch metadata profile for requests made by this client.
+    request_kind: EmulatedRequestKind,
     /// Whether this client models CORS subresource Origin on each request.
     include_origin: bool,
     jar: Option<Arc<reqwest::cookie::Jar>>,
@@ -47,16 +56,31 @@ impl EmulatedClient {
         jar: Option<Arc<reqwest::cookie::Jar>>,
         referer_context: Option<crate::referrer::RefererContext<'_>>,
     ) -> Option<Self> {
-        Self::new_with_origin(proxy, jar, referer_context, true)
+        Self::new_with_origin(
+            proxy,
+            jar,
+            referer_context,
+            true,
+            EmulatedRequestKind::Subresource,
+        )
     }
 
-    /// Build an emulated client for a plain file/torrent request without Origin.
-    pub(crate) fn new_referer_only(
+    /// Build an emulated client for a top-level file/torrent request.
+    ///
+    /// Navigation fetch metadata is retained, while page-context headers
+    /// remain independently controlled by the caller and Origin stays absent.
+    pub(crate) fn new_navigation(
         proxy: Option<&crate::net_types::ResolvedProxy>,
         jar: Option<Arc<reqwest::cookie::Jar>>,
         referer_context: Option<crate::referrer::RefererContext<'_>>,
     ) -> Option<Self> {
-        Self::new_with_origin(proxy, jar, referer_context, false)
+        Self::new_with_origin(
+            proxy,
+            jar,
+            referer_context,
+            false,
+            EmulatedRequestKind::Navigation,
+        )
     }
 
     fn new_with_origin(
@@ -64,12 +88,14 @@ impl EmulatedClient {
         jar: Option<Arc<reqwest::cookie::Jar>>,
         referer_context: Option<crate::referrer::RefererContext<'_>>,
         include_origin: bool,
+        request_kind: EmulatedRequestKind,
     ) -> Option<Self> {
         Self::new_with_origin_and_resolver(
             proxy,
             jar,
             referer_context,
             include_origin,
+            request_kind,
             EmulatedResolver::default(),
         )
     }
@@ -79,6 +105,7 @@ impl EmulatedClient {
         jar: Option<Arc<reqwest::cookie::Jar>>,
         referer_context: Option<crate::referrer::RefererContext<'_>>,
         include_origin: bool,
+        request_kind: EmulatedRequestKind,
         resolver: EmulatedResolver,
     ) -> Option<Self> {
         let resolver = resolver.with_proxy(proxy);
@@ -127,17 +154,19 @@ impl EmulatedClient {
                 return None;
             }
         };
-        // The impersonation profile describes a top-level navigation. This
-        // client only fetches subresources, so drop the navigation-only
-        // defaults; execute() only fills headers still absent per request.
-        for name in ["upgrade-insecure-requests", "sec-fetch-user"] {
-            client
-                .headers_mut()
-                .remove(primp::header::HeaderName::from_static(name));
+        // Media clients model fetch() subresources. Navigation clients
+        // retain the impersonation profile's top-level request metadata.
+        if request_kind == EmulatedRequestKind::Subresource {
+            for name in ["upgrade-insecure-requests", "sec-fetch-user"] {
+                client
+                    .headers_mut()
+                    .remove(primp::header::HeaderName::from_static(name));
+            }
         }
         Some(Self {
             client,
             headers,
+            request_kind,
             include_origin,
             jar,
             proxy_no_proxy,
@@ -150,7 +179,14 @@ impl EmulatedClient {
         proxy: Option<&crate::net_types::ResolvedProxy>,
         resolver: EmulatedResolver,
     ) -> Option<Self> {
-        Self::new_with_origin_and_resolver(proxy, None, None, false, resolver)
+        Self::new_with_origin_and_resolver(
+            proxy,
+            None,
+            None,
+            false,
+            EmulatedRequestKind::Subresource,
+            resolver,
+        )
     }
 
     /// Whether the attempt's proxy handles this URL. A proxy resolves the
@@ -210,9 +246,10 @@ impl EmulatedClient {
                 request = request.header(name, value);
             }
         }
-        // This is a media/manifest subresource, not a page load: replace the
-        // profile's navigation metadata with what a fetch() sends.
-        request = request.headers(subresource_fetch_headers(url, referer));
+        if self.request_kind == EmulatedRequestKind::Subresource {
+            // Replace the profile's navigation metadata with fetch() metadata.
+            request = request.headers(subresource_fetch_headers(url, referer));
+        }
         if self.include_origin
             && include_request_origin
             && let Some(referer) = referer
@@ -331,11 +368,8 @@ fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header:
         primp::header::ACCEPT,
         primp::header::HeaderValue::from_static("*/*"),
     );
-    // Without a valid initiator, a fetch has no sec-fetch-site value.
-    // In particular, "site: none" cannot accompany "mode: cors".
-    let Some(referer) = referer.filter(|value| Url::parse(value).is_ok()) else {
-        return headers;
-    };
+    // A media fetch remains a CORS subresource without a page initiator.
+    let referer = referer.filter(|value| Url::parse(value).is_ok());
     headers.insert(
         primp::header::HeaderName::from_static("sec-fetch-mode"),
         primp::header::HeaderValue::from_static("cors"),
@@ -346,7 +380,7 @@ fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header:
     );
     headers.insert(
         primp::header::HeaderName::from_static("sec-fetch-site"),
-        primp::header::HeaderValue::from_static(sec_fetch_site(url, Some(referer))),
+        primp::header::HeaderValue::from_static(sec_fetch_site(url, referer)),
     );
     headers
 }
@@ -355,7 +389,7 @@ fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header:
 /// origin) against the request URL, using schemeful same-site.
 fn sec_fetch_site(url: &Url, referer: Option<&str>) -> &'static str {
     let Some(referer) = referer.and_then(|referer| Url::parse(referer).ok()) else {
-        return "none";
+        return "cross-site";
     };
     if referer.origin() == url.origin() {
         return "same-origin";
@@ -1120,7 +1154,7 @@ mod referer_only_tests {
             source: "http://source.example.test/watch",
             target: url.as_str(),
         };
-        let client = EmulatedClient::new_referer_only(None, None, Some(context))
+        let client = EmulatedClient::new_navigation(None, None, Some(context))
             .expect("build navigation retry client");
         client
             .send(client.request(&url, true), &url, Duration::from_secs(5))
@@ -1130,17 +1164,17 @@ mod referer_only_tests {
     }
 
     #[test]
-    fn referer_only_emulated_client_does_not_store_origin() {
+    fn navigation_emulated_client_does_not_store_origin() {
         let context = crate::referrer::RefererContext {
             source: "https://source.example.test/watch",
             target: "https://cdn.example.test/media.mpd",
         };
-        let client = EmulatedClient::new_referer_only(None, None, Some(context))
-            .expect("build referer-only client");
+        let client = EmulatedClient::new_navigation(None, None, Some(context))
+            .expect("build navigation client");
         assert!(client.headers.iter().any(|(name, _)| name == "referer"));
         assert!(
             !client.include_origin,
-            "referer-only clients must not synthesize Origin"
+            "navigation clients must not synthesize Origin"
         );
     }
 }

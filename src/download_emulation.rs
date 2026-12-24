@@ -912,7 +912,7 @@ mod tests {
                 let read = socket.read(&mut chunk).await.expect("read retry request");
                 assert_ne!(read, 0, "request ended before HTTP headers");
                 request.extend_from_slice(&chunk[..read]);
-                if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
                     break;
                 }
             }
@@ -928,7 +928,9 @@ mod tests {
                 "Origin must still be recalculated from the source page and concrete target: {request}"
             );
             socket
-                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
                 .await
                 .expect("write retry response");
         });

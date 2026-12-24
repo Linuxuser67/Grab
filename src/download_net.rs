@@ -942,8 +942,7 @@ mod browser_referer_tests {
         let redirect_response = format!(
             "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
-        let final_response =
-            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let final_response = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
         let playlist_server = tokio::spawn(async move {
             let (socket, _) = playlist_listener
@@ -1023,10 +1022,7 @@ mod browser_referer_tests {
         let playlist_request = playlist_server.await.expect("playlist fixture task");
         let segment_request = source_server.await.expect("source fixture task");
         assert!(
-            playlist_request.lines().any(|line| {
-                line.to_ascii_lowercase()
-                    == format!("origin: http://{source_addr}")
-            }),
+            playlist_request.lines().any(|line| line.to_ascii_lowercase() == format!("origin: http://{source_addr}")),
             "cross-origin playlist request sends source Origin: {playlist_request}"
         );
         assert!(

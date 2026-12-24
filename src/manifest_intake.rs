@@ -1328,7 +1328,7 @@ async fn lookup_with_client_policy(
                             "The DASH presentation is not supported: {error}"
                         ))
                     })?;
-            plan.expand_segment_indexes(client)
+            plan.expand_segment_indexes_with_emulated(client, emulated)
                 .await
                 .map_err(|error| match error {
                     crate::manifest::dash::SegmentIndexError::Fetch(message) => {

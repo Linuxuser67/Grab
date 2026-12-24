@@ -1404,7 +1404,7 @@ mod tests {
     use super::{
         Routed, TorrentFetchError, appstream_release_version, check_remote_torrent_uri,
         dispatch_open_files_or_defer, enqueue_direct_handoff, fetch_remote_torrent_bytes,
-        grab_handoff_needs_confirm, handoff_authenticated_at_dispatch, handoff_goes_to_card,
+        fetch_remote_torrent_bytes_with_emulated, grab_handoff_needs_confirm, handoff_authenticated_at_dispatch, handoff_goes_to_card,
         handoff_goes_to_card_with_hint, handoff_should_confirm, handoff_should_confirm_with_hint,
         is_remote_torrent_url, normalize_grab_uri, take_pending_open_files,
     };

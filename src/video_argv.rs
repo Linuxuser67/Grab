@@ -197,7 +197,7 @@ pub(crate) fn push_ytdlp_source_headers(args: &mut Vec<String>, job: &VideoJob) 
         args.push("--referer".to_string());
         args.push(referer);
     }
-    if let Some(origin) = crate::referrer::http_origin_for_target(context) {
+    if let Some(origin) = crate::referrer::ytdlp_origin_for_target(context) {
         args.push("--add-headers".to_string());
         args.push(format!("Origin:{origin}"));
     }

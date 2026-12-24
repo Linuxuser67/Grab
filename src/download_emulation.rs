@@ -163,13 +163,8 @@ impl EmulatedClient {
     }
 
     /// Start one GET with the attempt's source headers and cookies.
-    pub(crate) fn request(&self, url: &Url, include_source_headers: bool) -> primp::RequestBuilder {
-        self.request_with(
-            self.client.get(url.as_str()),
-            url,
-            include_source_headers,
-            false,
-        )
+    pub(crate) fn request(&self, url: &Url, include_referer: bool) -> primp::RequestBuilder {
+        self.request_with(self.client.get(url.as_str()), url, include_referer, false)
     }
 
     /// Start a manifest/media GET with Origin derived from this concrete target.
@@ -177,42 +172,32 @@ impl EmulatedClient {
     pub(crate) fn request_with_origin(
         &self,
         url: &Url,
-        include_source_headers: bool,
+        include_referer: bool,
     ) -> primp::RequestBuilder {
-        self.request_with(
-            self.client.get(url.as_str()),
-            url,
-            include_source_headers,
-            include_source_headers,
-        )
+        self.request_with(self.client.get(url.as_str()), url, include_referer, true)
     }
 
     /// Start one HEAD with the attempt's source headers and cookies.
     pub(crate) fn head_request(
         &self,
         url: &Url,
-        include_source_headers: bool,
+        include_referer: bool,
     ) -> primp::RequestBuilder {
-        self.request_with(
-            self.client.head(url.as_str()),
-            url,
-            include_source_headers,
-            false,
-        )
+        self.request_with(self.client.head(url.as_str()), url, include_referer, false)
     }
 
     fn request_with(
         &self,
         mut request: primp::RequestBuilder,
         url: &Url,
-        include_source_headers: bool,
+        include_referer: bool,
         include_request_origin: bool,
     ) -> primp::RequestBuilder {
         let mut referer = None;
         for (name, value) in &self.headers {
             if name == "referer" {
                 referer = std::str::from_utf8(value).ok();
-                if !include_source_headers {
+                if !include_referer {
                     continue;
                 }
             }
@@ -291,18 +276,18 @@ impl EmulatedClient {
     /// and never exceeds `max_bytes`. The server time comes from the response
     /// Date header.
     ///
-    /// `include_source_headers` is false for the source-header-free retry:
-    /// neither Referer nor Origin is sent on that retry.
+    /// `include_referer` controls only the Referer header. Origin is still
+    /// calculated from the source page and concrete target when eligible.
     pub(crate) async fn get_bytes(
         &self,
         url: &Url,
         max_bytes: usize,
         timeout: Duration,
-        include_source_headers: bool,
+        include_referer: bool,
     ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
         // A buffered body is small, so keep a real total deadline here.
         let request = self
-            .request_with_origin(url, include_source_headers)
+            .request_with_origin(url, include_referer)
             .timeout(timeout);
         let response = self.send(request, url, timeout).await?;
         let status = response.status();
@@ -917,22 +902,11 @@ mod tests {
                 }
             }
             let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
-            assert!(
-                !request.lines().any(|line| line.starts_with("referer:")),
-                "a cross-origin retry must not re-add Referer: {request}"
-            );
-            assert!(
-                request
-                    .lines()
-                    .any(|line| line.trim() == "origin: http://source.example.test"),
-                "Origin must still be recalculated from the source page and concrete target: {request}"
-            );
             socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await
                 .expect("write retry response");
+            request
         });
 
         let url = Url::parse(&format!("http://{address}/final.m3u8")).expect("retry URL");
@@ -949,7 +923,17 @@ mod tests {
             )
             .await
             .expect("emulated cross-origin retry");
-        server.await.expect("emulated retry fixture task");
+        let request = server.await.expect("emulated retry fixture task");
+        assert!(
+            !request.lines().any(|line| line.starts_with("referer:")),
+            "a cross-origin retry must not re-add Referer: {request}"
+        );
+        assert!(
+            request
+                .lines()
+                .any(|line| line.trim() == "origin: http://source.example.test"),
+            "Origin must still be recalculated from the source page and concrete target: {request}"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

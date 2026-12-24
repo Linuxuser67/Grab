@@ -1022,7 +1022,9 @@ mod browser_referer_tests {
         let playlist_request = playlist_server.await.expect("playlist fixture task");
         let segment_request = source_server.await.expect("source fixture task");
         assert!(
-            playlist_request.lines().any(|line| line.to_ascii_lowercase() == format!("origin: http://{source_addr}")),
+            playlist_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase() == format!("origin: http://{source_addr}")),
             "cross-origin playlist request sends source Origin: {playlist_request}"
         );
         assert!(

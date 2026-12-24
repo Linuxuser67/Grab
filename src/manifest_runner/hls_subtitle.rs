@@ -1466,6 +1466,65 @@ caption.vtt
     }
 
     #[tokio::test]
+    async fn sealing_playlist_mode_keeps_the_committed_staged_playlist() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        let part_name =
+            "segment-ll-00000000000000000010-part-000000-0123456789abcdef0123456789abcdef.bin";
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        let playlist = cue_playlist(&format!(
+            "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:10\\n#EXTINF:1,\\n{part_name}\\n"
+        ));
+        sidecar
+            .append_new_segments(&playlist)
+            .await
+            .expect("switch to staged-playlist mode");
+
+        let committed_playlist =
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:1,\\nsegment.m4s\\n";
+        tokio::fs::write(directory.path().join("local.m3u8"), committed_playlist)
+            .await
+            .expect("persist the authoritative subtitle playlist");
+
+        sidecar
+            .seal()
+            .await
+            .expect("seal a playlist-mode subtitle rendition");
+        assert_eq!(
+            tokio::fs::read(directory.path().join("local.m3u8"))
+                .await
+                .expect("read the retained subtitle playlist"),
+            committed_playlist,
+            "playlist mode must preserve its authoritative committed input"
+        );
+
+        let mut restored = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore the sealed playlist-mode journal");
+        let later = cue_playlist(
+            "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:2,\\nlater.vtt\\n",
+        );
+        restored
+            .append_new_segments(&later)
+            .await
+            .expect("sealed subtitle tracks do not resume");
+        assert_eq!(
+            tokio::fs::read(directory.path().join("local.m3u8"))
+                .await
+                .expect("read the staged playlist after resume"),
+            committed_playlist,
+            "a resumed poll must not replace the retained playlist"
+        );
+        let journal = tokio::fs::read_to_string(directory.path().join("live.vtt.progress"))
+            .await
+            .expect("read the sealed journal");
+        let fields: Vec<&str> = journal.split_whitespace().collect();
+        assert_eq!(fields.first().copied(), Some("v3"));
+        assert_eq!(fields.last().copied(), Some("1"));
+    }
+
+    #[tokio::test]
     async fn non_webvtt_subtitle_segments_keep_the_staged_playlist() {
         let directory = tempfile::tempdir().expect("create live subtitle directory");
         tokio::fs::write(directory.path().join("10.bin"), b"\x00\x00\x00\x18ftypiso6")

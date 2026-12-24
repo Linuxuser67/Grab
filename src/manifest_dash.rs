@@ -6291,7 +6291,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the segment index");
         server.await.expect("index fixture task");
@@ -6458,7 +6458,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the external segment index");
         server.await.expect("external index fixture task");
@@ -6500,7 +6500,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the ranged external segment index");
         server.await.expect("ranged index fixture task");
@@ -6600,7 +6600,7 @@ mod tests {
             .expect("build local index client");
 
         let result = plan
-            .expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await;
         server.await.expect("ignored-range fixture task");
 
@@ -6628,7 +6628,7 @@ mod tests {
             .expect("build local index client");
 
         let result = plan
-            .expand_segment_indexes_within(&client, Duration::from_secs(5))
+            .expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await;
         server.await.expect("transient-status fixture task");
 
@@ -6673,7 +6673,7 @@ mod tests {
             .expect("build local index client");
 
         let result = plan
-            .expand_segment_indexes_within(&client, Duration::from_millis(100))
+            .expand_segment_indexes_within(&client, None, Duration::from_millis(100))
             .await;
 
         match result {
@@ -6764,7 +6764,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the nested segment index");
         let served = server.await.expect("nested index fixture task");
@@ -6824,7 +6824,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, Duration::from_secs(5))
+        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
             .await
             .expect("expand the nested segment index");
         let served = server.await.expect("nested index fixture task");

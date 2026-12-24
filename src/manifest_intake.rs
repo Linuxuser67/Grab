@@ -2459,9 +2459,10 @@ async fn send_manifest_request_once(
         .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))
 }
 
-/// Source-page headers stay valid only for a retry on the origin they were
-/// built for, and never after the header-free fallback shape was used.
-pub(crate) fn retry_includes_source_headers(
+/// Referer is retained only when the retry stays on the requested origin
+/// and no explicit header-free fallback has already been used. Origin is
+/// independently recalculated from the actual retry target.
+pub(crate) fn retry_includes_referer(
     requested_url: &Url,
     retry_url: &Url,
     used_source_header_fallback: bool,
@@ -2524,8 +2525,9 @@ async fn fetch_manifest_once_with_options(
         // Retry the URL that rejected us: the guarded client may have
         // followed redirects, and the emulated client follows none.
         let retry_url = response.url().clone();
-        let include_source_headers =
-            retry_includes_source_headers(requested_url, &retry_url, used_source_header_fallback);
+        let include_referer =
+            retry_includes_referer(requested_url, &retry_url, used_source_header_fallback);
+        let include_origin = !used_source_header_fallback;
         tracing::debug!(
             host = %retry_url.host_str().unwrap_or_default(),
             status = status.as_u16(),
@@ -2537,7 +2539,8 @@ async fn fetch_manifest_once_with_options(
                 &retry_url,
                 options.max_bytes,
                 deadline.remaining()?,
-                include_source_headers,
+                include_referer,
+                include_origin,
             )
             .await
         {
@@ -3453,7 +3456,7 @@ video.m3u8
     }
 
     #[test]
-    fn retry_source_headers_require_the_requested_origin() {
+    fn retry_referer_requires_the_requested_origin() {
         let requested = Url::parse("https://media.example.test/start.m3u8").expect("requested URL");
         let same_origin =
             Url::parse("https://media.example.test/final.m3u8").expect("same-origin URL");
@@ -3461,23 +3464,23 @@ video.m3u8
         let other_port =
             Url::parse("https://media.example.test:8443/final.m3u8").expect("other-port URL");
 
-        assert!(retry_includes_source_headers(
+        assert!(retry_includes_referer(
             &requested,
             &same_origin,
             false
         ));
-        assert!(!retry_includes_source_headers(
+        assert!(!retry_includes_referer(
             &requested,
             &other_host,
             false
         ));
-        assert!(!retry_includes_source_headers(
+        assert!(!retry_includes_referer(
             &requested,
             &other_port,
             false
         ));
         assert!(
-            !retry_includes_source_headers(&requested, &same_origin, true),
+            !retry_includes_referer(&requested, &same_origin, true),
             "the header-free fallback shape must not regain source headers"
         );
     }

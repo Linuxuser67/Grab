@@ -7739,7 +7739,7 @@ async fn resource_request_connect_refused_is_retryable_not_unsupported() {
 }
 
 #[tokio::test]
-async fn manifest_resource_emulated_retry_omits_source_headers_after_cross_origin_redirect() {
+async fn manifest_resource_emulated_retry_omits_referer_but_recomputes_origin_after_cross_origin_redirect() {
     use tokio::io::AsyncWriteExt as _;
 
     async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {
@@ -7853,8 +7853,22 @@ async fn manifest_resource_emulated_retry_omits_source_headers_after_cross_origi
         "source headers must not be re-added after a cross-origin redirect: {retry}"
     );
     assert!(
-        !retry.contains("origin:"),
-        "Origin must not be re-added after a cross-origin redirect: {retry}"
+        retry
+            .lines()
+            .any(|line| line.trim() == "origin: http://source.example.test"),
+        "Origin must be recalculated for the redirected target: {retry}"
+    );
+    assert!(
+        retry
+            .lines()
+            .any(|line| line.trim() == "sec-fetch-mode: cors"),
+        "the cross-origin media retry must retain CORS fetch mode: {retry}"
+    );
+    assert!(
+        retry
+            .lines()
+            .any(|line| line.trim() == "sec-fetch-site: cross-site"),
+        "the cross-origin media retry must identify its initiator as cross-site: {retry}"
     );
 }
 

@@ -173,8 +173,14 @@ impl EmulatedClient {
         &self,
         url: &Url,
         include_referer: bool,
+        include_origin: bool,
     ) -> primp::RequestBuilder {
-        self.request_with(self.client.get(url.as_str()), url, include_referer, true)
+        self.request_with(
+            self.client.get(url.as_str()),
+            url,
+            include_referer,
+            include_origin,
+        )
     }
 
     /// Start one HEAD with the attempt's source headers and cookies.
@@ -272,18 +278,20 @@ impl EmulatedClient {
     /// and never exceeds `max_bytes`. The server time comes from the response
     /// Date header.
     ///
-    /// `include_referer` controls only the Referer header. Origin is still
-    /// calculated from the source page and concrete target when eligible.
+    /// Referer and Origin have separate retry policies. A cross-origin
+    /// redirect suppresses Referer but still recalculates Origin for the target;
+    /// an explicit header-free fallback suppresses both.
     pub(crate) async fn get_bytes(
         &self,
         url: &Url,
         max_bytes: usize,
         timeout: Duration,
         include_referer: bool,
+        include_origin: bool,
     ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
         // A buffered body is small, so keep a real total deadline here.
         let request = self
-            .request_with_origin(url, include_referer)
+            .request_with_origin(url, include_referer, include_origin)
             .timeout(timeout);
         let response = self.send(request, url, timeout).await?;
         let status = response.status();
@@ -913,7 +921,7 @@ mod tests {
         let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
         client
             .send(
-                client.request_with_origin(&url, false),
+                client.request_with_origin(&url, false, true),
                 &url,
                 Duration::from_secs(5),
             )
@@ -991,7 +999,7 @@ mod tests {
         let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
         client
             .send(
-                client.request_with_origin(&url, true),
+                client.request_with_origin(&url, true, true),
                 &url,
                 Duration::from_secs(5),
             )

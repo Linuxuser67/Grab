@@ -6176,11 +6176,13 @@ async fn send_manifest_resource_request(
         failure_message,
     )
     .await?;
+    let mut used_source_header_fallback = false;
     let response = match response.status() {
         reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS => {
             match clients.without_source_headers {
                 Some(retry_client) => {
                     drop(response);
+                    used_source_header_fallback = true;
                     tracing::debug!(
                         resource = description,
                         "retrying rejected manifest resource without source-page headers"
@@ -6211,17 +6213,19 @@ async fn send_manifest_resource_request(
             "retrying rejected manifest resource with a browser fingerprint"
         );
         let rejected_url = response.url().clone();
-        let include_source_headers = crate::manifest_intake::retry_includes_source_headers(
+        let include_referer = crate::manifest_intake::retry_includes_referer(
             &resource.url,
             &rejected_url,
-            clients.without_source_headers.is_some(),
+            used_source_header_fallback,
         );
+        let include_origin = !used_source_header_fallback;
         match send_emulated_resource_request(
             emulated,
             resource,
             &rejected_url,
             description,
-            include_source_headers,
+            include_referer,
+            include_origin,
         )
         .await
         {
@@ -6252,11 +6256,12 @@ async fn send_emulated_resource_request(
     resource: &Resource,
     url: &Url,
     description: &str,
-    include_source_headers: bool,
+    include_referer: bool,
+    include_origin: bool,
 ) -> Result<primp::Response, ManifestRunError> {
     // Retry the URL that rejected us: the guarded client may have followed
     // redirects before the 403, and the emulated client follows none.
-    let mut request = emulated.request_with_origin(url, include_source_headers);
+    let mut request = emulated.request_with_origin(url, include_referer, include_origin);
     if let Some(range) = resource.range {
         request = request.header(
             primp::header::RANGE,

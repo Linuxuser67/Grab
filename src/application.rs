@@ -56,57 +56,117 @@ enum TorrentFetchError {
     TooLarge,
 }
 
-/// Fetch a remote .torrent's bytes with a streaming size cap. Separated from
-/// the toast/picker plumbing so the timeout and the cap are unit-testable.
+/// Remote torrent files are small; refuse absurd payloads before buffering them.
+const MAX_TORRENT_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Read a response body under the original torrent-fetch deadline and size cap.
+async fn read_torrent_response_body<S, B, E>(
+    mut stream: S,
+    content_length: Option<u64>,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, TorrentFetchError>
+where
+    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
+    use futures_util::StreamExt as _;
+
+    if content_length.is_some_and(|length| length > MAX_TORRENT_BYTES) {
+        return Err(TorrentFetchError::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    loop {
+        let next = tokio::time::timeout_at(deadline, stream.next())
+            .await
+            .map_err(|_| TorrentFetchError::TimedOut)?;
+        let Some(chunk) = next else {
+            break;
+        };
+        let chunk = chunk.map_err(|error| TorrentFetchError::Failed(error.to_string()))?;
+        let chunk = chunk.as_ref();
+        if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_TORRENT_BYTES {
+            return Err(TorrentFetchError::TooLarge);
+        }
+        bytes.extend_from_slice(chunk);
+    }
+    Ok(bytes)
+}
+
+/// Fetch a remote .torrent with one optional browser-emulated retry for 403/429.
 async fn fetch_remote_torrent_bytes(
     guarded_client: &crate::download_net::GuardedClient,
     headers: reqwest::header::HeaderMap,
     url: &str,
     timeout: std::time::Duration,
 ) -> Result<Vec<u8>, TorrentFetchError> {
-    // .torrent files are tiny; refuse absurd payloads before buffering them.
-    const MAX_TORRENT_BYTES: u64 = 10 * 1024 * 1024;
-    let failed = |e: reqwest::Error| {
-        if e.is_timeout() {
+    fetch_remote_torrent_bytes_with_emulated(guarded_client, headers, url, timeout, None).await
+}
+
+/// Fetch a remote .torrent with one optional browser-emulated retry for 403/429.
+async fn fetch_remote_torrent_bytes_with_emulated(
+    guarded_client: &crate::download_net::GuardedClient,
+    headers: reqwest::header::HeaderMap,
+    url: &str,
+    timeout: std::time::Duration,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
+) -> Result<Vec<u8>, TorrentFetchError> {
+    let failed = |error: reqwest::Error| {
+        if error.is_timeout() {
             TorrentFetchError::TimedOut
         } else {
-            TorrentFetchError::Failed(e.to_string())
+            TorrentFetchError::Failed(error.without_url().to_string())
         }
     };
-    let started = std::time::Instant::now();
+    let deadline = tokio::time::Instant::now() + timeout;
     let request = guarded_client
         .get(url)
         .headers(headers)
         .build()
         .map_err(failed)?;
-    let resp = tokio::time::timeout(timeout, guarded_client.execute(request))
+    let response = tokio::time::timeout_at(deadline, guarded_client.execute(request))
         .await
         .map_err(|_| TorrentFetchError::TimedOut)?
         .map_err(TorrentFetchError::Failed)?;
-    let resp = resp.error_for_status().map_err(failed)?;
-    // Enforce both the response-size cap and one end-to-end deadline
-    // while streaming: content_length is advisory, and the body can stall
-    // after headers have already arrived.
-    let mut bytes = Vec::new();
+
+    if matches!(
+        response.status(),
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+    ) && let Some(emulated) = emulated
     {
-        use futures_util::StreamExt as _;
-        let mut stream = resp.bytes_stream();
-        let body_deadline = tokio::time::Instant::now() + timeout.saturating_sub(started.elapsed());
-        loop {
-            let next = tokio::time::timeout_at(body_deadline, stream.next())
-                .await
-                .map_err(|_| TorrentFetchError::TimedOut)?;
-            let Some(chunk) = next else {
-                break;
-            };
-            let chunk = chunk.map_err(failed)?;
-            if (bytes.len() as u64) + (chunk.len() as u64) > MAX_TORRENT_BYTES {
-                return Err(TorrentFetchError::TooLarge);
-            }
-            bytes.extend_from_slice(&chunk);
+        // The guarded client has already checked redirects and DNS. Retry only
+        // its final rejected URL; a cross-origin redirect drops source context.
+        let requested_url = url::Url::parse(url)
+            .map_err(|error| TorrentFetchError::Failed(error.to_string()))?;
+        let rejected_url = response.url().clone();
+        let include_source_headers = requested_url.origin() == rejected_url.origin();
+        drop(response);
+
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(TorrentFetchError::TimedOut);
         }
+        let request = emulated.request(&rejected_url, include_source_headers);
+        let response = tokio::time::timeout_at(
+            deadline,
+            emulated.send(request, &rejected_url, remaining),
+        )
+        .await
+        .map_err(|_| TorrentFetchError::TimedOut)?
+        .map_err(TorrentFetchError::Failed)?;
+        if !response.status().is_success() {
+            return Err(TorrentFetchError::Failed(format!(
+                "The .torrent retry returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
+        let content_length = response.content_length();
+        return read_torrent_response_body(response.bytes_stream(), content_length, deadline).await;
     }
-    Ok(bytes)
+
+    let response = response.error_for_status().map_err(failed)?;
+    let content_length = response.content_length();
+    read_torrent_response_body(response.bytes_stream(), content_length, deadline).await
 }
 
 /// Fetch a remote .torrent URL and run it through the torrent intake, mirroring
@@ -118,6 +178,7 @@ async fn intake_remote_torrent(
     add_card: crate::inline_add::AddCard,
     guarded_client: crate::download_net::GuardedClient,
     headers: reqwest::header::HeaderMap,
+    emulated: Option<crate::download_emulation::EmulatedClient>,
     url: String,
     file_name: String,
 ) -> Routed {
@@ -127,11 +188,12 @@ async fn intake_remote_torrent(
     let fetch_url = url.clone();
     let fetch_guarded_client = guarded_client.clone();
     let fetch = crate::runtime::tokio_rt().spawn(async move {
-        fetch_remote_torrent_bytes(
+        fetch_remote_torrent_bytes_with_emulated(
             &fetch_guarded_client,
             headers,
             &fetch_url,
             TORRENT_FETCH_TIMEOUT,
+            emulated.as_ref(),
         )
         .await
     });
@@ -400,13 +462,18 @@ async fn route_open_uri(
                     return Routed::Failed;
                 }
             };
-        let headers =
-            crate::download_net::source_referer_headers(handoff.referer.as_deref().map(|source| {
-                crate::referrer::RefererContext {
-                    source,
-                    target: uri.as_str(),
-                }
-            }));
+        let referer_context = handoff.referer.as_deref().map(|source| {
+            crate::referrer::RefererContext {
+                source,
+                target: uri.as_str(),
+            }
+        });
+        let headers = crate::download_net::source_referer_headers(referer_context);
+        let emulated = crate::download_emulation::EmulatedClient::new_referer_only(
+            proxy.as_ref(),
+            None,
+            referer_context,
+        );
         let guarded_client = match crate::download_net::http_client_and_policy_for_manual_redirects(
             proxy.as_ref(),
             uri.as_str(),
@@ -426,6 +493,7 @@ async fn route_open_uri(
             add_card,
             guarded_client,
             headers,
+            emulated,
             url,
             file_name,
         )
@@ -1903,6 +1971,72 @@ mod tests {
         )
         .await;
         assert_eq!(out, Ok(b"tiny".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn torrent_fetch_retries_forbidden_with_referer_only_emulation() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind torrent retry fixture");
+        let address = listener.local_addr().expect("torrent fixture address");
+        let server = tokio::spawn(async move {
+            for (status, body) in [("403 Forbidden", Vec::new()), ("200 OK", b"tiny".to_vec())] {
+                let (mut socket, _) = listener.accept().await.expect("accept torrent request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let read = socket.read(&mut chunk).await.expect("read torrent request");
+                    assert_ne!(read, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                if status == "200 OK" {
+                    assert!(request.contains("referer: http://source.example.test/"));
+                    assert!(
+                        !request.contains("origin:"),
+                        "plain .torrent retry must not send Origin: {request}"
+                    );
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write torrent response");
+                socket.write_all(&body).await.expect("write torrent body");
+            }
+        });
+
+        let url = format!("http://{address}/source.torrent");
+        let context = crate::referrer::RefererContext {
+            source: "http://source.example.test/watch",
+            target: &url,
+        };
+        let headers = crate::download_net::source_referer_headers(Some(context));
+        let emulated =
+            crate::download_emulation::EmulatedClient::new_referer_only(None, None, Some(context))
+                .expect("build referer-only torrent retry client");
+        let result = fetch_remote_torrent_bytes_with_emulated(
+            &test_guarded_client(&url),
+            headers,
+            &url,
+            std::time::Duration::from_secs(5),
+            Some(&emulated),
+        )
+        .await;
+        if result.is_err() {
+            server.abort();
+        } else {
+            server.await.expect("both torrent requests served");
+        }
+        assert_eq!(result, Ok(b"tiny".to_vec()));
     }
 
     #[tokio::test]

@@ -61,7 +61,7 @@ impl EmulatedClient {
             jar,
             referer_context,
             include_origin,
-            EmulatedResolver,
+            EmulatedResolver::default().with_configured_proxy(proxy),
         )
     }
 
@@ -140,7 +140,13 @@ impl EmulatedClient {
         proxy: Option<&crate::net_types::ResolvedProxy>,
         resolver: EmulatedResolver,
     ) -> Option<Self> {
-        Self::new_with_origin_and_resolver(proxy, None, None, false, resolver)
+        Self::new_with_origin_and_resolver(
+            proxy,
+            None,
+            None,
+            false,
+            resolver.with_configured_proxy(proxy),
+        )
     }
 
     /// Whether the attempt's proxy handles this URL. A proxy resolves the
@@ -361,6 +367,8 @@ fn site_of(host: &str) -> &str {
 /// private-address filter as the guarded reqwest resolvers.
 #[derive(Clone, Default)]
 struct EmulatedResolver {
+    /// Only the exact configured proxy hostname may resolve to private space.
+    proxy_hosts: Arc<std::collections::HashSet<String>>,
     #[cfg(test)]
     dns_overrides: Arc<std::collections::HashMap<String, Vec<std::net::SocketAddr>>>,
     #[cfg(test)]
@@ -368,6 +376,21 @@ struct EmulatedResolver {
 }
 
 impl EmulatedResolver {
+    fn with_configured_proxy(
+        mut self,
+        proxy: Option<&crate::net_types::ResolvedProxy>,
+    ) -> Self {
+        if let Some(host) = proxy
+            .and_then(|resolved| Url::parse(&resolved.cli_url).ok())
+            .and_then(|url| url.host_str().map(|host| host.trim_end_matches('.').to_ascii_lowercase()))
+        {
+            let mut hosts = (*self.proxy_hosts).clone();
+            hosts.insert(host);
+            self.proxy_hosts = Arc::new(hosts);
+        }
+        self
+    }
+
     #[cfg(test)]
     fn with_dns_override(
         host: &str,
@@ -380,6 +403,7 @@ impl EmulatedResolver {
                 addresses,
             )])),
             resolution_hits: Arc::clone(&resolution_hits),
+            ..Self::default()
         };
         (resolver, resolution_hits)
     }
@@ -388,6 +412,7 @@ impl EmulatedResolver {
 impl primp::dns::Resolve for EmulatedResolver {
     fn resolve(&self, name: primp::dns::Name) -> primp::dns::Resolving {
         let host = name.as_str().to_owned();
+        let proxy_hosts = Arc::clone(&self.proxy_hosts);
         #[cfg(test)]
         let override_addrs = {
             let addrs = self.dns_overrides.get(&host.to_ascii_lowercase()).cloned();
@@ -402,7 +427,10 @@ impl primp::dns::Resolve for EmulatedResolver {
         let override_addrs: Option<Vec<std::net::SocketAddr>> = None;
 
         Box::pin(async move {
-            let public_only = !crate::download_net::is_local_or_private_host(&host);
+            let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
+            let is_configured_proxy = proxy_hosts.contains(&normalized_host);
+            let public_only =
+                !is_configured_proxy && !crate::download_net::is_local_or_private_host(&host);
             let addrs = match override_addrs {
                 Some(addresses) => {
                     crate::download_net::filter_public_addresses(&host, public_only, addresses)

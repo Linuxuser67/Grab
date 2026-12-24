@@ -556,12 +556,14 @@ mod tests {
                 let count = socket.read(&mut chunk).await.expect("read proxy request");
                 assert_ne!(count, 0, "proxy request ended before HTTP headers");
                 request.extend_from_slice(&chunk[..count]);
-                if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
                     break;
                 }
             }
             socket
-                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nok")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                )
                 .await
                 .expect("write proxy response");
         });
@@ -637,12 +639,12 @@ mod tests {
                 let count = socket.read(&mut chunk).await.expect("read proxy request");
                 assert_ne!(count, 0, "proxy request ended before HTTP headers");
                 request.extend_from_slice(&chunk[..count]);
-                if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
                     break;
                 }
             }
             socket
-                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nok")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .await
                 .expect("write proxy response");
         });

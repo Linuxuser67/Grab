@@ -2546,9 +2546,11 @@ async fn fetch_manifest_once_with_options(
                         status = emulated_status.as_u16(),
                         "browser-fingerprint retry was rejected too"
                     );
+                    return Err(manifest_status_error(status, options.mode));
                 }
                 Err(error) => {
                     tracing::debug!(error = %error, "browser-fingerprint retry failed");
+                    return Err(manifest_status_error(status, options.mode));
                 }
             }
         }

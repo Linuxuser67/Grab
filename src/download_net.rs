@@ -1631,10 +1631,6 @@ pub(crate) struct PublicDnsHosts {
 
 pub(crate) type PublicDnsPolicy = Arc<Mutex<PublicDnsHosts>>;
 
-/// A manual-redirect HTTP client paired with the DNS policy used by its resolver.
-/// Keeping both values together prevents callers from executing requests with
-/// a policy belonging to another download attempt.
-#[derive(Clone)]
 /// Error returned by a guarded HTTP request: retryable transport failure or policy refusal.
 #[derive(Debug)]
 pub(crate) enum GuardedRequestError {
@@ -1660,6 +1656,10 @@ impl std::error::Error for GuardedRequestError {
     }
 }
 
+/// A manual-redirect HTTP client paired with the DNS policy used by its resolver.
+/// Keeping both values together prevents callers from executing requests with
+/// a policy belonging to another download attempt.
+#[derive(Clone)]
 pub(crate) struct GuardedClient {
     client: reqwest::Client,
     hosts: PublicDnsPolicy,

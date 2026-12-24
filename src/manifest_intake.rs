@@ -5468,8 +5468,8 @@ video.m3u8
 
     #[tokio::test(flavor = "current_thread")]
     async fn guarded_manifest_transport_failure_remains_retryable() {
-        let listener =
-            std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve a local port");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .expect("reserve a local port");
         let port = listener.local_addr().expect("read reserved port").port();
         drop(listener);
         let url = Url::parse(&format!(
@@ -5480,14 +5480,9 @@ video.m3u8
             source: "http://player.example.test/watch",
             target: url.as_str(),
         };
-        let clients = build_manifest_attempt_clients(
-            None,
-            None,
-            None,
-            Some(referer_context),
-            url.as_str(),
-        )
-        .expect("build guarded manifest clients");
+        let clients =
+            build_manifest_attempt_clients(None, None, None, Some(referer_context), url.as_str())
+                .expect("build guarded manifest clients");
         let result = fetch_manifest_with_options(
             &clients.primary,
             clients.without_source_headers.as_ref(),

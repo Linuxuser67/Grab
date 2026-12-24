@@ -905,7 +905,7 @@ mod browser_referer_tests {
         assert!(
             second_request
                 .lines()
-                .any(|line| line.to_ascii_lowercase() == format!("origin: http://{first_addr}\r")),
+                .any(|line| line.eq_ignore_ascii_case(&format!("origin: http://{first_addr}"))),
             "cross-origin redirect recalculates Origin from source page: {second_request}"
         );
     }

@@ -183,7 +183,7 @@ impl EmulatedClient {
             self.client.get(url.as_str()),
             url,
             include_source_headers,
-            true,
+            include_source_headers,
         )
     }
 
@@ -292,8 +292,7 @@ impl EmulatedClient {
     /// Date header.
     ///
     /// `include_source_headers` is false for the source-header-free retry:
-    /// Referer is omitted, but manifest-specific Origin still uses the original
-    /// initiator and this concrete request URL.
+    /// neither Referer nor Origin is sent on that retry.
     pub(crate) async fn get_bytes(
         &self,
         url: &Url,

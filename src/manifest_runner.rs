@@ -6202,7 +6202,11 @@ async fn send_manifest_resource_request(
             "retrying rejected manifest resource with a browser fingerprint"
         );
         let rejected_url = response.url().clone();
-        let include_source_headers = clients.without_source_headers.is_none();
+        let include_source_headers = crate::manifest_intake::retry_includes_source_headers(
+            &resource.url,
+            &rejected_url,
+            clients.without_source_headers.is_some(),
+        );
         match send_emulated_resource_request(
             emulated,
             resource,

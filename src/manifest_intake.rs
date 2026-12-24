@@ -631,8 +631,8 @@ pub(crate) struct ManifestOriginContext {
 
 impl ManifestOriginContext {
     /// Execute one manifest-originated request with Origin recomputed for its
-    /// concrete URL and every redirect hop. The fallback omits Referer but
-    /// retains the original page solely as the Origin initiator.
+    /// concrete URL and every redirect hop. An explicit header-free retry
+    /// omits both Referer and Origin; the redirect fallback keeps per-hop Origin.
     pub(crate) async fn execute_request(
         &self,
         request: reqwest::Request,
@@ -650,7 +650,7 @@ impl ManifestOriginContext {
             self.without_source_headers
                 .as_ref()
                 .unwrap_or(&self.primary)
-                .execute_with_source_origin(request, self.source_page.as_deref())
+                .execute(request)
                 .await
         }
     }
@@ -2439,12 +2439,12 @@ async fn send_manifest_request_once(
 
 /// Source-page headers stay valid only for a retry on the origin they were
 /// built for, and never after the header-free fallback shape was used.
-fn retry_includes_source_headers(
-    _requested_url: &Url,
-    _retry_url: &Url,
+pub(crate) fn retry_includes_source_headers(
+    requested_url: &Url,
+    retry_url: &Url,
     used_source_header_fallback: bool,
 ) -> bool {
-    !used_source_header_fallback
+    !used_source_header_fallback && requested_url.origin() == retry_url.origin()
 }
 
 async fn fetch_manifest_once_with_options(

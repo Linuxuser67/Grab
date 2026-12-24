@@ -6958,6 +6958,7 @@ async fn static_hls_resource_fallback_403_is_not_retried_again() {
         &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
+        clients.origin_context.as_ref(),
         &root,
         false,
         4104,
@@ -6984,6 +6985,7 @@ async fn run_referer_sensitive_static_hls_transfer(
     tracks: &mut Tracks,
     primary: &reqwest::Client,
     resource_retry_client: Option<&reqwest::Client>,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     root: &TempRoot,
     destination_parts: bool,
     item_id: u64,
@@ -7027,7 +7029,7 @@ async fn run_referer_sensitive_static_hls_transfer(
         mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
         abort: &mut abort,
         emulated: None,
-        origin_context: None,
+        origin_context,
     })
     .await
 }
@@ -7084,6 +7086,7 @@ async fn static_hls_resource_retries_403_without_source_headers() {
         &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
+        clients.origin_context.as_ref(),
         &root,
         false,
         4101,
@@ -7151,6 +7154,7 @@ async fn static_hls_subtitle_fetch_failure_does_not_fail_video_download() {
         &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
+        clients.origin_context.as_ref(),
         &root,
         false,
         4105,
@@ -7199,6 +7203,7 @@ async fn ordered_hls_fragment_retries_403_without_source_headers() {
         &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
+        clients.origin_context.as_ref(),
         &root,
         true,
         4102,
@@ -7864,7 +7869,7 @@ async fn static_hls_resource_403_without_source_headers_is_not_retried() {
         .expect("build headerless fixture client");
 
     let result =
-        run_referer_sensitive_static_hls_transfer(&mut tracks, &primary, None, &root, false, 4103)
+        run_referer_sensitive_static_hls_transfer(&mut tracks, &primary, None, None, &root, false, 4103)
             .await;
     let requests = tokio::time::timeout(Duration::from_secs(3), server)
         .await

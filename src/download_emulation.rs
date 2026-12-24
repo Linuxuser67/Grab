@@ -22,6 +22,78 @@ const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV158;
 /// callers' own deadlines still bound stalls and totals.
 const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// Source-header policy for one browser-emulated retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetryHeaderPolicy {
+    /// Media/manifest subresources use CORS fetch metadata and may carry Origin.
+    MediaSubresource,
+    /// Top-level file/torrent fetches may retain Referer but never synthesize Origin.
+    RefererOnly,
+    /// Direct-file retries deliberately omit both source-page headers.
+    Headerless,
+}
+
+/// Why an eligible request could not be retried within its original deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetryPlanError {
+    DeadlineExpired,
+}
+
+/// One retry decision, tied to the original request deadline and final rejected URL.
+#[derive(Clone, Debug)]
+pub(crate) struct EmulatedRetryPlan {
+    pub(crate) url: Url,
+    pub(crate) deadline: tokio::time::Instant,
+    pub(crate) remaining: Duration,
+    pub(crate) include_referer: bool,
+    pub(crate) include_origin: bool,
+}
+
+/// Decide whether a rejected request gets one browser-emulated retry.
+///
+/// The final rejected URL is used because the guarded client may already have
+/// followed redirects. Referer is retained only for a same-origin final target
+/// and only before a header-free fallback. Media Origin is recalculated by the
+/// request builder for the final target; navigation and headerless retries omit it.
+pub(crate) fn plan_emulated_retry(
+    status: reqwest::StatusCode,
+    requested_url: &Url,
+    rejected_url: &Url,
+    deadline: tokio::time::Instant,
+    used_source_header_fallback: bool,
+    header_policy: RetryHeaderPolicy,
+) -> Result<Option<EmulatedRetryPlan>, RetryPlanError> {
+    if !matches!(
+        status,
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+    ) {
+        return Ok(None);
+    }
+
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(RetryPlanError::DeadlineExpired);
+    }
+
+    let same_origin = requested_url.origin() == rejected_url.origin();
+    let (include_referer, include_origin) = match header_policy {
+        RetryHeaderPolicy::MediaSubresource => (
+            !used_source_header_fallback && same_origin,
+            !used_source_header_fallback,
+        ),
+        RetryHeaderPolicy::RefererOnly => (!used_source_header_fallback && same_origin, false),
+        RetryHeaderPolicy::Headerless => (false, false),
+    };
+
+    Ok(Some(EmulatedRetryPlan {
+        url: rejected_url.clone(),
+        deadline,
+        remaining,
+        include_referer,
+        include_origin,
+    }))
+}
+
 /// Fetch metadata differs between media subresources and top-level downloads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EmulatedRequestKind {
@@ -222,6 +294,21 @@ impl EmulatedClient {
     /// Start one HEAD with the attempt's source headers and cookies.
     pub(crate) fn head_request(&self, url: &Url, include_referer: bool) -> primp::RequestBuilder {
         self.request_with(self.client.head(url.as_str()), url, include_referer, false)
+    }
+
+    /// Start a media HEAD with independent Referer and Origin policies.
+    pub(crate) fn head_request_with_origin(
+        &self,
+        url: &Url,
+        include_referer: bool,
+        include_origin: bool,
+    ) -> primp::RequestBuilder {
+        self.request_with(
+            self.client.head(url.as_str()),
+            url,
+            include_referer,
+            include_origin,
+        )
     }
 
     fn request_with(
@@ -1182,6 +1269,197 @@ mod navigation_tests {
         assert!(
             !client.include_origin,
             "navigation clients must not synthesize Origin"
+        );
+    }
+}
+
+#[cfg(test)]
+mod retry_plan_tests {
+    use super::*;
+
+    fn urls() -> (Url, Url, Url) {
+        (
+            Url::parse("https://media.example.test/start.m3u8").expect("requested URL"),
+            Url::parse("https://media.example.test/final.m3u8").expect("same-origin URL"),
+            Url::parse("https://cdn.example.test/final.m3u8").expect("cross-origin URL"),
+        )
+    }
+
+    #[test]
+    fn retry_plan_only_accepts_forbidden_and_rate_limited_statuses() {
+        let (requested, rejected, _) = urls();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        for status in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+        ] {
+            assert!(
+                matches!(
+                    plan_emulated_retry(
+                        status,
+                        &requested,
+                        &rejected,
+                        deadline,
+                        false,
+                        RetryHeaderPolicy::MediaSubresource,
+                    ),
+                    Ok(Some(_))
+                ),
+                "status {status} should allow one browser retry"
+            );
+        }
+        for status in [
+            reqwest::StatusCode::OK,
+            reqwest::StatusCode::NOT_FOUND,
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        ] {
+            assert!(
+                matches!(
+                    plan_emulated_retry(
+                        status,
+                        &requested,
+                        &rejected,
+                        deadline,
+                        false,
+                        RetryHeaderPolicy::MediaSubresource,
+                    ),
+                    Ok(None)
+                ),
+                "status {status} must not create a browser retry plan"
+            );
+        }
+    }
+
+    #[test]
+    fn media_retry_plan_recalculates_origin_for_the_final_target() {
+        let (requested, same_origin, cross_origin) = urls();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+        let same = plan_emulated_retry(
+            reqwest::StatusCode::FORBIDDEN,
+            &requested,
+            &same_origin,
+            deadline,
+            false,
+            RetryHeaderPolicy::MediaSubresource,
+        )
+        .expect("retry deadline is valid")
+        .expect("same-origin retry plan");
+        assert_eq!(same.url, same_origin);
+        assert!(same.include_referer);
+        assert!(same.include_origin);
+        assert!(!same.remaining.is_zero());
+
+        let cross = plan_emulated_retry(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            &requested,
+            &cross_origin,
+            deadline,
+            false,
+            RetryHeaderPolicy::MediaSubresource,
+        )
+        .expect("retry deadline is valid")
+        .expect("cross-origin retry plan");
+        assert_eq!(cross.url, cross_origin);
+        assert!(!cross.include_referer);
+        assert!(cross.include_origin);
+        assert!(!cross.remaining.is_zero());
+    }
+
+    #[test]
+    fn media_retry_plan_does_not_restore_headers_after_header_free_fallback() {
+        let (requested, same_origin, _) = urls();
+        let plan = plan_emulated_retry(
+            reqwest::StatusCode::FORBIDDEN,
+            &requested,
+            &same_origin,
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            true,
+            RetryHeaderPolicy::MediaSubresource,
+        )
+        .expect("retry deadline is valid")
+        .expect("header-free retry plan");
+        assert!(!plan.include_referer);
+        assert!(!plan.include_origin);
+    }
+
+    #[test]
+    fn referer_only_retry_plan_never_adds_origin() {
+        let (requested, same_origin, cross_origin) = urls();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let same = plan_emulated_retry(
+            reqwest::StatusCode::FORBIDDEN,
+            &requested,
+            &same_origin,
+            deadline,
+            false,
+            RetryHeaderPolicy::RefererOnly,
+        )
+        .expect("retry deadline is valid")
+        .expect("same-origin referer-only plan");
+        assert!(same.include_referer);
+        assert!(!same.include_origin);
+
+        let cross = plan_emulated_retry(
+            reqwest::StatusCode::FORBIDDEN,
+            &requested,
+            &cross_origin,
+            deadline,
+            false,
+            RetryHeaderPolicy::RefererOnly,
+        )
+        .expect("retry deadline is valid")
+        .expect("cross-origin referer-only plan");
+        assert!(!cross.include_referer);
+        assert!(!cross.include_origin);
+
+        let fallback = plan_emulated_retry(
+            reqwest::StatusCode::FORBIDDEN,
+            &requested,
+            &same_origin,
+            deadline,
+            true,
+            RetryHeaderPolicy::RefererOnly,
+        )
+        .expect("retry deadline is valid")
+        .expect("referer-only fallback retry plan");
+        assert!(!fallback.include_referer);
+        assert!(!fallback.include_origin);
+    }
+
+    #[test]
+    fn headerless_retry_plan_never_replays_source_headers() {
+        let (requested, same_origin, _) = urls();
+        let plan = plan_emulated_retry(
+            reqwest::StatusCode::FORBIDDEN,
+            &requested,
+            &same_origin,
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            false,
+            RetryHeaderPolicy::Headerless,
+        )
+        .expect("retry deadline is valid")
+        .expect("headerless retry plan");
+        assert!(!plan.include_referer);
+        assert!(!plan.include_origin);
+    }
+
+    #[test]
+    fn retry_plan_rejects_an_expired_deadline() {
+        let (requested, rejected, _) = urls();
+        assert!(
+            matches!(
+                plan_emulated_retry(
+                    reqwest::StatusCode::FORBIDDEN,
+                    &requested,
+                    &rejected,
+                    tokio::time::Instant::now(),
+                    false,
+                    RetryHeaderPolicy::MediaSubresource,
+                ),
+                Err(RetryPlanError::DeadlineExpired)
+            ),
+            "no retry may start after its original deadline"
         );
     }
 }

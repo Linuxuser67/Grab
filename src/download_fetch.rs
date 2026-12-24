@@ -2388,8 +2388,11 @@ async fn execute_with_timeout(
     timeout: Duration,
 ) -> Result<DirectResponse, String> {
     let built = req.build().map_err(|e| e.to_string())?;
+    let requested_url = built.url().clone();
     let retry = DirectRetry::from_request(&built);
-    let response = match tokio::time::timeout(timeout, ctx.guarded_client.execute(built)).await {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let response = match tokio::time::timeout_at(deadline, ctx.guarded_client.execute(built)).await
+    {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             return Err(match error {
@@ -2406,38 +2409,46 @@ async fn execute_with_timeout(
         }
         Err(_) => return Err(gettext("Connection timed out")),
     };
-    if matches!(
-        response.status(),
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) && let Some(emulated) = ctx.emulated.as_ref()
-        && let Some(mut retry) = retry
-    {
-        // The guarded client follows redirects, so the 403 may come from a
-        // different origin than the one we asked for; retry the URL that
-        // actually rejected us (it already passed the redirect policy).
-        // The retry sends no source-page headers at all (see the doc comment).
-        retry.url = response.url().clone();
-        tracing::debug!(
-            url = %retry.url,
-            "retrying rejected direct request with a browser fingerprint"
-        );
-        match retry.send(emulated, timeout).await {
-            Ok(emulated_response)
-                if emulated_response.status().is_success()
-                    || is_retryable_direct_status(emulated_response.status()) =>
+    if let (Some(emulated), Some(mut retry)) = (ctx.emulated.as_ref(), retry) {
+        let plan = crate::download_emulation::plan_emulated_retry(
+            response.status(),
+            &requested_url,
+            response.url(),
+            deadline,
+            false,
+            crate::download_emulation::RetryHeaderPolicy::Headerless,
+        )
+        .map_err(|_| gettext("Connection timed out"))?;
+        if let Some(plan) = plan {
+            // The guarded client follows redirects, so retry the final URL that
+            // actually rejected the request. Direct-file retries stay headerless.
+            retry.url = plan.url;
+            tracing::debug!(
+                url = %retry.url,
+                "retrying rejected direct request with a browser fingerprint"
+            );
+            match tokio::time::timeout_at(plan.deadline, retry.send(emulated, plan.remaining)).await
             {
-                return Ok(DirectResponse::Emulated(emulated_response));
-            }
-            Ok(emulated_response) => {
-                // Never replace the guarded attempt's response with a worse
-                // one: the emulated client does not follow redirects.
-                tracing::debug!(
-                    status = emulated_response.status().as_u16(),
-                    "browser-fingerprint direct retry was rejected too"
-                );
-            }
-            Err(error) => {
-                tracing::debug!(error = %error, "browser-fingerprint direct retry failed");
+                Ok(Ok(emulated_response))
+                    if emulated_response.status().is_success()
+                        || is_retryable_direct_status(emulated_response.status()) =>
+                {
+                    return Ok(DirectResponse::Emulated(emulated_response));
+                }
+                Ok(Ok(emulated_response)) => {
+                    // Never replace the guarded attempt's response with a worse
+                    // one: the emulated client does not follow redirects.
+                    tracing::debug!(
+                        status = emulated_response.status().as_u16(),
+                        "browser-fingerprint direct retry was rejected too"
+                    );
+                }
+                Ok(Err(error)) => {
+                    tracing::debug!(error = %error, "browser-fingerprint direct retry failed");
+                }
+                Err(_) => {
+                    tracing::debug!("browser-fingerprint direct retry timed out");
+                }
             }
         }
     }

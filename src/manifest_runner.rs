@@ -6041,20 +6041,32 @@ impl<'a> ResourceByteReservation<'a> {
     }
 }
 
+/// One bounded manifest-resource request attempt.
+struct ManifestResourceRequestContext<'a> {
+    client: &'a reqwest::Client,
+    origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
+    include_source_headers: bool,
+    deadline: tokio::time::Instant,
+}
+
 /// Send one manifest-resource request with the existing timeout and safe error text.
 async fn send_manifest_resource_request_once(
-    client: &reqwest::Client,
-    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
-    include_source_headers: bool,
+    context: ManifestResourceRequestContext<'_>,
     resource: &Resource,
     description: &'static str,
     timeout_message: &'static str,
     failure_message: &'static str,
 ) -> Result<reqwest::Response, ManifestRunError> {
+    let ManifestResourceRequestContext {
+        client,
+        origin_context,
+        include_source_headers,
+        deadline,
+    } = context;
     let request = build_resource_request(client, resource, description)?
         .build()
         .map_err(|error| ManifestRunError::Unsupported(format!("{failure_message}: {error}")))?;
-    let response = tokio::time::timeout(RESOURCE_IDLE_TIMEOUT, async {
+    let response = tokio::time::timeout_at(deadline, async {
         if let Some(context) = origin_context {
             let response = if include_source_headers {
                 context.execute_request(request, true).await
@@ -6166,66 +6178,78 @@ async fn send_manifest_resource_request(
     timeout_message: &'static str,
     failure_message: &'static str,
 ) -> Result<ManifestResourceResponse, ManifestRunError> {
+    let deadline = tokio::time::Instant::now() + RESOURCE_IDLE_TIMEOUT;
     let response = send_manifest_resource_request_once(
-        clients.primary,
-        clients.origin_context,
-        true,
+        ManifestResourceRequestContext {
+            client: clients.primary,
+            origin_context: clients.origin_context,
+            include_source_headers: true,
+            deadline,
+        },
         resource,
         description,
         timeout_message,
         failure_message,
     )
     .await?;
-    let mut used_source_header_fallback = false;
-    let response = match response.status() {
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS => {
-            match clients.without_source_headers {
-                Some(retry_client) => {
-                    drop(response);
-                    used_source_header_fallback = true;
-                    tracing::debug!(
-                        resource = description,
-                        "retrying rejected manifest resource without source-page headers"
-                    );
-                    send_manifest_resource_request_once(
-                        retry_client,
-                        clients.origin_context,
-                        false,
-                        resource,
-                        description,
-                        timeout_message,
-                        failure_message,
-                    )
-                    .await?
-                }
-                None => response,
-            }
-        }
-        _ => return Ok(ManifestResourceResponse::Reqwest(response)),
-    };
-    if matches!(
+
+    // Use the shared planner for eligibility, URL selection, and the original deadline.
+    let initial_plan = crate::download_emulation::plan_emulated_retry(
         response.status(),
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) && let Some(emulated) = clients.emulated
+        &resource.url,
+        response.url(),
+        deadline,
+        false,
+        crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+    )
+    .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?;
+
+    let (response, plan) = if initial_plan.is_some()
+        && let Some(retry_client) = clients.without_source_headers
     {
+        drop(response);
+        tracing::debug!(
+            resource = description,
+            "retrying rejected manifest resource without source-page headers"
+        );
+        let response = send_manifest_resource_request_once(
+            ManifestResourceRequestContext {
+                client: retry_client,
+                origin_context: clients.origin_context,
+                include_source_headers: false,
+                deadline,
+            },
+            resource,
+            description,
+            timeout_message,
+            failure_message,
+        )
+        .await?;
+        let plan = crate::download_emulation::plan_emulated_retry(
+            response.status(),
+            &resource.url,
+            response.url(),
+            deadline,
+            true,
+            crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+        )
+        .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?;
+        (response, plan)
+    } else {
+        (response, initial_plan)
+    };
+
+    if let (Some(emulated), Some(plan)) = (clients.emulated, plan) {
         tracing::debug!(
             resource = description,
             "retrying rejected manifest resource with a browser fingerprint"
         );
-        let rejected_url = response.url().clone();
-        let include_referer = crate::manifest_intake::retry_includes_referer(
-            &resource.url,
-            &rejected_url,
-            used_source_header_fallback,
-        );
-        let include_origin = !used_source_header_fallback;
         match send_emulated_resource_request(
             emulated,
             resource,
-            &rejected_url,
+            &plan,
             description,
-            include_referer,
-            include_origin,
+            timeout_message,
         )
         .await
         {
@@ -6254,24 +6278,27 @@ async fn send_manifest_resource_request(
 async fn send_emulated_resource_request(
     emulated: &crate::download_emulation::EmulatedClient,
     resource: &Resource,
-    url: &Url,
+    plan: &crate::download_emulation::EmulatedRetryPlan,
     description: &str,
-    include_referer: bool,
-    include_origin: bool,
+    timeout_message: &'static str,
 ) -> Result<primp::Response, ManifestRunError> {
     // Retry the URL that rejected us: the guarded client may have followed
     // redirects before the 403, and the emulated client follows none.
-    let mut request = emulated.request_with_origin(url, include_referer, include_origin);
+    let mut request =
+        emulated.request_with_origin(&plan.url, plan.include_referer, plan.include_origin);
     if let Some(range) = resource.range {
         request = request.header(
             primp::header::RANGE,
             resource_range_header(range, description)?,
         );
     }
-    emulated
-        .send(request, url, RESOURCE_IDLE_TIMEOUT)
-        .await
-        .map_err(ManifestRunError::Failed)
+    tokio::time::timeout_at(
+        plan.deadline,
+        emulated.send(request, &plan.url, plan.remaining),
+    )
+    .await
+    .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?
+    .map_err(ManifestRunError::Failed)
 }
 
 /// Fetch one manifest resource and publish the rolled-back progress on failure.

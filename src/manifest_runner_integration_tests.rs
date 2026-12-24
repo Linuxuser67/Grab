@@ -7723,9 +7723,12 @@ async fn resource_request_connect_refused_is_retryable_not_unsupported() {
     };
     let client = fixture_client();
     let result = send_manifest_resource_request_once(
-        &client,
-        None,
-        true,
+        ManifestResourceRequestContext {
+            client: &client,
+            origin_context: None,
+            include_source_headers: true,
+            deadline: tokio::time::Instant::now() + RESOURCE_IDLE_TIMEOUT,
+        },
         &resource,
         "HLS fragment",
         "Timed out while requesting an HLS fragment",

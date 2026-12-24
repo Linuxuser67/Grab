@@ -49,7 +49,8 @@ pub(crate) async fn probe(
     }
     let head_only = should_use_head_probe(&parsed_url);
 
-    let result = tokio::time::timeout(DIRECT_RESOURCE_PROBE_BUDGET, async {
+    let deadline = tokio::time::Instant::now() + DIRECT_RESOURCE_PROBE_BUDGET;
+    let result = tokio::time::timeout_at(deadline, async {
         let clients = crate::manifest_intake::client_for_direct_resource_probe(
             raw_url,
             proxy.as_ref(),
@@ -57,7 +58,7 @@ pub(crate) async fn probe(
         )
         .await?;
 
-        inspect_response_headers(&clients, raw_url, head_only).await
+        inspect_response_headers(&clients, raw_url, head_only, deadline).await
     })
     .await;
 
@@ -132,19 +133,18 @@ async fn send_emulated_probe(
     emulated: &crate::download_emulation::EmulatedClient,
     url: &url::Url,
     head_only: bool,
-    include_source_headers: bool,
+    include_referer: bool,
+    include_origin: bool,
+    timeout: Duration,
 ) -> Option<ProbeHeaders> {
     let request = if head_only {
-        emulated.head_request(url, include_source_headers)
+        emulated.head_request_with_origin(url, include_referer, include_origin)
     } else {
         emulated
-            .request(url, include_source_headers)
+            .request_with_origin(url, include_referer, include_origin)
             .header(primp::header::RANGE, "bytes=0-0")
     };
-    let response = emulated
-        .send(request, url, DIRECT_RESOURCE_PROBE_BUDGET)
-        .await
-        .ok()?;
+    let response = emulated.send(request, url, timeout).await.ok()?;
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, value) in response.headers() {
         if let (Ok(name), Ok(value)) = (
@@ -175,9 +175,11 @@ async fn inspect_response_headers(
     clients: &crate::manifest_intake::ManifestAttemptClients,
     raw_url: &str,
     head_only: bool,
+    deadline: tokio::time::Instant,
 ) -> Result<DirectResourceOutcome, String> {
+    let requested_url = url::Url::parse(raw_url)
+        .map_err(|_| "The direct-resource probe URL is invalid".to_string())?;
     let mut probed = send_probe(&clients.primary, raw_url, head_only).await?;
-    let requested_url = url::Url::parse(raw_url).ok();
     let mut used_source_header_fallback = false;
     if probed.status == reqwest::StatusCode::FORBIDDEN
         && let Some(fallback) = clients.without_source_headers.as_ref()
@@ -187,18 +189,26 @@ async fn inspect_response_headers(
         probed = send_probe(fallback, probed.final_url.as_str(), head_only).await?;
         used_source_header_fallback = true;
     }
-    if matches!(
-        probed.status,
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) && let Some(emulated) = clients.emulated.as_ref()
-    {
-        let retry_url = probed.final_url.clone();
-        let include_source_headers = !used_source_header_fallback
-            && requested_url
-                .as_ref()
-                .is_some_and(|requested| requested.origin() == retry_url.origin());
-        if let Some(retried) =
-            send_emulated_probe(emulated, &retry_url, head_only, include_source_headers).await
+    if let Some(emulated) = clients.emulated.as_ref() {
+        let plan = crate::download_emulation::plan_emulated_retry(
+            probed.status,
+            &requested_url,
+            &probed.final_url,
+            deadline,
+            used_source_header_fallback,
+            crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+        )
+        .map_err(|_| "The direct-resource probe timed out".to_string())?;
+        if let Some(plan) = plan
+            && let Some(retried) = send_emulated_probe(
+                emulated,
+                &plan.url,
+                head_only,
+                plan.include_referer,
+                plan.include_origin,
+                plan.remaining,
+            )
+            .await
             && (retried.status.is_success() || is_retryable_probe_status(retried.status))
         {
             probed = retried;
@@ -539,9 +549,14 @@ mod tests {
             emulated: None,
         };
         assert_eq!(
-            super::inspect_response_headers(&clients, &url, false)
-                .await
-                .expect("inspect HLS response headers"),
+            super::inspect_response_headers(
+                &clients,
+                &url,
+                false,
+                tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+            )
+            .await
+            .expect("inspect HLS response headers"),
             DirectResourceOutcome::Manifest(ManifestHint::Hls)
         );
         server.await.expect("MIME fixture server task");
@@ -598,9 +613,14 @@ mod tests {
         };
         let url = format!("http://{address}/media.mp4");
         assert_eq!(
-            super::inspect_response_headers(&clients, &url, false)
-                .await
-                .expect("inspect retried response headers"),
+            super::inspect_response_headers(
+                &clients,
+                &url,
+                false,
+                tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+            )
+            .await
+            .expect("inspect retried response headers"),
             DirectResourceOutcome::DirectFile("video/mp4".to_string())
         );
         server.await.expect("retry fixture server task");
@@ -667,9 +687,14 @@ mod tests {
         };
         let url = format!("http://{address}/start");
         assert_eq!(
-            super::inspect_response_headers(&clients, &url, false)
-                .await
-                .expect("inspect redirected probe"),
+            super::inspect_response_headers(
+                &clients,
+                &url,
+                false,
+                tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+            )
+            .await
+            .expect("inspect redirected probe"),
             DirectResourceOutcome::DirectFile("video/mp4".to_string())
         );
         server.await.expect("redirect fixture task");
@@ -897,9 +922,14 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource");
-        let result = super::inspect_response_headers(&probe_clients(client), &url, false)
-            .await
-            .expect("inspect response headers");
+        let result = super::inspect_response_headers(
+            &probe_clients(client),
+            &url,
+            false,
+            tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+        )
+        .await
+        .expect("inspect response headers");
 
         assert_eq!(
             result,
@@ -963,9 +993,14 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource?token=single-use&expiry=123");
-        let result = super::inspect_response_headers(&probe_clients(client), &url, true)
-            .await
-            .expect("inspect HEAD response headers");
+        let result = super::inspect_response_headers(
+            &probe_clients(client),
+            &url,
+            true,
+            tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+        )
+        .await
+        .expect("inspect HEAD response headers");
 
         assert_eq!(
             result,
@@ -1036,9 +1071,14 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource?X-Amz-Signature=method-bound",);
-        let result = super::inspect_response_headers(&probe_clients(client), &url, true)
-            .await
-            .expect("inspect rejected HEAD response");
+        let result = super::inspect_response_headers(
+            &probe_clients(client),
+            &url,
+            true,
+            tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+        )
+        .await
+        .expect("inspect rejected HEAD response");
 
         assert_eq!(
             result,

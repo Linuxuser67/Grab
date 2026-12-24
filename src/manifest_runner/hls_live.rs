@@ -1679,11 +1679,11 @@ async fn disable_live_subtitle(
         "live HLS subtitle capture stopped; preserving video and audio"
     );
     if let Some(sidecar) = sidecar.as_mut()
-        && let Err(error) = sidecar.discard().await
+        && let Err(error) = sidecar.seal().await
     {
         tracing::warn!(
             error = %error,
-            "could not discard the failed live subtitle staging"
+            "could not seal the committed live subtitle cue prefix"
         );
     }
     *subtitle = None;

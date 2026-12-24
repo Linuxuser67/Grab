@@ -488,7 +488,7 @@ async fn route_open_uri(
                     target: uri.as_str(),
                 });
         let headers = crate::download_net::source_referer_headers(referer_context);
-        let emulated = crate::download_emulation::EmulatedClient::new_referer_only(
+        let emulated = crate::download_emulation::EmulatedClient::new_navigation(
             proxy.as_ref(),
             None,
             referer_context,
@@ -2044,8 +2044,8 @@ mod tests {
         };
         let headers = crate::download_net::source_referer_headers(Some(context));
         let emulated =
-            crate::download_emulation::EmulatedClient::new_referer_only(None, None, Some(context))
-                .expect("build referer-only torrent retry client");
+            crate::download_emulation::EmulatedClient::new_navigation(None, None, Some(context))
+                .expect("build navigation torrent retry client");
         let result = super::fetch_remote_torrent_bytes_with_emulated(
             &test_guarded_client(&url),
             headers,

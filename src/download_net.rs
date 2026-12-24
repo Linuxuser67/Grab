@@ -1696,17 +1696,30 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
     })
 }
 
-/// Build source-page headers shared by native HTTP requests.
+/// Build source-page headers for a browser-style CORS subresource fetch.
 ///
-/// Only the Referer: a browser sends no Origin on a plain GET subresource
-/// (Origin is for CORS and non-GET requests), so attaching one would be a
-/// non-browser tell without any authentication value.
+/// Referer and Origin are both sensitive: the HTTP client strips them when a
+/// redirect crosses origins. Origin is synthesized only for cross-origin
+/// fetches; plain direct-download and torrent callers use the referer-only
+/// helper below.
 pub(crate) fn source_context_headers(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
 ) -> reqwest::header::HeaderMap {
+    let mut headers = source_referer_headers(referer_context);
+    if let Some(mut value) = crate::referrer::http_origin_for_target(referer_context)
+        .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
+    {
+        value.set_sensitive(true);
+        headers.insert(reqwest::header::ORIGIN, value);
+    }
+    headers
+}
+
+/// Build only the sanitized Referer used by plain file and .torrent fetches.
+pub(crate) fn source_referer_headers(
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
-    // Default headers ride every redirect hop: mark sensitive so reqwest
-    // strips them when a hop crosses hosts (mirrors the caption path).
     if let Some(mut value) = crate::referrer::origin_for_target(referer_context)
         .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
     {

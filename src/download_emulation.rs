@@ -395,10 +395,9 @@ mod tests {
             .expect("the emulated client builds without a proxy");
         assert!(client.headers.iter().any(|(name, _)| name == "referer"));
         assert!(
-            client
-                .headers
-                .iter()
-                .any(|(name, value)| name == "origin" && value.as_slice() == b"https://example.test"),
+            client.headers.iter().any(
+                |(name, value)| name == "origin" && value.as_slice() == b"https://example.test"
+            ),
             "a cross-origin emulated fetch sends the source Origin: {:?}",
             client.headers
         );

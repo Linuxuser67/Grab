@@ -3481,7 +3481,7 @@ video.m3u8
         ));
         assert!(
             !retry_includes_referer(&requested, &same_origin, true),
-            "the header-free fallback shape must not regain source headers"
+            "the header-free fallback shape must not regain Referer"
         );
     }
 

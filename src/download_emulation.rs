@@ -941,6 +941,58 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn emulated_headerless_retry_omits_referer_and_origin() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind headerless retry fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept headerless retry");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read headerless retry");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write headerless retry response");
+            String::from_utf8_lossy(&request).to_ascii_lowercase()
+        });
+
+        let url = Url::parse(&format!("http://{address}/final.m3u8")).expect("retry URL");
+        let context = crate::referrer::RefererContext {
+            source: "http://source.example.test/watch",
+            target: "http://cdn.example.test/initial.m3u8",
+        };
+        let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
+        client
+            .send(
+                client.request_with_origin(&url, false, false),
+                &url,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("headerless emulated retry");
+        let request = server.await.expect("headerless retry fixture task");
+        assert!(
+            !request.lines().any(|line| line.starts_with("referer:")),
+            "headerless retry must omit Referer: {request}"
+        );
+        assert!(
+            !request.lines().any(|line| line.starts_with("origin:")),
+            "headerless retry must omit Origin: {request}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn subresource_retry_sends_fetch_metadata_not_navigation_headers() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 

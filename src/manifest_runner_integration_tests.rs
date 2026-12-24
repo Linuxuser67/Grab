@@ -7850,7 +7850,7 @@ async fn manifest_resource_emulated_retry_omits_referer_but_recomputes_origin_af
     let retry = requests[1].to_ascii_lowercase();
     assert!(
         !retry.contains("referer:"),
-        "source headers must not be re-added after a cross-origin redirect: {retry}"
+        "Referer must not be re-added after a cross-origin redirect: {retry}"
     );
     assert!(
         retry

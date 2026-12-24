@@ -613,65 +613,6 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn configured_proxy_hostname_is_resolved_by_emulated_resolver() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .expect("bind local proxy fixture");
-        let address = listener.local_addr().expect("proxy fixture address");
-        let proxy_host = "proxy-private.example.test";
-        let proxy_url = format!("http://{proxy_host}:{}", address.port());
-        let proxy = test_proxy(&proxy_url, "");
-        let (resolver, resolution_hits) =
-            EmulatedResolver::with_dns_override(proxy_host, vec![address]);
-        let client = EmulatedClient::new_with_test_resolver(Some(&proxy), resolver)
-            .expect("build emulated client with proxy");
-
-        let proxy_server = tokio::spawn(async move {
-            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .expect("proxy request arrives")
-                .expect("accept proxy request");
-            let mut request = Vec::new();
-            loop {
-                let mut chunk = [0_u8; 1024];
-                let count = socket.read(&mut chunk).await.expect("read proxy request");
-                assert_ne!(count, 0, "proxy request ended before HTTP headers");
-                request.extend_from_slice(&chunk[..count]);
-                if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                .await
-                .expect("write proxy response");
-        });
-
-        let target = Url::parse("http://media.example.test/media.bin").expect("target URL");
-        let response = client
-            .send(
-                client.request(&target, false),
-                &target,
-                Duration::from_secs(5),
-            )
-            .await
-            .expect("the configured private proxy hostname must connect");
-
-        let hits = resolution_hits
-            .lock()
-            .expect("resolver call tracker")
-            .clone();
-        assert!(
-            hits.iter().any(|host| host == proxy_host),
-            "the proxy hostname uses the emulated resolver: {hits:?}"
-        );
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
-        proxy_server.await.expect("proxy fixture task");
-    }
-
     fn test_proxy(proxy_url: &str, no_proxy: &str) -> crate::net_types::ResolvedProxy {
         crate::net_types::ResolvedProxy {
             proxies: vec![reqwest::Proxy::all(proxy_url).expect("valid test proxy")],

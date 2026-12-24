@@ -2391,7 +2391,19 @@ async fn execute_with_timeout(
     let retry = DirectRetry::from_request(&built);
     let response = match tokio::time::timeout(timeout, ctx.guarded_client.execute(built)).await {
         Ok(Ok(response)) => response,
-        Ok(Err(error)) => return Err(error),
+        Ok(Err(error)) => {
+            return Err(match error {
+                crate::download_net::GuardedRequestError::Transport(error)
+                    if error.is_timeout() =>
+                {
+                    gettext("Connection timed out")
+                }
+                crate::download_net::GuardedRequestError::Transport(error) => {
+                    error.without_url().to_string()
+                }
+                crate::download_net::GuardedRequestError::Policy(message) => message,
+            });
+        }
         Err(_) => return Err(gettext("Connection timed out")),
     };
     if matches!(

@@ -1233,6 +1233,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
                 primary: &client,
                 without_source_headers: None,
                 emulated: None,
+                origin_context: None,
             },
             vec![complete_resource.clone()],
             &staging,
@@ -1282,6 +1283,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
                 primary: &attempt_client,
                 without_source_headers: None,
                 emulated: None,
+                origin_context: None,
             },
             vec![attempt_resource],
             &attempt_directory,
@@ -1352,6 +1354,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
                 primary: &client,
                 without_source_headers: None,
                 emulated: None,
+                origin_context: None,
             },
             vec![complete_resource, slow_resource],
             &staging,
@@ -1471,6 +1474,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 1,
             tx: &tx,
@@ -1506,6 +1510,7 @@ async fn saved_live_hls_capture_finalizes_without_contacting_the_origin() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 1,
             tx: &tx,
@@ -1629,6 +1634,7 @@ async fn run_offline_live_capture_with_subtitle(
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 1,
             tx: &tx,
@@ -1946,6 +1952,7 @@ async fn finish_keeps_video_when_live_audio_has_no_committed_segments() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 1,
             tx: &tx,
@@ -2049,6 +2056,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 2,
                 tx: &tx,
@@ -2089,6 +2097,7 @@ async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 2,
                 tx: &tx,
@@ -2218,6 +2227,7 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 2,
                 tx: &tx,
@@ -2245,6 +2255,7 @@ async fn llhls_live_capture_reuses_parts_when_complete_parent_segments_arrive() 
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 2,
                 tx: &tx,
@@ -2335,6 +2346,7 @@ async fn llhls_mapless_parts_are_staged_without_packet_sniffing() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 1,
                 tx: &tx,
@@ -2404,6 +2416,7 @@ async fn llhls_mapless_non_transport_stream_part_is_staged_for_ffmpeg() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 1,
                 tx: &tx,
@@ -2548,6 +2561,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 4,
                 tx: &tx,
@@ -2567,6 +2581,7 @@ async fn live_hls_accumulated_playlist_finalizes_to_a_playable_mp4() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 4,
                 tx: &tx,
@@ -2649,6 +2664,7 @@ async fn live_hls_sequence_gap_preserves_already_committed_media() {
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 1,
             tx: &tx,
@@ -2719,6 +2735,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 1,
                 tx: &tx,
@@ -2744,6 +2761,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 1,
                 tx: &tx,
@@ -2792,6 +2810,7 @@ async fn live_hls_pause_keeps_the_last_committed_window() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 1,
             tx: &tx,
@@ -2879,6 +2898,7 @@ async fn live_hls_runner_returns_paused_without_finalizing() {
         transfer: LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 1,
             tx: &tx,
@@ -2925,6 +2945,7 @@ async fn live_hls_pause_does_not_commit_an_interrupted_window() {
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 1,
             tx: &tx,
@@ -3187,6 +3208,7 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 3,
                 tx: &tx,
@@ -3231,6 +3253,7 @@ async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_se
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 3,
                 tx: &tx,
@@ -3381,6 +3404,7 @@ async fn dynamic_dash_period_reset_retires_the_part_and_continues_the_journal() 
     let transfer = LiveManifestTransfer {
         client: &client,
         resource_retry_client: None,
+        origin_context: None,
         emulated: None,
         concurrency: 3,
         tx: &tx,
@@ -3536,6 +3560,7 @@ async fn low_latency_multi_period_snapshot_rotates_once_and_keeps_identity() {
     let transfer = LiveManifestTransfer {
         client: &client,
         resource_retry_client: None,
+        origin_context: None,
         emulated: None,
         concurrency: 3,
         tx: &tx,
@@ -3784,6 +3809,7 @@ async fn dynamic_dash_refuses_a_no_init_plan_for_an_initialized_journal() {
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 1,
                 tx: &tx,
@@ -3880,6 +3906,7 @@ async fn low_latency_dash_fetches_initialization_then_oldest_segments_with_one_r
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 8,
                 tx: &tx,
@@ -4023,6 +4050,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 8,
                 tx: &tx,
@@ -4068,6 +4096,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
             &LiveManifestTransfer {
                 client: &attempt_client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 8,
                 tx: &attempt_tx,
@@ -4159,6 +4188,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 8,
                 tx: &tx,
@@ -4476,6 +4506,7 @@ async fn hls_fmp4_fixture_downloads_and_finalizes_with_audio_and_video() {
                 primary: &client,
                 without_source_headers: None,
                 emulated: None,
+                origin_context: None,
             },
             hls_resources(&plan),
             &video_dir,
@@ -4740,6 +4771,7 @@ segment-001.m4s
             mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
             abort: &mut abort,
             emulated: None,
+            origin_context: None,
         })
         .await
     });
@@ -4862,6 +4894,7 @@ segment.m4s
             downloaded: &downloaded,
             abort: &mut abort,
             emulated: None,
+            origin_context: None,
         })
         .await
         .expect("stage HLS fMP4 resources without per-resource parsing"),
@@ -5158,6 +5191,7 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
                 primary: &client,
                 without_source_headers: None,
                 emulated: None,
+                origin_context: None,
             },
             dash_resources(&video_plan),
             &video_dir,
@@ -5176,6 +5210,7 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
                 primary: &client,
                 without_source_headers: None,
                 emulated: None,
+                origin_context: None,
             },
             dash_resources(&audio_plan),
             &audio_dir,
@@ -5388,6 +5423,7 @@ async fn dynamic_dash_fmp4_fixture_runs_live_capture_and_finalizes_playable_mp4(
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 3,
             tx: &tx,
@@ -5529,6 +5565,7 @@ async fn dynamic_dash_live_runner_pauses_and_retains_committed_window() {
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 3,
             tx: &tx,
@@ -5592,6 +5629,7 @@ async fn dynamic_dash_live_runner_pauses_and_retains_committed_window() {
         &LiveManifestTransfer {
             client: &client,
             resource_retry_client: None,
+            origin_context: None,
             emulated: None,
             concurrency: 3,
             tx: &tx,
@@ -5688,6 +5726,7 @@ async fn live_hls_snapshot_appends_fetched_mpegts_fragments_to_visible_destinati
             &LiveManifestTransfer {
                 client: &client,
                 resource_retry_client: None,
+                origin_context: None,
                 emulated: None,
                 concurrency: 2,
                 tx: &tx,
@@ -5808,6 +5847,7 @@ program-after.ts
                 primary: &client,
                 without_source_headers: None,
                 emulated: None,
+                origin_context: None,
             },
             hls_resources(&plan),
             &video_dir,
@@ -6033,6 +6073,7 @@ combined.mp4
     let transfer_result = transfer_static_manifest_tracks(ManifestStaticTransfer {
         client: &client,
         resource_retry_client: None,
+        origin_context: None,
         tracks: &mut tracks,
         destination_parts,
         staging: &staging,
@@ -6229,6 +6270,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
             mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
             abort: &mut abort,
             emulated: None,
+            origin_context: None,
         })
         .await
         .expect("transfer muxed HLS MPEG-TS resources"),
@@ -6651,6 +6693,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
             concurrency: 1,
             downloaded: Arc::new(AtomicU64::new(0)),
             emulated: None,
+            origin_context: None,
         },
     );
 
@@ -6915,6 +6958,7 @@ async fn static_hls_resource_fallback_403_is_not_retried_again() {
         &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
+        clients.origin_context.as_ref(),
         &root,
         false,
         4104,
@@ -6941,6 +6985,7 @@ async fn run_referer_sensitive_static_hls_transfer(
     tracks: &mut Tracks,
     primary: &reqwest::Client,
     resource_retry_client: Option<&reqwest::Client>,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     root: &TempRoot,
     destination_parts: bool,
     item_id: u64,
@@ -6984,6 +7029,7 @@ async fn run_referer_sensitive_static_hls_transfer(
         mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
         abort: &mut abort,
         emulated: None,
+        origin_context,
     })
     .await
 }
@@ -7008,6 +7054,7 @@ async fn unreadable_manifest_resource_target_reports_the_inspection_error() {
     let downloaded = AtomicU64::new(0);
     let result = fetch_resource_once(
         &client,
+        None,
         None,
         None,
         &resource,
@@ -7039,6 +7086,7 @@ async fn static_hls_resource_retries_403_without_source_headers() {
         &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
+        clients.origin_context.as_ref(),
         &root,
         false,
         4101,
@@ -7106,6 +7154,7 @@ async fn static_hls_subtitle_fetch_failure_does_not_fail_video_download() {
         &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
+        clients.origin_context.as_ref(),
         &root,
         false,
         4105,
@@ -7154,6 +7203,7 @@ async fn ordered_hls_fragment_retries_403_without_source_headers() {
         &mut tracks,
         &clients.primary,
         clients.without_source_headers.as_ref(),
+        clients.origin_context.as_ref(),
         &root,
         true,
         4102,
@@ -7264,6 +7314,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
             primary: &client,
             without_source_headers: None,
             emulated: None,
+            origin_context: None,
         },
         &resource,
         &mut writer,
@@ -7290,6 +7341,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
             primary: &client,
             without_source_headers: None,
             emulated: None,
+            origin_context: None,
         },
         &resource,
         &mut writer,
@@ -7430,6 +7482,7 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
             primary: &client,
             without_source_headers: None,
             emulated: None,
+            origin_context: None,
         },
         &resource,
         &mut writer,
@@ -7534,6 +7587,7 @@ async fn ordered_hls_empty_fragment_is_unsupported_not_failed() {
             primary: &client,
             without_source_headers: None,
             emulated: None,
+            origin_context: None,
         },
         &resource,
         &mut writer,
@@ -7670,6 +7724,8 @@ async fn resource_request_connect_refused_is_retryable_not_unsupported() {
     let client = fixture_client();
     let result = send_manifest_resource_request_once(
         &client,
+        None,
+        true,
         &resource,
         "HLS fragment",
         "Timed out while requesting an HLS fragment",
@@ -7683,7 +7739,7 @@ async fn resource_request_connect_refused_is_retryable_not_unsupported() {
 }
 
 #[tokio::test]
-async fn manifest_resource_emulated_retry_omits_source_headers_after_cross_origin_redirect() {
+async fn emulated_resource_retry_suppresses_referer_and_recomputes_origin() {
     use tokio::io::AsyncWriteExt as _;
 
     async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {
@@ -7771,10 +7827,14 @@ async fn manifest_resource_emulated_retry_omits_source_headers_after_cross_origi
     )
     .expect("build emulated client with source headers");
 
+    let client = fixture_client();
     let response = send_manifest_resource_request(
-        &fixture_client(),
-        None,
-        Some(&emulated),
+        ManifestResourceClients {
+            primary: &client,
+            without_source_headers: None,
+            emulated: Some(&emulated),
+            origin_context: None,
+        },
         &resource,
         "stream segment",
         "Timed out while requesting a stream segment",
@@ -7790,11 +7850,25 @@ async fn manifest_resource_emulated_retry_omits_source_headers_after_cross_origi
     let retry = requests[1].to_ascii_lowercase();
     assert!(
         !retry.contains("referer:"),
-        "source headers must not be re-added after a cross-origin redirect: {retry}"
+        "Referer must not be re-added after a cross-origin redirect: {retry}"
     );
     assert!(
-        !retry.contains("origin:"),
-        "Origin must not be re-added after a cross-origin redirect: {retry}"
+        retry
+            .lines()
+            .any(|line| line.trim() == "origin: http://source.example.test"),
+        "Origin must be recalculated for the redirected target: {retry}"
+    );
+    assert!(
+        retry
+            .lines()
+            .any(|line| line.trim() == "sec-fetch-mode: cors"),
+        "the cross-origin media retry must retain CORS fetch mode: {retry}"
+    );
+    assert!(
+        retry
+            .lines()
+            .any(|line| line.trim() == "sec-fetch-site: cross-site"),
+        "the cross-origin media retry must identify its initiator as cross-site: {retry}"
     );
 }
 
@@ -7808,9 +7882,16 @@ async fn static_hls_resource_403_without_source_headers_is_not_retried() {
         .build()
         .expect("build headerless fixture client");
 
-    let result =
-        run_referer_sensitive_static_hls_transfer(&mut tracks, &primary, None, &root, false, 4103)
-            .await;
+    let result = run_referer_sensitive_static_hls_transfer(
+        &mut tracks,
+        &primary,
+        None,
+        None,
+        &root,
+        false,
+        4103,
+    )
+    .await;
     let requests = tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("no-fallback fixture must finish")
@@ -7964,6 +8045,7 @@ segment.m4s
     let result = fetch_hls_resources_incrementally(IncrementalHlsFetch {
         client: &client,
         resource_retry_client: None,
+        origin_context: None,
         plan: &plan,
         directory: &staging,
         destination_dir: root.path(),

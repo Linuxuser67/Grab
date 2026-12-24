@@ -1136,6 +1136,7 @@ pub(super) async fn apply_dash_live_snapshot(
                 primary: client,
                 without_source_headers: transfer.resource_retry_client,
                 emulated: transfer.emulated,
+                origin_context: transfer.origin_context,
             },
             dash_resources_from(&resources_to_fetch),
             &track.directory,
@@ -1521,10 +1522,11 @@ pub(super) async fn run_live_dash_tracks(
                     crate::video::StopIntent::Discard => DashLiveCaptureOutcome::Discard,
                 });
             }
-            result = crate::manifest_intake::lookup_with_client_and_hint(
+            result = crate::manifest_intake::lookup_with_origin_context(
                 client,
                 transfer.resource_retry_client,
                 transfer.emulated,
+                transfer.origin_context,
                 &refresh_url,
                 crate::extension_server::ManifestHint::Dash,
             ) => result,
@@ -1586,6 +1588,7 @@ pub(super) async fn run_live_dash_tracks(
             client,
             transfer.resource_retry_client,
             transfer.emulated,
+            transfer.origin_context,
             lookup,
             &ManifestSource {
                 url: source_url.to_string(),

@@ -162,6 +162,30 @@ pub(crate) struct DashManifestPlan {
     pub(crate) chapters: Box<[HlsChapter]>,
 }
 
+async fn send_dash_request(
+    client: &reqwest::Client,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    include_referer: bool,
+    request: reqwest::Request,
+) -> Result<reqwest::Response, String> {
+    if let Some(context) = origin_context {
+        context
+            .execute_request(request, include_referer)
+            .await
+            .map_err(|error| match error {
+                crate::download_net::GuardedRequestError::Transport(error) => {
+                    error.without_url().to_string()
+                }
+                crate::download_net::GuardedRequestError::Policy(message) => message,
+            })
+    } else {
+        client
+            .execute(request)
+            .await
+            .map_err(|error| error.without_url().to_string())
+    }
+}
+
 impl DashManifestPlan {
     /// Whether any selectable DASH representation references a query-bearing resource URL.
     ///
@@ -393,20 +417,26 @@ pub(crate) enum SegmentIndexError {
 }
 
 impl DashManifestPlan {
-    /// Expand indexes with one optional browser-fingerprint retry for 403/429.
-    pub(crate) async fn expand_segment_indexes_with_emulated(
+    pub(crate) async fn expand_segment_indexes_with_context(
         &mut self,
         client: &reqwest::Client,
         emulated: Option<&crate::download_emulation::EmulatedClient>,
+        origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     ) -> Result<(), SegmentIndexError> {
-        self.expand_segment_indexes_within(client, emulated, SEGMENT_INDEX_BUDGET)
-            .await
+        self.expand_segment_indexes_within_context(
+            client,
+            emulated,
+            origin_context,
+            SEGMENT_INDEX_BUDGET,
+        )
+        .await
     }
 
-    async fn expand_segment_indexes_within(
+    async fn expand_segment_indexes_within_context(
         &mut self,
         client: &reqwest::Client,
         emulated: Option<&crate::download_emulation::EmulatedClient>,
+        origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
         budget: Duration,
     ) -> Result<(), SegmentIndexError> {
         let deadline = tokio::time::Instant::now() + budget;
@@ -451,14 +481,18 @@ impl DashManifestPlan {
                 // Expand the SIDX as if its bytes sat at `index_start` in the
                 // representation byte space; a whole external index starts at 0.
                 let index_start = index_range.map_or(0, |range| range.offset);
-                let (status, bytes) = fetch_sidx_resource(
+                let request = SidxRequestContext {
                     client,
                     emulated,
+                    origin_context,
+                    deadline,
+                };
+                let (status, bytes) = fetch_sidx_resource(
+                    request,
                     &index_url,
                     index_range,
                     MAX_INDEX_BYTES,
                     "DASH segment index",
-                    deadline,
                 )
                 .await?;
                 if !status.is_success() {
@@ -475,6 +509,7 @@ impl DashManifestPlan {
                     SidxRequestContext {
                         client,
                         emulated,
+                        origin_context,
                         deadline,
                     },
                     &index_url,
@@ -627,13 +662,11 @@ fn sidx_status_error(status: reqwest::StatusCode, context: &str) -> SegmentIndex
 /// Fetch one SIDX resource with an optional single 403/429 browser-emulated
 /// retry. Ranges, byte limits, redirects, and nested reads share one deadline.
 async fn fetch_sidx_resource(
-    client: &reqwest::Client,
-    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    request_context: SidxRequestContext<'_>,
     url: &Url,
     range: Option<ManifestByteRange>,
     max_bytes: usize,
     context: &'static str,
-    deadline: tokio::time::Instant,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), SegmentIndexError> {
     let range_header = range
         .map(|range| {
@@ -650,57 +683,73 @@ async fn fetch_sidx_resource(
         })
         .transpose()?;
 
-    let mut request = client.get(url.clone());
+    let mut request_builder = request_context.client.get(url.clone());
     if let Some(header) = range_header.as_deref() {
-        request = request.header(reqwest::header::RANGE, header);
+        request_builder = request_builder.header(reqwest::header::RANGE, header);
     }
-    let response = tokio::time::timeout_at(deadline, request.send())
-        .await
-        .map_err(|_| SegmentIndexError::Fetch(format!("Timed out fetching the {context}")))?
-        .map_err(|error| {
-            SegmentIndexError::Fetch(format!("Could not fetch the {context}: {error}"))
-        })?;
+    let request = request_builder.build().map_err(|error| {
+        SegmentIndexError::Fetch(format!("Could not prepare the {context}: {error}"))
+    })?;
+    let response = tokio::time::timeout_at(
+        request_context.deadline,
+        send_dash_request(
+            request_context.client,
+            request_context.origin_context,
+            true,
+            request,
+        ),
+    )
+    .await
+    .map_err(|_| SegmentIndexError::Fetch(format!("Timed out fetching the {context}")))?
+    .map_err(|error| SegmentIndexError::Fetch(format!("Could not fetch the {context}: {error}")))?;
     let status = response.status();
     if matches!(
         status,
         reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) && let Some(emulated) = emulated
+    ) && let Some(emulated) = request_context.emulated
     {
         // The guarded native client has already validated every redirect. Retry
-        // only its final rejected URL, and do not re-add source context if the
-        // redirect crossed origins. EmulatedClient follows no redirects.
+        // only its final rejected URL; retain Referer only if the URL stayed
+        // same-origin, while Origin is recalculated for this concrete target.
         let rejected_url = response.url().clone();
-        let include_source_headers = url.origin() == rejected_url.origin();
+        let include_referer =
+            crate::manifest_intake::retry_includes_referer(url, &rejected_url, false);
         drop(response);
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = request_context
+            .deadline
+            .saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(SegmentIndexError::Fetch(format!(
                 "Timed out retrying the {context}"
             )));
         }
-        let mut retry = emulated.request(&rejected_url, include_source_headers);
+        let mut retry = emulated.request_with_origin(&rejected_url, include_referer, true);
         if let Some(header) = range_header.as_deref() {
             retry = retry.header(primp::header::RANGE, header);
         }
-        let response =
-            tokio::time::timeout_at(deadline, emulated.send(retry, &rejected_url, remaining))
-                .await
-                .map_err(|_| SegmentIndexError::Fetch(format!("Timed out retrying the {context}")))?
-                .map_err(|error| {
-                    SegmentIndexError::Fetch(format!("Could not retry the {context}: {error}"))
-                })?;
+        let response = tokio::time::timeout_at(
+            request_context.deadline,
+            emulated.send(retry, &rejected_url, remaining),
+        )
+        .await
+        .map_err(|_| SegmentIndexError::Fetch(format!("Timed out retrying the {context}")))?
+        .map_err(|error| {
+            SegmentIndexError::Fetch(format!("Could not retry the {context}: {error}"))
+        })?;
         let status = response.status();
         if !status.is_success() {
             return Ok((status, Vec::new()));
         }
-        let bytes = read_emulated_sidx_response(response, max_bytes, context, deadline).await?;
+        let bytes =
+            read_emulated_sidx_response(response, max_bytes, context, request_context.deadline)
+                .await?;
         return Ok((status, bytes));
     }
     if !status.is_success() {
         return Ok((status, Vec::new()));
     }
     let bytes = tokio::time::timeout_at(
-        deadline,
+        request_context.deadline,
         crate::manifest_intake::read_bounded_response_with_limit(response, max_bytes, context),
     )
     .await
@@ -766,6 +815,7 @@ struct SidxExpansionBudget {
 struct SidxRequestContext<'a> {
     client: &'a reqwest::Client,
     emulated: Option<&'a crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
     deadline: tokio::time::Instant,
 }
 
@@ -971,13 +1021,11 @@ async fn fetch_sidx_prefix(
         })?;
     let range = ManifestByteRange { offset, length };
     let (status, bytes) = fetch_sidx_resource(
-        request.client,
-        request.emulated,
+        request,
         url,
         Some(range),
         bounded,
         "DASH nested segment index",
-        request.deadline,
     )
     .await?;
     // The nested bytes are addressed by absolute offset: a server that ignores
@@ -1138,9 +1186,10 @@ struct PatchBudget {
 /// operation cap bound the whole patch, and the patched document must still
 /// fit the manifest size limit; any failure keeps the presentation on
 /// fallback instead of guessing.
-pub(crate) async fn resolve_patch_locations(
+pub(crate) async fn resolve_patch_locations_with_context(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &str,
     body: &str,
 ) -> Result<Option<String>, DashError> {
@@ -1160,6 +1209,7 @@ pub(crate) async fn resolve_patch_locations(
     let operations = match fetch_patch_document(
         client,
         transport_policy,
+        origin_context,
         &manifest_url,
         location.url.trim(),
         &mut budget,
@@ -1214,6 +1264,7 @@ pub(crate) fn strip_patch_locations(body: &str) -> Result<String, DashError> {
 async fn fetch_patch_document(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &Url,
     href: &str,
     budget: &mut PatchBudget,
@@ -1231,10 +1282,12 @@ async fn fetch_patch_document(
         .deadline
         .checked_duration_since(tokio::time::Instant::now())
         .ok_or(DashError::PatchFetchFailed)?;
-    let response = client
+    let request = client
         .get(url)
         .timeout(remaining)
-        .send()
+        .build()
+        .map_err(|_| DashError::PatchFetchFailed)?;
+    let response = send_dash_request(client, origin_context, false, request)
         .await
         .map_err(|_| DashError::PatchFetchFailed)?;
     if !response.status().is_success() {
@@ -1280,6 +1333,15 @@ struct XlinkBudget {
 }
 
 #[derive(Clone, Copy)]
+struct XlinkRequestContext<'a> {
+    client: &'a reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &'a Url,
+    mpd_root: &'a str,
+}
+
+#[derive(Clone, Copy)]
 enum XlinkElementKind {
     Period,
     AdaptationSet,
@@ -1293,9 +1355,10 @@ enum XlinkElementKind {
 /// original bytes) and the merged XML otherwise. Depth, link count, bytes and
 /// one deadline bound the whole merge; any failure keeps the presentation on
 /// fallback instead of guessing.
-pub(crate) async fn resolve_xlinks(
+pub(crate) async fn resolve_xlinks_with_context(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &str,
     body: &str,
 ) -> Result<Option<String>, DashError> {
@@ -1314,6 +1377,7 @@ pub(crate) async fn resolve_xlinks(
     resolve_mpd_xlinks(
         client,
         transport_policy,
+        origin_context,
         &manifest_url,
         &mut mpd,
         0,
@@ -1329,6 +1393,7 @@ pub(crate) async fn resolve_xlinks(
 async fn resolve_mpd_xlinks(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &Url,
     mpd: &mut broadcast_dash::Mpd,
     depth: u8,
@@ -1347,6 +1412,13 @@ async fn resolve_mpd_xlinks(
         .and_then(|end| root_start.checked_add(end))
         .ok_or(DashError::Parse)?;
     let mpd_root = serialized_mpd[root_start..=root_end].to_string();
+    let request_context = XlinkRequestContext {
+        client,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        mpd_root: &mpd_root,
+    };
 
     // A linked Period replaces its placeholder (or disappears for
     // resolve-to-zero); linked documents may link again.
@@ -1362,10 +1434,7 @@ async fn resolve_mpd_xlinks(
             continue;
         }
         let mut linked = fetch_xlink_document(
-            client,
-            transport_policy,
-            manifest_url,
-            &mpd_root,
+            request_context,
             XlinkElementKind::Period,
             &xlink.href,
             budget,
@@ -1374,6 +1443,7 @@ async fn resolve_mpd_xlinks(
         Box::pin(resolve_mpd_xlinks(
             client,
             transport_policy,
+            origin_context,
             manifest_url,
             &mut linked,
             depth + 1,
@@ -1400,10 +1470,7 @@ async fn resolve_mpd_xlinks(
                 continue;
             }
             let mut linked = fetch_xlink_document(
-                client,
-                transport_policy,
-                manifest_url,
-                &mpd_root,
+                request_context,
                 XlinkElementKind::AdaptationSet,
                 &xlink.href,
                 budget,
@@ -1412,6 +1479,7 @@ async fn resolve_mpd_xlinks(
             Box::pin(resolve_mpd_xlinks(
                 client,
                 transport_policy,
+                origin_context,
                 manifest_url,
                 &mut linked,
                 depth + 1,
@@ -1434,10 +1502,7 @@ async fn resolve_mpd_xlinks(
 }
 
 async fn fetch_xlink_document(
-    client: &reqwest::Client,
-    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
-    manifest_url: &Url,
-    mpd_root: &str,
+    request: XlinkRequestContext<'_>,
     element_kind: XlinkElementKind,
     href: &str,
     budget: &mut XlinkBudget,
@@ -1447,20 +1512,24 @@ async fn fetch_xlink_document(
         .checked_add(1)
         .filter(|links| *links <= MAX_XLINK_LINKS)
         .ok_or(DashError::LimitExceeded)?;
-    let url = manifest_url
+    let url = request
+        .manifest_url
         .join(href)
         .map_err(|_| DashError::UnsupportedAddressing)?;
-    if !transport_policy.accepts_url(&url) {
+    if !request.transport_policy.accepts_url(&url) {
         return Err(DashError::UnsupportedAddressing);
     }
     let remaining = budget
         .deadline
         .checked_duration_since(tokio::time::Instant::now())
         .ok_or(DashError::UnsupportedAddressing)?;
-    let response = client
+    let http_request = request
+        .client
         .get(url)
         .timeout(remaining)
-        .send()
+        .build()
+        .map_err(|_| DashError::UnsupportedAddressing)?;
+    let response = send_dash_request(request.client, request.origin_context, false, http_request)
         .await
         .map_err(|_| DashError::UnsupportedAddressing)?;
     if !response.status().is_success() {
@@ -1485,9 +1554,12 @@ async fn fetch_xlink_document(
     let fragment = std::str::from_utf8(&bytes).map_err(|_| DashError::Parse)?;
     let fragment = strip_xml_declaration(fragment)?;
     let wrapped = match element_kind {
-        XlinkElementKind::Period => format!("{mpd_root}{fragment}</MPD>"),
+        XlinkElementKind::Period => format!("{}{fragment}</MPD>", request.mpd_root),
         XlinkElementKind::AdaptationSet => {
-            format!("{mpd_root}<Period duration=\"PT1S\">{fragment}</Period></MPD>")
+            format!(
+                "{}<Period duration=\"PT1S\">{fragment}</Period></MPD>",
+                request.mpd_root
+            )
         }
     };
     if wrapped.len() > MAX_MANIFEST_BYTES {
@@ -6271,7 +6343,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
+        plan.expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(5))
             .await
             .expect("expand the segment index");
         server.await.expect("index fixture task");
@@ -6356,6 +6428,7 @@ mod tests {
         let address = listener.local_addr().expect("retry index address");
         let server_index = index.clone();
         let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
             for (status, body) in [
                 ("403 Forbidden", Vec::new()),
                 ("206 Partial Content", server_index),
@@ -6392,7 +6465,9 @@ mod tests {
                     .write_all(&body)
                     .await
                     .expect("write index response body");
+                requests.push(request);
             }
+            requests
         });
 
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase><RepresentationIndex sourceURL="index.sidx" range="0-999"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#;
@@ -6403,20 +6478,48 @@ mod tests {
             .no_proxy()
             .build()
             .expect("build local index client");
-        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
-            .expect("build browser-emulated index client");
+        let index_url = format!("http://{address}/index.sidx");
+        let emulated = crate::download_emulation::EmulatedClient::new(
+            None,
+            None,
+            Some(crate::referrer::RefererContext {
+                source: "http://source.example.test/watch",
+                target: &index_url,
+            }),
+        )
+        .expect("build browser-emulated index client");
 
         let result = plan
-            .expand_segment_indexes_with_emulated(&client, Some(&emulated))
+            .expand_segment_indexes_with_context(&client, Some(&emulated), None)
             .await;
-        if result.is_err() {
+        let requests = if result.is_err() {
             server.abort();
+            Vec::new()
         } else {
-            server.await.expect("both index requests served");
-        }
+            server.await.expect("both index requests served")
+        };
         assert!(
             result.is_ok(),
             "a one-shot emulated retry should recover a 403 SIDX fetch: {result:?}"
+        );
+        assert_eq!(
+            requests.len(),
+            2,
+            "one native request and one emulated retry"
+        );
+        assert!(
+            requests[1]
+                .lines()
+                .any(|line| line.trim() == "origin: http://source.example.test"),
+            "the emulated SIDX retry must carry Origin for its cross-origin target: {}",
+            requests[1]
+        );
+        assert!(
+            requests[1]
+                .lines()
+                .any(|line| line.trim() == "referer: http://source.example.test/"),
+            "same-origin retries retain the sanitized Referer: {}",
+            requests[1]
         );
     }
 
@@ -6436,7 +6539,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
+        plan.expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(5))
             .await
             .expect("expand the external segment index");
         server.await.expect("external index fixture task");
@@ -6478,7 +6581,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
+        plan.expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(5))
             .await
             .expect("expand the ranged external segment index");
         server.await.expect("ranged index fixture task");
@@ -6578,7 +6681,7 @@ mod tests {
             .expect("build local index client");
 
         let result = plan
-            .expand_segment_indexes_within(&client, None, Duration::from_secs(5))
+            .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(5))
             .await;
         server.await.expect("ignored-range fixture task");
 
@@ -6606,7 +6709,7 @@ mod tests {
             .expect("build local index client");
 
         let result = plan
-            .expand_segment_indexes_within(&client, None, Duration::from_secs(5))
+            .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(5))
             .await;
         server.await.expect("transient-status fixture task");
 
@@ -6651,7 +6754,7 @@ mod tests {
             .expect("build local index client");
 
         let result = plan
-            .expand_segment_indexes_within(&client, None, Duration::from_millis(100))
+            .expand_segment_indexes_within_context(&client, None, None, Duration::from_millis(100))
             .await;
 
         match result {
@@ -6742,7 +6845,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
+        plan.expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(5))
             .await
             .expect("expand the nested segment index");
         let served = server.await.expect("nested index fixture task");
@@ -6802,7 +6905,7 @@ mod tests {
             .build()
             .expect("build local index client");
 
-        plan.expand_segment_indexes_within(&client, None, Duration::from_secs(5))
+        plan.expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(5))
             .await
             .expect("expand the nested segment index");
         let served = server.await.expect("nested index fixture task");
@@ -6871,9 +6974,10 @@ mod tests {
             .no_proxy()
             .build()
             .expect("build local xlink client");
-        let merged = resolve_xlinks(
+        let merged = resolve_xlinks_with_context(
             &client,
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
             BASE_URL,
             &body,
         )
@@ -6899,9 +7003,10 @@ mod tests {
             .build()
             .expect("build local xlink client");
 
-        let merged = resolve_xlinks(
+        let merged = resolve_xlinks_with_context(
             &client,
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
             BASE_URL,
             &body,
         )
@@ -6927,9 +7032,10 @@ mod tests {
             .build()
             .expect("build local xlink client");
 
-        let merged = resolve_xlinks(
+        let merged = resolve_xlinks_with_context(
             &client,
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
             BASE_URL,
             &body,
         )
@@ -6951,9 +7057,10 @@ mod tests {
             .build()
             .expect("build local xlink client");
 
-        let merged = resolve_xlinks(
+        let merged = resolve_xlinks_with_context(
             &client,
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
             BASE_URL,
             body,
         )
@@ -7044,9 +7151,10 @@ mod tests {
         let (address, server) = serve_once("200 OK", patch).await;
         let body = patched_source_mpd(&address);
 
-        let patched = resolve_patch_locations(
+        let patched = resolve_patch_locations_with_context(
             &loopback_patch_client(),
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
             BASE_URL,
             &body,
         )
@@ -7085,9 +7193,10 @@ mod tests {
         let (address, server) = serve_once("200 OK", patch).await;
         let body = patched_source_mpd(&address);
 
-        let error = resolve_patch_locations(
+        let error = resolve_patch_locations_with_context(
             &loopback_patch_client(),
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
             BASE_URL,
             &body,
         )
@@ -7108,9 +7217,10 @@ mod tests {
         let (address, server) = serve_once("200 OK", &patch).await;
         let body = patched_source_mpd(&address);
 
-        let error = resolve_patch_locations(
+        let error = resolve_patch_locations_with_context(
             &loopback_patch_client(),
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
             BASE_URL,
             &body,
         )
@@ -7127,9 +7237,10 @@ mod tests {
             serve_once("503 Service Unavailable", "temporarily unavailable").await;
         let body = patched_source_mpd(&address);
 
-        let fallback = resolve_patch_locations(
+        let fallback = resolve_patch_locations_with_context(
             &loopback_patch_client(),
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
             BASE_URL,
             &body,
         )
@@ -7148,9 +7259,10 @@ mod tests {
     async fn mpd_without_patch_location_is_unchanged() {
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
 
-        let patched = resolve_patch_locations(
+        let patched = resolve_patch_locations_with_context(
             &loopback_patch_client(),
             crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
             BASE_URL,
             body,
         )

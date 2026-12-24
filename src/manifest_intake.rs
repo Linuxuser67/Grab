@@ -596,6 +596,7 @@ pub(crate) async fn lookup_with_hint(
             &clients.primary,
             clients.without_source_headers.as_ref(),
             clients.emulated.as_ref(),
+            clients.origin_context.as_ref(),
             &request_url,
             manifest_hint,
         )
@@ -619,11 +620,70 @@ pub(crate) async fn lookup_with_hint(
     Ok(lookup)
 }
 
-/// The attempt's guarded manifest clients, the optional source-header-free
-/// alternate, and the optional browser-fingerprint retry.
+/// Manual-redirect clients that recompute Origin from the source page for
+/// each request URL. Redirects strip Referer but retain Origin; explicit
+/// header-free retries omit both source headers.
+#[derive(Clone)]
+pub(crate) struct ManifestOriginContext {
+    pub(crate) primary: crate::download_net::GuardedClient,
+    pub(crate) without_source_headers: Option<crate::download_net::GuardedClient>,
+    pub(crate) source_page: Option<String>,
+}
+
+impl ManifestOriginContext {
+    /// Execute with the source page's Origin and optionally its Referer.
+    /// When Referer is omitted, Origin is still recalculated on each hop.
+    pub(crate) async fn execute_request(
+        &self,
+        request: reqwest::Request,
+        include_referer: bool,
+    ) -> Result<reqwest::Response, crate::download_net::GuardedRequestError> {
+        if include_referer {
+            self.primary
+                .execute_with_source_origin_and_fallback(
+                    request,
+                    self.source_page.as_deref(),
+                    self.without_source_headers.as_ref(),
+                )
+                .await
+        } else {
+            self.without_source_headers
+                .as_ref()
+                .unwrap_or(&self.primary)
+                .execute_with_source_origin(request, self.source_page.as_deref())
+                .await
+        }
+    }
+
+    /// Execute an explicit source-header-free retry, omitting both Referer
+    /// and Origin while retaining the guarded manual-redirect policy.
+    pub(crate) async fn execute_without_source_headers(
+        &self,
+        request: reqwest::Request,
+    ) -> Result<reqwest::Response, crate::download_net::GuardedRequestError> {
+        self.without_source_headers
+            .as_ref()
+            .unwrap_or(&self.primary)
+            .execute(request)
+            .await
+    }
+}
+
+/// Network clients and source-page identity for one manifest request attempt.
+#[derive(Clone, Copy)]
+struct ManifestRequestContext<'a> {
+    client: &'a reqwest::Client,
+    source_header_fallback: Option<&'a reqwest::Client>,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&'a ManifestOriginContext>,
+}
+
+/// The attempt's ordinary manifest clients, guarded per-request Origin clients,
+/// and optional browser-fingerprint retry.
 pub(crate) struct ManifestAttemptClients {
     pub(crate) primary: reqwest::Client,
     pub(crate) without_source_headers: Option<reqwest::Client>,
+    pub(crate) origin_context: Option<ManifestOriginContext>,
     /// One-shot browser-fingerprint retry for a rejected manifest request.
     pub(crate) emulated: Option<crate::download_emulation::EmulatedClient>,
 }
@@ -637,7 +697,20 @@ pub(crate) fn build_manifest_attempt_clients(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     target_url: &str,
 ) -> Result<ManifestAttemptClients, String> {
-    let source_headers = crate::download_net::source_context_headers(referer_context);
+    let source_headers = crate::download_net::source_referer_headers(referer_context);
+    let (origin_primary, origin_without_source_headers) =
+        crate::download_net::guarded_manifest_clients_with_shared_dns_policy(
+            proxy,
+            jar.clone(),
+            user_agent,
+            referer_context,
+            target_url,
+        )?;
+    let origin_context = ManifestOriginContext {
+        primary: origin_primary,
+        without_source_headers: origin_without_source_headers,
+        source_page: referer_context.map(|context| context.source.to_string()),
+    };
     let emulated =
         crate::download_emulation::EmulatedClient::new(proxy, jar.clone(), referer_context);
     if !source_headers.is_empty() {
@@ -652,6 +725,7 @@ pub(crate) fn build_manifest_attempt_clients(
         return Ok(ManifestAttemptClients {
             primary,
             without_source_headers: Some(without_source_headers),
+            origin_context: Some(origin_context),
             emulated,
         });
     }
@@ -660,6 +734,7 @@ pub(crate) fn build_manifest_attempt_clients(
     Ok(ManifestAttemptClients {
         primary,
         without_source_headers: None,
+        origin_context: Some(origin_context),
         emulated,
     })
 }
@@ -931,22 +1006,21 @@ async fn client_with_browser_jar(
     }
 }
 
-/// Resolve a persisted manifest URL using its saved protocol identity. This is
-/// required for opaque URLs whose response MIME, rather than the path, revealed
-/// HLS or DASH during the Add-card preview. The response signature is checked
-/// again, so persisted metadata never bypasses body validation. The alternate
-/// client is used once only when the primary response is HTTP 403.
-pub(crate) async fn lookup_with_client_and_hint(
+pub(crate) async fn lookup_with_origin_context(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     raw_url: &str,
     manifest_hint: crate::extension_server::ManifestHint,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
-        client,
-        source_header_fallback,
-        emulated,
+        ManifestRequestContext {
+            client,
+            source_header_fallback,
+            emulated,
+            origin_context,
+        },
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Download,
@@ -960,13 +1034,17 @@ async fn lookup_preview_with_client_and_hint(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     raw_url: &str,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
-        client,
-        source_header_fallback,
-        emulated,
+        ManifestRequestContext {
+            client,
+            source_header_fallback,
+            emulated,
+            origin_context,
+        },
         raw_url,
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Preview,
@@ -1122,14 +1200,17 @@ async fn resolve_network_utc_timing(
     client: &reqwest::Client,
     body: &str,
     server_now: SystemTime,
+    origin_context: Option<&ManifestOriginContext>,
 ) -> SystemTime {
-    resolve_network_utc_timing_within(client, body, server_now, UTC_TIMING_BUDGET).await
+    resolve_network_utc_timing_within(client, body, server_now, origin_context, UTC_TIMING_BUDGET)
+        .await
 }
 
 async fn resolve_network_utc_timing_within(
     client: &reqwest::Client,
     body: &str,
     server_now: SystemTime,
+    origin_context: Option<&ManifestOriginContext>,
     budget: Duration,
 ) -> SystemTime {
     use broadcast_dash::utc_timing::UtcScheme;
@@ -1151,8 +1232,19 @@ async fn resolve_network_utc_timing_within(
         UtcScheme::HttpHead => client.head(url),
         _ => client.get(url),
     };
+    let Ok(request) = request.build() else {
+        return server_now;
+    };
     let deadline = tokio::time::Instant::now() + budget;
-    let response = match tokio::time::timeout_at(deadline, request.send()).await {
+    let response = match tokio::time::timeout_at(deadline, async {
+        if let Some(context) = origin_context {
+            context.execute_request(request, true).await.map_err(|_| ())
+        } else {
+            client.execute(request).await.map_err(|_| ())
+        }
+    })
+    .await
+    {
         Ok(Ok(response)) if response.status().is_success() => response,
         _ => return server_now,
     };
@@ -1189,14 +1281,18 @@ async fn resolve_network_utc_timing_within(
 }
 
 async fn lookup_with_client_policy(
-    client: &reqwest::Client,
-    source_header_fallback: Option<&reqwest::Client>,
-    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    request: ManifestRequestContext<'_>,
     raw_url: &str,
     transport_policy: ManifestTransportPolicy,
     fetch_mode: ManifestFetchMode,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
+    let ManifestRequestContext {
+        client,
+        source_header_fallback,
+        emulated,
+        origin_context,
+    } = request;
     let requested_url = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
     if !is_native_manifest_candidate(&requested_url, transport_policy, manifest_hint) {
@@ -1211,6 +1307,7 @@ async fn lookup_with_client_policy(
                 client,
                 source_header_fallback,
                 emulated,
+                origin_context,
                 requested_url,
                 transport_policy,
             )
@@ -1221,6 +1318,7 @@ async fn lookup_with_client_policy(
                 client,
                 source_header_fallback,
                 emulated,
+                origin_context,
                 requested_url,
                 transport_policy,
             )
@@ -1255,6 +1353,7 @@ async fn lookup_with_client_policy(
                     plan.media_probe = probe_first_hls_segment(
                         client,
                         source_header_fallback,
+                        origin_context,
                         transport_policy,
                         &plan,
                     )
@@ -1279,9 +1378,10 @@ async fn lookup_with_client_policy(
             // header-free client keeps the source page's referer away from
             // the patch and linked hosts.
             let patch_client = source_header_fallback.unwrap_or(client);
-            let body = match crate::manifest::dash::resolve_patch_locations(
+            let body = match crate::manifest::dash::resolve_patch_locations_with_context(
                 patch_client,
                 transport_policy,
+                origin_context,
                 final_url.as_str(),
                 body,
             )
@@ -1303,9 +1403,10 @@ async fn lookup_with_client_policy(
             };
             // Merge xlinked Period/AdaptationSet elements before every other
             // pass sees the document.
-            let body = match crate::manifest::dash::resolve_xlinks(
+            let body = match crate::manifest::dash::resolve_xlinks_with_context(
                 patch_client,
                 transport_policy,
+                origin_context,
                 final_url.as_str(),
                 &body,
             )
@@ -1320,7 +1421,8 @@ async fn lookup_with_client_policy(
                 }
             };
             let body = body.as_str();
-            let server_now = resolve_network_utc_timing(client, body, server_now).await;
+            let server_now =
+                resolve_network_utc_timing(client, body, server_now, origin_context).await;
             let mut plan =
                 crate::manifest::dash::parse_dash_manifest_at(final_url.as_str(), body, server_now)
                     .map_err(|error| {
@@ -1328,7 +1430,7 @@ async fn lookup_with_client_policy(
                             "The DASH presentation is not supported: {error}"
                         ))
                     })?;
-            plan.expand_segment_indexes_with_emulated(client, emulated)
+            plan.expand_segment_indexes_with_context(client, emulated, origin_context)
                 .await
                 .map_err(|error| match error {
                     crate::manifest::dash::SegmentIndexError::Fetch(message) => {
@@ -1423,6 +1525,7 @@ fn hls_probe_retry_bytes(
 async fn probe_first_hls_segment(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    origin_context: Option<&ManifestOriginContext>,
     transport_policy: ManifestTransportPolicy,
     plan: &crate::manifest::HlsPlan,
 ) -> Option<crate::manifest::MediaProbeInfo> {
@@ -1486,6 +1589,7 @@ async fn probe_first_hls_segment(
         let (bytes, complete) = fetch_hls_probe_resource(
             client,
             source_header_fallback,
+            origin_context,
             transport_policy,
             resource,
             deadline,
@@ -1542,8 +1646,12 @@ async fn probe_first_hls_segment(
     {
         let segment_resource = *resources_by_name.get(segment.uri.as_str())?;
         if let Some((bytes, complete)) = fetch_hls_probe_remainder(
-            client,
-            source_header_fallback,
+            ManifestRequestContext {
+                client,
+                source_header_fallback,
+                emulated: None,
+                origin_context,
+            },
             transport_policy,
             segment_resource,
             deadline,
@@ -1638,6 +1746,7 @@ async fn probe_hls_playlist(
 async fn fetch_hls_probe_resource(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
+    origin_context: Option<&ManifestOriginContext>,
     transport_policy: ManifestTransportPolicy,
     resource: &crate::manifest::HlsResource,
     deadline: Instant,
@@ -1665,12 +1774,26 @@ async fn fetch_hls_probe_resource(
     };
     let range_header = range_header?;
 
-    let mut response =
-        send_hls_probe_request(client, &url, Some(range_header.as_str()), deadline).await?;
+    let mut response = send_hls_probe_request(
+        client,
+        origin_context,
+        true,
+        &url,
+        Some(range_header.as_str()),
+        deadline,
+    )
+    .await?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
         let fallback = source_header_fallback?;
-        response =
-            send_hls_probe_request(fallback, &url, Some(range_header.as_str()), deadline).await?;
+        response = send_hls_probe_request(
+            fallback,
+            origin_context,
+            false,
+            &url,
+            Some(range_header.as_str()),
+            deadline,
+        )
+        .await?;
     }
 
     if let Some(range) = resource.range {
@@ -1726,14 +1849,19 @@ async fn fetch_hls_probe_resource(
 /// the resource is now complete; a response that restarts at byte 0 is refused
 /// rather than overwriting the prefix.
 async fn fetch_hls_probe_remainder(
-    client: &reqwest::Client,
-    source_header_fallback: Option<&reqwest::Client>,
+    request: ManifestRequestContext<'_>,
     transport_policy: ManifestTransportPolicy,
     resource: &crate::manifest::HlsResource,
     deadline: Instant,
     max_bytes: usize,
     fetched: usize,
 ) -> Option<(Vec<u8>, bool)> {
+    let ManifestRequestContext {
+        client,
+        source_header_fallback,
+        origin_context,
+        ..
+    } = request;
     let url = transport_policy.segment_fetch_url(&resource.url);
     let max_bytes = u64::try_from(max_bytes).ok()?;
     let fetched = u64::try_from(fetched).ok()?;
@@ -1754,12 +1882,26 @@ async fn fetch_hls_probe_remainder(
         return None;
     }
     let range_header = format!("bytes={start}-{window_end}");
-    let mut response =
-        send_hls_probe_request(client, &url, Some(range_header.as_str()), deadline).await?;
+    let mut response = send_hls_probe_request(
+        client,
+        origin_context,
+        true,
+        &url,
+        Some(range_header.as_str()),
+        deadline,
+    )
+    .await?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
         let fallback = source_header_fallback?;
-        response =
-            send_hls_probe_request(fallback, &url, Some(range_header.as_str()), deadline).await?;
+        response = send_hls_probe_request(
+            fallback,
+            origin_context,
+            false,
+            &url,
+            Some(range_header.as_str()),
+            deadline,
+        )
+        .await?;
     }
     if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
         return None;
@@ -1788,6 +1930,8 @@ async fn fetch_hls_probe_remainder(
 
 async fn send_hls_probe_request(
     client: &reqwest::Client,
+    origin_context: Option<&ManifestOriginContext>,
+    include_source_headers: bool,
     url: &Url,
     range_header: Option<&str>,
     deadline: Instant,
@@ -1798,11 +1942,20 @@ async fn send_hls_probe_request(
     if let Some(range) = range_header {
         request = request.header(reqwest::header::RANGE, range);
     }
+    let request = request.build().ok()?;
+    let response = async {
+        if let Some(context) = origin_context {
+            let response = if include_source_headers {
+                context.execute_request(request, true).await
+            } else {
+                context.execute_without_source_headers(request).await
+            };
+            return response.map_err(|_| ());
+        }
+        client.execute(request).await.map_err(|_| ())
+    };
     let remaining = deadline.checked_duration_since(Instant::now())?;
-    tokio::time::timeout(remaining, request.send())
-        .await
-        .ok()?
-        .ok()
+    tokio::time::timeout(remaining, response).await.ok()?.ok()
 }
 
 fn hls_probe_content_range(response: &reqwest::Response) -> Option<(u64, u64, Option<u64>)> {
@@ -1882,9 +2035,12 @@ async fn lookup_with_http_fixture_client_and_fallback(
     raw_url: &str,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
-        client,
-        source_header_fallback,
-        None,
+        ManifestRequestContext {
+            client,
+            source_header_fallback,
+            emulated: None,
+            origin_context: None,
+        },
         raw_url,
         ManifestTransportPolicy::HttpFixture,
         ManifestFetchMode::Preview,
@@ -1899,6 +2055,7 @@ pub(crate) async fn lookup_hls_media_with_variables(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     raw_url: &str,
     inherited_variables: &[(String, String)],
     independent_segments: bool,
@@ -1909,6 +2066,7 @@ pub(crate) async fn lookup_hls_media_with_variables(
         client,
         source_header_fallback,
         emulated,
+        origin_context,
         requested_url.clone(),
     )
     .await?;
@@ -1947,6 +2105,7 @@ pub(crate) async fn lookup_hls_live_media(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     raw_url: &str,
     reload: LivePlaylistReload,
     inherited_variables: &[(String, String)],
@@ -1965,6 +2124,7 @@ pub(crate) async fn lookup_hls_live_media(
         client,
         source_header_fallback,
         emulated,
+        origin_context,
         &requested_url,
         fetch_options,
         deadline,
@@ -2043,12 +2203,14 @@ async fn fetch_bounded_manifest(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     requested_url: Url,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
     fetch_manifest_with_options(
         client,
         source_header_fallback,
         emulated,
+        origin_context,
         requested_url,
         ManifestFetchOptions::download(ManifestTransportPolicy::HttpsOnly),
     )
@@ -2059,6 +2221,7 @@ async fn fetch_bounded_manifest_with_policy(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     requested_url: Url,
     transport_policy: ManifestTransportPolicy,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
@@ -2066,6 +2229,7 @@ async fn fetch_bounded_manifest_with_policy(
         client,
         source_header_fallback,
         emulated,
+        origin_context,
         requested_url,
         ManifestFetchOptions::download(transport_policy),
     )
@@ -2076,6 +2240,7 @@ async fn fetch_bounded_preview_manifest_with_policy(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     requested_url: Url,
     transport_policy: ManifestTransportPolicy,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
@@ -2083,6 +2248,7 @@ async fn fetch_bounded_preview_manifest_with_policy(
         client,
         source_header_fallback,
         emulated,
+        origin_context,
         requested_url,
         MANIFEST_LOOKUP_BUDGET,
         ManifestFetchOptions::preview(transport_policy),
@@ -2094,6 +2260,7 @@ async fn fetch_bounded_preview_manifest_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     requested_url: Url,
     preview_budget: Duration,
     options: ManifestFetchOptions,
@@ -2104,6 +2271,7 @@ async fn fetch_bounded_preview_manifest_with_options(
             client,
             source_header_fallback,
             emulated,
+            origin_context,
             requested_url,
             options,
         ),
@@ -2121,6 +2289,7 @@ async fn fetch_manifest_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     requested_url: Url,
     options: ManifestFetchOptions,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
@@ -2138,6 +2307,7 @@ async fn fetch_manifest_with_options(
             client,
             source_header_fallback,
             emulated,
+            origin_context,
             &requested_url,
             options,
             deadline,
@@ -2258,20 +2428,41 @@ fn manifest_status_error(
 
 async fn send_manifest_request_once(
     client: &reqwest::Client,
+    origin_context: Option<&ManifestOriginContext>,
+    include_source_headers: bool,
     requested_url: &Url,
     request_timeout: Duration,
 ) -> Result<reqwest::Response, ManifestIntakeError> {
-    client
+    let request = client
         .get(requested_url.clone())
         .timeout(request_timeout)
-        .send()
+        .build()
+        .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))?;
+    if let Some(origin_context) = origin_context {
+        let response = if include_source_headers {
+            origin_context.execute_request(request, true).await
+        } else {
+            origin_context.execute_without_source_headers(request).await
+        };
+        return response.map_err(|error| match error {
+            crate::download_net::GuardedRequestError::Transport(error) => {
+                manifest_request_error("Could not retrieve the stream manifest", error)
+            }
+            crate::download_net::GuardedRequestError::Policy(message) => {
+                ManifestIntakeError::Failed(message)
+            }
+        });
+    }
+    client
+        .execute(request)
         .await
         .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))
 }
 
-/// Source-page headers stay valid only for a retry on the origin they were
-/// built for, and never after the header-free fallback shape was used.
-fn retry_includes_source_headers(
+/// Referer is retained only when the retry stays on the requested origin
+/// and no explicit header-free fallback has already been used. Origin is
+/// independently recalculated from the actual retry target.
+pub(crate) fn retry_includes_referer(
     requested_url: &Url,
     retry_url: &Url,
     used_source_header_fallback: bool,
@@ -2283,11 +2474,19 @@ async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
+    origin_context: Option<&ManifestOriginContext>,
     requested_url: &Url,
     options: ManifestFetchOptions,
     deadline: LookupDeadline,
 ) -> Result<(Url, Vec<u8>, SystemTime), ManifestIntakeError> {
-    let response = send_manifest_request_once(client, requested_url, deadline.remaining()?).await?;
+    let response = send_manifest_request_once(
+        client,
+        origin_context,
+        true,
+        requested_url,
+        deadline.remaining()?,
+    )
+    .await?;
     let mut used_source_header_fallback = false;
     let response = if response.status() == reqwest::StatusCode::FORBIDDEN {
         if let Some(fallback_client) = source_header_fallback {
@@ -2301,7 +2500,14 @@ async fn fetch_manifest_once_with_options(
                 "retrying forbidden manifest request without source-page headers"
             );
             used_source_header_fallback = true;
-            send_manifest_request_once(fallback_client, &retry_url, deadline.remaining()?).await?
+            send_manifest_request_once(
+                fallback_client,
+                origin_context,
+                false,
+                &retry_url,
+                deadline.remaining()?,
+            )
+            .await?
         } else {
             response
         }
@@ -2319,8 +2525,9 @@ async fn fetch_manifest_once_with_options(
         // Retry the URL that rejected us: the guarded client may have
         // followed redirects, and the emulated client follows none.
         let retry_url = response.url().clone();
-        let include_source_headers =
-            retry_includes_source_headers(requested_url, &retry_url, used_source_header_fallback);
+        let include_referer =
+            retry_includes_referer(requested_url, &retry_url, used_source_header_fallback);
+        let include_origin = !used_source_header_fallback;
         tracing::debug!(
             host = %retry_url.host_str().unwrap_or_default(),
             status = status.as_u16(),
@@ -2332,7 +2539,8 @@ async fn fetch_manifest_once_with_options(
                 &retry_url,
                 options.max_bytes,
                 deadline.remaining()?,
-                include_source_headers,
+                include_referer,
+                include_origin,
             )
             .await
         {
@@ -2475,6 +2683,117 @@ mod tests {
     use crate::manifest_plan::{
         hls_audio_rendition_key, hls_audio_rendition_keys, hls_variant_key, hls_variant_keys,
     };
+
+    #[tokio::test]
+    async fn hls_probe_cross_origin_redirect_uses_header_free_fallback() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        let first_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind first probe listener");
+        let first_address = first_listener.local_addr().expect("first probe address");
+        let second_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind second probe listener");
+        let second_address = second_listener.local_addr().expect("second probe address");
+
+        let first_url = format!("http://{first_address}/master.m3u8");
+        let source_page = format!("http://{first_address}/watch");
+        let location = format!("http://{second_address}/segment.ts");
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+        let first_server = tokio::spawn(async move {
+            let (socket, _) = first_listener.accept().await.expect("accept first probe");
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let count = socket
+                    .read_line(&mut line)
+                    .await
+                    .expect("read first request");
+                assert_ne!(count, 0, "first request ended before headers");
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(redirect.as_bytes())
+                .await
+                .expect("write probe redirect");
+            request
+        });
+        let second_server = tokio::spawn(async move {
+            let (socket, _) = second_listener.accept().await.expect("accept second probe");
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let count = socket
+                    .read_line(&mut line)
+                    .await
+                    .expect("read redirected request");
+                assert_ne!(count, 0, "redirected request ended before headers");
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(response)
+                .await
+                .expect("write redirected response");
+            request
+        });
+
+        let referer = crate::referrer::RefererContext {
+            source: &source_page,
+            target: &first_url,
+        };
+        let clients = build_manifest_attempt_clients(None, None, None, Some(referer), &first_url)
+            .expect("build guarded manifest attempt clients");
+        let url = Url::parse(&first_url).expect("parse HLS media URL");
+        let response = send_hls_probe_request(
+            &clients.primary,
+            clients.origin_context.as_ref(),
+            true,
+            &url,
+            Some("bytes=0-0"),
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .expect("follow guarded probe redirect");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+        let first_request = first_server.await.expect("first probe server task");
+        let second_request = second_server.await.expect("second probe server task");
+        assert!(
+            first_request
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case(&format!(
+                    "referer: http://{first_address}/"
+                ))),
+            "same-origin probe request should retain its Referer: {first_request}"
+        );
+        assert!(
+            !second_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
+            "cross-origin probe redirect must use the header-free client: {second_request}"
+        );
+        assert!(
+            second_request
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case(&format!("origin: http://{first_address}"))),
+            "cross-origin probe redirect must recalculate Origin: {second_request}"
+        );
+    }
 
     #[test]
     fn signed_master_query_is_inherited_only_by_same_origin_renditions() {
@@ -3125,7 +3444,7 @@ video.m3u8
             max_bytes: MAX_MANIFEST_BYTES,
         };
         let started = std::time::Instant::now();
-        let result = fetch_manifest_with_options(&client, None, None, url, options).await;
+        let result = fetch_manifest_with_options(&client, None, None, None, url, options).await;
         let elapsed = started.elapsed();
 
         assert!(result.is_err(), "a stalled lookup must fail");
@@ -3137,7 +3456,7 @@ video.m3u8
     }
 
     #[test]
-    fn retry_source_headers_require_the_requested_origin() {
+    fn retry_referer_requires_the_requested_origin() {
         let requested = Url::parse("https://media.example.test/start.m3u8").expect("requested URL");
         let same_origin =
             Url::parse("https://media.example.test/final.m3u8").expect("same-origin URL");
@@ -3145,24 +3464,12 @@ video.m3u8
         let other_port =
             Url::parse("https://media.example.test:8443/final.m3u8").expect("other-port URL");
 
-        assert!(retry_includes_source_headers(
-            &requested,
-            &same_origin,
-            false
-        ));
-        assert!(!retry_includes_source_headers(
-            &requested,
-            &other_host,
-            false
-        ));
-        assert!(!retry_includes_source_headers(
-            &requested,
-            &other_port,
-            false
-        ));
+        assert!(retry_includes_referer(&requested, &same_origin, false));
+        assert!(!retry_includes_referer(&requested, &other_host, false));
+        assert!(!retry_includes_referer(&requested, &other_port, false));
         assert!(
-            !retry_includes_source_headers(&requested, &same_origin, true),
-            "the header-free fallback shape must not regain source headers"
+            !retry_includes_referer(&requested, &same_origin, true),
+            "the header-free fallback shape must not regain Referer"
         );
     }
 
@@ -3235,7 +3542,7 @@ video.m3u8
             max_bytes: MAX_MANIFEST_BYTES,
         };
         let (final_url, body, _) =
-            fetch_manifest_with_options(&client, None, Some(&emulated), url, options)
+            fetch_manifest_with_options(&client, None, Some(&emulated), None, url, options)
                 .await
                 .expect("the retry fetches the redirected URL");
         server.await.expect("redirect fixture task");
@@ -3298,6 +3605,7 @@ video.m3u8
         let deadline = Instant::now() + Duration::from_secs(5);
         let probed = fetch_hls_probe_resource(
             &client,
+            None,
             None,
             ManifestTransportPolicy::HttpFixture,
             &resource,
@@ -3384,6 +3692,7 @@ video.m3u8
         let probed = fetch_hls_probe_resource(
             &client,
             None,
+            None,
             ManifestTransportPolicy::HttpFixture,
             &resource,
             deadline,
@@ -3458,6 +3767,7 @@ video.m3u8
             &client,
             &body,
             server_now,
+            None,
             Duration::from_millis(100),
         )
         .await;
@@ -4267,6 +4577,7 @@ video.m3u8
         let probed = fetch_hls_probe_resource(
             &client,
             None,
+            None,
             ManifestTransportPolicy::HttpFixture,
             &resource,
             expired,
@@ -4750,6 +5061,7 @@ video.m3u8
             &client,
             Some(&client),
             None,
+            None,
             url,
             ManifestFetchOptions::download(ManifestTransportPolicy::HttpFixture),
         )
@@ -4968,6 +5280,7 @@ video.m3u8
             &primary,
             None,
             Some(&emulated),
+            None,
             &url,
             ManifestFetchOptions {
                 transport_policy: ManifestTransportPolicy::HttpFixture,
@@ -5056,6 +5369,7 @@ video.m3u8
             &primary,
             None,
             Some(&emulated),
+            None,
             &url,
             ManifestFetchOptions {
                 transport_policy: ManifestTransportPolicy::HttpFixture,
@@ -5115,6 +5429,7 @@ video.m3u8
             &reqwest::Client::new(),
             None,
             None,
+            None,
             url,
             Duration::from_millis(20),
             ManifestFetchOptions {
@@ -5140,6 +5455,51 @@ video.m3u8
             "preview should stop at its deadline instead of waiting for the request timeout"
         );
         server.await.expect("slow manifest fixture task");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn guarded_manifest_transport_failure_remains_retryable() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve a local port");
+        let port = listener.local_addr().expect("read reserved port").port();
+        drop(listener);
+        let url = Url::parse(&format!(
+            "http://127.0.0.1:{port}/master.m3u8?sig=secret-token"
+        ))
+        .expect("manifest fixture URL");
+        let referer_context = crate::referrer::RefererContext {
+            source: "http://player.example.test/watch",
+            target: url.as_str(),
+        };
+        let clients =
+            build_manifest_attempt_clients(None, None, None, Some(referer_context), url.as_str())
+                .expect("build guarded manifest clients");
+        let result = fetch_manifest_with_options(
+            &clients.primary,
+            clients.without_source_headers.as_ref(),
+            clients.emulated.as_ref(),
+            clients.origin_context.as_ref(),
+            url,
+            ManifestFetchOptions {
+                transport_policy: ManifestTransportPolicy::HttpFixture,
+                request_timeout: Duration::from_secs(1),
+                max_attempts: 1,
+                mode: ManifestFetchMode::Download,
+                max_bytes: MAX_MANIFEST_BYTES,
+            },
+        )
+        .await;
+
+        let Err(ManifestIntakeError::Retryable(message)) = result else {
+            panic!("guarded connection refusal must remain retryable: {result:?}");
+        };
+        assert!(
+            message.contains("Could not retrieve the stream manifest"),
+            "the retryable error retains its user-facing context: {message}"
+        );
+        assert!(
+            !message.contains("secret-token"),
+            "the retryable error must not disclose the signed manifest URL: {message}"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -6396,7 +6396,7 @@ mod tests {
         });
 
         let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="v1" bandwidth="1000"><BaseURL>video.mp4</BaseURL><SegmentBase><RepresentationIndex sourceURL="index.sidx" range="0-999"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#;
-        let mut plan = parse_dash_manifest(BASE_URL, &body).expect("DASH fixture plan");
+        let mut plan = parse_dash_manifest(BASE_URL, body).expect("DASH fixture plan");
         plan.video_representations[0].source.base_url =
             Url::parse(&format!("http://{address}/video.mp4")).expect("loopback base URL");
         let client = reqwest::Client::builder()

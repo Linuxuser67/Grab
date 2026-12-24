@@ -83,7 +83,9 @@ where
         let Some(chunk) = next else {
             break;
         };
-        let chunk = chunk.map_err(|error| TorrentFetchError::Failed(error.to_string()))?;
+        let chunk = chunk.map_err(|_| {
+            TorrentFetchError::Failed("Could not read the .torrent response body".to_string())
+        })?;
         let chunk = chunk.as_ref();
         if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_TORRENT_BYTES {
             return Err(TorrentFetchError::TooLarge);
@@ -117,7 +119,7 @@ async fn fetch_remote_torrent_bytes_with_emulated(
     let response = tokio::time::timeout_at(deadline, guarded_client.execute(request))
         .await
         .map_err(|_| TorrentFetchError::TimedOut)?
-        .map_err(TorrentFetchError::Failed)?;
+        .map_err(failed)?;
 
     if matches!(
         response.status(),
@@ -127,7 +129,8 @@ async fn fetch_remote_torrent_bytes_with_emulated(
         // The guarded client has already checked redirects and DNS. Retry only
         // its final rejected URL; a cross-origin redirect drops source context.
         let requested_url =
-            url::Url::parse(url).map_err(|error| TorrentFetchError::Failed(error.to_string()))?;
+            url::Url::parse(url)
+                .map_err(|_| TorrentFetchError::Failed("The .torrent URL is invalid".to_string()))?;
         let rejected_url = response.url().clone();
         let include_source_headers = requested_url.origin() == rejected_url.origin();
         drop(response);
@@ -141,7 +144,9 @@ async fn fetch_remote_torrent_bytes_with_emulated(
             tokio::time::timeout_at(deadline, emulated.send(request, &rejected_url, remaining))
                 .await
                 .map_err(|_| TorrentFetchError::TimedOut)?
-                .map_err(TorrentFetchError::Failed)?;
+                .map_err(|_| TorrentFetchError::Failed(
+                    "Could not retry the .torrent link with browser emulation".to_string(),
+                ))?;
         if !response.status().is_success() {
             return Err(TorrentFetchError::Failed(format!(
                 "The .torrent retry returned HTTP {}",

@@ -621,7 +621,8 @@ pub(crate) async fn lookup_with_hint(
 }
 
 /// Manual-redirect clients that recompute Origin from the source page for
-/// each request URL. The fallback omits Referer but retains per-request Origin.
+/// each request URL. Redirects strip Referer but retain Origin; explicit
+/// header-free retries omit both source headers.
 #[derive(Clone)]
 pub(crate) struct ManifestOriginContext {
     pub(crate) primary: crate::download_net::GuardedClient,
@@ -630,9 +631,8 @@ pub(crate) struct ManifestOriginContext {
 }
 
 impl ManifestOriginContext {
-    /// Execute one manifest-originated request with Origin recomputed for its
-    /// concrete URL and every redirect hop. An explicit header-free retry
-    /// omits both Referer and Origin; the redirect fallback keeps per-hop Origin.
+    /// Execute with the source page's Origin and optionally its Referer.
+    /// When Referer is omitted, Origin is still recalculated on each hop.
     pub(crate) async fn execute_request(
         &self,
         request: reqwest::Request,
@@ -650,9 +650,22 @@ impl ManifestOriginContext {
             self.without_source_headers
                 .as_ref()
                 .unwrap_or(&self.primary)
-                .execute(request)
+                .execute_with_source_origin(request, self.source_page.as_deref())
                 .await
         }
+    }
+
+    /// Execute an explicit source-header-free retry, omitting both Referer
+    /// and Origin while retaining the guarded manual-redirect policy.
+    pub(crate) async fn execute_without_source_headers(
+        &self,
+        request: reqwest::Request,
+    ) -> Result<reqwest::Response, String> {
+        self.without_source_headers
+            .as_ref()
+            .unwrap_or(&self.primary)
+            .execute(request)
+            .await
     }
 }
 
@@ -1932,10 +1945,12 @@ async fn send_hls_probe_request(
     let request = request.build().ok()?;
     let response = async {
         if let Some(context) = origin_context {
-            return context
-                .execute_request(request, include_source_headers)
-                .await
-                .map_err(|_| ());
+            let response = if include_source_headers {
+                context.execute_request(request, true).await
+            } else {
+                context.execute_without_source_headers(request).await
+            };
+            return response.map_err(|_| ());
         }
         client.execute(request).await.map_err(|_| ())
     };
@@ -2424,12 +2439,14 @@ async fn send_manifest_request_once(
         .build()
         .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))?;
     if let Some(origin_context) = origin_context {
-        return origin_context
-            .execute_request(request, include_source_headers)
-            .await
-            .map_err(|_| {
-                ManifestIntakeError::Failed(gettext("Could not retrieve the stream manifest"))
-            });
+        let response = if include_source_headers {
+            origin_context.execute_request(request, true).await
+        } else {
+            origin_context.execute_without_source_headers(request).await
+        };
+        return response.map_err(|_| {
+            ManifestIntakeError::Failed(gettext("Could not retrieve the stream manifest"))
+        });
     }
     client
         .execute(request)

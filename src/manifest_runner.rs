@@ -6056,10 +6056,12 @@ async fn send_manifest_resource_request_once(
         .map_err(|error| ManifestRunError::Unsupported(format!("{failure_message}: {error}")))?;
     let response = tokio::time::timeout(RESOURCE_IDLE_TIMEOUT, async {
         if let Some(context) = origin_context {
-            return context
-                .execute_request(request, include_source_headers)
-                .await
-                .map_err(ManifestResourceTransportError::Guarded);
+            let response = if include_source_headers {
+                context.execute_request(request, true).await
+            } else {
+                context.execute_without_source_headers(request).await
+            };
+            return response.map_err(ManifestResourceTransportError::Guarded);
         }
         client
             .execute(request)

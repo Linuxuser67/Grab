@@ -818,7 +818,7 @@ mod tests {
     #[test]
     fn sec_fetch_site_names_the_initiator_relationship() {
         let target = Url::parse("https://cdn.example.test/media.m3u8").expect("target URL");
-        assert_eq!(sec_fetch_site(&target, None), "none");
+        assert_eq!(sec_fetch_site(&target, None), "cross-site");
         assert_eq!(
             sec_fetch_site(&target, Some("https://cdn.example.test/page")),
             "same-origin"
@@ -839,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn subresource_fetch_headers_omit_fetch_metadata_without_a_referer() {
+    fn subresource_fetch_headers_use_cross_site_metadata_without_a_referer() {
         let target = Url::parse("https://cdn.example.test/media.m3u8").expect("target URL");
         for referer in [None, Some("not a url")] {
             let headers = subresource_fetch_headers(&target, referer);
@@ -847,14 +847,19 @@ mod tests {
                 headers
                     .get(primp::header::ACCEPT)
                     .and_then(|value| value.to_str().ok()),
-                Some("*/*"),
-                "Accept stays when no referer is available"
+                Some("*/*")
             );
-            for name in ["sec-fetch-mode", "sec-fetch-dest", "sec-fetch-site"] {
-                assert!(
-                    !headers.contains_key(primp::header::HeaderName::from_static(name)),
-                    "no referer means no {name}: a browser never sends \
-                     sec-fetch-site none with mode cors"
+            for (name, expected) in [
+                ("sec-fetch-mode", "cors"),
+                ("sec-fetch-dest", "empty"),
+                ("sec-fetch-site", "cross-site"),
+            ] {
+                assert_eq!(
+                    headers
+                        .get(primp::header::HeaderName::from_static(name))
+                        .and_then(|value| value.to_str().ok()),
+                    Some(expected),
+                    "a source-less media subresource uses {name}: {expected}"
                 );
             }
         }
@@ -1067,6 +1072,62 @@ mod tests {
 #[cfg(test)]
 mod referer_only_tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_retry_keeps_navigation_fetch_metadata() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind navigation fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept navigation request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read navigation request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            for expected in ["sec-fetch-mode: navigate", "sec-fetch-dest: document"] {
+                assert!(
+                    request.lines().any(|line| line.trim() == expected),
+                    "missing {expected}: {request}"
+                );
+            }
+            for unexpected in ["sec-fetch-mode: cors", "sec-fetch-dest: empty"] {
+                assert!(
+                    !request.lines().any(|line| line.trim() == unexpected),
+                    "file navigation was changed into a subresource: {request}"
+                );
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write navigation response");
+        });
+
+        let url = Url::parse(&format!("http://{address}/download.bin")).expect("fixture URL");
+        let context = crate::referrer::RefererContext {
+            source: "http://source.example.test/watch",
+            target: url.as_str(),
+        };
+        let client = EmulatedClient::new_referer_only(None, None, Some(context))
+            .expect("build navigation retry client");
+        client
+            .send(client.request(&url, true), &url, Duration::from_secs(5))
+            .await
+            .expect("navigation request");
+        server.await.expect("navigation fixture task");
+    }
 
     #[test]
     fn referer_only_emulated_client_does_not_store_origin() {

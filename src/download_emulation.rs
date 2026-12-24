@@ -23,6 +23,7 @@ const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV158;
 const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Source-header policy for one browser-emulated retry.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetryHeaderPolicy {
     MediaSubresource,
@@ -31,12 +32,14 @@ pub(crate) enum RetryHeaderPolicy {
 }
 
 /// Why an eligible request could not be retried within its original deadline.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetryPlanError {
     DeadlineExpired,
 }
 
 /// One retry decision, tied to the original request deadline and final rejected URL.
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct EmulatedRetryPlan {
     pub(crate) url: Url,
@@ -47,6 +50,7 @@ pub(crate) struct EmulatedRetryPlan {
 }
 
 /// Test-first placeholder: the planner deliberately declines every retry.
+#[cfg(test)]
 pub(crate) fn plan_emulated_retry(
     _status: reqwest::StatusCode,
     _requested_url: &Url,

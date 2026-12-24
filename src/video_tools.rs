@@ -1295,16 +1295,27 @@ fn parse_deno_release_metadata(body: &str, arch: &str) -> Option<ReleaseAsset> {
     })
 }
 
-fn ytdlp_download_url(tag: &str) -> Option<String> {
-    valid_release_tag(tag).then(|| {
-        format!(
-            "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/{tag}/yt-dlp_linux"
-        )
-    })
+fn ytdlp_asset_name_for_arch(arch: &str) -> Option<&'static str> {
+    match arch {
+        "x86_64" => Some("yt-dlp_linux"),
+        "aarch64" => Some("yt-dlp_linux_aarch64"),
+        _ => None,
+    }
 }
 
-fn parse_ytdlp_release_metadata(body: &str) -> Option<ReleaseAsset> {
-    parse_pinned_release_asset(body, "yt-dlp_linux", ytdlp_download_url)
+fn ytdlp_download_url(tag: &str, arch: &str) -> Option<String> {
+    if !valid_release_tag(tag) {
+        return None;
+    }
+    let asset = ytdlp_asset_name_for_arch(arch)?;
+    Some(format!(
+        "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/{tag}/{asset}"
+    ))
+}
+
+fn parse_ytdlp_release_metadata(body: &str, arch: &str) -> Option<ReleaseAsset> {
+    let asset = ytdlp_asset_name_for_arch(arch)?;
+    parse_pinned_release_asset(body, asset, |tag| ytdlp_download_url(tag, arch))
 }
 
 async fn latest_deno_release(deadline: tokio::time::Instant) -> Option<ReleaseAsset> {
@@ -2654,7 +2665,7 @@ async fn latest_ytdlp_release(deadline: tokio::time::Instant) -> Option<ReleaseA
         .error_for_status()
         .ok()?;
         let body = bounded_response_text(response, RELEASE_METADATA_MAX_BYTES, deadline).await?;
-        parse_ytdlp_release_metadata(&body)
+        parse_ytdlp_release_metadata(&body, std::env::consts::ARCH)
     });
     handle.await.ok().flatten()
 }
@@ -3789,26 +3800,49 @@ mod release_metadata_tests {
     }
 
     #[test]
+    fn ytdlp_release_metadata_selects_the_native_linux_architecture() {
+        let tag = "2026.10.28.123456";
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let arm_url = format!(
+            "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/{tag}/yt-dlp_linux_aarch64"
+        );
+        let arm_body = format!(
+            r#"{{"tag_name":"{tag}","assets":[{{"name":"yt-dlp_linux_aarch64","browser_download_url":"{arm_url}","digest":"sha256:{digest}"}}]}}"#
+        );
+
+        let release = parse_ytdlp_release_metadata(&arm_body, "aarch64")
+            .expect("ARM64 release metadata must select the ARM64 asset");
+        assert_eq!(release.download_url, arm_url);
+        assert_eq!(
+            ytdlp_download_url(tag, "aarch64").as_deref(),
+            Some(arm_url.as_str())
+        );
+        assert!(parse_ytdlp_release_metadata(&arm_body, "riscv64").is_none());
+        assert!(ytdlp_download_url(tag, "riscv64").is_none());
+    }
+
+    #[test]
     fn ytdlp_release_metadata_pins_tag_asset_url_and_digest() {
         let tag = "2026.10.28.123456";
         let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let url = ytdlp_download_url(tag).expect("valid tag");
+        let url = ytdlp_download_url(tag, "x86_64").expect("valid tag");
         let body = format!(
             r#"{{"tag_name":"{tag}","assets":[{{"name":"yt-dlp_linux","browser_download_url":"{url}","digest":"sha256:{digest}"}}]}}"#
         );
 
-        let release = parse_ytdlp_release_metadata(&body).expect("valid release metadata");
+        let release =
+            parse_ytdlp_release_metadata(&body, "x86_64").expect("valid release metadata");
         assert_eq!(release.tag, tag);
         assert_eq!(release.download_url, url);
         assert_eq!(release.sha256.as_deref(), Some(digest));
 
         let bad_url = body.replace(&url, "https://attacker.example/yt-dlp_linux");
-        assert!(parse_ytdlp_release_metadata(&bad_url).is_none());
+        assert!(parse_ytdlp_release_metadata(&bad_url, "x86_64").is_none());
         let bad_tag = body.replace(tag, "../main");
-        assert!(parse_ytdlp_release_metadata(&bad_tag).is_none());
+        assert!(parse_ytdlp_release_metadata(&bad_tag, "x86_64").is_none());
         let bad_digest = body.replace(digest, "abc123");
         assert_eq!(
-            parse_ytdlp_release_metadata(&bad_digest)
+            parse_ytdlp_release_metadata(&bad_digest, "x86_64")
                 .expect("asset URL remains valid")
                 .sha256,
             None

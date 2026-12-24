@@ -1512,7 +1512,7 @@ fn retain_public(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
         .collect()
 }
 
-fn filter_public_addresses(
+pub(crate) fn filter_public_addresses(
     host: &str,
     public_only: bool,
     addrs: Vec<SocketAddr>,

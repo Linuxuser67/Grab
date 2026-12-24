@@ -20,8 +20,10 @@ const MAX_WEBVTT_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
 const LIVE_SUBTITLE_SIDECAR_NAME: &str = "live.vtt";
 /// Journal recording which live playlist units were already appended.
 const LIVE_SUBTITLE_PROGRESS_NAME: &str = "live.vtt.progress";
-const LIVE_SUBTITLE_PROGRESS_VERSION: &str = "v2";
-/// Earlier journals carry no last-cue digest but still describe the sidecar.
+const LIVE_SUBTITLE_PROGRESS_VERSION: &str = "v3";
+/// Earlier journals carry no sealed flag but still describe the sidecar.
+const LIVE_SUBTITLE_PROGRESS_VERSION_V2: &str = "v2";
+/// The first journal format carried no last-cue digest or sealed flag.
 const LIVE_SUBTITLE_PROGRESS_VERSION_V1: &str = "v1";
 const MAX_LIVE_SUBTITLE_PROGRESS_BYTES: u64 = 256;
 /// Progress sentinel: the rendition is not a pure WebVTT cue track, so the
@@ -291,6 +293,8 @@ struct LiveSubtitleProgress {
     timeline_ms: i128,
     timestamp_map_applied: bool,
     last_cue: Option<[u8; 32]>,
+    /// A disabled rendition keeps its committed cue prefix but may never resume.
+    sealed: bool,
 }
 
 impl LiveSubtitleProgress {
@@ -299,13 +303,14 @@ impl LiveSubtitleProgress {
             .last_cue
             .map_or_else(|| "-".to_string(), |digest| hex_encode(&digest));
         format!(
-            "{} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {}\n",
             LIVE_SUBTITLE_PROGRESS_VERSION,
             self.segments,
             self.sidecar_bytes,
             self.timeline_ms,
             u8::from(self.timestamp_map_applied),
             last_cue,
+            u8::from(self.sealed),
         )
     }
 
@@ -323,10 +328,21 @@ impl LiveSubtitleProgress {
         };
         let last_cue = match version {
             LIVE_SUBTITLE_PROGRESS_VERSION_V1 => None,
+            LIVE_SUBTITLE_PROGRESS_VERSION_V2 | LIVE_SUBTITLE_PROGRESS_VERSION => {
+                match fields.next()? {
+                    "-" => None,
+                    digest => Some(decode_hex_32(digest)?),
+                }
+            }
+            _ => return None,
+        };
+        let sealed = match version {
             LIVE_SUBTITLE_PROGRESS_VERSION => match fields.next()? {
-                "-" => None,
-                digest => Some(decode_hex_32(digest)?),
+                "0" => false,
+                "1" => true,
+                _ => return None,
             },
+            LIVE_SUBTITLE_PROGRESS_VERSION_V1 | LIVE_SUBTITLE_PROGRESS_VERSION_V2 => false,
             _ => return None,
         };
         fields.next().is_none().then_some(Self {
@@ -335,6 +351,7 @@ impl LiveSubtitleProgress {
             timeline_ms,
             timestamp_map_applied,
             last_cue,
+            sealed,
         })
     }
 }
@@ -491,15 +508,23 @@ impl LiveSubtitleSidecar {
         })
     }
 
-    /// Drop a failed subtitle capture: its cue sidecar and staged playlist.
+    /// Preserve the committed cue prefix and prevent this optional track from resuming.
     ///
-    /// Finalization must not mux a half-captured subtitle after a per-track
-    /// failure, because FFmpeg would fail the whole media mux on a malformed
-    /// segment. A resumed capture starts from a clean subtitle journal.
-    pub(super) async fn discard(&mut self) -> Result<(), ManifestRunError> {
-        discard_live_subtitle_staging(&self.directory).await?;
-        self.progress = LiveSubtitleProgress::default();
-        Ok(())
+    /// The cue sidecar and its progress journal are the durable output for a
+    /// disabled WebVTT track. Seal the journal before removing the staged
+    /// playlist so a crash cannot append later cues to the retained prefix.
+    pub(super) async fn seal(&mut self) -> Result<(), ManifestRunError> {
+        if !self.progress.sealed {
+            self.progress.sealed = true;
+            write_live_subtitle_progress(&self.directory, self.progress).await?;
+        }
+        match tokio::fs::remove_file(self.directory.join("local.m3u8")).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(ManifestRunError::Failed(format!(
+                "Could not remove the disabled live subtitle playlist: {error}"
+            ))),
+        }
     }
 
     /// Append cue blocks for every newly committed segment of `playlist`.
@@ -536,7 +561,7 @@ impl LiveSubtitleSidecar {
         &mut self,
         playlist: &broadcast_hls::MediaPlaylist,
     ) -> Result<(), ManifestRunError> {
-        if self.progress.segments == LIVE_SUBTITLE_PLAYLIST_MODE {
+        if self.progress.sealed || self.progress.segments == LIVE_SUBTITLE_PLAYLIST_MODE {
             return Ok(());
         }
         if playlist.segments.len() < self.progress.segments {

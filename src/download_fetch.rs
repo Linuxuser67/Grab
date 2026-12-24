@@ -2393,7 +2393,9 @@ async fn execute_with_timeout(
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             return Err(match error {
-                crate::download_net::GuardedRequestError::Transport(error) if error.is_timeout() => {
+                crate::download_net::GuardedRequestError::Transport(error)
+                    if error.is_timeout() =>
+                {
                     gettext("Connection timed out")
                 }
                 crate::download_net::GuardedRequestError::Transport(error) => {

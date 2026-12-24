@@ -169,14 +169,15 @@ async fn send_dash_request(
     request: reqwest::Request,
 ) -> Result<reqwest::Response, String> {
     if let Some(context) = origin_context {
-        context.execute_request(request, include_referer).await.map_err(|error| {
-            match error {
+        context
+            .execute_request(request, include_referer)
+            .await
+            .map_err(|error| match error {
                 crate::download_net::GuardedRequestError::Transport(error) => {
                     error.without_url().to_string()
                 }
                 crate::download_net::GuardedRequestError::Policy(message) => message,
-            }
-        })
+            })
     } else {
         client
             .execute(request)

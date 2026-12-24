@@ -110,6 +110,7 @@ async fn fetch_remote_torrent_bytes(
 }
 
 /// One optional browser-emulated retry for a remote .torrent rejected with 403/429.
+#[cfg(test)]
 async fn fetch_remote_torrent_bytes_with_emulated(
     guarded_client: &crate::download_net::GuardedClient,
     headers: reqwest::header::HeaderMap,

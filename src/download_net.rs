@@ -577,9 +577,7 @@ async fn execute_following_redirects(
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
             .ok_or_else(|| {
-                GuardedRequestError::Policy(
-                    "redirect had no valid Location header".to_string(),
-                )
+                GuardedRequestError::Policy("redirect had no valid Location header".to_string())
             })?;
         let next_url = request
             .url()

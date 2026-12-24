@@ -20,8 +20,10 @@ const MAX_WEBVTT_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
 const LIVE_SUBTITLE_SIDECAR_NAME: &str = "live.vtt";
 /// Journal recording which live playlist units were already appended.
 const LIVE_SUBTITLE_PROGRESS_NAME: &str = "live.vtt.progress";
-const LIVE_SUBTITLE_PROGRESS_VERSION: &str = "v2";
-/// Earlier journals carry no last-cue digest but still describe the sidecar.
+const LIVE_SUBTITLE_PROGRESS_VERSION: &str = "v3";
+/// Earlier journals carry no sealed flag but still describe the sidecar.
+const LIVE_SUBTITLE_PROGRESS_VERSION_V2: &str = "v2";
+/// The first journal format carried no last-cue digest or sealed flag.
 const LIVE_SUBTITLE_PROGRESS_VERSION_V1: &str = "v1";
 const MAX_LIVE_SUBTITLE_PROGRESS_BYTES: u64 = 256;
 /// Progress sentinel: the rendition is not a pure WebVTT cue track, so the
@@ -291,6 +293,8 @@ struct LiveSubtitleProgress {
     timeline_ms: i128,
     timestamp_map_applied: bool,
     last_cue: Option<[u8; 32]>,
+    /// A disabled rendition keeps its committed cue prefix but may never resume.
+    sealed: bool,
 }
 
 impl LiveSubtitleProgress {
@@ -299,13 +303,14 @@ impl LiveSubtitleProgress {
             .last_cue
             .map_or_else(|| "-".to_string(), |digest| hex_encode(&digest));
         format!(
-            "{} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {}\n",
             LIVE_SUBTITLE_PROGRESS_VERSION,
             self.segments,
             self.sidecar_bytes,
             self.timeline_ms,
             u8::from(self.timestamp_map_applied),
             last_cue,
+            u8::from(self.sealed),
         )
     }
 
@@ -323,10 +328,21 @@ impl LiveSubtitleProgress {
         };
         let last_cue = match version {
             LIVE_SUBTITLE_PROGRESS_VERSION_V1 => None,
+            LIVE_SUBTITLE_PROGRESS_VERSION_V2 | LIVE_SUBTITLE_PROGRESS_VERSION => {
+                match fields.next()? {
+                    "-" => None,
+                    digest => Some(decode_hex_32(digest)?),
+                }
+            }
+            _ => return None,
+        };
+        let sealed = match version {
             LIVE_SUBTITLE_PROGRESS_VERSION => match fields.next()? {
-                "-" => None,
-                digest => Some(decode_hex_32(digest)?),
+                "0" => false,
+                "1" => true,
+                _ => return None,
             },
+            LIVE_SUBTITLE_PROGRESS_VERSION_V1 | LIVE_SUBTITLE_PROGRESS_VERSION_V2 => false,
             _ => return None,
         };
         fields.next().is_none().then_some(Self {
@@ -335,6 +351,7 @@ impl LiveSubtitleProgress {
             timeline_ms,
             timestamp_map_applied,
             last_cue,
+            sealed,
         })
     }
 }
@@ -491,15 +508,28 @@ impl LiveSubtitleSidecar {
         })
     }
 
-    /// Drop a failed subtitle capture: its cue sidecar and staged playlist.
+    /// Preserve the committed cue prefix and prevent this optional track from resuming.
     ///
-    /// Finalization must not mux a half-captured subtitle after a per-track
-    /// failure, because FFmpeg would fail the whole media mux on a malformed
-    /// segment. A resumed capture starts from a clean subtitle journal.
-    pub(super) async fn discard(&mut self) -> Result<(), ManifestRunError> {
-        discard_live_subtitle_staging(&self.directory).await?;
-        self.progress = LiveSubtitleProgress::default();
-        Ok(())
+    /// The cue sidecar and its progress journal are the durable output for a
+    /// disabled WebVTT track. Seal the journal before removing the staged
+    /// playlist so a crash cannot append later cues to the retained prefix.
+    pub(super) async fn seal(&mut self) -> Result<(), ManifestRunError> {
+        if !self.progress.sealed {
+            self.progress.sealed = true;
+            write_live_subtitle_progress(&self.directory, self.progress).await?;
+        }
+        if self.progress.segments == LIVE_SUBTITLE_PLAYLIST_MODE {
+            // This mode has no cue sidecar: the staged playlist is the
+            // authoritative committed subtitle input and must survive disable.
+            return Ok(());
+        }
+        match tokio::fs::remove_file(self.directory.join("local.m3u8")).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(ManifestRunError::Failed(format!(
+                "Could not remove the disabled live subtitle playlist: {error}"
+            ))),
+        }
     }
 
     /// Append cue blocks for every newly committed segment of `playlist`.
@@ -536,7 +566,7 @@ impl LiveSubtitleSidecar {
         &mut self,
         playlist: &broadcast_hls::MediaPlaylist,
     ) -> Result<(), ManifestRunError> {
-        if self.progress.segments == LIVE_SUBTITLE_PLAYLIST_MODE {
+        if self.progress.sealed || self.progress.segments == LIVE_SUBTITLE_PLAYLIST_MODE {
             return Ok(());
         }
         if playlist.segments.len() < self.progress.segments {
@@ -1438,6 +1468,62 @@ caption.vtt
             !directory.path().join("live.vtt").exists(),
             "the playlist decision is durable across later WebVTT windows"
         );
+    }
+
+    #[tokio::test]
+    async fn sealing_playlist_mode_keeps_the_committed_staged_playlist() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        let part_name =
+            "segment-ll-00000000000000000010-part-000000-0123456789abcdef0123456789abcdef.bin";
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        let playlist = cue_playlist(&format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:1,\n{part_name}\n"
+        ));
+        sidecar
+            .append_new_segments(&playlist)
+            .await
+            .expect("switch to staged-playlist mode");
+
+        let committed_playlist = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\nsegment.m4s\n";
+        tokio::fs::write(directory.path().join("local.m3u8"), committed_playlist)
+            .await
+            .expect("persist the authoritative subtitle playlist");
+
+        sidecar
+            .seal()
+            .await
+            .expect("seal a playlist-mode subtitle rendition");
+        assert_eq!(
+            tokio::fs::read(directory.path().join("local.m3u8"))
+                .await
+                .expect("read the retained subtitle playlist"),
+            committed_playlist,
+            "playlist mode must preserve its authoritative committed input"
+        );
+
+        let mut restored = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore the sealed playlist-mode journal");
+        let later = cue_playlist("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nlater.vtt\n");
+        restored
+            .append_new_segments(&later)
+            .await
+            .expect("sealed subtitle tracks do not resume");
+        assert_eq!(
+            tokio::fs::read(directory.path().join("local.m3u8"))
+                .await
+                .expect("read the staged playlist after resume"),
+            committed_playlist,
+            "a resumed poll must not replace the retained playlist"
+        );
+        let journal = tokio::fs::read_to_string(directory.path().join("live.vtt.progress"))
+            .await
+            .expect("read the sealed journal");
+        let fields: Vec<&str> = journal.split_whitespace().collect();
+        assert_eq!(fields.first().copied(), Some("v3"));
+        assert_eq!(fields.last().copied(), Some("1"));
     }
 
     #[tokio::test]

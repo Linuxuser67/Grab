@@ -56,6 +56,23 @@ impl EmulatedClient {
         referer_context: Option<crate::referrer::RefererContext<'_>>,
         include_origin: bool,
     ) -> Option<Self> {
+        Self::new_with_origin_and_resolver(
+            proxy,
+            jar,
+            referer_context,
+            include_origin,
+            EmulatedResolver::default(),
+        )
+    }
+
+    fn new_with_origin_and_resolver(
+        proxy: Option<&crate::net_types::ResolvedProxy>,
+        jar: Option<Arc<reqwest::cookie::Jar>>,
+        referer_context: Option<crate::referrer::RefererContext<'_>>,
+        include_origin: bool,
+        resolver: EmulatedResolver,
+    ) -> Option<Self> {
+        let resolver = resolver.with_proxy(proxy);
         // The impersonation profile owns the User-Agent: overriding it (for
         // example with a handoff browser's version) would contradict the
         // sec-ch-ua and TLS identity primp sends.
@@ -81,7 +98,7 @@ impl EmulatedClient {
             // Grab client deliberately ignores them, and a proxy would
             // resolve the destination itself, bypassing the resolver below.
             .no_proxy()
-            .dns_resolver(EmulatedResolver);
+            .dns_resolver(resolver);
         let mut proxy_no_proxy = None;
         if let Some(resolved) = proxy.filter(|resolved| !resolved.proxies.is_empty()) {
             let proxy = match primp::Proxy::all(resolved.cli_url.clone()) {
@@ -116,6 +133,15 @@ impl EmulatedClient {
             jar,
             proxy_no_proxy,
         })
+    }
+
+    /// Build an emulated client with a deterministic test-only DNS resolver.
+    #[cfg(test)]
+    fn new_with_test_resolver(
+        proxy: Option<&crate::net_types::ResolvedProxy>,
+        resolver: EmulatedResolver,
+    ) -> Option<Self> {
+        Self::new_with_origin_and_resolver(proxy, None, None, false, resolver)
     }
 
     /// Whether the attempt's proxy handles this URL. A proxy resolves the
@@ -332,25 +358,91 @@ fn site_of(host: &str) -> &str {
     psl::domain_str(host).unwrap_or(host)
 }
 
-/// DNS resolver for the emulated retry client. It applies the same
-/// private-address filter as the guarded reqwest resolvers. The retry does not
-/// share the attempt's registered-host policy, so every non-local host is held
-/// to public addresses.
-struct EmulatedResolver;
+/// Normalize host spellings used by configured proxy URLs and DNS lookups.
+fn normalize_proxy_hostname(host: &str) -> String {
+    host.trim_matches(|character| character == '[' || character == ']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+/// DNS resolver for emulated retries. Only the exact configured proxy hostname
+/// may resolve to a private address; media destinations retain public filtering.
+#[derive(Clone, Default)]
+struct EmulatedResolver {
+    proxy_hosts: Arc<std::collections::HashSet<String>>,
+    #[cfg(test)]
+    dns_overrides: Arc<std::collections::HashMap<String, Vec<std::net::SocketAddr>>>,
+    #[cfg(test)]
+    resolution_hits: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl EmulatedResolver {
+    fn with_proxy(mut self, proxy: Option<&crate::net_types::ResolvedProxy>) -> Self {
+        if let Some(host) = proxy
+            .filter(|resolved| !resolved.proxies.is_empty())
+            .and_then(|resolved| Url::parse(&resolved.cli_url).ok())
+            .and_then(|url| url.host_str().map(normalize_proxy_hostname))
+        {
+            Arc::make_mut(&mut self.proxy_hosts).insert(host);
+        }
+        self
+    }
+
+    #[cfg(test)]
+    fn with_dns_override(
+        host: &str,
+        addresses: Vec<std::net::SocketAddr>,
+    ) -> (Self, Arc<std::sync::Mutex<Vec<String>>>) {
+        let resolution_hits = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let resolver = Self {
+            dns_overrides: Arc::new(std::collections::HashMap::from([(
+                normalize_proxy_hostname(host),
+                addresses,
+            )])),
+            resolution_hits: Arc::clone(&resolution_hits),
+            ..Self::default()
+        };
+        (resolver, resolution_hits)
+    }
+}
 
 impl primp::dns::Resolve for EmulatedResolver {
     fn resolve(&self, name: primp::dns::Name) -> primp::dns::Resolving {
         let host = name.as_str().to_owned();
+        #[cfg(test)]
+        let override_addrs = {
+            let addrs = self
+                .dns_overrides
+                .get(&normalize_proxy_hostname(&host))
+                .cloned();
+            if addrs.is_some()
+                && let Ok(mut hits) = self.resolution_hits.lock()
+            {
+                hits.push(host.clone());
+            }
+            addrs
+        };
+        #[cfg(not(test))]
+        let override_addrs: Option<Vec<std::net::SocketAddr>> = None;
+
+        let proxy_hosts = Arc::clone(&self.proxy_hosts);
         Box::pin(async move {
-            let public_only = !crate::download_net::is_local_or_private_host(&host);
-            let addrs =
-                match crate::download_net::lookup_guarded_addresses(&host, public_only).await {
-                    Ok(addrs) => addrs,
-                    Err(error) => {
-                        return Err(Box::new(std::io::Error::other(error))
-                            as Box<dyn std::error::Error + Send + Sync>);
-                    }
-                };
+            let is_configured_proxy = proxy_hosts.contains(&normalize_proxy_hostname(&host));
+            let public_only =
+                !is_configured_proxy && !crate::download_net::is_local_or_private_host(&host);
+            let addrs = match override_addrs {
+                Some(addresses) => {
+                    crate::download_net::filter_public_addresses(&host, public_only, addresses)
+                }
+                None => crate::download_net::lookup_guarded_addresses(&host, public_only).await,
+            };
+            let addrs = match addrs {
+                Ok(addrs) => addrs,
+                Err(error) => {
+                    return Err(Box::new(std::io::Error::other(error))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+            };
             Ok(Box::new(addrs.into_iter()) as primp::dns::Addrs)
         })
     }
@@ -438,6 +530,87 @@ mod tests {
         assert!(
             !client.headers.iter().any(|(name, _)| name == "user-agent"),
             "the impersonation profile owns the User-Agent"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn configured_proxy_hostname_is_resolved_by_emulated_resolver() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind local proxy fixture");
+        let address = listener.local_addr().expect("proxy fixture address");
+        let proxy_host = "proxy-private.example.test";
+        let proxy_url = format!("http://{proxy_host}:{}", address.port());
+        let proxy = test_proxy(&proxy_url, "");
+        let (resolver, resolution_hits) =
+            EmulatedResolver::with_dns_override(proxy_host, vec![address]);
+        let client = EmulatedClient::new_with_test_resolver(Some(&proxy), resolver)
+            .expect("build emulated client with proxy");
+
+        let proxy_server = tokio::spawn(async move {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("proxy request arrives")
+                .expect("accept proxy request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let count = socket.read(&mut chunk).await.expect("read proxy request");
+                assert_ne!(count, 0, "proxy request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .expect("write proxy response");
+        });
+
+        let target = Url::parse("http://media.example.test/media.bin").expect("target URL");
+        let result = client
+            .send(
+                client.request(&target, false),
+                &target,
+                Duration::from_secs(5),
+            )
+            .await;
+
+        let hits = resolution_hits
+            .lock()
+            .expect("resolver call tracker")
+            .clone();
+        assert!(
+            hits.iter().any(|host| host == proxy_host),
+            "the configured proxy hostname must use the emulated DNS resolver: {hits:?}"
+        );
+        let response = result.unwrap_or_else(|error| {
+            proxy_server.abort();
+            panic!("configured private proxy hostname must be connectable: {error}");
+        });
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        proxy_server.await.expect("proxy fixture task");
+    }
+
+    #[test]
+    fn private_resolution_exception_is_scoped_to_configured_proxy_hostname() {
+        let proxy = test_proxy("http://Proxy-Private.Example.Test.:8080", "");
+        let resolver = EmulatedResolver::default().with_proxy(Some(&proxy));
+
+        assert!(
+            resolver
+                .proxy_hosts
+                .contains(&normalize_proxy_hostname("proxy-private.example.test")),
+            "the configured proxy hostname is trusted"
+        );
+        assert!(
+            !resolver
+                .proxy_hosts
+                .contains(&normalize_proxy_hostname("media.example.test")),
+            "an unrelated media hostname retains public-only DNS filtering"
         );
     }
 

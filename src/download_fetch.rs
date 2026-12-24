@@ -2388,8 +2388,10 @@ async fn execute_with_timeout(
     timeout: Duration,
 ) -> Result<DirectResponse, String> {
     let built = req.build().map_err(|e| e.to_string())?;
+    let requested_url = built.url().clone();
     let retry = DirectRetry::from_request(&built);
-    let response = match tokio::time::timeout(timeout, ctx.guarded_client.execute(built)).await {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let response = match tokio::time::timeout_at(deadline, ctx.guarded_client.execute(built)).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             return Err(match error {
@@ -2406,22 +2408,25 @@ async fn execute_with_timeout(
         }
         Err(_) => return Err(gettext("Connection timed out")),
     };
-    if matches!(
-        response.status(),
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) && let Some(emulated) = ctx.emulated.as_ref()
+    if let Some(emulated) = ctx.emulated.as_ref()
         && let Some(mut retry) = retry
+        && let Ok(Some(plan)) = crate::download_emulation::plan_emulated_retry(
+            response.status(),
+            &requested_url,
+            response.url(),
+            deadline,
+            false,
+            crate::download_emulation::RetryHeaderPolicy::Headerless,
+        )
     {
-        // The guarded client follows redirects, so the 403 may come from a
-        // different origin than the one we asked for; retry the URL that
-        // actually rejected us (it already passed the redirect policy).
-        // The retry sends no source-page headers at all (see the doc comment).
-        retry.url = response.url().clone();
+        // The guarded client follows redirects, so retry the final URL that
+        // actually rejected the request. Direct-file retries stay headerless.
+        retry.url = plan.url;
         tracing::debug!(
             url = %retry.url,
             "retrying rejected direct request with a browser fingerprint"
         );
-        match retry.send(emulated, timeout).await {
+        match retry.send(emulated, plan.remaining).await {
             Ok(emulated_response)
                 if emulated_response.status().is_success()
                     || is_retryable_direct_status(emulated_response.status()) =>

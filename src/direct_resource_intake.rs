@@ -49,7 +49,8 @@ pub(crate) async fn probe(
     }
     let head_only = should_use_head_probe(&parsed_url);
 
-    let result = tokio::time::timeout(DIRECT_RESOURCE_PROBE_BUDGET, async {
+    let deadline = tokio::time::Instant::now() + DIRECT_RESOURCE_PROBE_BUDGET;
+    let result = tokio::time::timeout_at(deadline, async {
         let clients = crate::manifest_intake::client_for_direct_resource_probe(
             raw_url,
             proxy.as_ref(),
@@ -57,7 +58,7 @@ pub(crate) async fn probe(
         )
         .await?;
 
-        inspect_response_headers(&clients, raw_url, head_only).await
+        inspect_response_headers(&clients, raw_url, head_only, deadline).await
     })
     .await;
 
@@ -132,19 +133,18 @@ async fn send_emulated_probe(
     emulated: &crate::download_emulation::EmulatedClient,
     url: &url::Url,
     head_only: bool,
-    include_source_headers: bool,
+    include_referer: bool,
+    include_origin: bool,
+    timeout: Duration,
 ) -> Option<ProbeHeaders> {
     let request = if head_only {
-        emulated.head_request(url, include_source_headers)
+        emulated.head_request_with_origin(url, include_referer, include_origin)
     } else {
         emulated
-            .request(url, include_source_headers)
+            .request_with_origin(url, include_referer, include_origin)
             .header(primp::header::RANGE, "bytes=0-0")
     };
-    let response = emulated
-        .send(request, url, DIRECT_RESOURCE_PROBE_BUDGET)
-        .await
-        .ok()?;
+    let response = emulated.send(request, url, timeout).await.ok()?;
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, value) in response.headers() {
         if let (Ok(name), Ok(value)) = (
@@ -175,9 +175,11 @@ async fn inspect_response_headers(
     clients: &crate::manifest_intake::ManifestAttemptClients,
     raw_url: &str,
     head_only: bool,
+    deadline: tokio::time::Instant,
 ) -> Result<DirectResourceOutcome, String> {
+    let requested_url = url::Url::parse(raw_url)
+        .map_err(|_| "The direct-resource probe URL is invalid".to_string())?;
     let mut probed = send_probe(&clients.primary, raw_url, head_only).await?;
-    let requested_url = url::Url::parse(raw_url).ok();
     let mut used_source_header_fallback = false;
     if probed.status == reqwest::StatusCode::FORBIDDEN
         && let Some(fallback) = clients.without_source_headers.as_ref()
@@ -187,22 +189,27 @@ async fn inspect_response_headers(
         probed = send_probe(fallback, probed.final_url.as_str(), head_only).await?;
         used_source_header_fallback = true;
     }
-    if matches!(
-        probed.status,
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) && let Some(emulated) = clients.emulated.as_ref()
+    if let Some(emulated) = clients.emulated.as_ref()
+        && let Ok(Some(plan)) = crate::download_emulation::plan_emulated_retry(
+            probed.status,
+            &requested_url,
+            &probed.final_url,
+            deadline,
+            used_source_header_fallback,
+            crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+        )
+        && let Some(retried) = send_emulated_probe(
+            emulated,
+            &plan.url,
+            head_only,
+            plan.include_referer,
+            plan.include_origin,
+            plan.remaining,
+        )
+        .await
+        && (retried.status.is_success() || is_retryable_probe_status(retried.status))
     {
-        let retry_url = probed.final_url.clone();
-        let include_source_headers = !used_source_header_fallback
-            && requested_url
-                .as_ref()
-                .is_some_and(|requested| requested.origin() == retry_url.origin());
-        if let Some(retried) =
-            send_emulated_probe(emulated, &retry_url, head_only, include_source_headers).await
-            && (retried.status.is_success() || is_retryable_probe_status(retried.status))
-        {
-            probed = retried;
-        }
+        probed = retried;
     }
 
     if !probed.status.is_success() {

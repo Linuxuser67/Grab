@@ -128,45 +128,45 @@ async fn fetch_remote_torrent_bytes_with_emulated(
             }
         })?;
 
-    if matches!(
-        response.status(),
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) && let Some(emulated) = emulated
-    {
-        // The guarded client has already checked redirects and DNS. Retry only
-        // its final rejected URL; a cross-origin redirect drops source context.
+    if let Some(emulated) = emulated {
         let requested_url = url::Url::parse(url)
             .map_err(|_| TorrentFetchError::Failed("The .torrent URL is invalid".to_string()))?;
-        let rejected_url = response.url().clone();
-        let include_source_headers = requested_url.origin() == rejected_url.origin();
-        drop(response);
-
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Err(TorrentFetchError::TimedOut);
+        let plan = crate::download_emulation::plan_emulated_retry(
+            response.status(),
+            &requested_url,
+            response.url(),
+            deadline,
+            false,
+            crate::download_emulation::RetryHeaderPolicy::RefererOnly,
+        )
+        .map_err(|_| TorrentFetchError::TimedOut)?;
+        if let Some(plan) = plan {
+            // The guarded client has already checked redirects and DNS. Retry
+            // only the final rejected URL; navigation retries keep Referer only.
+            drop(response);
+            let request = emulated.request(&plan.url, plan.include_referer);
+            let response =
+                tokio::time::timeout_at(deadline, emulated.send(request, &plan.url, plan.remaining))
+                    .await
+                    .map_err(|_| TorrentFetchError::TimedOut)?
+                    .map_err(|error| {
+                        if error == "The emulated retry timed out" {
+                            TorrentFetchError::TimedOut
+                        } else {
+                            TorrentFetchError::Failed(
+                                "Could not retry the .torrent link with browser emulation".to_string(),
+                            )
+                        }
+                    })?;
+            if !response.status().is_success() {
+                return Err(TorrentFetchError::Failed(format!(
+                    "The .torrent retry returned HTTP {}",
+                    response.status().as_u16()
+                )));
+            }
+            let content_length = response.content_length();
+            return read_torrent_response_body(response.bytes_stream(), content_length, deadline).await;
         }
-        let request = emulated.request(&rejected_url, include_source_headers);
-        let response =
-            tokio::time::timeout_at(deadline, emulated.send(request, &rejected_url, remaining))
-                .await
-                .map_err(|_| TorrentFetchError::TimedOut)?
-                .map_err(|error| {
-                    if error == "The emulated retry timed out" {
-                        TorrentFetchError::TimedOut
-                    } else {
-                        TorrentFetchError::Failed(
-                            "Could not retry the .torrent link with browser emulation".to_string(),
-                        )
-                    }
-                })?;
-        if !response.status().is_success() {
-            return Err(TorrentFetchError::Failed(format!(
-                "The .torrent retry returned HTTP {}",
-                response.status().as_u16()
-            )));
-        }
-        let content_length = response.content_length();
-        return read_torrent_response_body(response.bytes_stream(), content_length, deadline).await;
     }
 
     let response = response.error_for_status().map_err(failed)?;

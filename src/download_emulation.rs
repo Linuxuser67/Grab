@@ -23,31 +23,23 @@ const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV158;
 const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Source-header policy for one browser-emulated retry.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetryHeaderPolicy {
+    /// Media/manifest subresources use CORS fetch metadata and may carry Origin.
     MediaSubresource,
+    /// Top-level file/torrent fetches may retain Referer but never synthesize Origin.
     RefererOnly,
+    /// Direct-file retries deliberately omit both source-page headers.
     Headerless,
 }
 
 /// Why an eligible request could not be retried within its original deadline.
-#[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "the test-first scaffold deliberately returns no retry plan"
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetryPlanError {
     DeadlineExpired,
 }
 
 /// One retry decision, tied to the original request deadline and final rejected URL.
-#[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "the test-first scaffold deliberately returns no retry plan"
-)]
 #[derive(Clone, Debug)]
 pub(crate) struct EmulatedRetryPlan {
     pub(crate) url: Url,
@@ -57,17 +49,51 @@ pub(crate) struct EmulatedRetryPlan {
     pub(crate) include_origin: bool,
 }
 
-/// Test-first placeholder: the planner deliberately declines every retry.
-#[cfg(test)]
+/// Decide whether a rejected request gets one browser-emulated retry.
+///
+/// The final rejected URL is used because the guarded client may already have
+/// followed redirects. Referer is retained only for a same-origin final target
+/// and only before a header-free fallback. Media Origin is recalculated by the
+/// request builder for the final target; navigation and headerless retries omit it.
 pub(crate) fn plan_emulated_retry(
-    _status: reqwest::StatusCode,
-    _requested_url: &Url,
-    _rejected_url: &Url,
-    _deadline: tokio::time::Instant,
-    _used_source_header_fallback: bool,
-    _header_policy: RetryHeaderPolicy,
+    status: reqwest::StatusCode,
+    requested_url: &Url,
+    rejected_url: &Url,
+    deadline: tokio::time::Instant,
+    used_source_header_fallback: bool,
+    header_policy: RetryHeaderPolicy,
 ) -> Result<Option<EmulatedRetryPlan>, RetryPlanError> {
-    Ok(None)
+    if !matches!(
+        status,
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+    ) {
+        return Ok(None);
+    }
+
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(RetryPlanError::DeadlineExpired);
+    }
+
+    let same_origin = requested_url.origin() == rejected_url.origin();
+    let (include_referer, include_origin) = match header_policy {
+        RetryHeaderPolicy::MediaSubresource => (
+            !used_source_header_fallback && same_origin,
+            !used_source_header_fallback,
+        ),
+        RetryHeaderPolicy::RefererOnly => {
+            (!used_source_header_fallback && same_origin, false)
+        }
+        RetryHeaderPolicy::Headerless => (false, false),
+    };
+
+    Ok(Some(EmulatedRetryPlan {
+        url: rejected_url.clone(),
+        deadline,
+        remaining,
+        include_referer,
+        include_origin,
+    }))
 }
 
 /// Fetch metadata differs between media subresources and top-level downloads.
@@ -270,6 +296,21 @@ impl EmulatedClient {
     /// Start one HEAD with the attempt's source headers and cookies.
     pub(crate) fn head_request(&self, url: &Url, include_referer: bool) -> primp::RequestBuilder {
         self.request_with(self.client.head(url.as_str()), url, include_referer, false)
+    }
+
+    /// Start a media HEAD with independent Referer and Origin policies.
+    pub(crate) fn head_request_with_origin(
+        &self,
+        url: &Url,
+        include_referer: bool,
+        include_origin: bool,
+    ) -> primp::RequestBuilder {
+        self.request_with(
+            self.client.head(url.as_str()),
+            url,
+            include_referer,
+            include_origin,
+        )
     }
 
     fn request_with(

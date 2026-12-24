@@ -703,33 +703,31 @@ async fn fetch_sidx_resource(
     .map_err(|_| SegmentIndexError::Fetch(format!("Timed out fetching the {context}")))?
     .map_err(|error| SegmentIndexError::Fetch(format!("Could not fetch the {context}: {error}")))?;
     let status = response.status();
-    if matches!(
-        status,
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) && let Some(emulated) = request_context.emulated
+    if let Some(emulated) = request_context.emulated
+        && let Some(plan) = crate::download_emulation::plan_emulated_retry(
+            status,
+            url,
+            response.url(),
+            request_context.deadline,
+            false,
+            crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+        )
+        .map_err(|_| {
+            SegmentIndexError::Fetch(format!("Timed out retrying the {context}"))
+        })?
     {
-        // The guarded native client has already validated every redirect. Retry
-        // only its final rejected URL; retain Referer only if the URL stayed
-        // same-origin, while Origin is recalculated for this concrete target.
-        let rejected_url = response.url().clone();
-        let include_referer =
-            crate::manifest_intake::retry_includes_referer(url, &rejected_url, false);
         drop(response);
-        let remaining = request_context
-            .deadline
-            .saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Err(SegmentIndexError::Fetch(format!(
-                "Timed out retrying the {context}"
-            )));
-        }
-        let mut retry = emulated.request_with_origin(&rejected_url, include_referer, true);
+        let mut retry = emulated.request_with_origin(
+            &plan.url,
+            plan.include_referer,
+            plan.include_origin,
+        );
         if let Some(header) = range_header.as_deref() {
             retry = retry.header(primp::header::RANGE, header);
         }
         let response = tokio::time::timeout_at(
-            request_context.deadline,
-            emulated.send(retry, &rejected_url, remaining),
+            plan.deadline,
+            emulated.send(retry, &plan.url, plan.remaining),
         )
         .await
         .map_err(|_| SegmentIndexError::Fetch(format!("Timed out retrying the {context}")))?
@@ -740,9 +738,7 @@ async fn fetch_sidx_resource(
         if !status.is_success() {
             return Ok((status, Vec::new()));
         }
-        let bytes =
-            read_emulated_sidx_response(response, max_bytes, context, request_context.deadline)
-                .await?;
+        let bytes = read_emulated_sidx_response(response, max_bytes, context, plan.deadline).await?;
         return Ok((status, bytes));
     }
     if !status.is_success() {

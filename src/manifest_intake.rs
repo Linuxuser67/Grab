@@ -2459,17 +2459,6 @@ async fn send_manifest_request_once(
         .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))
 }
 
-/// Referer is retained only when the retry stays on the requested origin
-/// and no explicit header-free fallback has already been used. Origin is
-/// independently recalculated from the actual retry target.
-pub(crate) fn retry_includes_referer(
-    requested_url: &Url,
-    retry_url: &Url,
-    used_source_header_fallback: bool,
-) -> bool {
-    !used_source_header_fallback && requested_url.origin() == retry_url.origin()
-}
-
 async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
@@ -2515,50 +2504,50 @@ async fn fetch_manifest_once_with_options(
         response
     };
     let status = response.status();
-    if matches!(
-        status,
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) && let Some(emulated) = emulated
-    {
-        // The origin scored the TLS/HTTP2 fingerprint as a bot. One retry
-        // through a browser profile carries the same cookies and headers.
-        // Retry the URL that rejected us: the guarded client may have
-        // followed redirects, and the emulated client follows none.
-        let retry_url = response.url().clone();
-        let include_referer =
-            retry_includes_referer(requested_url, &retry_url, used_source_header_fallback);
-        let include_origin = !used_source_header_fallback;
-        tracing::debug!(
-            host = %retry_url.host_str().unwrap_or_default(),
-            status = status.as_u16(),
-            "retrying rejected manifest request with a browser fingerprint"
-        );
-        drop(response);
-        match emulated
-            .get_bytes(
-                &retry_url,
-                options.max_bytes,
-                deadline.remaining()?,
-                include_referer,
-                include_origin,
-            )
-            .await
-        {
-            Ok((emulated_status, body, server_now)) if emulated_status.is_success() => {
-                // No redirect is followed by the emulated client.
-                return Ok((retry_url, body, server_now));
-            }
-            Ok((emulated_status, _, _)) => {
-                tracing::debug!(
-                    status = emulated_status.as_u16(),
-                    "browser-fingerprint retry was rejected too"
-                );
-            }
-            Err(error) => {
-                tracing::debug!(error = %error, "browser-fingerprint retry failed");
+    if let Some(emulated) = emulated {
+        let plan = crate::download_emulation::plan_emulated_retry(
+            status,
+            requested_url,
+            response.url(),
+            deadline.0,
+            used_source_header_fallback,
+            crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+        )
+        .map_err(|_| {
+            ManifestIntakeError::Retryable(gettext("The stream manifest lookup timed out"))
+        })?;
+        if let Some(plan) = plan {
+            tracing::debug!(
+                host = %plan.url.host_str().unwrap_or_default(),
+                status = status.as_u16(),
+                "retrying rejected manifest request with a browser fingerprint"
+            );
+            drop(response);
+            match emulated
+                .get_bytes(
+                    &plan.url,
+                    options.max_bytes,
+                    plan.remaining,
+                    plan.include_referer,
+                    plan.include_origin,
+                )
+                .await
+            {
+                Ok((emulated_status, body, server_now)) if emulated_status.is_success() => {
+                    // No redirect is followed by the emulated client.
+                    return Ok((plan.url, body, server_now));
+                }
+                Ok((emulated_status, _, _)) => {
+                    tracing::debug!(
+                        status = emulated_status.as_u16(),
+                        "browser-fingerprint retry was rejected too"
+                    );
+                }
+                Err(error) => {
+                    tracing::debug!(error = %error, "browser-fingerprint retry failed");
+                }
             }
         }
-        return Err(manifest_status_error(status, options.mode));
     }
     if !status.is_success() {
         return Err(manifest_status_error(status, options.mode));

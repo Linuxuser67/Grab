@@ -1932,17 +1932,10 @@ async fn send_hls_probe_request(
     let request = request.build().ok()?;
     let response = async {
         if let Some(context) = origin_context {
-            let guarded = if include_source_headers {
-                Some(&context.primary)
-            } else {
-                context.without_source_headers.as_ref()
-            };
-            if let Some(guarded) = guarded {
-                return guarded
-                    .execute_with_source_origin(request, context.source_page.as_deref())
-                    .await
-                    .map_err(|_| ());
-            }
+            return context
+                .execute_request(request, include_source_headers)
+                .await
+                .map_err(|_| ());
         }
         client.execute(request).await.map_err(|_| ())
     };

@@ -118,12 +118,12 @@ async fn fetch_remote_torrent_bytes_with_emulated(
     let response = tokio::time::timeout_at(deadline, guarded_client.execute(request))
         .await
         .map_err(|_| TorrentFetchError::TimedOut)?
-        .map_err(|error| {
-            if error.to_ascii_lowercase().contains("timed out")
-                || error.to_ascii_lowercase().contains("timeout")
-            {
+        .map_err(|error| match error {
+            crate::download_net::GuardedRequestError::Transport(error) if error.is_timeout() => {
                 TorrentFetchError::TimedOut
-            } else {
+            }
+            crate::download_net::GuardedRequestError::Transport(_)
+            | crate::download_net::GuardedRequestError::Policy(_) => {
                 TorrentFetchError::Failed("Could not fetch the .torrent link".to_string())
             }
         })?;

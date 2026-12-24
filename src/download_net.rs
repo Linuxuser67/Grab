@@ -1641,7 +1641,7 @@ pub(crate) enum GuardedRequestError {
 impl std::fmt::Display for GuardedRequestError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Transport(error) => error.fmt(formatter),
+            Self::Transport(error) => std::fmt::Display::fmt(error, formatter),
             Self::Policy(message) => formatter.write_str(message),
         }
     }

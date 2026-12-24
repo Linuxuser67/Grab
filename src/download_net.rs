@@ -536,11 +536,27 @@ impl RedirectRefusal {
 /// alone only strips on host changes.
 async fn execute_following_redirects(
     client: &reqwest::Client,
+    fallback_client: Option<&reqwest::Client>,
     mut request: reqwest::Request,
     hosts: &PublicDnsPolicy,
+    source_page: Option<&str>,
 ) -> Result<reqwest::Response, String> {
+    let mut active_client = client;
     for hop in 0..=5 {
-        let response = client
+        request.headers_mut().remove(reqwest::header::ORIGIN);
+        if let Some(source_page) = source_page {
+            let context = crate::referrer::RefererContext {
+                source: source_page,
+                target: request.url().as_str(),
+            };
+            if let Some(mut value) = crate::referrer::http_origin_for_target(Some(context))
+                .and_then(|origin| reqwest::header::HeaderValue::from_str(&origin).ok())
+            {
+                value.set_sensitive(true);
+                request.headers_mut().insert(reqwest::header::ORIGIN, value);
+            }
+        }
+        let response = active_client
             .execute(request.try_clone().ok_or_else(|| {
                 "download request cannot be replayed across a redirect".to_string()
             })?)
@@ -585,11 +601,14 @@ async fn execute_following_redirects(
         if !same_origin(request.url(), &next_url) {
             for header in [
                 reqwest::header::AUTHORIZATION,
-                // Defense in depth: no download request sets Origin today.
+                // Origin is recomputed from the new URL on the next hop.
                 reqwest::header::ORIGIN,
                 reqwest::header::REFERER,
             ] {
                 request.headers_mut().remove(header);
+            }
+            if let Some(fallback_client) = fallback_client {
+                active_client = fallback_client;
             }
         }
         *request.url_mut() = next_url;
@@ -599,7 +618,10 @@ async fn execute_following_redirects(
 
 #[cfg(test)]
 mod browser_referer_tests {
-    use super::{DEFAULT_USER_AGENT, http_client_for, source_context_headers};
+    use super::{
+        DEFAULT_USER_AGENT, guarded_manifest_clients_with_shared_dns_policy, http_client_for,
+        source_referer_headers,
+    };
     use crate::referrer::{RefererContext, origin_for_target};
 
     #[tokio::test]
@@ -663,7 +685,7 @@ mod browser_referer_tests {
     }
 
     #[tokio::test]
-    async fn native_http_client_sends_referer_and_cross_origin_origin() {
+    async fn native_http_client_keeps_origin_out_of_default_headers() {
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -731,8 +753,8 @@ mod browser_referer_tests {
         assert_eq!(header("referer"), Some("http://source.example.test/"));
         assert_eq!(
             header("origin"),
-            Some("http://source.example.test"),
-            "a cross-origin CORS-mode GET sends the source Origin"
+            None,
+            "Origin must be selected for the concrete request, not installed as a client default"
         );
     }
 
@@ -767,25 +789,137 @@ mod browser_referer_tests {
         );
     }
 
+    #[tokio::test]
+    async fn guarded_manifest_redirect_uses_header_free_client_and_recomputes_origin() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        let first_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind first redirect listener");
+        let first_addr = first_listener.local_addr().expect("first listener address");
+        let second_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind second redirect listener");
+        let second_addr = second_listener
+            .local_addr()
+            .expect("second listener address");
+        let first_url = format!("http://{first_addr}/master.m3u8");
+        let source_page = format!("http://{first_addr}/watch");
+        let location = format!("http://{second_addr}/segment.ts");
+        let first_response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let second_response = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let first = tokio::spawn(async move {
+            let (socket, _) = first_listener.accept().await.expect("accept first request");
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let count = socket
+                    .read_line(&mut line)
+                    .await
+                    .expect("read first request");
+                assert_ne!(count, 0, "first request ended before headers");
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(first_response.as_bytes())
+                .await
+                .expect("write redirect");
+            request
+        });
+        let second = tokio::spawn(async move {
+            let (socket, _) = second_listener
+                .accept()
+                .await
+                .expect("accept second request");
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let count = socket
+                    .read_line(&mut line)
+                    .await
+                    .expect("read second request");
+                assert_ne!(count, 0, "second request ended before headers");
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(second_response)
+                .await
+                .expect("write final response");
+            request
+        });
+
+        let referer_context = RefererContext {
+            source: &source_page,
+            target: &first_url,
+        };
+        let (primary, fallback) = guarded_manifest_clients_with_shared_dns_policy(
+            None,
+            None,
+            None,
+            Some(referer_context),
+            &first_url,
+        )
+        .expect("build guarded manifest clients");
+        let request = primary
+            .get(&first_url)
+            .build()
+            .expect("build initial manifest request");
+        let response = primary
+            .execute_with_source_origin_and_fallback(request, Some(&source_page), fallback.as_ref())
+            .await
+            .expect("follow guarded manifest redirect");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+        let first_request = first.await.expect("first fixture task");
+        let second_request = second.await.expect("second fixture task");
+        assert!(
+            first_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
+            "same-origin first request retains Referer: {first_request}"
+        );
+        assert!(
+            !first_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("origin:")),
+            "same-origin first request omits Origin: {first_request}"
+        );
+        assert!(
+            !second_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
+            "cross-origin redirect must not reapply default Referer: {second_request}"
+        );
+        assert!(
+            second_request
+                .lines()
+                .any(|line| line.to_ascii_lowercase() == format!("origin: http://{first_addr}\r")),
+            "cross-origin redirect recalculates Origin from source page: {second_request}"
+        );
+    }
+
     #[test]
-    fn native_client_source_headers_include_referer_and_cross_origin_origin() {
-        let headers = source_context_headers(Some(RefererContext {
+    fn native_client_source_headers_include_only_referer() {
+        let headers = source_referer_headers(Some(RefererContext {
             source: "https://example.test:443/watch/private?token=secret#player",
             target: "https://media.example.test/master.m3u8",
         }));
 
-        assert_eq!(
-            headers
-                .get(reqwest::header::ORIGIN)
-                .and_then(|value| value.to_str().ok()),
-            Some("https://example.test"),
-            "a cross-origin fetch sends the serialized source Origin"
-        );
         assert!(
-            headers
-                .get(reqwest::header::ORIGIN)
-                .is_some_and(|value| value.is_sensitive()),
-            "ORIGIN must be sensitive so redirects cannot forward it"
+            !headers.contains_key(reqwest::header::ORIGIN),
+            "Origin must not be installed as a client default"
         );
         assert_eq!(
             headers
@@ -800,8 +934,7 @@ mod browser_referer_tests {
                 .unwrap_or_default()
                 .contains("token=secret")
         );
-        // Default headers ride every redirect hop: only sensitive values
-        // are stripped by reqwest when the hop crosses hosts.
+        // Referer is marked sensitive so redirect handling cannot leak it.
         assert!(
             headers
                 .get(reqwest::header::REFERER)
@@ -811,8 +944,8 @@ mod browser_referer_tests {
     }
 
     #[test]
-    fn native_client_source_headers_omit_origin_for_same_origin_target() {
-        let headers = source_context_headers(Some(RefererContext {
+    fn native_client_source_referer_is_independent_of_target_origin() {
+        let headers = source_referer_headers(Some(RefererContext {
             source: "https://example.test/watch/private?token=secret#player",
             target: "https://example.test/master.m3u8",
         }));
@@ -830,9 +963,9 @@ mod browser_referer_tests {
     }
 
     #[test]
-    fn native_client_omits_source_headers_for_missing_or_unsafe_source_context() {
-        assert!(source_context_headers(None).is_empty());
-        let headers = source_context_headers(Some(RefererContext {
+    fn native_client_omits_referer_for_missing_or_unsafe_source_context() {
+        assert!(source_referer_headers(None).is_empty());
+        let headers = source_referer_headers(Some(RefererContext {
             source: "https://example.test/watch",
             target: "http://media.example.test/master.m3u8",
         }));
@@ -944,6 +1077,65 @@ pub(crate) fn http_clients_with_shared_dns_policy(
         .build()
         .map_err(|error| format!("Could not build the headerless resource client: {error}"))?;
     Ok((primary, fallback))
+}
+
+/// Build primary and optional header-free guarded clients for a manifest attempt.
+/// Both clients share one attempt-scoped public-DNS cache. Only Referer is a
+/// client default; Origin is recomputed for each request and redirect hop.
+pub(crate) fn guarded_manifest_clients_with_shared_dns_policy(
+    proxy: Option<&ResolvedProxy>,
+    jar: Option<Arc<reqwest::cookie::Jar>>,
+    user_agent: Option<&str>,
+    referer_context: Option<crate::referrer::RefererContext<'_>>,
+    target_url: &str,
+) -> Result<(GuardedClient, Option<GuardedClient>), String> {
+    guarded_proxy_refusal(proxy, target_url)?;
+    if user_agent.is_some() && jar.is_none() {
+        return Err("A browser User-Agent requires its matching manifest cookie jar".to_string());
+    }
+
+    let hosts = public_dns_policy();
+    let (_, primary_resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
+    let (_, fallback_resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
+    let primary_headers = source_referer_headers(referer_context);
+    let mut primary_builder =
+        client_builder_with_policy(reqwest::redirect::Policy::none(), primary_resolver);
+    if !primary_headers.is_empty() {
+        primary_builder = primary_builder.default_headers(primary_headers.clone());
+    }
+    let mut fallback_builder =
+        client_builder_with_policy(reqwest::redirect::Policy::none(), fallback_resolver);
+
+    if let Some(jar) = jar {
+        primary_builder = primary_builder.cookie_provider(Arc::clone(&jar));
+        fallback_builder = fallback_builder.cookie_provider(jar);
+    }
+    if let Some(user_agent) = user_agent {
+        primary_builder = primary_builder.user_agent(user_agent);
+        fallback_builder = fallback_builder.user_agent(user_agent);
+    }
+
+    let primary = apply_proxies(primary_builder, proxy)
+        .build()
+        .map_err(|error| format!("Could not build guarded manifest client: {error}"))?;
+    let fallback = if primary_headers.is_empty() {
+        None
+    } else {
+        Some(
+            apply_proxies(fallback_builder, proxy)
+                .build()
+                .map_err(|error| {
+                    format!("Could not build guarded header-free manifest client: {error}")
+                })?,
+        )
+    };
+    Ok((
+        GuardedClient {
+            client: primary,
+            hosts: Arc::clone(&hosts),
+        },
+        fallback.map(|client| GuardedClient { client, hosts }),
+    ))
 }
 
 /// Cookie-bearing client for manual redirect handling. Each redirect request
@@ -1445,7 +1637,31 @@ impl GuardedClient {
         &self,
         request: reqwest::Request,
     ) -> Result<reqwest::Response, String> {
-        execute_following_redirects(&self.client, request, &self.hosts).await
+        execute_following_redirects(&self.client, None, request, &self.hosts, None).await
+    }
+
+    pub(crate) async fn execute_with_source_origin(
+        &self,
+        request: reqwest::Request,
+        source_page: Option<&str>,
+    ) -> Result<reqwest::Response, String> {
+        execute_following_redirects(&self.client, None, request, &self.hosts, source_page).await
+    }
+
+    pub(crate) async fn execute_with_source_origin_and_fallback(
+        &self,
+        request: reqwest::Request,
+        source_page: Option<&str>,
+        fallback: Option<&GuardedClient>,
+    ) -> Result<reqwest::Response, String> {
+        execute_following_redirects(
+            &self.client,
+            fallback.map(|client| &client.client),
+            request,
+            &self.hosts,
+            source_page,
+        )
+        .await
     }
 }
 const PUBLIC_DNS_HOSTS_CAP: usize = 4096;
@@ -1696,25 +1912,6 @@ fn redirect_policy(public_dns_hosts: PublicDnsPolicy) -> reqwest::redirect::Poli
     })
 }
 
-/// Build source-page headers for a browser-style CORS subresource fetch.
-///
-/// Referer and Origin are both sensitive: the HTTP client strips them when a
-/// redirect crosses origins. Origin is synthesized only for cross-origin
-/// fetches; plain direct-download and torrent callers use the referer-only
-/// helper below.
-pub(crate) fn source_context_headers(
-    referer_context: Option<crate::referrer::RefererContext<'_>>,
-) -> reqwest::header::HeaderMap {
-    let mut headers = source_referer_headers(referer_context);
-    if let Some(mut value) = crate::referrer::http_origin_for_target(referer_context)
-        .and_then(|value| reqwest::header::HeaderValue::from_str(&value).ok())
-    {
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::ORIGIN, value);
-    }
-    headers
-}
-
 /// Build only the sanitized Referer used by plain file and .torrent fetches.
 pub(crate) fn source_referer_headers(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
@@ -1736,7 +1933,7 @@ pub(crate) fn client_builder(
     // Bounded hops; refuse https->http downgrades; no ambient proxy (explicit settings or nothing).
     let (redirect, resolver) = guarded_network_policy();
     let builder = client_builder_with_policy(redirect, resolver);
-    let headers = source_context_headers(referer_context);
+    let headers = source_referer_headers(referer_context);
     if headers.is_empty() {
         builder
     } else {

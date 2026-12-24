@@ -164,7 +164,27 @@ impl EmulatedClient {
 
     /// Start one GET with the attempt's source headers and cookies.
     pub(crate) fn request(&self, url: &Url, include_source_headers: bool) -> primp::RequestBuilder {
-        self.request_with(self.client.get(url.as_str()), url, include_source_headers)
+        self.request_with(
+            self.client.get(url.as_str()),
+            url,
+            include_source_headers,
+            false,
+        )
+    }
+
+    /// Start a manifest/media GET with Origin derived from this concrete target.
+    /// The ordinary request remains Referer-only for plain file downloads.
+    pub(crate) fn request_with_origin(
+        &self,
+        url: &Url,
+        include_source_headers: bool,
+    ) -> primp::RequestBuilder {
+        self.request_with(
+            self.client.get(url.as_str()),
+            url,
+            include_source_headers,
+            true,
+        )
     }
 
     /// Start one HEAD with the attempt's source headers and cookies.
@@ -173,7 +193,12 @@ impl EmulatedClient {
         url: &Url,
         include_source_headers: bool,
     ) -> primp::RequestBuilder {
-        self.request_with(self.client.head(url.as_str()), url, include_source_headers)
+        self.request_with(
+            self.client.head(url.as_str()),
+            url,
+            include_source_headers,
+            false,
+        )
     }
 
     fn request_with(
@@ -181,14 +206,15 @@ impl EmulatedClient {
         mut request: primp::RequestBuilder,
         url: &Url,
         include_source_headers: bool,
+        include_request_origin: bool,
     ) -> primp::RequestBuilder {
         let mut referer = None;
         for (name, value) in &self.headers {
-            if !include_source_headers && name == "referer" {
-                continue;
-            }
             if name == "referer" {
                 referer = std::str::from_utf8(value).ok();
+                if !include_source_headers {
+                    continue;
+                }
             }
             if let (Ok(name), Ok(value)) = (
                 primp::header::HeaderName::from_bytes(name.as_bytes()),
@@ -201,7 +227,7 @@ impl EmulatedClient {
         // profile's navigation metadata with what a fetch() sends.
         request = request.headers(subresource_fetch_headers(url, referer));
         if self.include_origin
-            && include_source_headers
+            && include_request_origin
             && let Some(referer) = referer
             && let Some(origin) =
                 crate::referrer::http_origin_for_target(Some(crate::referrer::RefererContext {
@@ -265,8 +291,9 @@ impl EmulatedClient {
     /// and never exceeds `max_bytes`. The server time comes from the response
     /// Date header.
     ///
-    /// `include_source_headers` is false when the header-free fallback was the
-    /// last request shape tried: the retry should not re-add Referer/Origin.
+    /// `include_source_headers` is false for the source-header-free retry:
+    /// Referer is omitted, but manifest-specific Origin still uses the original
+    /// initiator and this concrete request URL.
     pub(crate) async fn get_bytes(
         &self,
         url: &Url,
@@ -275,7 +302,9 @@ impl EmulatedClient {
         include_source_headers: bool,
     ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
         // A buffered body is small, so keep a real total deadline here.
-        let request = self.request(url, include_source_headers).timeout(timeout);
+        let request = self
+            .request_with_origin(url, include_source_headers)
+            .timeout(timeout);
         let response = self.send(request, url, timeout).await?;
         let status = response.status();
         let server_now = response
@@ -511,6 +540,49 @@ mod tests {
         }
         server.await.expect("stream fixture task");
         assert_eq!(body, (0..10_u8).collect::<Vec<_>>());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ordinary_emulated_request_omits_origin() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ordinary request fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept ordinary request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read request");
+                assert_ne!(read, 0, "request ended before headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            assert!(
+                !request.lines().any(|line| line.starts_with("origin:")),
+                "ordinary emulated requests must not send Origin: {request}"
+            );
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write response");
+        });
+        let url = Url::parse(&format!("http://{address}/file.bin")).expect("file URL");
+        let source = crate::referrer::RefererContext {
+            source: "http://source.example.test/page",
+            target: url.as_str(),
+        };
+        let client = EmulatedClient::new(None, None, Some(source)).expect("emulated client");
+        client
+            .send(client.request(&url, true), &url, Duration::from_secs(5))
+            .await
+            .expect("ordinary request");
+        server.await.expect("ordinary request fixture task");
     }
 
     #[test]
@@ -883,7 +955,11 @@ mod tests {
         };
         let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
         client
-            .send(client.request(&url, true), &url, Duration::from_secs(5))
+            .send(
+                client.request_with_origin(&url, true),
+                &url,
+                Duration::from_secs(5),
+            )
             .await
             .expect("header request");
         server.await.expect("header fixture task");

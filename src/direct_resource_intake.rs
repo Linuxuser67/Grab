@@ -408,6 +408,7 @@ mod tests {
         crate::manifest_intake::ManifestAttemptClients {
             primary: client,
             without_source_headers: None,
+            origin_context: None,
             emulated: None,
         }
     }
@@ -534,6 +535,7 @@ mod tests {
         let clients = crate::manifest_intake::ManifestAttemptClients {
             primary: client,
             without_source_headers: None,
+            origin_context: None,
             emulated: None,
         };
         assert_eq!(
@@ -591,6 +593,7 @@ mod tests {
         let clients = crate::manifest_intake::ManifestAttemptClients {
             primary: client,
             without_source_headers: None,
+            origin_context: None,
             emulated: Some(emulated),
         };
         let url = format!("http://{address}/media.mp4");
@@ -659,6 +662,7 @@ mod tests {
         let clients = crate::manifest_intake::ManifestAttemptClients {
             primary: client,
             without_source_headers: None,
+            origin_context: None,
             emulated: Some(emulated),
         };
         let url = format!("http://{address}/start");

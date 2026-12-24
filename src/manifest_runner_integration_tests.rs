@@ -7739,8 +7739,7 @@ async fn manifest_resource_emulated_retry_omits_source_headers_after_cross_origi
         .local_addr()
         .expect("requested origin fixture address");
     let origin_server = tokio::spawn(async move {
-        let accepted =
-            tokio::time::timeout(Duration::from_secs(5), origin_listener.accept()).await;
+        let accepted = tokio::time::timeout(Duration::from_secs(5), origin_listener.accept()).await;
         let (mut socket, _) = accepted
             .expect("requested origin request arrives")
             .expect("accept requested origin request");

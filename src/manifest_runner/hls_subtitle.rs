@@ -518,6 +518,11 @@ impl LiveSubtitleSidecar {
             self.progress.sealed = true;
             write_live_subtitle_progress(&self.directory, self.progress).await?;
         }
+        if self.progress.segments == LIVE_SUBTITLE_PLAYLIST_MODE {
+            // This mode has no cue sidecar: the staged playlist is the
+            // authoritative committed subtitle input and must survive disable.
+            return Ok(());
+        }
         match tokio::fs::remove_file(self.directory.join("local.m3u8")).await {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

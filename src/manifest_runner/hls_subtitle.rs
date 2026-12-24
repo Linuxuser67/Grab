@@ -1479,14 +1479,14 @@ caption.vtt
             .await
             .expect("restore an empty sidecar");
         let playlist = cue_playlist(&format!(
-            "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:10\\n#EXTINF:1,\\n{part_name}\\n"
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:1,\n{part_name}\n"
         ));
         sidecar
             .append_new_segments(&playlist)
             .await
             .expect("switch to staged-playlist mode");
 
-        let committed_playlist = b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:1,\\nsegment.m4s\\n";
+        let committed_playlist = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\nsegment.m4s\n";
         tokio::fs::write(directory.path().join("local.m3u8"), committed_playlist)
             .await
             .expect("persist the authoritative subtitle playlist");
@@ -1506,7 +1506,7 @@ caption.vtt
         let mut restored = LiveSubtitleSidecar::restore(directory.path())
             .await
             .expect("restore the sealed playlist-mode journal");
-        let later = cue_playlist("#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:2,\\nlater.vtt\\n");
+        let later = cue_playlist("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nlater.vtt\n");
         restored
             .append_new_segments(&later)
             .await

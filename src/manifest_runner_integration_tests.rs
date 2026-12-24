@@ -7884,3 +7884,87 @@ segment.m4s
         "the original encrypted init must remain available for retries"
     );
 }
+
+#[tokio::test]
+async fn kept_live_subtitle_prefix_survives_resume_without_resurrecting_the_track() {
+    let fixture = offline_live_capture_fixture("live-subtitle-sealed-resume").await;
+    let subtitle_dir = fixture.root.path().join("subtitles");
+    tokio::fs::create_dir_all(&subtitle_dir)
+        .await
+        .expect("create subtitle staging");
+
+    // First committed poll: one good cue segment.
+    let first_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/subtitles.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ncaption-1.vtt\n#EXT-X-ENDLIST\n",
+    )
+    .expect("plan the first subtitle window");
+    tokio::fs::write(
+        subtitle_dir.join(&first_plan.resources[0].filename),
+        b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nkept prefix\n",
+    )
+    .await
+    .expect("stage the good subtitle segment");
+    let capture = run_offline_live_capture_with_subtitle(&fixture, &first_plan).await;
+    assert_eq!(capture.outcome, LiveHlsCaptureOutcome::Ended);
+
+    // Second committed poll carries a segment whose cues cannot be staged:
+    // the subtitle track is disabled but the committed prefix must be kept.
+    let grown_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/subtitles.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ncaption-1.vtt\n#EXTINF:4,\ncaption-2.vtt\n#EXT-X-ENDLIST\n",
+    )
+    .expect("plan the grown subtitle window");
+    tokio::fs::write(
+        subtitle_dir.join(&grown_plan.resources[0].filename),
+        b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nkept prefix\n",
+    )
+    .await
+    .expect("restage the good subtitle segment");
+    tokio::fs::write(
+        subtitle_dir.join(&grown_plan.resources[1].filename),
+        b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:8589934592\n\n00:00:00.000 --> 00:00:01.000\nBroken\n",
+    )
+    .await
+    .expect("stage the malformed subtitle segment");
+    let capture = run_offline_live_capture_with_subtitle(&fixture, &grown_plan).await;
+    assert_eq!(
+        capture.outcome,
+        LiveHlsCaptureOutcome::Ended,
+        "a cue staging failure must not stop the media capture"
+    );
+    let kept = tokio::fs::read_to_string(subtitle_dir.join("live.vtt"))
+        .await
+        .expect("the committed subtitle prefix is kept for finalization");
+    assert_eq!(
+        kept, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nkept prefix\n\n",
+        "only cues committed before the failure survive"
+    );
+
+    // A resume with the segment repaired must not resurrect the disabled track.
+    tokio::fs::write(
+        subtitle_dir.join(&grown_plan.resources[1].filename),
+        b"WEBVTT\n\n00:00:04.000 --> 00:00:05.000\nresurrected\n",
+    )
+    .await
+    .expect("stage the repaired subtitle segment");
+    let capture = run_offline_live_capture_with_subtitle(&fixture, &grown_plan).await;
+    assert_eq!(capture.outcome, LiveHlsCaptureOutcome::Ended);
+    let kept = tokio::fs::read_to_string(subtitle_dir.join("live.vtt"))
+        .await
+        .expect("read the kept subtitle prefix after resume");
+    assert_eq!(
+        kept, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nkept prefix\n\n",
+        "the disabled subtitle track must not append after a resume"
+    );
+    let journal = tokio::fs::read_to_string(subtitle_dir.join("live.vtt.progress"))
+        .await
+        .expect("read the subtitle journal after resume");
+    let fields: Vec<&str> = journal.split_whitespace().collect();
+    assert_eq!(fields.first().copied(), Some("v3"));
+    assert_eq!(
+        fields.last().copied(),
+        Some("1"),
+        "the kept prefix stays sealed: {journal:?}"
+    );
+}

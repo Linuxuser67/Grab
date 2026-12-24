@@ -4768,4 +4768,240 @@ mod live_subtitle_tests {
             "only a user stop intent leaves the subtitle track"
         );
     }
+
+    const SUBTITLE_BASE_URL: &str = "https://cdn.example.test/subtitles.m3u8";
+
+    fn subtitle_plan(body: &[u8]) -> HlsPlan {
+        crate::manifest::plan_hls_media_playlist(SUBTITLE_BASE_URL, body)
+            .expect("plan live subtitle rendition")
+    }
+
+    /// A subtitle track whose accumulator has committed `plan`'s segments.
+    fn committed_subtitle_track(directory: &Path, plan: &HlsPlan) -> LiveHlsTrack {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(plan)
+            .expect("prepare subtitle snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit subtitle snapshot");
+        LiveHlsTrack {
+            playlist_url: plan.playlist_url.clone(),
+            inherited_variables: plan.inherited_variables.clone(),
+            independent_segments: plan.independent_segments,
+            directory: directory.to_path_buf(),
+            accumulator,
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: plan.source_target_duration,
+            low_latency: plan.low_latency.clone(),
+            destination_part: None,
+        }
+    }
+
+    async fn stage_segment(directory: &Path, plan: &HlsPlan, index: usize, contents: &[u8]) {
+        let resource = &plan.resources[index];
+        tokio::fs::write(directory.join(&resource.filename), contents)
+            .await
+            .expect("stage subtitle segment");
+    }
+
+    async fn subtitle_staging_dir() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().expect("create subtitle staging root");
+        let directory = root.path().join("subtitles");
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .expect("create subtitle staging");
+        (root, directory)
+    }
+
+    fn sealed_journal_fields(journal: &str) -> Vec<&str> {
+        journal.split_whitespace().collect()
+    }
+
+    #[tokio::test]
+    async fn stalled_live_subtitle_keeps_exactly_the_pre_stall_cues() {
+        let (_root, directory) = subtitle_staging_dir().await;
+        let plan = subtitle_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n",
+        );
+        stage_segment(
+            &directory,
+            &plan,
+            0,
+            b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nbefore stall\n",
+        )
+        .await;
+        let mut track = committed_subtitle_track(&directory, &plan);
+        write_live_playlist(&directory, &track.accumulator)
+            .await
+            .expect("persist committed subtitle playlist");
+        let mut sidecar = super::super::hls_subtitle::LiveSubtitleSidecar::restore(&directory)
+            .await
+            .expect("restore subtitle sidecar");
+
+        assert_eq!(
+            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &track, &mut sidecar).await,
+            LiveSubtitlePoll::Keep
+        );
+        let finished = finish_live_subtitle_poll(
+            live_subtitle_poll_outcome(Ok(LiveHlsSnapshotOutcome::ReloadStalled)),
+            &track,
+            &mut sidecar,
+        )
+        .await;
+        let reason = match finished {
+            LiveSubtitlePoll::Disabled(reason) => reason,
+            other => panic!("a stalled subtitle poll must disable the subtitle track: {other:?}"),
+        };
+
+        let mut track = Some(track);
+        let mut sidecar = Some(sidecar);
+        disable_live_subtitle(&mut track, &mut sidecar, &reason).await;
+        assert!(track.is_none() && sidecar.is_none());
+
+        let kept = tokio::fs::read_to_string(directory.join("live.vtt"))
+            .await
+            .expect("the pre-stall sidecar is kept for finalization");
+        assert_eq!(
+            kept, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nbefore stall\n\n",
+            "only cues committed before the stall survive"
+        );
+        assert!(
+            !directory.join("local.m3u8").exists(),
+            "the staged playlist must not shadow or resurrect the disabled track"
+        );
+        let journal = tokio::fs::read_to_string(directory.join("live.vtt.progress"))
+            .await
+            .expect("read subtitle journal");
+        let fields = sealed_journal_fields(&journal);
+        assert_eq!(fields.first().copied(), Some("v3"));
+        assert_eq!(
+            fields.last().copied(),
+            Some("1"),
+            "the journal must seal the kept prefix: {journal:?}"
+        );
+
+        // A resumed capture must not append post-stall cues to the sealed prefix.
+        let grown_plan = subtitle_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXTINF:2,\n11.vtt\n",
+        );
+        stage_segment(
+            &directory,
+            &grown_plan,
+            1,
+            b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nafter stall\n",
+        )
+        .await;
+        let grown = committed_subtitle_track(&directory, &grown_plan);
+        let mut restored = super::super::hls_subtitle::LiveSubtitleSidecar::restore(&directory)
+            .await
+            .expect("restore the sealed sidecar");
+        restored
+            .append_new_segments(
+                grown
+                    .accumulator
+                    .local_playlist()
+                    .expect("grown subtitle playlist"),
+            )
+            .await
+            .expect("a sealed sidecar accepts no new cues");
+        let kept = tokio::fs::read_to_string(directory.join("live.vtt"))
+            .await
+            .expect("read the sealed sidecar after resume");
+        assert_eq!(
+            kept, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nbefore stall\n\n",
+            "the disabled track must not be resurrected"
+        );
+    }
+
+    #[tokio::test]
+    async fn cue_staging_error_keeps_the_committed_prefix() {
+        let (_root, directory) = subtitle_staging_dir().await;
+        let first_plan = subtitle_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n",
+        );
+        stage_segment(
+            &directory,
+            &first_plan,
+            0,
+            b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nkept prefix\n",
+        )
+        .await;
+        let mut track = committed_subtitle_track(&directory, &first_plan);
+        write_live_playlist(&directory, &track.accumulator)
+            .await
+            .expect("persist committed subtitle playlist");
+        let mut sidecar = super::super::hls_subtitle::LiveSubtitleSidecar::restore(&directory)
+            .await
+            .expect("restore subtitle sidecar");
+        assert_eq!(
+            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &track, &mut sidecar).await,
+            LiveSubtitlePoll::Keep
+        );
+
+        // The next committed poll carries a segment whose cues cannot be staged.
+        let grown_plan = subtitle_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXTINF:2,\n11.vtt\n",
+        );
+        stage_segment(
+            &directory,
+            &grown_plan,
+            1,
+            b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:8589934592\n\n00:00:00.000 --> 00:00:01.000\nBroken\n",
+        )
+        .await;
+        let update = track
+            .accumulator
+            .prepare_update(&grown_plan)
+            .expect("prepare the grown subtitle snapshot");
+        track
+            .accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the grown subtitle snapshot");
+        write_live_playlist(&directory, &track.accumulator)
+            .await
+            .expect("persist the grown subtitle playlist");
+
+        let finished =
+            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &track, &mut sidecar).await;
+        let reason = match finished {
+            LiveSubtitlePoll::Disabled(reason) => reason,
+            other => panic!("a cue staging failure must disable the subtitle track: {other:?}"),
+        };
+        assert!(
+            reason.starts_with("subtitle cue staging failed"),
+            "unexpected disable reason: {reason}"
+        );
+
+        let mut track = Some(track);
+        let mut sidecar = Some(sidecar);
+        disable_live_subtitle(&mut track, &mut sidecar, &reason).await;
+        assert!(track.is_none() && sidecar.is_none());
+
+        let kept = tokio::fs::read_to_string(directory.join("live.vtt"))
+            .await
+            .expect("the committed prefix is kept after a cue staging error");
+        assert_eq!(
+            kept, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nkept prefix\n\n",
+            "the failed batch is rolled back but earlier committed cues survive"
+        );
+        assert!(
+            !directory.join("local.m3u8").exists(),
+            "the staged playlist must not shadow or resurrect the disabled track"
+        );
+        let journal = tokio::fs::read_to_string(directory.join("live.vtt.progress"))
+            .await
+            .expect("read subtitle journal");
+        let fields = sealed_journal_fields(&journal);
+        assert_eq!(fields.first().copied(), Some("v3"));
+        assert_eq!(
+            fields.last().copied(),
+            Some("1"),
+            "the journal must seal the kept prefix: {journal:?}"
+        );
+    }
 }

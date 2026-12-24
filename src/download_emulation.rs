@@ -252,6 +252,11 @@ fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header:
         primp::header::ACCEPT,
         primp::header::HeaderValue::from_static("*/*"),
     );
+    // Without a valid initiator, a fetch has no sec-fetch-site value.
+    // In particular, "site: none" cannot accompany "mode: cors".
+    let Some(referer) = referer.filter(|value| Url::parse(value).is_ok()) else {
+        return headers;
+    };
     headers.insert(
         primp::header::HeaderName::from_static("sec-fetch-mode"),
         primp::header::HeaderValue::from_static("cors"),
@@ -262,7 +267,7 @@ fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header:
     );
     headers.insert(
         primp::header::HeaderName::from_static("sec-fetch-site"),
-        primp::header::HeaderValue::from_static(sec_fetch_site(url, referer)),
+        primp::header::HeaderValue::from_static(sec_fetch_site(url, Some(referer))),
     );
     headers
 }

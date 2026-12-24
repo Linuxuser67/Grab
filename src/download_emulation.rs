@@ -601,7 +601,7 @@ mod tests {
         };
         let client = EmulatedClient::new(None, None, Some(source)).expect("emulated client");
         client
-            .send(client.request(&url, false), &url, Duration::from_secs(5))
+            .send(client.request(&url, true), &url, Duration::from_secs(5))
             .await
             .expect("ordinary request");
         server.await.expect("ordinary request fixture task");
@@ -1162,7 +1162,7 @@ mod navigation_tests {
         let client = EmulatedClient::new_navigation(None, None, Some(context))
             .expect("build navigation retry client");
         client
-            .send(client.request(&url, true), &url, Duration::from_secs(5))
+            .send(client.request(&url, false), &url, Duration::from_secs(5))
             .await
             .expect("navigation request");
         server.await.expect("navigation fixture task");

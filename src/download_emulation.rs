@@ -897,6 +897,60 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn emulated_retry_keeps_origin_when_referer_is_suppressed() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind emulated retry fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept retry request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket.read(&mut chunk).await.expect("read retry request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            assert!(
+                !request.lines().any(|line| line.starts_with("referer:")),
+                "a cross-origin retry must not re-add Referer: {request}"
+            );
+            assert!(
+                request
+                    .lines()
+                    .any(|line| line.trim() == "origin: http://source.example.test"),
+                "Origin must still be recalculated from the source page and concrete target: {request}"
+            );
+            socket
+                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n")
+                .await
+                .expect("write retry response");
+        });
+
+        let url = Url::parse(&format!("http://{address}/final.m3u8")).expect("retry URL");
+        let context = crate::referrer::RefererContext {
+            source: "http://source.example.test/watch",
+            target: "http://cdn.example.test/initial.m3u8",
+        };
+        let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
+        client
+            .send(
+                client.request_with_origin(&url, false),
+                &url,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("emulated cross-origin retry");
+        server.await.expect("emulated retry fixture task");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn subresource_retry_sends_fetch_metadata_not_navigation_headers() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 

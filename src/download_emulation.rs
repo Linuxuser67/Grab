@@ -37,6 +37,7 @@ pub(crate) struct EmulatedClient {
 
 impl EmulatedClient {
     /// Build the emulated client without Origin for plain file/torrent requests.
+    #[cfg(test)]
     pub(crate) fn new_referer_only(
         proxy: Option<&crate::net_types::ResolvedProxy>,
         jar: Option<Arc<reqwest::cookie::Jar>>,

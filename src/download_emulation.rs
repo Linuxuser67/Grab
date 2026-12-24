@@ -410,7 +410,10 @@ impl primp::dns::Resolve for EmulatedResolver {
         let host = name.as_str().to_owned();
         #[cfg(test)]
         let override_addrs = {
-            let addrs = self.dns_overrides.get(&normalize_proxy_hostname(&host)).cloned();
+            let addrs = self
+                .dns_overrides
+                .get(&normalize_proxy_hostname(&host))
+                .cloned();
             if addrs.is_some()
                 && let Ok(mut hits) = self.resolution_hits.lock()
             {
@@ -561,9 +564,7 @@ mod tests {
                 }
             }
             socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                )
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .await
                 .expect("write proxy response");
         });

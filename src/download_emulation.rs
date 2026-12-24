@@ -50,15 +50,6 @@ impl EmulatedClient {
         Self::new_with_origin(proxy, jar, referer_context, true)
     }
 
-    /// Build an emulated client for a plain file/torrent request without Origin.
-    pub(crate) fn new_referer_only(
-        proxy: Option<&crate::net_types::ResolvedProxy>,
-        jar: Option<Arc<reqwest::cookie::Jar>>,
-        referer_context: Option<crate::referrer::RefererContext<'_>>,
-    ) -> Option<Self> {
-        Self::new_with_origin(proxy, jar, referer_context, false)
-    }
-
     fn new_with_origin(
         proxy: Option<&crate::net_types::ResolvedProxy>,
         jar: Option<Arc<reqwest::cookie::Jar>>,
@@ -714,25 +705,5 @@ mod tests {
             .await
             .expect("header request");
         server.await.expect("header fixture task");
-    }
-}
-
-#[cfg(test)]
-mod referer_only_tests {
-    use super::*;
-
-    #[test]
-    fn referer_only_emulated_client_does_not_store_origin() {
-        let context = crate::referrer::RefererContext {
-            source: "https://source.example.test/watch",
-            target: "https://cdn.example.test/media.mpd",
-        };
-        let client = EmulatedClient::new_referer_only(None, None, Some(context))
-            .expect("build referer-only client");
-        assert!(client.headers.iter().any(|(name, _)| name == "referer"));
-        assert!(
-            !client.include_origin,
-            "referer-only clients must not synthesize Origin"
-        );
     }
 }

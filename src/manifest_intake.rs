@@ -3449,21 +3449,55 @@ video.m3u8
     }
 
     #[test]
-    fn retry_referer_requires_the_requested_origin() {
+    fn manifest_retry_plan_keeps_referer_only_on_the_requested_origin() {
         let requested = Url::parse("https://media.example.test/start.m3u8").expect("requested URL");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let same_origin =
             Url::parse("https://media.example.test/final.m3u8").expect("same-origin URL");
         let other_host = Url::parse("https://cdn.example.test/final.m3u8").expect("other-host URL");
         let other_port =
             Url::parse("https://media.example.test:8443/final.m3u8").expect("other-port URL");
 
-        assert!(retry_includes_referer(&requested, &same_origin, false));
-        assert!(!retry_includes_referer(&requested, &other_host, false));
-        assert!(!retry_includes_referer(&requested, &other_port, false));
-        assert!(
-            !retry_includes_referer(&requested, &same_origin, true),
-            "the header-free fallback shape must not regain Referer"
-        );
+        let same = crate::download_emulation::plan_emulated_retry(
+            reqwest::StatusCode::FORBIDDEN,
+            &requested,
+            &same_origin,
+            deadline,
+            false,
+            crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+        )
+        .expect("same-origin retry deadline")
+        .expect("same-origin retry plan");
+        assert!(same.include_referer);
+        assert!(same.include_origin);
+
+        for rejected in [&other_host, &other_port] {
+            let cross = crate::download_emulation::plan_emulated_retry(
+                reqwest::StatusCode::FORBIDDEN,
+                &requested,
+                rejected,
+                deadline,
+                false,
+                crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+            )
+            .expect("cross-origin retry deadline")
+            .expect("cross-origin retry plan");
+            assert!(!cross.include_referer);
+            assert!(cross.include_origin);
+        }
+
+        let fallback = crate::download_emulation::plan_emulated_retry(
+            reqwest::StatusCode::FORBIDDEN,
+            &requested,
+            &same_origin,
+            deadline,
+            true,
+            crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+        )
+        .expect("header-free retry deadline")
+        .expect("header-free retry plan");
+        assert!(!fallback.include_referer);
+        assert!(!fallback.include_origin);
     }
 
     #[tokio::test(flavor = "current_thread")]

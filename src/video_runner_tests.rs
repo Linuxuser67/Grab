@@ -1801,7 +1801,6 @@ fn probe_stream_kinds_whitelists_file_protocol() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 #[tokio::test]
 async fn playlist_drain_join_preserves_progress_summary_and_log_tail() {
     let summary = super::PlaylistStreamSummary {
@@ -1900,8 +1899,7 @@ fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("video-attempt-debug-stderr-marker"),
+        String::from_utf8_lossy(&output.stderr).contains("video-attempt-debug-stderr-marker"),
         "run_ytdlp_attempt must echo backend stderr when GRAB_DEBUG_BACKEND=1; stderr was: {}",
         String::from_utf8_lossy(&output.stderr)
     );

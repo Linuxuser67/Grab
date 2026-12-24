@@ -2426,14 +2426,19 @@ async fn execute_with_timeout(
                 url = %retry.url,
                 "retrying rejected direct request with a browser fingerprint"
             );
-            match retry.send(emulated, plan.remaining).await {
-                Ok(emulated_response)
+            match tokio::time::timeout_at(
+                plan.deadline,
+                retry.send(emulated, plan.remaining),
+            )
+            .await
+            {
+                Ok(Ok(emulated_response))
                     if emulated_response.status().is_success()
                         || is_retryable_direct_status(emulated_response.status()) =>
                 {
                     return Ok(DirectResponse::Emulated(emulated_response));
                 }
-                Ok(emulated_response) => {
+                Ok(Ok(emulated_response)) => {
                     // Never replace the guarded attempt's response with a worse
                     // one: the emulated client does not follow redirects.
                     tracing::debug!(
@@ -2441,8 +2446,11 @@ async fn execute_with_timeout(
                         "browser-fingerprint direct retry was rejected too"
                     );
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     tracing::debug!(error = %error, "browser-fingerprint direct retry failed");
+                }
+                Err(_) => {
+                    tracing::debug!("browser-fingerprint direct retry timed out");
                 }
             }
         }

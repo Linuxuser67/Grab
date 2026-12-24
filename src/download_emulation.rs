@@ -1144,7 +1144,9 @@ mod navigation_tests {
                 "origin:",
             ] {
                 assert!(
-                    !request.lines().any(|line| line.trim().starts_with(unexpected)),
+                    !request
+                        .lines()
+                        .any(|line| line.trim().starts_with(unexpected)),
                     "file navigation carried a subresource or source header: {request}"
                 );
             }

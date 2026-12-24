@@ -94,16 +94,6 @@ where
 }
 
 /// Fetch a remote .torrent with one optional browser-emulated retry for 403/429.
-async fn fetch_remote_torrent_bytes(
-    guarded_client: &crate::download_net::GuardedClient,
-    headers: reqwest::header::HeaderMap,
-    url: &str,
-    timeout: std::time::Duration,
-) -> Result<Vec<u8>, TorrentFetchError> {
-    fetch_remote_torrent_bytes_with_emulated(guarded_client, headers, url, timeout, None).await
-}
-
-/// Fetch a remote .torrent with one optional browser-emulated retry for 403/429.
 async fn fetch_remote_torrent_bytes_with_emulated(
     guarded_client: &crate::download_net::GuardedClient,
     headers: reqwest::header::HeaderMap,
@@ -167,6 +157,15 @@ async fn fetch_remote_torrent_bytes_with_emulated(
     read_torrent_response_body(response.bytes_stream(), content_length, deadline).await
 }
 
+/// Request context for one remote .torrent browser handoff.
+struct RemoteTorrentSource {
+    guarded_client: crate::download_net::GuardedClient,
+    headers: reqwest::header::HeaderMap,
+    emulated: Option<crate::download_emulation::EmulatedClient>,
+    url: String,
+    file_name: String,
+}
+
 /// Fetch a remote .torrent URL and run it through the torrent intake, mirroring
 /// the local .torrent file path: the picker for multi-file torrents, direct
 /// enqueue otherwise.
@@ -174,12 +173,15 @@ async fn intake_remote_torrent(
     manager: Rc<DownloadManager>,
     toasts: Rc<adw::ToastOverlay>,
     add_card: crate::inline_add::AddCard,
-    guarded_client: crate::download_net::GuardedClient,
-    headers: reqwest::header::HeaderMap,
-    emulated: Option<crate::download_emulation::EmulatedClient>,
-    url: String,
-    file_name: String,
+    source: RemoteTorrentSource,
 ) -> Routed {
+    let RemoteTorrentSource {
+        guarded_client,
+        headers,
+        emulated,
+        url,
+        file_name,
+    } = source;
     let fail = |msg: String| {
         toasts.add_toast(crate::ui_util::plain_toast(&msg));
     };
@@ -491,11 +493,13 @@ async fn route_open_uri(
             manager,
             toasts,
             add_card,
-            guarded_client,
-            headers,
-            emulated,
-            url,
-            file_name,
+            RemoteTorrentSource {
+                guarded_client,
+                headers,
+                emulated,
+                url,
+                file_name,
+            },
         )
         .await;
     }
@@ -1963,11 +1967,12 @@ mod tests {
             )
             .ok();
         });
-        let out = fetch_remote_torrent_bytes(
+        let out = fetch_remote_torrent_bytes_with_emulated(
             &test_guarded_client(&format!("http://{addr}/x.torrent")),
             reqwest::header::HeaderMap::new(),
             &format!("http://{addr}/x.torrent"),
             std::time::Duration::from_secs(30),
+            None,
         )
         .await;
         assert_eq!(out, Ok(b"tiny".to_vec()));
@@ -2064,11 +2069,12 @@ mod tests {
                 }
             }
         });
-        let out = fetch_remote_torrent_bytes(
+        let out = fetch_remote_torrent_bytes_with_emulated(
             &test_guarded_client(&format!("http://{addr}/x.torrent")),
             reqwest::header::HeaderMap::new(),
             &format!("http://{addr}/x.torrent"),
             std::time::Duration::from_millis(300),
+            None,
         )
         .await;
         assert_eq!(out, Err(TorrentFetchError::TimedOut));
@@ -2103,11 +2109,12 @@ mod tests {
         });
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            fetch_remote_torrent_bytes(
+            fetch_remote_torrent_bytes_with_emulated(
                 &test_guarded_client(&format!("http://{addr}/x.torrent")),
                 reqwest::header::HeaderMap::new(),
                 &format!("http://{addr}/x.torrent"),
                 std::time::Duration::from_millis(250),
+                None,
             ),
         )
         .await
@@ -2136,11 +2143,12 @@ mod tests {
                 }
             }
         });
-        let out = fetch_remote_torrent_bytes(
+        let out = fetch_remote_torrent_bytes_with_emulated(
             &test_guarded_client(&format!("http://{addr}/x.torrent")),
             reqwest::header::HeaderMap::new(),
             &format!("http://{addr}/x.torrent"),
             std::time::Duration::from_secs(30),
+            None,
         )
         .await;
         assert_eq!(out, Err(TorrentFetchError::TooLarge));

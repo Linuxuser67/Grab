@@ -7730,6 +7730,7 @@ async fn resource_request_connect_refused_is_retryable_not_unsupported() {
         "HLS fragment",
         "Timed out while requesting an HLS fragment",
         "Could not retrieve an HLS fragment",
+        tokio::time::Instant::now() + RESOURCE_IDLE_TIMEOUT,
     )
     .await;
     assert!(

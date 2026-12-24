@@ -549,7 +549,12 @@ mod tests {
             emulated: None,
         };
         assert_eq!(
-            super::inspect_response_headers(&clients, &url, false)
+            super::inspect_response_headers(
+                &clients,
+                &url,
+                false,
+                tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+            )
                 .await
                 .expect("inspect HLS response headers"),
             DirectResourceOutcome::Manifest(ManifestHint::Hls)
@@ -608,7 +613,12 @@ mod tests {
         };
         let url = format!("http://{address}/media.mp4");
         assert_eq!(
-            super::inspect_response_headers(&clients, &url, false)
+            super::inspect_response_headers(
+                &clients,
+                &url,
+                false,
+                tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+            )
                 .await
                 .expect("inspect retried response headers"),
             DirectResourceOutcome::DirectFile("video/mp4".to_string())
@@ -677,7 +687,12 @@ mod tests {
         };
         let url = format!("http://{address}/start");
         assert_eq!(
-            super::inspect_response_headers(&clients, &url, false)
+            super::inspect_response_headers(
+                &clients,
+                &url,
+                false,
+                tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+            )
                 .await
                 .expect("inspect redirected probe"),
             DirectResourceOutcome::DirectFile("video/mp4".to_string())
@@ -907,7 +922,12 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource");
-        let result = super::inspect_response_headers(&probe_clients(client), &url, false)
+        let result = super::inspect_response_headers(
+            &probe_clients(client),
+            &url,
+            false,
+            tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+        )
             .await
             .expect("inspect response headers");
 
@@ -973,7 +993,12 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource?token=single-use&expiry=123");
-        let result = super::inspect_response_headers(&probe_clients(client), &url, true)
+        let result = super::inspect_response_headers(
+            &probe_clients(client),
+            &url,
+            true,
+            tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+        )
             .await
             .expect("inspect HEAD response headers");
 
@@ -1046,7 +1071,12 @@ mod tests {
             .build()
             .expect("build fixture client");
         let url = format!("http://{address}/opaque/resource?X-Amz-Signature=method-bound",);
-        let result = super::inspect_response_headers(&probe_clients(client), &url, true)
+        let result = super::inspect_response_headers(
+            &probe_clients(client),
+            &url,
+            true,
+            tokio::time::Instant::now() + super::DIRECT_RESOURCE_PROBE_BUDGET,
+        )
             .await
             .expect("inspect rejected HEAD response");
 

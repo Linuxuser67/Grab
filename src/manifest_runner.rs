@@ -6232,11 +6232,9 @@ async fn send_manifest_resource_request(
         match send_emulated_resource_request(
             emulated,
             resource,
-            &plan.url,
+            &plan,
             description,
-            plan.include_referer,
-            plan.include_origin,
-            plan.remaining,
+            timeout_message,
         )
         .await
         {
@@ -6265,25 +6263,30 @@ async fn send_manifest_resource_request(
 async fn send_emulated_resource_request(
     emulated: &crate::download_emulation::EmulatedClient,
     resource: &Resource,
-    url: &Url,
+    plan: &crate::download_emulation::EmulatedRetryPlan,
     description: &str,
-    include_referer: bool,
-    include_origin: bool,
-    timeout: Duration,
+    timeout_message: &'static str,
 ) -> Result<primp::Response, ManifestRunError> {
     // Retry the URL that rejected us: the guarded client may have followed
     // redirects before the 403, and the emulated client follows none.
-    let mut request = emulated.request_with_origin(url, include_referer, include_origin);
+    let mut request = emulated.request_with_origin(
+        &plan.url,
+        plan.include_referer,
+        plan.include_origin,
+    );
     if let Some(range) = resource.range {
         request = request.header(
             primp::header::RANGE,
             resource_range_header(range, description)?,
         );
     }
-    emulated
-        .send(request, url, timeout)
-        .await
-        .map_err(ManifestRunError::Failed)
+    tokio::time::timeout_at(
+        plan.deadline,
+        emulated.send(request, &plan.url, plan.remaining),
+    )
+    .await
+    .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?
+    .map_err(ManifestRunError::Failed)
 }
 
 /// Fetch one manifest resource and publish the rolled-back progress on failure.

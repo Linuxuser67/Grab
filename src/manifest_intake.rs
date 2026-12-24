@@ -2523,16 +2523,20 @@ async fn fetch_manifest_once_with_options(
                 "retrying rejected manifest request with a browser fingerprint"
             );
             drop(response);
-            match emulated
-                .get_bytes(
+            let retry_result = tokio::time::timeout_at(
+                plan.deadline,
+                emulated.get_bytes(
                     &plan.url,
                     options.max_bytes,
                     plan.remaining,
                     plan.include_referer,
                     plan.include_origin,
-                )
-                .await
-            {
+                ),
+            )
+            .await
+            .map_err(|_| "The emulated retry timed out".to_string())
+            .and_then(|result| result);
+            match retry_result {
                 Ok((emulated_status, body, server_now)) if emulated_status.is_success() => {
                     // No redirect is followed by the emulated client.
                     return Ok((plan.url, body, server_now));

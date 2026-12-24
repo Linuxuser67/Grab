@@ -7739,7 +7739,8 @@ async fn resource_request_connect_refused_is_retryable_not_unsupported() {
 }
 
 #[tokio::test]
-async fn manifest_resource_emulated_retry_omits_referer_but_recomputes_origin_after_cross_origin_redirect() {
+async fn manifest_resource_emulated_retry_omits_referer_but_recomputes_origin_after_cross_origin_redirect()
+{
     use tokio::io::AsyncWriteExt as _;
 
     async fn read_request_headers(socket: &mut tokio::net::TcpStream) -> String {

@@ -3464,21 +3464,9 @@ video.m3u8
         let other_port =
             Url::parse("https://media.example.test:8443/final.m3u8").expect("other-port URL");
 
-        assert!(retry_includes_referer(
-            &requested,
-            &same_origin,
-            false
-        ));
-        assert!(!retry_includes_referer(
-            &requested,
-            &other_host,
-            false
-        ));
-        assert!(!retry_includes_referer(
-            &requested,
-            &other_port,
-            false
-        ));
+        assert!(retry_includes_referer(&requested, &same_origin, false));
+        assert!(!retry_includes_referer(&requested, &other_host, false));
+        assert!(!retry_includes_referer(&requested, &other_port, false));
         assert!(
             !retry_includes_referer(&requested, &same_origin, true),
             "the header-free fallback shape must not regain Referer"

@@ -953,7 +953,10 @@ mod tests {
             let mut request = Vec::new();
             loop {
                 let mut chunk = [0_u8; 1024];
-                let read = socket.read(&mut chunk).await.expect("read headerless retry");
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read headerless retry");
                 assert_ne!(read, 0, "request ended before HTTP headers");
                 request.extend_from_slice(&chunk[..read]);
                 if request.windows(4).any(|window| window == b"\r\n\r\n") {

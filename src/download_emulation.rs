@@ -61,7 +61,7 @@ impl EmulatedClient {
             jar,
             referer_context,
             include_origin,
-            EmulatedResolver,
+            EmulatedResolver::default(),
         )
     }
 

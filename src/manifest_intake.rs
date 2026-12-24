@@ -5462,6 +5462,57 @@ video.m3u8
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn guarded_manifest_transport_failure_remains_retryable() {
+        let listener =
+            std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve a local port");
+        let port = listener.local_addr().expect("read reserved port").port();
+        drop(listener);
+        let url = Url::parse(&format!(
+            "http://127.0.0.1:{port}/master.m3u8?sig=secret-token"
+        ))
+        .expect("manifest fixture URL");
+        let referer_context = crate::referrer::RefererContext {
+            source: "http://player.example.test/watch",
+            target: url.as_str(),
+        };
+        let clients = build_manifest_attempt_clients(
+            None,
+            None,
+            None,
+            Some(referer_context),
+            url.as_str(),
+        )
+        .expect("build guarded manifest clients");
+        let result = fetch_manifest_with_options(
+            &clients.primary,
+            clients.without_source_headers.as_ref(),
+            clients.emulated.as_ref(),
+            clients.origin_context.as_ref(),
+            url,
+            ManifestFetchOptions {
+                transport_policy: ManifestTransportPolicy::HttpFixture,
+                request_timeout: Duration::from_secs(1),
+                max_attempts: 1,
+                mode: ManifestFetchMode::Download,
+                max_bytes: MAX_MANIFEST_BYTES,
+            },
+        )
+        .await;
+
+        let Err(ManifestIntakeError::Retryable(message)) = result else {
+            panic!("guarded connection refusal must remain retryable: {result:?}");
+        };
+        assert!(
+            message.contains("Could not retrieve the stream manifest"),
+            "the retryable error retains its user-facing context: {message}"
+        );
+        assert!(
+            !message.contains("secret-token"),
+            "the retryable error must not disclose the signed manifest URL: {message}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn manifest_transport_failure_does_not_disclose_signed_url() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve a local port");
         let port = listener.local_addr().expect("read reserved port").port();

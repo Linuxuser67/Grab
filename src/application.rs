@@ -1933,36 +1933,39 @@ mod tests {
                     let read = socket.read(&mut chunk).await.expect("read torrent request");
                     assert_ne!(read, 0, "request ended before HTTP headers");
                     request.extend_from_slice(&chunk[..read]);
-                    if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
                         break;
                     }
                 }
                 let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
                 if status == "200 OK" {
                     assert!(request.contains("referer: https://source.example.test/"));
-                    assert!(!request.contains("origin:"), "plain .torrent retry must not send Origin: {request}");
+                    assert!(
+                        !request.contains("origin:"),
+                        "plain .torrent retry must not send Origin: {request}"
+                    );
                 }
                 let response = format!(
-                    "HTTP/1.1 {status}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
-                socket.write_all(response.as_bytes()).await.expect("write torrent response");
+                socket
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write torrent response");
                 socket.write_all(&body).await.expect("write torrent body");
             }
         });
 
         let url = format!("http://{address}/source.torrent");
         let context = crate::referrer::RefererContext {
-            source: "https://source.example.test/watch",
+            source: "http://source.example.test/watch",
             target: &url,
         };
         let headers = crate::download_net::source_referer_headers(Some(context));
-        let emulated = crate::download_emulation::EmulatedClient::new_referer_only(
-            None,
-            None,
-            Some(context),
-        )
-        .expect("build referer-only torrent retry client");
+        let emulated =
+            crate::download_emulation::EmulatedClient::new_referer_only(None, None, Some(context))
+                .expect("build referer-only torrent retry client");
         let result = fetch_remote_torrent_bytes_with_emulated(
             &test_guarded_client(&url),
             headers,

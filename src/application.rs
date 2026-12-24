@@ -68,7 +68,6 @@ async fn read_torrent_response_body<S, B, E>(
 where
     S: futures_util::Stream<Item = Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
-    E: std::fmt::Display,
 {
     use futures_util::StreamExt as _;
 
@@ -128,9 +127,8 @@ async fn fetch_remote_torrent_bytes_with_emulated(
     {
         // The guarded client has already checked redirects and DNS. Retry only
         // its final rejected URL; a cross-origin redirect drops source context.
-        let requested_url =
-            url::Url::parse(url)
-                .map_err(|_| TorrentFetchError::Failed("The .torrent URL is invalid".to_string()))?;
+        let requested_url = url::Url::parse(url)
+            .map_err(|_| TorrentFetchError::Failed("The .torrent URL is invalid".to_string()))?;
         let rejected_url = response.url().clone();
         let include_source_headers = requested_url.origin() == rejected_url.origin();
         drop(response);
@@ -144,9 +142,15 @@ async fn fetch_remote_torrent_bytes_with_emulated(
             tokio::time::timeout_at(deadline, emulated.send(request, &rejected_url, remaining))
                 .await
                 .map_err(|_| TorrentFetchError::TimedOut)?
-                .map_err(|_| TorrentFetchError::Failed(
-                    "Could not retry the .torrent link with browser emulation".to_string(),
-                ))?;
+                .map_err(|error| {
+                    if error == "The emulated retry timed out" {
+                        TorrentFetchError::TimedOut
+                    } else {
+                        TorrentFetchError::Failed(
+                            "Could not retry the .torrent link with browser emulation".to_string(),
+                        )
+                    }
+                })?;
         if !response.status().is_success() {
             return Err(TorrentFetchError::Failed(format!(
                 "The .torrent retry returned HTTP {}",

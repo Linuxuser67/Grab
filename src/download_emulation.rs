@@ -601,7 +601,7 @@ mod tests {
         };
         let client = EmulatedClient::new(None, None, Some(source)).expect("emulated client");
         client
-            .send(client.request(&url, true), &url, Duration::from_secs(5))
+            .send(client.request(&url, false), &url, Duration::from_secs(5))
             .await
             .expect("ordinary request");
         server.await.expect("ordinary request fixture task");
@@ -1104,7 +1104,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod referer_only_tests {
+mod navigation_tests {
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]
@@ -1137,10 +1137,15 @@ mod referer_only_tests {
                     "missing {expected}: {request}"
                 );
             }
-            for unexpected in ["sec-fetch-mode: cors", "sec-fetch-dest: empty"] {
+            for unexpected in [
+                "sec-fetch-mode: cors",
+                "sec-fetch-dest: empty",
+                "referer:",
+                "origin:",
+            ] {
                 assert!(
-                    !request.lines().any(|line| line.trim() == unexpected),
-                    "file navigation was changed into a subresource: {request}"
+                    !request.lines().any(|line| line.trim().starts_with(unexpected)),
+                    "file navigation carried a subresource or source header: {request}"
                 );
             }
             socket

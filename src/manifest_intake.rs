@@ -637,7 +637,7 @@ impl ManifestOriginContext {
         &self,
         request: reqwest::Request,
         include_referer: bool,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<reqwest::Response, crate::download_net::GuardedRequestError> {
         if include_referer {
             self.primary
                 .execute_with_source_origin_and_fallback(
@@ -660,7 +660,7 @@ impl ManifestOriginContext {
     pub(crate) async fn execute_without_source_headers(
         &self,
         request: reqwest::Request,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<reqwest::Response, crate::download_net::GuardedRequestError> {
         self.without_source_headers
             .as_ref()
             .unwrap_or(&self.primary)
@@ -2444,8 +2444,13 @@ async fn send_manifest_request_once(
         } else {
             origin_context.execute_without_source_headers(request).await
         };
-        return response.map_err(|_| {
-            ManifestIntakeError::Failed(gettext("Could not retrieve the stream manifest"))
+        return response.map_err(|error| match error {
+            crate::download_net::GuardedRequestError::Transport(error) => {
+                manifest_request_error("Could not retrieve the stream manifest", error)
+            }
+            crate::download_net::GuardedRequestError::Policy(message) => {
+                ManifestIntakeError::Failed(message)
+            }
         });
     }
     client

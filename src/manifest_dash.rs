@@ -169,7 +169,10 @@ async fn send_dash_request(
     request: reqwest::Request,
 ) -> Result<reqwest::Response, String> {
     if let Some(context) = origin_context {
-        context.execute_request(request, include_referer).await
+        context
+            .execute_request(request, include_referer)
+            .await
+            .map_err(|error| error.to_string())
     } else {
         client
             .execute(request)

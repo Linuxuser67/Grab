@@ -540,7 +540,7 @@ async fn execute_following_redirects(
     mut request: reqwest::Request,
     hosts: &PublicDnsPolicy,
     source_page: Option<&str>,
-) -> Result<reqwest::Response, String> {
+) -> Result<reqwest::Response, GuardedRequestError> {
     let mut active_client = client;
     for hop in 0..=5 {
         request.headers_mut().remove(reqwest::header::ORIGIN);
@@ -558,25 +558,33 @@ async fn execute_following_redirects(
         }
         let response = active_client
             .execute(request.try_clone().ok_or_else(|| {
-                "download request cannot be replayed across a redirect".to_string()
+                GuardedRequestError::Policy(
+                    "download request cannot be replayed across a redirect".to_string(),
+                )
             })?)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(GuardedRequestError::Transport)?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(response);
         }
         if hop == 5 {
-            return Err("Too many redirects".to_string());
+            return Err(GuardedRequestError::Policy(
+                "Too many redirects".to_string(),
+            ));
         }
         let location = response
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| "redirect had no valid Location header".to_string())?;
+            .ok_or_else(|| {
+                GuardedRequestError::Policy(
+                    "redirect had no valid Location header".to_string(),
+                )
+            })?;
         let next_url = request
             .url()
             .join(location)
-            .map_err(|_| "redirect URL was invalid".to_string())?;
+            .map_err(|_| GuardedRequestError::Policy("redirect URL was invalid".to_string()))?;
         let downgrade = request.url().scheme() == "https" && next_url.scheme() == "http";
         let to_private = next_url.host_str().is_some_and(is_local_or_private_host);
         let from_private = request
@@ -587,16 +595,22 @@ async fn execute_following_redirects(
         let from_loopback = request.url().host_str().is_some_and(is_loopback_host);
         let private_bounce = (to_private && !from_private) || (to_loopback && !from_loopback);
         if downgrade {
-            return Err(RedirectRefusal::Downgrade.message());
+            return Err(GuardedRequestError::Policy(
+                RedirectRefusal::Downgrade.message(),
+            ));
         }
         if private_bounce {
-            return Err(RedirectRefusal::PrivateBounce.message());
+            return Err(GuardedRequestError::Policy(
+                RedirectRefusal::PrivateBounce.message(),
+            ));
         }
         if let Some(target) = next_url.host_str()
             && redirect_needs_dns_filter(to_private)
             && !require_public_dns_filter(hosts, target)
         {
-            return Err(RedirectRefusal::UnregisteredHost.message());
+            return Err(GuardedRequestError::Policy(
+                RedirectRefusal::UnregisteredHost.message(),
+            ));
         }
         if !same_origin(request.url(), &next_url) {
             for header in [
@@ -613,7 +627,9 @@ async fn execute_following_redirects(
         }
         *request.url_mut() = next_url;
     }
-    Err("Too many redirects".to_string())
+    Err(GuardedRequestError::Policy(
+        "Too many redirects".to_string(),
+    ))
 }
 
 #[cfg(test)]
@@ -1619,6 +1635,31 @@ pub(crate) type PublicDnsPolicy = Arc<Mutex<PublicDnsHosts>>;
 /// Keeping both values together prevents callers from executing requests with
 /// a policy belonging to another download attempt.
 #[derive(Clone)]
+/// Error returned by a guarded HTTP request: retryable transport failure or policy refusal.
+#[derive(Debug)]
+pub(crate) enum GuardedRequestError {
+    Transport(reqwest::Error),
+    Policy(String),
+}
+
+impl std::fmt::Display for GuardedRequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(error) => error.fmt(formatter),
+            Self::Policy(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for GuardedRequestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Transport(error) => Some(error),
+            Self::Policy(_) => None,
+        }
+    }
+}
+
 pub(crate) struct GuardedClient {
     client: reqwest::Client,
     hosts: PublicDnsPolicy,
@@ -1636,7 +1677,7 @@ impl GuardedClient {
     pub(crate) async fn execute(
         &self,
         request: reqwest::Request,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<reqwest::Response, GuardedRequestError> {
         execute_following_redirects(&self.client, None, request, &self.hosts, None).await
     }
 
@@ -1644,7 +1685,7 @@ impl GuardedClient {
         &self,
         request: reqwest::Request,
         source_page: Option<&str>,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<reqwest::Response, GuardedRequestError> {
         execute_following_redirects(&self.client, None, request, &self.hosts, source_page).await
     }
 
@@ -1653,7 +1694,7 @@ impl GuardedClient {
         request: reqwest::Request,
         source_page: Option<&str>,
         fallback: Option<&GuardedClient>,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<reqwest::Response, GuardedRequestError> {
         execute_following_redirects(
             &self.client,
             fallback.map(|client| &client.client),

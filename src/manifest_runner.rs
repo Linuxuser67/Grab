@@ -6061,7 +6061,14 @@ async fn send_manifest_resource_request_once(
             } else {
                 context.execute_without_source_headers(request).await
             };
-            return response.map_err(ManifestResourceTransportError::Guarded);
+            return response.map_err(|error| match error {
+                crate::download_net::GuardedRequestError::Transport(error) => {
+                    ManifestResourceTransportError::Reqwest(error)
+                }
+                crate::download_net::GuardedRequestError::Policy(message) => {
+                    ManifestResourceTransportError::Guarded(message)
+                }
+            });
         }
         client
             .execute(request)

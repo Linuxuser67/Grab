@@ -709,8 +709,8 @@ async fn fetch_sidx_resource(
     ) && let Some(emulated) = request_context.emulated
     {
         // The guarded native client has already validated every redirect. Retry
-        // only its final rejected URL, and do not re-add source context if the
-        // redirect crossed origins. EmulatedClient follows no redirects.
+        // only its final rejected URL; retain Referer only if the URL stayed
+        // same-origin, while Origin is recalculated for this concrete target.
         let rejected_url = response.url().clone();
         let include_referer =
             crate::manifest_intake::retry_includes_referer(url, &rejected_url, false);
@@ -723,7 +723,7 @@ async fn fetch_sidx_resource(
                 "Timed out retrying the {context}"
             )));
         }
-        let mut retry = emulated.request_with_origin(&rejected_url, include_referer, false);
+        let mut retry = emulated.request_with_origin(&rejected_url, include_referer, true);
         if let Some(header) = range_header.as_deref() {
             retry = retry.header(primp::header::RANGE, header);
         }
@@ -6502,7 +6502,11 @@ mod tests {
             result.is_ok(),
             "a one-shot emulated retry should recover a 403 SIDX fetch: {result:?}"
         );
-        assert_eq!(requests.len(), 2, "one native request and one emulated retry");
+        assert_eq!(
+            requests.len(),
+            2,
+            "one native request and one emulated retry"
+        );
         assert!(
             requests[1]
                 .lines()

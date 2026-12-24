@@ -167,8 +167,8 @@ impl EmulatedClient {
         self.request_with(self.client.get(url.as_str()), url, include_referer, false)
     }
 
-    /// Start a manifest/media GET with Origin derived from this concrete target.
-    /// The ordinary request remains Referer-only for plain file downloads.
+    /// Start a manifest/media GET with independent Referer and Origin policies.
+    /// Plain file requests use `request` and remain Origin-free.
     pub(crate) fn request_with_origin(
         &self,
         url: &Url,

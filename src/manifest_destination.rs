@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 const PLAN_FILE: &str = "manifest-destination.json";
 const PLAN_VERSION: u32 = 1;
-const MAX_PLAN_BYTES: usize = 16 * 1024;
+const MAX_PLAN_BYTES: usize = 24 * 1024;
+const MAX_PLAN_PARTS: usize = 64;
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +30,14 @@ struct DestinationPlan {
 struct DestinationPart {
     track: TrackKind,
     file_name: String,
+    #[serde(default)]
+    part_index: u32,
+    #[serde(default)]
+    epoch: Option<u64>,
+    #[serde(default)]
+    init_filename: Option<String>,
+    #[serde(default)]
+    start_segment_filename: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -60,6 +69,22 @@ impl TrackKind {
             (Self::Subtitles, TrackFileFormat::Ts) => "subtitle-track.ts",
             (Self::Subtitles, TrackFileFormat::Mp4) => "subtitle-track.mp4",
             (Self::Subtitles, TrackFileFormat::Vtt) => "subtitle-track.vtt",
+        }
+    }
+
+    /// Per-run checkpoint name; index zero retains the historical filename.
+    pub(crate) fn part_filename_for_index(
+        self,
+        format: TrackFileFormat,
+        part_index: u32,
+    ) -> String {
+        let base = self.part_filename(format);
+        if part_index == 0 {
+            return base.to_string();
+        }
+        match base.rsplit_once('.') {
+            Some((stem, extension)) => format!("{stem}-{part_index}.{extension}"),
+            None => format!("{base}-{part_index}"),
         }
     }
 }
@@ -95,17 +120,29 @@ pub(crate) fn ensure_plan(
     let mut parts = vec![DestinationPart {
         track: TrackKind::Video,
         file_name: format!("{prefix}video.part"),
+        part_index: 0,
+        epoch: None,
+        init_filename: None,
+        start_segment_filename: None,
     }];
     if has_audio {
         parts.push(DestinationPart {
             track: TrackKind::Audio,
             file_name: format!("{prefix}audio.part"),
+            part_index: 0,
+            epoch: None,
+            init_filename: None,
+            start_segment_filename: None,
         });
     }
     if has_subtitles {
         parts.push(DestinationPart {
             track: TrackKind::Subtitles,
             file_name: format!("{prefix}subtitles.part"),
+            part_index: 0,
+            epoch: None,
+            init_filename: None,
+            start_segment_filename: None,
         });
     }
 
@@ -121,7 +158,9 @@ pub(crate) fn ensure_plan(
     };
     let path = staging.join(PLAN_FILE);
     match read_plan(&path) {
-        Ok(Some(existing)) if existing == plan => return sync_staging_directory(staging),
+        Ok(Some(existing)) if existing_plan_matches(&existing, &plan) => {
+            return sync_staging_directory(staging);
+        }
         Ok(Some(_)) => {
             return Err(
                 "The manifest destination files belong to a different download plan; existing data was preserved"
@@ -137,6 +176,115 @@ pub(crate) fn ensure_plan(
 
 fn safe_file_name(name: &str) -> bool {
     crate::file_names::is_single_component(name)
+}
+
+fn safe_staged_segment_name(name: &str) -> bool {
+    safe_file_name(name) && name.starts_with("segment-") && name.ends_with(".bin")
+}
+
+fn safe_staged_init_name(name: &str) -> bool {
+    safe_file_name(name) && name.starts_with("init-") && name.ends_with(".bin")
+}
+
+fn indexed_visible_part_name(base: &str, part_index: u32) -> Option<String> {
+    if part_index == 0 {
+        return Some(base.to_string());
+    }
+    Some(format!("{}-{part_index}.part", base.strip_suffix(".part")?))
+}
+
+fn validate_plan_parts(plan: &DestinationPlan) -> Result<(), String> {
+    if plan.parts.is_empty() || plan.parts.len() > MAX_PLAN_PARTS {
+        return Err(
+            "The manifest destination plan contains an invalid number of parts".to_string(),
+        );
+    }
+    if !plan
+        .parts
+        .iter()
+        .any(|part| part.track == TrackKind::Video && part.part_index == 0)
+    {
+        return Err("The manifest destination plan has no video track".to_string());
+    }
+    for (index, part) in plan.parts.iter().enumerate() {
+        if !safe_file_name(&part.file_name)
+            || plan.parts[..index].iter().any(|previous| {
+                previous.file_name == part.file_name
+                    || (previous.track == part.track && previous.part_index == part.part_index)
+            })
+        {
+            return Err(
+                "The manifest destination plan contains duplicate or unsafe parts".to_string(),
+            );
+        }
+        if part.part_index > 0
+            && (part.epoch.is_none()
+                || !part
+                    .start_segment_filename
+                    .as_deref()
+                    .is_some_and(safe_staged_segment_name))
+        {
+            return Err("A rotated destination part has incomplete epoch identity".to_string());
+        }
+        if part
+            .start_segment_filename
+            .as_deref()
+            .is_some_and(|name| !safe_staged_segment_name(name))
+            || part
+                .init_filename
+                .as_deref()
+                .is_some_and(|name| !safe_staged_init_name(name))
+        {
+            return Err(
+                "The manifest destination plan contains an unsafe staged identity".to_string(),
+            );
+        }
+        if part.part_index > 0 {
+            let base = plan
+                .parts
+                .iter()
+                .find(|candidate| candidate.track == part.track && candidate.part_index == 0)
+                .ok_or_else(|| "A rotated destination part has no index-zero part".to_string())?;
+            if indexed_visible_part_name(&base.file_name, part.part_index).as_deref()
+                != Some(part.file_name.as_str())
+            {
+                return Err("A rotated destination part has a noncanonical filename".to_string());
+            }
+        }
+    }
+    for base in plan.parts.iter().filter(|part| part.part_index == 0) {
+        let mut indexes = plan
+            .parts
+            .iter()
+            .filter(|part| part.track == base.track)
+            .map(|part| part.part_index)
+            .collect::<Vec<_>>();
+        indexes.sort_unstable();
+        if indexes
+            .iter()
+            .enumerate()
+            .any(|(expected, actual)| u32::try_from(expected).ok() != Some(*actual))
+        {
+            return Err("The manifest destination part indexes are not contiguous".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn existing_plan_matches(existing: &DestinationPlan, expected: &DestinationPlan) -> bool {
+    existing.version == expected.version
+        && existing.item_id == expected.item_id
+        && existing.destination_key == expected.destination_key
+        && validate_plan_parts(existing).is_ok()
+        && expected.parts.iter().all(|base| {
+            existing.parts.iter().any(|part| {
+                part.track == base.track && part.part_index == 0 && part.file_name == base.file_name
+            })
+        })
+        && existing
+            .parts
+            .iter()
+            .all(|part| expected.parts.iter().any(|base| base.track == part.track))
 }
 
 fn read_plan(path: &Path) -> Result<Option<DestinationPlan>, String> {
@@ -164,8 +312,12 @@ fn read_plan(path: &Path) -> Result<Option<DestinationPlan>, String> {
 }
 
 fn write_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(), String> {
+    validate_plan_parts(plan)?;
     let contents = serde_json::to_vec(plan)
         .map_err(|error| format!("Could not encode manifest destination metadata: {error}"))?;
+    if contents.len() > MAX_PLAN_BYTES {
+        return Err("The manifest destination plan exceeds its size limit".to_string());
+    }
     let mut temporary = tempfile::NamedTempFile::new_in(staging)
         .map_err(|error| format!("Could not create manifest destination metadata: {error}"))?;
     #[cfg(unix)]
@@ -205,10 +357,202 @@ fn write_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(),
     sync_staging_directory(staging)
 }
 
+/// Persist or locate a separate destination part for one consecutive
+/// (discontinuity epoch, init-map, start-segment) run.
+pub(crate) fn ensure_live_part(
+    staging: &Path,
+    destination: &Path,
+    item_id: u64,
+    track: TrackKind,
+    epoch: u64,
+    init_filename: Option<&str>,
+    start_segment_filename: &str,
+) -> Result<u32, String> {
+    if !safe_staged_segment_name(start_segment_filename)
+        || init_filename.is_some_and(|name| !safe_staged_init_name(name))
+    {
+        return Err("The live HLS destination part has an unsafe resource identity".to_string());
+    }
+    let destination_dir = destination
+        .parent()
+        .ok_or_else(|| "The download destination has no parent directory".to_string())?;
+    let canonical_destination_dir = fs::canonicalize(destination_dir)
+        .map_err(|error| format!("Could not resolve destination directory: {error}"))?;
+    let destination_key = crate::video_staging::dest_key(&canonical_destination_dir);
+    let path = staging.join(PLAN_FILE);
+    let mut plan =
+        read_plan(&path)?.ok_or_else(|| "The manifest destination plan is missing".to_string())?;
+    if plan.version != PLAN_VERSION
+        || plan.item_id != item_id
+        || plan.destination_key != destination_key
+    {
+        return Err("The manifest destination plan belongs to a different download".to_string());
+    }
+    validate_plan_parts(&plan)?;
+
+    let initial_position = plan
+        .parts
+        .iter()
+        .position(|part| part.track == track && part.part_index == 0)
+        .ok_or_else(|| {
+            "The requested manifest track is absent from the destination plan".to_string()
+        })?;
+    let initial = &plan.parts[initial_position];
+    if initial.epoch.is_none()
+        && initial.init_filename.is_none()
+        && initial.start_segment_filename.is_none()
+    {
+        let initial = &mut plan.parts[initial_position];
+        initial.epoch = Some(epoch);
+        initial.init_filename = init_filename.map(str::to_string);
+        initial.start_segment_filename = Some(start_segment_filename.to_string());
+        replace_plan(staging, &path, &plan)?;
+        return Ok(0);
+    }
+
+    if let Some(existing) = plan.parts.iter().find(|part| {
+        part.track == track
+            && part.epoch == Some(epoch)
+            && part.init_filename.as_deref() == init_filename
+            && part.start_segment_filename.as_deref() == Some(start_segment_filename)
+    }) {
+        return Ok(existing.part_index);
+    }
+
+    let next_index = plan
+        .parts
+        .iter()
+        .filter(|part| part.track == track)
+        .map(|part| part.part_index)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| "The live HLS destination part index overflowed".to_string())?;
+    if plan.parts.len() >= MAX_PLAN_PARTS {
+        return Err("The live HLS destination reached its part count limit".to_string());
+    }
+    let base_name = plan.parts[initial_position].file_name.clone();
+    let file_name = indexed_visible_part_name(&base_name, next_index)
+        .ok_or_else(|| "The rotated manifest destination filename is invalid".to_string())?;
+    if !safe_file_name(&file_name) {
+        return Err("The rotated manifest destination filename is unsafe".to_string());
+    }
+    plan.parts.push(DestinationPart {
+        track,
+        file_name,
+        part_index: next_index,
+        epoch: Some(epoch),
+        init_filename: init_filename.map(str::to_string),
+        start_segment_filename: Some(start_segment_filename.to_string()),
+    });
+    replace_plan(staging, &path, &plan)?;
+    Ok(next_index)
+}
+
+/// Return all persisted destination part indexes for a track, in ascending order.
+pub(crate) fn part_indices(
+    staging: &Path,
+    destination: &Path,
+    item_id: u64,
+    track: TrackKind,
+) -> Result<Vec<u32>, String> {
+    let destination_dir = destination
+        .parent()
+        .ok_or_else(|| "The download destination has no parent directory".to_string())?;
+    let canonical_destination_dir = fs::canonicalize(destination_dir)
+        .map_err(|error| format!("Could not resolve destination directory: {error}"))?;
+    let destination_key = crate::video_staging::dest_key(&canonical_destination_dir);
+    let plan = read_plan(&staging.join(PLAN_FILE))?
+        .ok_or_else(|| "The manifest destination plan is missing".to_string())?;
+    if plan.version != PLAN_VERSION
+        || plan.item_id != item_id
+        || plan.destination_key != destination_key
+    {
+        return Err("The manifest destination plan belongs to a different download".to_string());
+    }
+    validate_plan_parts(&plan)?;
+    let mut indexes = plan
+        .parts
+        .iter()
+        .filter(|part| part.track == track)
+        .map(|part| part.part_index)
+        .collect::<Vec<_>>();
+    indexes.sort_unstable();
+    Ok(indexes)
+}
+
+pub(crate) async fn ensure_live_part_async(
+    staging: PathBuf,
+    destination: PathBuf,
+    item_id: u64,
+    track: TrackKind,
+    epoch: u64,
+    init_filename: Option<String>,
+    start_segment_filename: String,
+) -> Result<u32, String> {
+    tokio::task::spawn_blocking(move || {
+        ensure_live_part(
+            &staging,
+            &destination,
+            item_id,
+            track,
+            epoch,
+            init_filename.as_deref(),
+            &start_segment_filename,
+        )
+    })
+    .await
+    .map_err(|error| format!("Destination part planning task failed: {error}"))?
+}
+
+pub(crate) async fn part_indices_async(
+    staging: PathBuf,
+    destination: PathBuf,
+    item_id: u64,
+    track: TrackKind,
+) -> Result<Vec<u32>, String> {
+    tokio::task::spawn_blocking(move || part_indices(&staging, &destination, item_id, track))
+        .await
+        .map_err(|error| format!("Destination part listing task failed: {error}"))?
+}
+
 fn sync_staging_directory(staging: &Path) -> Result<(), String> {
     File::open(staging)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("Could not sync manifest staging directory: {error}"))
+}
+
+fn replace_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(), String> {
+    validate_plan_parts(plan)?;
+    let contents = serde_json::to_vec(plan)
+        .map_err(|error| format!("Could not encode manifest destination metadata: {error}"))?;
+    if contents.len() > MAX_PLAN_BYTES {
+        return Err("The manifest destination plan exceeds its size limit".to_string());
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(staging)
+        .map_err(|error| format!("Could not create manifest destination metadata: {error}"))?;
+    #[cfg(unix)]
+    {
+        temporary
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("Could not secure manifest destination metadata: {error}"))?;
+    }
+    temporary
+        .write_all(&contents)
+        .map_err(|error| format!("Could not write manifest destination metadata: {error}"))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| format!("Could not sync manifest destination metadata: {error}"))?;
+    temporary.persist(path).map_err(|error| {
+        format!(
+            "Could not replace manifest destination metadata {}: {}",
+            path.display(),
+            error.error
+        )
+    })?;
+    sync_staging_directory(staging)
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -223,11 +567,22 @@ struct PartOwner {
 }
 
 /// Resolve one planned destination-side part without creating or modifying it.
+#[cfg(test)]
 pub(crate) fn part_path(
     staging: &Path,
     destination: &Path,
     item_id: u64,
     track: TrackKind,
+) -> Result<PathBuf, String> {
+    part_path_for_index(staging, destination, item_id, track, 0)
+}
+
+pub(crate) fn part_path_for_index(
+    staging: &Path,
+    destination: &Path,
+    item_id: u64,
+    track: TrackKind,
+    part_index: u32,
 ) -> Result<PathBuf, String> {
     let destination_dir = destination
         .parent()
@@ -247,12 +602,13 @@ pub(crate) fn part_path(
     {
         return Err("The manifest destination plan belongs to a different download".to_string());
     }
+    validate_plan_parts(&plan)?;
     let part = plan
         .parts
         .iter()
-        .find(|part| part.track == track)
+        .find(|part| part.track == track && part.part_index == part_index)
         .ok_or_else(|| {
-            "The requested manifest track is absent from the destination plan".to_string()
+            "The requested manifest destination part is absent from the plan".to_string()
         })?;
     if !safe_file_name(&part.file_name) {
         return Err("The manifest destination plan contains an unsafe filename".to_string());
@@ -267,9 +623,21 @@ pub(crate) async fn part_path_async(
     item_id: u64,
     track: TrackKind,
 ) -> Result<PathBuf, String> {
-    tokio::task::spawn_blocking(move || part_path(&staging, &destination, item_id, track))
-        .await
-        .map_err(|error| format!("Destination part path task failed: {error}"))?
+    part_path_for_index_async(staging, destination, item_id, track, 0).await
+}
+
+pub(crate) async fn part_path_for_index_async(
+    staging: PathBuf,
+    destination: PathBuf,
+    item_id: u64,
+    track: TrackKind,
+    part_index: u32,
+) -> Result<PathBuf, String> {
+    tokio::task::spawn_blocking(move || {
+        part_path_for_index(&staging, &destination, item_id, track, part_index)
+    })
+    .await
+    .map_err(|error| format!("Destination part path task failed: {error}"))?
 }
 
 /// Open the planned part only when its persisted ownership record proves that
@@ -291,13 +659,24 @@ pub(crate) fn open_owned_part(
 ///
 /// A caller holding a checkpoint must not extend a recreated empty part when
 /// that checkpoint still claims committed bytes.
+#[cfg(test)]
 pub(crate) fn claim_owned_part(
     staging: &Path,
     destination: &Path,
     item_id: u64,
     track: TrackKind,
 ) -> Result<(File, bool), String> {
-    let path = part_path(staging, destination, item_id, track)?;
+    claim_owned_part_for_index(staging, destination, item_id, track, 0)
+}
+
+pub(crate) fn claim_owned_part_for_index(
+    staging: &Path,
+    destination: &Path,
+    item_id: u64,
+    track: TrackKind,
+    part_index: u32,
+) -> Result<(File, bool), String> {
+    let path = part_path_for_index(staging, destination, item_id, track, part_index)?;
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -381,13 +760,24 @@ pub(crate) fn claim_owned_part(
 /// # Errors
 ///
 /// Returns an error if the ownership record or filesystem identity does not match.
+#[cfg(test)]
 pub(crate) fn verify_owned_part(
     staging: &Path,
     destination: &Path,
     item_id: u64,
     track: TrackKind,
 ) -> Result<(), String> {
-    let path = part_path(staging, destination, item_id, track)?;
+    verify_owned_part_for_index(staging, destination, item_id, track, 0)
+}
+
+pub(crate) fn verify_owned_part_for_index(
+    staging: &Path,
+    destination: &Path,
+    item_id: u64,
+    track: TrackKind,
+    part_index: u32,
+) -> Result<(), String> {
+    let path = part_path_for_index(staging, destination, item_id, track, part_index)?;
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -424,20 +814,30 @@ pub(crate) async fn open_owned_part_async(
     item_id: u64,
     track: TrackKind,
 ) -> Result<tokio::fs::File, String> {
-    claim_owned_part_async(staging, destination, item_id, track)
-        .await
-        .map(|(file, _)| file)
+    open_owned_part_for_index_async(staging, destination, item_id, track, 0).await
 }
 
-/// Claim a destination part on a blocking worker, reporting whether it was created.
-pub(crate) async fn claim_owned_part_async(
+pub(crate) async fn open_owned_part_for_index_async(
     staging: PathBuf,
     destination: PathBuf,
     item_id: u64,
     track: TrackKind,
+    part_index: u32,
+) -> Result<tokio::fs::File, String> {
+    claim_owned_part_for_index_async(staging, destination, item_id, track, part_index)
+        .await
+        .map(|(file, _)| file)
+}
+
+pub(crate) async fn claim_owned_part_for_index_async(
+    staging: PathBuf,
+    destination: PathBuf,
+    item_id: u64,
+    track: TrackKind,
+    part_index: u32,
 ) -> Result<(tokio::fs::File, bool), String> {
     let (file, created) = tokio::task::spawn_blocking(move || {
-        claim_owned_part(&staging, &destination, item_id, track)
+        claim_owned_part_for_index(&staging, &destination, item_id, track, part_index)
     })
     .await
     .map_err(|error| format!("Destination part open task failed: {error}"))??;
@@ -450,13 +850,24 @@ pub(crate) async fn claim_owned_part_async(
 /// # Errors
 ///
 /// Returns an error if ownership cannot be proven or filesystem cleanup fails.
+#[cfg(test)]
 pub(crate) fn remove_owned_part(
     staging: &Path,
     destination: &Path,
     item_id: u64,
     track: TrackKind,
 ) -> Result<(), String> {
-    let path = part_path(staging, destination, item_id, track)?;
+    remove_owned_part_for_index(staging, destination, item_id, track, 0)
+}
+
+pub(crate) fn remove_owned_part_for_index(
+    staging: &Path,
+    destination: &Path,
+    item_id: u64,
+    track: TrackKind,
+    part_index: u32,
+) -> Result<(), String> {
+    let path = part_path_for_index(staging, destination, item_id, track, part_index)?;
     let destination_dir = destination
         .parent()
         .ok_or_else(|| "The download destination has no parent directory".to_string())?;
@@ -517,17 +928,7 @@ pub(crate) fn remove_planned_parts(
             "The manifest destination plan has no video track; files were preserved".to_string(),
         );
     }
-    for (index, part) in plan.parts.iter().enumerate() {
-        if plan.parts[..index]
-            .iter()
-            .any(|previous| previous.track == part.track || previous.file_name == part.file_name)
-        {
-            return Err(
-                "The manifest destination plan contains duplicate tracks or filenames; files were preserved"
-                    .to_string(),
-            );
-        }
-    }
+    validate_plan_parts(&plan)?;
     let entries = fs::read_dir(staging)
         .map_err(|error| format!("Could not inspect manifest staging directory: {error}"))?;
     for entry in entries {
@@ -646,9 +1047,21 @@ pub(crate) async fn verify_owned_part_async(
     item_id: u64,
     track: TrackKind,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || verify_owned_part(&staging, &destination, item_id, track))
-        .await
-        .map_err(|error| format!("Destination part verification task failed: {error}"))?
+    verify_owned_part_for_index_async(staging, destination, item_id, track, 0).await
+}
+
+pub(crate) async fn verify_owned_part_for_index_async(
+    staging: PathBuf,
+    destination: PathBuf,
+    item_id: u64,
+    track: TrackKind,
+    part_index: u32,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        verify_owned_part_for_index(&staging, &destination, item_id, track, part_index)
+    })
+    .await
+    .map_err(|error| format!("Destination part verification task failed: {error}"))?
 }
 
 /// Remove an owned destination part on a blocking worker.
@@ -658,9 +1071,21 @@ pub(crate) async fn remove_owned_part_async(
     item_id: u64,
     track: TrackKind,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || remove_owned_part(&staging, &destination, item_id, track))
-        .await
-        .map_err(|error| format!("Destination part cleanup task failed: {error}"))?
+    remove_owned_part_for_index_async(staging, destination, item_id, track, 0).await
+}
+
+pub(crate) async fn remove_owned_part_for_index_async(
+    staging: PathBuf,
+    destination: PathBuf,
+    item_id: u64,
+    track: TrackKind,
+    part_index: u32,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        remove_owned_part_for_index(&staging, &destination, item_id, track, part_index)
+    })
+    .await
+    .map_err(|error| format!("Destination part cleanup task failed: {error}"))?
 }
 
 #[derive(Clone, Copy)]

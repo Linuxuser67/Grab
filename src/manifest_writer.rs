@@ -157,11 +157,12 @@ pub(crate) struct OrderedTrackWriter {
     append_only: bool,
 }
 
-struct DestinationPart {
-    staging: std::path::PathBuf,
-    destination: std::path::PathBuf,
-    item_id: u64,
-    track: crate::manifest_destination::TrackKind,
+pub(crate) struct DestinationPart {
+    pub(crate) staging: std::path::PathBuf,
+    pub(crate) destination: std::path::PathBuf,
+    pub(crate) item_id: u64,
+    pub(crate) track: crate::manifest_destination::TrackKind,
+    pub(crate) part_index: u32,
 }
 
 enum WriterMode {
@@ -317,6 +318,7 @@ impl OrderedTrackWriter {
                 destination: destination.to_path_buf(),
                 item_id,
                 track,
+                part_index: 0,
             }),
         ))
         .await
@@ -349,6 +351,7 @@ impl OrderedTrackWriter {
                 destination: destination.to_path_buf(),
                 item_id,
                 track,
+                part_index: 0,
             }),
         ))
         .await
@@ -370,16 +373,32 @@ impl OrderedTrackWriter {
         item_id: u64,
         track: crate::manifest_destination::TrackKind,
     ) -> Result<(Option<Self>, u64), String> {
-        Box::pin(Self::open_with_mode(
+        Self::open_appendable_destination_part_retaining_sources_for_index(
             resources,
             directory,
             filename,
-            WriterMode::AppendableDestinationPartRetainingSources(DestinationPart {
+            DestinationPart {
                 staging: staging.to_path_buf(),
                 destination: destination.to_path_buf(),
                 item_id,
                 track,
-            }),
+                part_index: 0,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn open_appendable_destination_part_retaining_sources_for_index(
+        resources: Vec<String>,
+        directory: &Path,
+        filename: &str,
+        destination_part: DestinationPart,
+    ) -> Result<(Option<Self>, u64), String> {
+        Box::pin(Self::open_with_mode(
+            resources,
+            directory,
+            filename,
+            WriterMode::AppendableDestinationPartRetainingSources(destination_part),
         ))
         .await
     }
@@ -406,11 +425,12 @@ impl OrderedTrackWriter {
         let target = directory.join(filename);
         let part = match destination_part.as_ref() {
             Some(destination_part) => {
-                crate::manifest_destination::part_path_async(
+                crate::manifest_destination::part_path_for_index_async(
                     destination_part.staging.clone(),
                     destination_part.destination.clone(),
                     destination_part.item_id,
                     destination_part.track,
+                    destination_part.part_index,
                 )
                 .await?
             }
@@ -422,11 +442,12 @@ impl OrderedTrackWriter {
             match tokio::fs::symlink_metadata(&part).await {
                 Ok(_) => {
                     drop(
-                        crate::manifest_destination::open_owned_part_async(
+                        crate::manifest_destination::open_owned_part_for_index_async(
                             destination_part.staging.clone(),
                             destination_part.destination.clone(),
                             destination_part.item_id,
                             destination_part.track,
+                            destination_part.part_index,
                         )
                         .await?,
                     );
@@ -541,11 +562,12 @@ impl OrderedTrackWriter {
 
         let (mut output, output_created) = match destination_part.as_ref() {
             Some(destination_part) => {
-                crate::manifest_destination::claim_owned_part_async(
+                crate::manifest_destination::claim_owned_part_for_index_async(
                     destination_part.staging.clone(),
                     destination_part.destination.clone(),
                     destination_part.item_id,
                     destination_part.track,
+                    destination_part.part_index,
                 )
                 .await?
             }
@@ -598,11 +620,12 @@ impl OrderedTrackWriter {
             drop(output);
             let cleanup = match destination_part.as_ref() {
                 Some(destination_part) => {
-                    crate::manifest_destination::remove_owned_part_async(
+                    crate::manifest_destination::remove_owned_part_for_index_async(
                         destination_part.staging.clone(),
                         destination_part.destination.clone(),
                         destination_part.item_id,
                         destination_part.track,
+                        destination_part.part_index,
                     )
                     .await
                 }
@@ -1142,11 +1165,12 @@ async fn cleanup_failed_destination_migration(
 ) {
     drop(output);
     if let Some(destination_part) = destination_part {
-        let _ = crate::manifest_destination::remove_owned_part_async(
+        let _ = crate::manifest_destination::remove_owned_part_for_index_async(
             destination_part.staging.clone(),
             destination_part.destination.clone(),
             destination_part.item_id,
             destination_part.track,
+            destination_part.part_index,
         )
         .await;
     }
@@ -1160,20 +1184,41 @@ pub(crate) async fn cleanup_destination_part(
     track: crate::manifest_destination::TrackKind,
     filename: &str,
 ) -> Result<(), String> {
+    cleanup_destination_part_for_index(
+        staging,
+        track_directory,
+        destination,
+        item_id,
+        track,
+        0,
+        filename,
+    )
+    .await
+}
+
+pub(crate) async fn cleanup_destination_part_for_index(
+    staging: &Path,
+    track_directory: &Path,
+    destination: &Path,
+    item_id: u64,
+    track: crate::manifest_destination::TrackKind,
+    part_index: u32,
+    filename: &str,
+) -> Result<(), String> {
     // Checkpoint/journal files are named after the track part file, whose
     // format (TS or MP4) the caller may not know here; remove every format
     // variant derived from part_filename so the names cannot drift.
     let candidates = [
         filename.to_string(),
-        track
-            .part_filename(crate::manifest_destination::TrackFileFormat::Ts)
-            .to_string(),
-        track
-            .part_filename(crate::manifest_destination::TrackFileFormat::Mp4)
-            .to_string(),
-        track
-            .part_filename(crate::manifest_destination::TrackFileFormat::Vtt)
-            .to_string(),
+        track.part_filename_for_index(crate::manifest_destination::TrackFileFormat::Ts, part_index),
+        track.part_filename_for_index(
+            crate::manifest_destination::TrackFileFormat::Mp4,
+            part_index,
+        ),
+        track.part_filename_for_index(
+            crate::manifest_destination::TrackFileFormat::Vtt,
+            part_index,
+        ),
     ];
     for candidate in candidates {
         remove_regular_file_if_present(
@@ -1184,11 +1229,12 @@ pub(crate) async fn cleanup_destination_part(
             .await?;
     }
     sync_directory(track_directory).await?;
-    crate::manifest_destination::remove_owned_part_async(
+    crate::manifest_destination::remove_owned_part_for_index_async(
         staging.to_path_buf(),
         destination.to_path_buf(),
         item_id,
         track,
+        part_index,
     )
     .await?;
     sync_directory(staging).await

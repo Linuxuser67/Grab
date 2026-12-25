@@ -224,7 +224,7 @@ pub(super) async fn load_live_hls_track(
         .map(|resource| (resource.filename.as_str(), resource))
         .collect();
     let current_standard_resources: std::collections::HashMap<String, &HlsResource> =
-        if accumulator.is_ll_capture() {
+        if accumulator.is_ll_part_capture() {
             std::collections::HashMap::new()
         } else {
             plan.resources
@@ -1131,9 +1131,17 @@ fn live_hls_byte_limit_outcome(video_segment_count: usize) -> LiveHlsCaptureOutc
 /// while every armed track still has one; any eligibility loss on either
 /// track selects the staged-playlist output.
 fn live_capture_output(video: &LiveHlsTrack, audio: Option<&LiveHlsTrack>) -> LiveHlsOutput {
-    if video.destination_part.is_some()
-        && audio.is_none_or(|track| track.destination_part.is_some())
-    {
+    let has_one_video_part = video
+        .destination_part
+        .as_ref()
+        .is_some_and(|part| part.part_index == 0);
+    let audio_has_one_part = audio.is_none_or(|track| {
+        track
+            .destination_part
+            .as_ref()
+            .is_some_and(|part| part.part_index == 0)
+    });
+    if has_one_video_part && audio_has_one_part {
         LiveHlsOutput::DestinationParts
     } else {
         LiveHlsOutput::LocalPlaylist
@@ -1149,12 +1157,47 @@ fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool 
     let Some(destination) = track.destination_part.as_ref() else {
         return true;
     };
-    // Destination-part assembly is valid only while the capture remains
-    // within one uninterrupted epoch. Use the retained epoch vectors here:
-    // MediaPlaylist's boolean marker cannot distinguish repeated tags. A
-    // non-zero source DSEQ alone is safe when capture starts in that epoch;
-    // only a boundary within the selected window or a changed committed tail
-    // makes raw appending unsafe.
+    let plan_has_parts = plan
+        .low_latency
+        .as_ref()
+        .is_some_and(crate::manifest::HlsLowLatencyPlan::has_partial_units);
+    if !plan_has_parts && !track.accumulator.is_ll_part_capture() {
+        // A restored capture is already a complete, staged playlist rather
+        // than a live input plan. Reuse the validated accumulator journal to
+        // prove its byte-append layout; an empty accumulator must not make a
+        // fresh VOD plan eligible for this live-only optimization.
+        let restored_format = if plan.end_list && track.accumulator.segment_count() > 0 {
+            [
+                crate::media_types::ManifestContainer::Ts,
+                crate::media_types::ManifestContainer::Mp4,
+            ]
+            .into_iter()
+            .find(|format| {
+                track
+                    .accumulator
+                    .destination_part_resources(*format)
+                    .is_some()
+            })
+        } else {
+            None
+        };
+        return match destination.format {
+            TrackFileFormat::Ts => {
+                plan.live_destination_part_format()
+                    == Some(crate::media_types::ManifestContainer::Ts)
+                    || restored_format == Some(crate::media_types::ManifestContainer::Ts)
+            }
+            TrackFileFormat::Mp4 => {
+                plan.live_destination_part_format()
+                    == Some(crate::media_types::ManifestContainer::Mp4)
+                    || restored_format == Some(crate::media_types::ManifestContainer::Mp4)
+                    || (track.accumulator.staged_init_filename().is_some()
+                        && plan.is_clear_fmp4_delta_snapshot())
+            }
+            TrackFileFormat::Vtt => false,
+        };
+    }
+
     let incoming_playlist = plan.local_playlist();
     if plan
         .discontinuity_epochs
@@ -1206,22 +1249,48 @@ async fn retire_live_destination_part(track: &mut LiveHlsTrack) {
     let Some(destination) = track.destination_part.take() else {
         return;
     };
-    if let Err(error) = crate::manifest_writer::cleanup_destination_part(
-        &destination.staging,
-        &track.directory,
-        &destination.destination,
+    let indexes = match crate::manifest_destination::part_indices_async(
+        destination.staging.clone(),
+        destination.destination.clone(),
         destination.item_id,
         destination.track,
-        destination.filename,
     )
     .await
     {
-        tracing::warn!(
-            playlist = %diagnostic_url(&track.playlist_url),
-            track = ?destination.track,
-            error = %error,
-            "could not clean destination part; continuing via staged playlist"
-        );
+        Ok(indexes) => indexes,
+        Err(error) => {
+            tracing::warn!(
+                playlist = %diagnostic_url(&track.playlist_url),
+                track = ?destination.track,
+                error = %error,
+                "could not enumerate live destination parts for cleanup; continuing via staged playlist"
+            );
+            return;
+        }
+    };
+    for part_index in indexes {
+        let filename = destination
+            .track
+            .part_filename_for_index(destination.format, part_index);
+        if let Err(error) = crate::manifest_writer::cleanup_destination_part_for_index(
+            &destination.staging,
+            &track.directory,
+            &destination.destination,
+            destination.item_id,
+            destination.track,
+            part_index,
+            &filename,
+        )
+        .await
+        {
+            tracing::warn!(
+                playlist = %diagnostic_url(&track.playlist_url),
+                track = ?destination.track,
+                part_index,
+                error = %error,
+                "could not clean live destination part; continuing via staged playlist"
+            );
+        }
     }
 }
 
@@ -1307,7 +1376,126 @@ fn aes128_segment_transform(
     ))
 }
 
+async fn append_standard_live_hls_destination_parts(
+    track: &mut LiveHlsTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
+    let Some(destination) = track.destination_part.clone() else {
+        return Ok(None);
+    };
+    let format = match destination.format {
+        TrackFileFormat::Ts => crate::media_types::ManifestContainer::Ts,
+        TrackFileFormat::Mp4 => crate::media_types::ManifestContainer::Mp4,
+        TrackFileFormat::Vtt => {
+            return Err(ManifestRunError::Failed(
+                "A live HLS destination cannot use a subtitle format".to_string(),
+            ));
+        }
+    };
+    let Some(groups) = track.accumulator.destination_part_resources(format) else {
+        retire_live_destination_part(track).await;
+        return Ok(None);
+    };
+
+    let mut latest_part_index = 0;
+    for group in groups {
+        let part_index = crate::manifest_destination::ensure_live_part_async(
+            destination.staging.clone(),
+            destination.destination.clone(),
+            destination.item_id,
+            destination.track,
+            group.epoch,
+            group.init_filename.clone(),
+            group.start_segment_filename.clone(),
+        )
+        .await
+        .map_err(ManifestRunError::Failed)?;
+        latest_part_index = part_index;
+        if let Some(current) = track.destination_part.as_mut() {
+            current.part_index = part_index;
+        }
+
+        let checkpoint_filename = destination
+            .track
+            .part_filename_for_index(destination.format, part_index);
+        let (writer, _) =
+            crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
+                group.resources.clone(),
+                &track.directory,
+                &checkpoint_filename,
+                crate::manifest_writer::DestinationPart {
+                    staging: destination.staging.clone(),
+                    destination: destination.destination.clone(),
+                    item_id: destination.item_id,
+                    track: destination.track,
+                    part_index,
+                },
+            )
+            .await
+            .map_err(ManifestRunError::Failed)?;
+        let Some(mut writer) = writer else {
+            continue;
+        };
+
+        if group.encrypted {
+            match aes128_segment_transform(track) {
+                Some(transform) => writer.set_segment_transform(transform),
+                None => {
+                    drop(writer);
+                    retire_live_destination_part(track).await;
+                    return Ok(None);
+                }
+            }
+        }
+
+        if writer.next_resource_index() > group.resources.len() {
+            return Err(ManifestRunError::Failed(
+                "The live HLS destination-part checkpoint exceeds its resource plan".to_string(),
+            ));
+        }
+        while writer.next_resource_index() < group.resources.len() {
+            match writer.append_next_outcome(abort).await {
+                Ok(crate::manifest_writer::AppendNextOutcome::Committed) => {}
+                Ok(crate::manifest_writer::AppendNextOutcome::Stopped(intent)) => {
+                    return Ok(Some(intent));
+                }
+                Err(error) => {
+                    if group.encrypted && error.is_transform() {
+                        let message = error.into_message();
+                        tracing::warn!(
+                            item_id = destination.item_id,
+                            part_index,
+                            error = %message,
+                            "encrypted live HLS segment could not be decrypted; retiring destination parts to staged recording"
+                        );
+                        drop(writer);
+                        retire_live_destination_part(track).await;
+                        return Ok(None);
+                    }
+                    return Err(ManifestRunError::Failed(error.into_message()));
+                }
+            }
+        }
+        writer.finish().await.map_err(ManifestRunError::Failed)?;
+    }
+
+    if let Some(current) = track.destination_part.as_mut() {
+        current.part_index = latest_part_index;
+    }
+    Ok(None)
+}
+
 async fn append_live_hls_destination_part(
+    track: &mut LiveHlsTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
+    if !track.accumulator.is_ll_part_capture() {
+        return append_standard_live_hls_destination_parts(track, abort).await;
+    }
+    append_single_live_hls_destination_part(track, abort).await
+}
+
+async fn append_single_live_hls_destination_part(
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
@@ -1473,10 +1661,11 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
         destination: destination.to_path_buf(),
         item_id,
         track: TrackKind::Video,
+        part_index: 0,
         format,
         filename: TrackKind::Video.part_filename(format),
     });
-    if let Some(intent) = append_live_hls_destination_part(&mut video, abort).await? {
+    if let Some(intent) = append_single_live_hls_destination_part(&mut video, abort).await? {
         return Ok(Some(intent));
     }
 
@@ -1515,10 +1704,11 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
             destination: destination.to_path_buf(),
             item_id,
             track: TrackKind::Audio,
+            part_index: 0,
             format: audio_format,
             filename: TrackKind::Audio.part_filename(audio_format),
         });
-        if let Some(intent) = append_live_hls_destination_part(&mut audio, abort).await? {
+        if let Some(intent) = append_single_live_hls_destination_part(&mut audio, abort).await? {
             return Ok(Some(intent));
         }
     }
@@ -1937,6 +2127,23 @@ pub(super) async fn run_live_hls_tracks(
     } else {
         None
     };
+    let video_format = video_plan.live_destination_part_format().or_else(|| {
+        (video.accumulator.staged_init_filename().is_some()
+            && video_plan.is_clear_fmp4_delta_snapshot())
+        .then_some(crate::media_types::ManifestContainer::Mp4)
+    });
+    let audio_format = audio_plan.zip(audio.as_ref()).and_then(|(plan, track)| {
+        plan.live_destination_part_format().or_else(|| {
+            (track.accumulator.staged_init_filename().is_some()
+                && plan.is_clear_fmp4_delta_snapshot())
+            .then_some(crate::media_types::ManifestContainer::Mp4)
+        })
+    });
+    let standard_destination_format =
+        video_format.filter(|format| audio.as_ref().is_none_or(|_| audio_format == Some(*format)));
+
+    // Actual LL-HLS partial Part units retain the established writer. Complete
+    // segments with LL reload metadata use the epoch/init-aware standard path.
     let plain_ts_parts = video_plan.is_plain_mpegts_presentation()
         && audio_plan.is_none_or(HlsPlan::is_plain_mpegts_presentation);
     let fmp4_parts = !plain_ts_parts
@@ -1948,36 +2155,59 @@ pub(super) async fn run_live_hls_tracks(
         && audio_plan.is_none_or(|plan| {
             plan.is_plain_mpegts_presentation() || plan.is_aes128_mpegts_live_candidate()
         });
-    let mut use_destination_parts = plain_ts_parts || fmp4_parts || aes128_ts_parts;
-    if use_destination_parts && plain_ts_parts {
-        use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(&video);
-        if use_destination_parts && let Some(track) = audio.as_ref() {
-            use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track);
-        }
-    }
-    if use_destination_parts && fmp4_parts {
+    let legacy_destination_parts = plain_ts_parts || fmp4_parts || aes128_ts_parts;
+    let mut use_destination_parts =
+        standard_destination_format.is_some() || legacy_destination_parts;
+
+    if let Some(format) = standard_destination_format {
         use_destination_parts = video
             .accumulator
-            .fmp4_destination_resource_names()
+            .destination_part_resources(format)
             .is_some();
         if use_destination_parts && let Some(track) = audio.as_ref() {
             use_destination_parts = track
                 .accumulator
-                .fmp4_destination_resource_names()
+                .destination_part_resources(format)
                 .is_some();
         }
-    }
-    if use_destination_parts && aes128_ts_parts {
-        use_destination_parts = live_hls_track_uses_aes128_mpegts_resource_plan(&video);
-        if use_destination_parts && let Some(track) = audio.as_ref() {
-            use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track)
-                || live_hls_track_uses_aes128_mpegts_resource_plan(track);
+    } else {
+        if use_destination_parts && plain_ts_parts {
+            use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(&video);
+            if use_destination_parts && let Some(track) = audio.as_ref() {
+                use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track);
+            }
+        }
+        if use_destination_parts && fmp4_parts {
+            use_destination_parts = video
+                .accumulator
+                .fmp4_destination_resource_names()
+                .is_some();
+            if use_destination_parts && let Some(track) = audio.as_ref() {
+                use_destination_parts = track
+                    .accumulator
+                    .fmp4_destination_resource_names()
+                    .is_some();
+            }
+        }
+        if use_destination_parts && aes128_ts_parts {
+            use_destination_parts = live_hls_track_uses_aes128_mpegts_resource_plan(&video);
+            if use_destination_parts && let Some(track) = audio.as_ref() {
+                use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track)
+                    || live_hls_track_uses_aes128_mpegts_resource_plan(track);
+            }
         }
     }
-    let destination_format = if plain_ts_parts || aes128_ts_parts {
-        TrackFileFormat::Ts
-    } else {
-        TrackFileFormat::Mp4
+
+    let destination_format = match standard_destination_format {
+        Some(crate::media_types::ManifestContainer::Ts) => TrackFileFormat::Ts,
+        Some(crate::media_types::ManifestContainer::Mp4) => TrackFileFormat::Mp4,
+        Some(crate::media_types::ManifestContainer::Mkv) => {
+            return Err(ManifestRunError::Failed(
+                "Live HLS destination parts do not support MKV container input".to_string(),
+            ));
+        }
+        None if plain_ts_parts || aes128_ts_parts => TrackFileFormat::Ts,
+        None => TrackFileFormat::Mp4,
     };
     if use_destination_parts {
         video.destination_part = Some(LiveHlsDestination {
@@ -1985,6 +2215,7 @@ pub(super) async fn run_live_hls_tracks(
             destination: destination.to_path_buf(),
             item_id,
             track: TrackKind::Video,
+            part_index: 0,
             format: destination_format,
             filename: TrackKind::Video.part_filename(destination_format),
         });
@@ -1994,6 +2225,7 @@ pub(super) async fn run_live_hls_tracks(
                 destination: destination.to_path_buf(),
                 item_id,
                 track: TrackKind::Audio,
+                part_index: 0,
                 format: destination_format,
                 filename: TrackKind::Audio.part_filename(destination_format),
             });
@@ -2417,6 +2649,7 @@ mod destination_part_tests {
                 destination: PathBuf::new(),
                 item_id: 41,
                 track: TrackKind::Video,
+                part_index: 0,
                 format,
                 filename,
             }),
@@ -2498,8 +2731,8 @@ mod destination_part_tests {
             .expect("commit retained pre-discontinuity segment");
 
         assert!(
-            !live_destination_plan_eligible(&track, &plan),
-            "a changed DSEQ must retire raw TS destination appending after the source tag slides out"
+            live_destination_plan_eligible(&track, &plan),
+            "a slid DSEQ remains eligible because the new epoch is written to a separate part"
         );
     }
 
@@ -2573,8 +2806,8 @@ mod destination_part_tests {
                     .expect("commit retained pre-discontinuity fMP4 segment");
             }
             assert!(
-                !live_destination_plan_eligible(&track, &plan),
-                "raw fMP4 appending must stop at an actual or slid-out discontinuity"
+                live_destination_plan_eligible(&track, &plan),
+                "fMP4 remains eligible because epoch and init-map runs are written to separate parts"
             );
         }
     }
@@ -3581,6 +3814,7 @@ mod destination_part_tests {
             destination: staging.path().join("recording.mp4"),
             item_id: 7,
             track: TrackKind::Video,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         });
@@ -4095,6 +4329,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 73,
             track: TrackKind::Video,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4269,6 +4504,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 90,
             track: TrackKind::Video,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4363,6 +4599,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 89,
             track: TrackKind::Video,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4517,6 +4754,7 @@ mod destination_part_tests {
             destination: PathBuf::from("/tmp/recording.ts"),
             item_id: 91,
             track: TrackKind::Video,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         });
@@ -4641,6 +4879,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 92,
             track: TrackKind::Video,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4806,6 +5045,7 @@ mod destination_part_tests {
                 destination: PathBuf::new(),
                 item_id: 75,
                 track: TrackKind::Video,
+                part_index: 0,
                 format: TrackFileFormat::Mp4,
                 filename: "video-track.mp4",
             }),
@@ -4897,6 +5137,7 @@ mod destination_part_tests {
                     destination: PathBuf::new(),
                     item_id: 76,
                     track: TrackKind::Video,
+                    part_index: 0,
                     format: TrackFileFormat::Mp4,
                     filename: "video-track.mp4",
                 }),
@@ -4964,6 +5205,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 74,
             track: TrackKind::Video,
+            part_index: 0,
             format: TrackFileFormat::Mp4,
             filename: "video-track.mp4",
         };
@@ -5052,6 +5294,498 @@ mod destination_part_tests {
             tokio::fs::read(&part).await.expect("read resumed LL part"),
             expected,
             "a resumed writer must not duplicate its committed prefix"
+        );
+    }
+
+    struct DestinationPartFixture<'a> {
+        staging_root: &'a Path,
+        video_dir: &'a Path,
+        destination: &'a Path,
+        item_id: u64,
+    }
+
+    fn destination_part_track(
+        fixture: DestinationPartFixture<'_>,
+        plan: &HlsPlan,
+        format: TrackFileFormat,
+        filename: &'static str,
+        accumulator: HlsLiveAccumulator,
+    ) -> LiveHlsTrack {
+        LiveHlsTrack {
+            playlist_url: plan.playlist_url.clone(),
+            inherited_variables: plan.inherited_variables.clone(),
+            independent_segments: plan.independent_segments,
+            directory: fixture.video_dir.to_path_buf(),
+            accumulator,
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: plan.source_target_duration,
+            low_latency: plan.low_latency.clone(),
+            destination_part: Some(LiveHlsDestination {
+                staging: fixture.staging_root.to_path_buf(),
+                destination: fixture.destination.to_path_buf(),
+                item_id: fixture.item_id,
+                track: TrackKind::Video,
+                part_index: 0,
+                format,
+                filename,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn same_init_discontinuity_rotates_fmp4_destination_part() {
+        let staging = tempfile::tempdir().expect("staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir).await.expect("video dir");
+        let destination_dir = tempfile::tempdir().expect("destination");
+        let destination = destination_dir.path().join("recording.mp4");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 81, false, false)
+            .expect("destination plan");
+
+        let first_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXTINF:2,\n101.m4s\n",
+        )
+        .expect("first plan");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let first_update = accumulator
+            .prepare_update(&first_plan)
+            .expect("first update");
+        let mut staged = std::collections::HashMap::new();
+        let bytes =
+            stage_unstaged_resources(&first_update.resources, &video_dir, 30, &mut staged).await;
+        accumulator
+            .commit_update_with_budget(first_update, bytes, 0)
+            .expect("first commit");
+        write_live_playlist(&video_dir, &accumulator)
+            .await
+            .expect("first playlist");
+
+        let fixture = DestinationPartFixture {
+            staging_root: staging.path(),
+            video_dir: &video_dir,
+            destination: &destination,
+            item_id: 81,
+        };
+        let mut track = destination_part_track(
+            fixture,
+            &first_plan,
+            TrackFileFormat::Mp4,
+            "video-track.mp4",
+            accumulator,
+        );
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        append_live_hls_destination_part(&mut track, &mut abort)
+            .await
+            .expect("append first epoch");
+
+        let first_part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            81,
+            TrackKind::Video,
+        )
+        .expect("first part path");
+        let mut expected_first = Vec::new();
+        for name in ["init-a.mp4", "100.m4s", "101.m4s"] {
+            expected_first.extend_from_slice(staged_body(&staged, &first_plan.resources, name));
+        }
+        assert_eq!(
+            tokio::fs::read(&first_part).await.expect("read first part"),
+            expected_first
+        );
+
+        let next_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXTINF:2,\n101.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n102.m4s\n",
+        )
+        .expect("next plan");
+        assert!(
+            live_destination_plan_eligible(&track, &next_plan),
+            "a compatible format change at an epoch boundary must rotate, not retire, the destination writer"
+        );
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("next update");
+        let bytes =
+            stage_unstaged_resources(&next_update.resources, &video_dir, 40, &mut staged).await;
+        track
+            .accumulator
+            .commit_update_with_budget(next_update, bytes, 0)
+            .expect("next commit");
+        write_live_playlist(&video_dir, &track.accumulator)
+            .await
+            .expect("next playlist");
+        append_live_hls_destination_part(&mut track, &mut abort)
+            .await
+            .expect("append second epoch");
+
+        assert_eq!(
+            tokio::fs::read(&first_part)
+                .await
+                .expect("read closed first part"),
+            expected_first,
+            "the closed epoch part must remain unchanged"
+        );
+        let second_part = destination_dir.path().join("recording.81.video-1.part");
+        let mut expected_second = Vec::new();
+        for name in ["init-a.mp4", "102.m4s"] {
+            expected_second.extend_from_slice(staged_body(&staged, &next_plan.resources, name));
+        }
+        assert_eq!(
+            tokio::fs::read(&second_part)
+                .await
+                .expect("read rotated second part"),
+            expected_second,
+            "each epoch part must start with an init section and contain only that epoch's media"
+        );
+        assert_eq!(
+            live_capture_output(&track, None),
+            LiveHlsOutput::LocalPlaylist,
+            "multi-epoch fMP4 must be finalized from the staged playlist, not byte-concatenated"
+        );
+    }
+
+    #[tokio::test]
+    async fn ts_discontinuity_rotates_destination_part() {
+        let staging = tempfile::tempdir().expect("staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir).await.expect("video dir");
+        let destination_dir = tempfile::tempdir().expect("destination");
+        let destination = destination_dir.path().join("recording.ts");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 83, false, false)
+            .expect("destination plan");
+
+        let first_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n",
+        )
+        .expect("first plan");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let first_update = accumulator
+            .prepare_update(&first_plan)
+            .expect("first update");
+        let mut staged = std::collections::HashMap::new();
+        let bytes =
+            stage_unstaged_resources(&first_update.resources, &video_dir, 30, &mut staged).await;
+        accumulator
+            .commit_update_with_budget(first_update, bytes, 0)
+            .expect("first commit");
+
+        let fixture = DestinationPartFixture {
+            staging_root: staging.path(),
+            video_dir: &video_dir,
+            destination: &destination,
+            item_id: 83,
+        };
+        let mut track = destination_part_track(
+            fixture,
+            &first_plan,
+            TrackFileFormat::Ts,
+            "video-track.ts",
+            accumulator,
+        );
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        append_live_hls_destination_part(&mut track, &mut abort)
+            .await
+            .expect("append first epoch");
+        let first_part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            83,
+            TrackKind::Video,
+        )
+        .expect("first part path");
+        let mut expected_first = Vec::new();
+        for name in ["100.ts", "101.ts"] {
+            expected_first.extend_from_slice(staged_body(&staged, &first_plan.resources, name));
+        }
+
+        let next_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n102.ts\n",
+        )
+        .expect("next plan");
+        assert!(
+            live_destination_plan_eligible(&track, &next_plan),
+            "a discontinuity does not change TS format eligibility; it creates a new part"
+        );
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("next update");
+        let bytes =
+            stage_unstaged_resources(&next_update.resources, &video_dir, 40, &mut staged).await;
+        track
+            .accumulator
+            .commit_update_with_budget(next_update, bytes, 0)
+            .expect("next commit");
+        append_live_hls_destination_part(&mut track, &mut abort)
+            .await
+            .expect("append second epoch");
+
+        assert_eq!(
+            tokio::fs::read(&first_part).await.expect("read first part"),
+            expected_first
+        );
+        let second_part = destination_dir.path().join("recording.83.video-1.part");
+        assert_eq!(
+            tokio::fs::read(&second_part)
+                .await
+                .expect("read second part"),
+            staged_body(&staged, &next_plan.resources, "102.ts").to_vec(),
+            "the second TS part must contain only the new discontinuity epoch"
+        );
+        assert_eq!(
+            live_capture_output(&track, None),
+            LiveHlsOutput::LocalPlaylist,
+            "multi-epoch TS must be finalized from the staged playlist"
+        );
+    }
+
+    #[tokio::test]
+    async fn init_change_rotates_fmp4_destination_part() {
+        let staging = tempfile::tempdir().expect("staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir).await.expect("video dir");
+        let destination_dir = tempfile::tempdir().expect("destination");
+        let destination = destination_dir.path().join("recording.mp4");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 82, false, false)
+            .expect("destination plan");
+
+        let first_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n",
+        )
+        .expect("first plan");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let first_update = accumulator
+            .prepare_update(&first_plan)
+            .expect("first update");
+        let mut staged = std::collections::HashMap::new();
+        let bytes =
+            stage_unstaged_resources(&first_update.resources, &video_dir, 30, &mut staged).await;
+        accumulator
+            .commit_update_with_budget(first_update, bytes, 0)
+            .expect("first commit");
+        write_live_playlist(&video_dir, &accumulator)
+            .await
+            .expect("first playlist");
+
+        let fixture = DestinationPartFixture {
+            staging_root: staging.path(),
+            video_dir: &video_dir,
+            destination: &destination,
+            item_id: 82,
+        };
+        let mut track = destination_part_track(
+            fixture,
+            &first_plan,
+            TrackFileFormat::Mp4,
+            "video-track.mp4",
+            accumulator,
+        );
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        append_live_hls_destination_part(&mut track, &mut abort)
+            .await
+            .expect("append first init");
+        let first_part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            82,
+            TrackKind::Video,
+        )
+        .expect("first part path");
+        let mut expected_first = Vec::new();
+        expected_first.extend_from_slice(staged_body(&staged, &first_plan.resources, "init-a.mp4"));
+        expected_first.extend_from_slice(staged_body(&staged, &first_plan.resources, "100.m4s"));
+
+        let next_plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init-b.mp4\"\n#EXTINF:2,\n101.m4s\n",
+        )
+        .expect("next plan");
+        assert!(
+            live_destination_plan_eligible(&track, &next_plan),
+            "a new init map is a rotation boundary, not a destination format failure"
+        );
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("next update");
+        let bytes =
+            stage_unstaged_resources(&next_update.resources, &video_dir, 40, &mut staged).await;
+        track
+            .accumulator
+            .commit_update_with_budget(next_update, bytes, 0)
+            .expect("next commit");
+        write_live_playlist(&video_dir, &track.accumulator)
+            .await
+            .expect("next playlist");
+        append_live_hls_destination_part(&mut track, &mut abort)
+            .await
+            .expect("append second init");
+
+        assert_eq!(
+            tokio::fs::read(&first_part)
+                .await
+                .expect("read closed first part"),
+            expected_first
+        );
+        let second_part = destination_dir.path().join("recording.82.video-1.part");
+        let mut expected_second = Vec::new();
+        expected_second.extend_from_slice(staged_body(&staged, &next_plan.resources, "init-b.mp4"));
+        expected_second.extend_from_slice(staged_body(&staged, &next_plan.resources, "101.m4s"));
+        assert_eq!(
+            tokio::fs::read(&second_part)
+                .await
+                .expect("read rotated part"),
+            expected_second
+        );
+        assert_eq!(
+            live_capture_output(&track, None),
+            LiveHlsOutput::LocalPlaylist,
+            "multi-init fMP4 must finish through staged playlist muxing"
+        );
+    }
+
+    #[tokio::test]
+    async fn resuming_indexed_destination_part_checks_its_own_owner_record() {
+        let staging = tempfile::tempdir().expect("staging");
+        let track_dir = staging.path().join("video");
+        tokio::fs::create_dir(&track_dir)
+            .await
+            .expect("track directory");
+        let destination_dir = tempfile::tempdir().expect("destination");
+        let destination = destination_dir.path().join("recording.ts");
+        let item_id = 93;
+        crate::manifest_destination::ensure_plan(
+            staging.path(),
+            &destination,
+            item_id,
+            false,
+            false,
+        )
+        .expect("destination plan");
+        assert_eq!(
+            crate::manifest_destination::ensure_live_part(
+                staging.path(),
+                &destination,
+                item_id,
+                TrackKind::Video,
+                0,
+                None,
+                "segment-100.bin",
+            )
+            .expect("initial part"),
+            0
+        );
+        assert_eq!(
+            crate::manifest_destination::ensure_live_part(
+                staging.path(),
+                &destination,
+                item_id,
+                TrackKind::Video,
+                1,
+                None,
+                "segment-101.bin",
+            )
+            .expect("rotated part"),
+            1
+        );
+
+        let resource_name = "segment-101.bin";
+        tokio::fs::write(track_dir.join(resource_name), b"committed media")
+            .await
+            .expect("staged resource");
+        let checkpoint_name = TrackKind::Video.part_filename_for_index(TrackFileFormat::Ts, 1);
+        let (writer, _) =
+            crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
+                vec![resource_name.to_string()],
+                &track_dir,
+                &checkpoint_name,
+                crate::manifest_writer::DestinationPart {
+                    staging: staging.path().to_path_buf(),
+                    destination: destination.clone(),
+                    item_id,
+                    track: TrackKind::Video,
+                    part_index: 1,
+                },
+            )
+            .await
+            .expect("open first writer");
+        let mut writer = writer.expect("new rotated writer");
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        assert!(matches!(
+            writer
+                .append_next_outcome(&mut abort)
+                .await
+                .expect("append rotated resource"),
+            crate::manifest_writer::AppendNextOutcome::Committed
+        ));
+        writer.finish().await.expect("finish rotated writer");
+
+        // Leave an unrelated, unowned index-zero file in place. Resuming
+        // index one must validate only index one's owner record, not try to
+        // claim or recreate the historical index-zero part.
+        let index_zero = crate::manifest_destination::part_path_for_index(
+            staging.path(),
+            &destination,
+            item_id,
+            TrackKind::Video,
+            0,
+        )
+        .expect("index-zero destination path");
+        tokio::fs::write(&index_zero, b"unowned unrelated file")
+            .await
+            .expect("unowned index-zero file");
+
+        let (writer, _) =
+            crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
+                vec![resource_name.to_string()],
+                &track_dir,
+                &checkpoint_name,
+                crate::manifest_writer::DestinationPart {
+                    staging: staging.path().to_path_buf(),
+                    destination: destination.clone(),
+                    item_id,
+                    track: TrackKind::Video,
+                    part_index: 1,
+                },
+            )
+            .await
+            .expect("resume the independently owned rotated part");
+        let writer = writer.expect("resumed rotated writer");
+        assert_eq!(
+            writer.next_resource_index(),
+            1,
+            "resume must restore the committed prefix for index one"
+        );
+        writer.finish().await.expect("finish resumed writer");
+
+        let index_one = crate::manifest_destination::part_path_for_index(
+            staging.path(),
+            &destination,
+            item_id,
+            TrackKind::Video,
+            1,
+        )
+        .expect("index-one destination path");
+        assert_eq!(
+            tokio::fs::read(index_one).await.expect("read rotated part"),
+            b"committed media".to_vec()
+        );
+        assert_eq!(
+            tokio::fs::read(index_zero)
+                .await
+                .expect("read unrelated index-zero file"),
+            b"unowned unrelated file".to_vec(),
+            "resuming index one must leave other part indexes untouched"
         );
     }
 }

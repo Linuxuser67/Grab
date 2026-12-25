@@ -357,6 +357,22 @@ pub(crate) struct HlsLowLatencyPlan {
     pub(crate) rendition_reports: Box<[hls_ll::HlsRenditionReport]>,
 }
 
+impl HlsLowLatencyPlan {
+    pub(crate) fn has_partial_units(&self) -> bool {
+        self.unit_ids
+            .iter()
+            .any(|unit| matches!(unit, hls_ll::HlsLiveUnitId::Part { .. }))
+    }
+
+    pub(crate) fn is_segment_only(&self) -> bool {
+        !self.unit_ids.is_empty()
+            && self
+                .unit_ids
+                .iter()
+                .all(|unit| matches!(unit, hls_ll::HlsLiveUnitId::Segment(_)))
+    }
+}
+
 /// Whether a serialized HLS snapshot is still growing or is the complete presentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HlsPlaylistFinality {
@@ -880,6 +896,173 @@ impl HlsPlan {
             .then_some(crate::media_types::ManifestContainer::Ts)
     }
 
+    /// File format eligible for independently growing live-HLS destination parts.
+    ///
+    /// A discontinuity or initialization-map change is a part boundary, not a
+    /// reason to abandon the visible destination output. Actual LL-HLS Part
+    /// units remain on their separate unit-aware capture path.
+    pub(crate) fn live_destination_part_format(
+        &self,
+    ) -> Option<crate::media_types::ManifestContainer> {
+        if !self.is_live
+            || self
+                .low_latency
+                .as_ref()
+                .is_some_and(HlsLowLatencyPlan::has_partial_units)
+            || self.local_playlist.segments.is_empty()
+            || self
+                .resources
+                .iter()
+                .any(|resource| resource.range.is_some())
+        {
+            return None;
+        }
+        let keys = resolved_hls_segment_keys(&self.local_playlist).ok()?;
+        if keys.len() != self.local_playlist.segments.len() {
+            return None;
+        }
+        let has_map = self
+            .local_playlist
+            .segments
+            .iter()
+            .any(|segment| segment.map.is_some());
+        let mut active_map: Option<&str> = None;
+        let mut expected = HashSet::new();
+
+        for (segment, key) in self.local_playlist.segments.iter().zip(&keys) {
+            if segment.gap
+                || segment.byte_range.is_some()
+                || segment.duration.get() <= 0.0
+                || !is_safe_staged_resource_name(&segment.uri)
+                || !expected.insert(segment.uri.as_str())
+            {
+                return None;
+            }
+            if let Some(map) = segment.map.as_ref() {
+                if map.byte_range.is_some() || !is_safe_staged_resource_name(&map.uri) {
+                    return None;
+                }
+                active_map = Some(map.uri.as_str());
+                expected.insert(map.uri.as_str());
+            }
+            if has_map && active_map.is_none() {
+                return None;
+            }
+            match key.as_ref() {
+                None => {}
+                Some(key) if key.method == EncryptionMethod::None => {}
+                Some(key) if key.method == EncryptionMethod::Aes128 => {
+                    if active_map.is_some()
+                        || key
+                            .keyformatversions
+                            .as_deref()
+                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                    {
+                        return None;
+                    }
+                    let uri = key.uri.as_deref()?;
+                    if uri.len() > MAX_KEY_URI_BYTES || !is_safe_staged_resource_name(uri) {
+                        return None;
+                    }
+                    expected.insert(uri);
+                }
+                Some(_) => return None,
+            }
+        }
+
+        let format = if has_map {
+            if keys
+                .iter()
+                .flatten()
+                .any(|key| key.method != EncryptionMethod::None)
+                || self
+                    .resources
+                    .iter()
+                    .any(|resource| resource.kind == HlsResourceKind::Key)
+            {
+                return None;
+            }
+            crate::media_types::ManifestContainer::Mp4
+        } else {
+            if active_map.is_some() {
+                return None;
+            }
+            self.output_container()?
+        };
+        if !matches!(
+            format,
+            crate::media_types::ManifestContainer::Ts | crate::media_types::ManifestContainer::Mp4
+        ) {
+            return None;
+        }
+
+        let actual_resources = self
+            .resources
+            .iter()
+            .map(|resource| resource.filename.as_str())
+            .collect::<HashSet<_>>();
+        let expected_kinds_valid = self.resources.iter().all(|resource| match format {
+            crate::media_types::ManifestContainer::Ts => {
+                matches!(
+                    resource.kind,
+                    HlsResourceKind::Segment | HlsResourceKind::Key
+                ) && expected.contains(resource.filename.as_str())
+            }
+            crate::media_types::ManifestContainer::Mp4 => {
+                matches!(
+                    resource.kind,
+                    HlsResourceKind::Segment | HlsResourceKind::InitMap
+                ) && expected.contains(resource.filename.as_str())
+            }
+            crate::media_types::ManifestContainer::Mkv => false,
+        });
+        if !expected_kinds_valid
+            || actual_resources.len() != self.resources.len()
+            || actual_resources != expected
+        {
+            return None;
+        }
+        Some(format)
+    }
+
+    /// Whether a standard-segment LL-HLS delta omits the sticky MAP tag.
+    ///
+    /// The accumulator supplies the committed initialization map. This only
+    /// validates the incoming complete-segment resources and clear-key scope.
+    pub(crate) fn is_clear_fmp4_delta_snapshot(&self) -> bool {
+        if !self.is_live
+            || !self
+                .low_latency
+                .as_ref()
+                .is_some_and(HlsLowLatencyPlan::is_segment_only)
+            || self.local_playlist.segments.is_empty()
+            || self.resources.iter().any(|resource| {
+                resource.kind != HlsResourceKind::Segment || resource.range.is_some()
+            })
+            || self
+                .resources
+                .iter()
+                .filter(|resource| resource.kind == HlsResourceKind::Segment)
+                .count()
+                != self.local_playlist.segments.len()
+        {
+            return false;
+        }
+        let Ok(keys) = resolved_hls_segment_keys(&self.local_playlist) else {
+            return false;
+        };
+        keys.iter()
+            .flatten()
+            .all(|key| key.method == EncryptionMethod::None)
+            && self.local_playlist.segments.iter().all(|segment| {
+                !segment.gap
+                    && segment.map.is_none()
+                    && segment.byte_range.is_none()
+                    && segment.duration.get() > 0.0
+                    && is_safe_staged_resource_name(&segment.uri)
+            })
+    }
+
     /// Whether the playlist can be concatenated as a plain MPEG-TS byte stream.
     ///
     /// This also accepts a restored local playlist whose resources have no remote plan.
@@ -1165,6 +1348,10 @@ enum HlsLiveUpdateKind {
     Standard,
     LowLatency {
         new_unit_ids: Vec<hls_ll::HlsLiveUnitId>,
+        /// True when LL metadata carries only complete segments, allowing
+        /// segment-prefix commits and the standard media-segment size limit.
+        /// LL unit identities are still reconciled and retained separately.
+        standard_segments: bool,
     },
 }
 
@@ -1227,10 +1414,21 @@ impl HlsLiveUpdate {
         {
             return false;
         }
+        match &self.kind {
+            HlsLiveUpdateKind::LowLatency {
+                new_unit_ids,
+                standard_segments: true,
+            } if new_unit_ids.len() == self.new_segments.len() => {}
+            HlsLiveUpdateKind::LowLatency { .. } => return false,
+            HlsLiveUpdateKind::Standard => {}
+        }
 
         self.new_segments.truncate(segment_count);
         self.new_segment_epochs.truncate(segment_count);
         segment_resource_names.truncate(segment_count);
+        if let HlsLiveUpdateKind::LowLatency { new_unit_ids, .. } = &mut self.kind {
+            new_unit_ids.truncate(segment_count);
+        }
 
         let mut referenced_resources = Vec::new();
         let mut referenced_set = HashSet::new();
@@ -1250,6 +1448,17 @@ impl HlsLiveUpdate {
         self.changed = !self.new_segments.is_empty() || !self.resources.is_empty();
         true
     }
+}
+
+/// One consecutive standard-HLS run that can be written to an independent part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HlsLiveDestinationPartResources {
+    pub(crate) epoch: u64,
+    pub(crate) init_filename: Option<String>,
+    pub(crate) start_segment_filename: String,
+    /// Ordered resource names; fMP4 includes the run's init section first.
+    pub(crate) resources: Vec<String>,
+    pub(crate) encrypted: bool,
 }
 
 impl HlsLiveAccumulator {
@@ -1473,10 +1682,27 @@ impl HlsLiveAccumulator {
         &self,
         snapshot: &HlsPlan,
     ) -> Result<HlsLiveUpdate, ManifestError> {
-        if snapshot.low_latency.is_some() {
+        let snapshot_segment_only = snapshot
+            .low_latency
+            .as_ref()
+            .is_some_and(HlsLowLatencyPlan::is_segment_only);
+        let retained_segment_only = self.low_latency.as_ref().is_some_and(|state| {
+            !state.unit_ids.is_empty()
+                && state
+                    .unit_ids
+                    .iter()
+                    .all(|unit| matches!(unit, hls_ll::HlsLiveUnitId::Segment(_)))
+        });
+        let snapshot_has_partial_units = snapshot
+            .low_latency
+            .as_ref()
+            .is_some_and(HlsLowLatencyPlan::has_partial_units);
+        if snapshot_has_partial_units
+            || (snapshot.low_latency.is_some() && self.low_latency.is_some())
+        {
             return hls_ll::prepare_live_update(self, snapshot);
         }
-        if self.low_latency.is_some() {
+        if self.low_latency.is_some() && !retained_segment_only {
             return Err(ManifestError::LiveSequenceGap);
         }
         // Bound the incoming window before cloning any of it into the update.
@@ -1515,10 +1741,20 @@ impl HlsLiveAccumulator {
         // any overlap. Permit that case only when the staged tail proves the
         // incoming playlist starts at its exact successor MSN. All other
         // no-overlap windows still fail closed.
-        let expected_next_sequence = retained_segments
-            .last()
-            .and_then(|segment| standard_live_resource_sequence(&segment.uri))
-            .and_then(|sequence| sequence.checked_add(1));
+        let expected_next_sequence = self
+            .low_latency
+            .as_ref()
+            .and_then(|state| state.unit_ids.last())
+            .and_then(|unit| match unit {
+                hls_ll::HlsLiveUnitId::Segment(sequence) => sequence.checked_add(1),
+                hls_ll::HlsLiveUnitId::Part { .. } => None,
+            })
+            .or_else(|| {
+                retained_segments
+                    .last()
+                    .and_then(|segment| standard_live_resource_sequence(&segment.uri))
+                    .and_then(|sequence| sequence.checked_add(1))
+            });
         let retained_sequence_gap = self.has_source_sequence_gap;
         let rebased_boundary_index = self.rebased_boundary_index;
         let retained_epochs = self.segment_epochs.as_slice();
@@ -1779,7 +2015,23 @@ impl HlsLiveAccumulator {
             init_map_encrypted,
             rebased_after_journal_gap,
             resume_epoch_mapping,
-            kind: HlsLiveUpdateKind::Standard,
+            kind: if snapshot_segment_only {
+                let unit_ids = snapshot
+                    .low_latency
+                    .as_ref()
+                    .ok_or(ManifestError::LiveUnitIdentityInvalid)?
+                    .unit_ids
+                    .iter()
+                    .skip(overlap_len)
+                    .cloned()
+                    .collect();
+                HlsLiveUpdateKind::LowLatency {
+                    new_unit_ids: unit_ids,
+                    standard_segments: true,
+                }
+            } else {
+                HlsLiveUpdateKind::Standard
+            },
         })
     }
 
@@ -1826,10 +2078,17 @@ impl HlsLiveAccumulator {
         };
 
         let previous_segment_count = playlist.segments.len();
-        let segment_limit = match &update.kind {
-            HlsLiveUpdateKind::LowLatency { .. } => MAX_HLS_LIVE_UNITS,
-            HlsLiveUpdateKind::Standard if self.low_latency.is_some() => MAX_HLS_LIVE_UNITS,
-            HlsLiveUpdateKind::Standard => MAX_HLS_LIVE_SEGMENTS,
+        let standard_hls_update = matches!(&update.kind, HlsLiveUpdateKind::Standard);
+        let standard_segment_update = match &update.kind {
+            HlsLiveUpdateKind::Standard => true,
+            HlsLiveUpdateKind::LowLatency {
+                standard_segments, ..
+            } => *standard_segments,
+        };
+        let segment_limit = if standard_segment_update {
+            MAX_HLS_LIVE_SEGMENTS
+        } else {
+            MAX_HLS_LIVE_UNITS
         };
         if playlist
             .segments
@@ -1842,7 +2101,6 @@ impl HlsLiveAccumulator {
         if update.new_segments.len() != update.new_segment_epochs.len() {
             return Err(ManifestError::LiveUnitIdentityInvalid);
         }
-        let low_latency_update = matches!(&update.kind, HlsLiveUpdateKind::LowLatency { .. });
         let new_rebased_boundary_index =
             rebased_after_journal_gap.then_some(playlist.segments.len());
         let mut new_segments = update.new_segments;
@@ -1858,7 +2116,7 @@ impl HlsLiveAccumulator {
             }
             previous_epoch = Some(*epoch);
         }
-        let adds_source_sequence_gap = !low_latency_update
+        let adds_source_sequence_gap = standard_segment_update
             && !self.has_source_sequence_gap
             && new_segments.iter().enumerate().any(|(offset, segment)| {
                 let expected_sequence = playlist
@@ -1867,9 +2125,18 @@ impl HlsLiveAccumulator {
                     .checked_add(offset)
                     .and_then(|index| u64::try_from(index).ok())
                     .and_then(|index| playlist.msn.value().checked_add(index));
+                let source_sequence = match &update.kind {
+                    HlsLiveUpdateKind::LowLatency {
+                        new_unit_ids,
+                        standard_segments: true,
+                    } => new_unit_ids.get(offset).and_then(|unit| match unit {
+                        hls_ll::HlsLiveUnitId::Segment(sequence) => Some(*sequence),
+                        hls_ll::HlsLiveUnitId::Part { .. } => None,
+                    }),
+                    _ => standard_live_resource_sequence(&segment.uri),
+                };
                 expected_sequence.is_some_and(|expected| {
-                    standard_live_resource_sequence(&segment.uri)
-                        .is_some_and(|source| source != expected)
+                    source_sequence.is_some_and(|source| source != expected)
                 })
             });
         playlist.segments.extend(new_segments.iter().cloned());
@@ -1905,14 +2172,13 @@ impl HlsLiveAccumulator {
             self.rebased_boundary_index = new_rebased_boundary_index;
         }
         self.resume_epoch_mapping = resume_epoch_mapping;
-        if low_latency_update {
+        if standard_hls_update {
             self.segment_identities.extend(
                 new_segments
                     .iter()
                     .zip(new_segment_keys)
-                    .zip(&update.new_segment_epochs)
-                    .map(|((segment, key), epoch)| {
-                        hls_segment_identity(segment, key.as_ref(), *epoch)
+                    .map(|(segment, key)| {
+                        hls_standard_live_segment_identity(segment, key.as_ref())
                     }),
             );
         } else {
@@ -1920,8 +2186,9 @@ impl HlsLiveAccumulator {
                 new_segments
                     .iter()
                     .zip(new_segment_keys)
-                    .map(|(segment, key)| {
-                        hls_standard_live_segment_identity(segment, key.as_ref())
+                    .zip(&update.new_segment_epochs)
+                    .map(|((segment, key), epoch)| {
+                        hls_segment_identity(segment, key.as_ref(), *epoch)
                     }),
             );
         }
@@ -1933,7 +2200,7 @@ impl HlsLiveAccumulator {
                     .as_ref()
                     .is_some_and(|playlist| playlist.segments.iter().any(|segment| segment.gap));
         }
-        if let HlsLiveUpdateKind::LowLatency { new_unit_ids } = update.kind {
+        if let HlsLiveUpdateKind::LowLatency { new_unit_ids, .. } = update.kind {
             let state = self
                 .low_latency
                 .get_or_insert_with(HlsLiveAccumulatorLowLatency::default);
@@ -1945,6 +2212,11 @@ impl HlsLiveAccumulator {
                 first_new_index,
             );
             state.unit_ids.extend(new_unit_ids);
+        } else {
+            // Once the origin stops sending LL metadata, standard segment
+            // identities remain authoritative and the obsolete LL index is
+            // no longer needed for reload/rendition-report handling.
+            self.low_latency = None;
         }
         self.seen_resources.extend(update.referenced_resources);
         // Extend the retained key set with only the new segments' URIs
@@ -1979,6 +2251,146 @@ impl HlsLiveAccumulator {
     #[must_use]
     pub(crate) fn resource_bytes(&self) -> u64 {
         self.total_resource_bytes
+    }
+
+    /// Divide a standard live recording into adjacent (epoch, init-map) runs.
+    ///
+    /// The segment order, key scopes, maps, and epoch vector are taken from
+    /// the committed broadcast-hls playlist and its validated resource journal.
+    /// A metadata-only LL-HLS delta is accepted; actual Part units are not.
+    pub(crate) fn destination_part_resources(
+        &self,
+        format: crate::media_types::ManifestContainer,
+    ) -> Option<Vec<HlsLiveDestinationPartResources>> {
+        if self.init_map_encrypted {
+            return None;
+        }
+        let Some(playlist) = self.local_playlist.as_ref() else {
+            return Some(Vec::new());
+        };
+        if playlist.segments.is_empty()
+            || self.segment_epochs.len() != playlist.segments.len()
+            || self.low_latency.as_ref().is_some_and(|state| {
+                state.unit_ids.len() != playlist.segments.len()
+                    || state
+                        .unit_ids
+                        .iter()
+                        .any(|unit| matches!(unit, hls_ll::HlsLiveUnitId::Part { .. }))
+            })
+        {
+            return None;
+        }
+        let keys = resolved_hls_segment_keys(playlist).ok()?;
+        if keys.len() != playlist.segments.len() {
+            return None;
+        }
+
+        let has_map = playlist
+            .segments
+            .iter()
+            .any(|segment| segment.map.is_some());
+        let mut groups: Vec<HlsLiveDestinationPartResources> = Vec::new();
+        let mut expected_resources = HashSet::new();
+        let mut expected_keys = HashSet::new();
+        let mut active_map: Option<String> = None;
+
+        for ((segment, epoch), key) in playlist
+            .segments
+            .iter()
+            .zip(&self.segment_epochs)
+            .zip(&keys)
+        {
+            if segment.gap
+                || segment.byte_range.is_some()
+                || segment.duration.get() <= 0.0
+                || !is_safe_staged_resource_name(&segment.uri)
+                || !expected_resources.insert(segment.uri.clone())
+            {
+                return None;
+            }
+
+            let init_filename = match format {
+                crate::media_types::ManifestContainer::Mkv => return None,
+                crate::media_types::ManifestContainer::Ts => {
+                    if segment.map.is_some() || active_map.is_some() {
+                        return None;
+                    }
+                    None
+                }
+                crate::media_types::ManifestContainer::Mp4 => {
+                    if let Some(map) = segment.map.as_ref() {
+                        if map.byte_range.is_some() || !is_safe_staged_resource_name(&map.uri) {
+                            return None;
+                        }
+                        active_map = Some(map.uri.clone());
+                    }
+                    if has_map && active_map.is_none() {
+                        return None;
+                    }
+                    let init = active_map.as_deref()?;
+                    if !self.seen_resources.contains(init) {
+                        return None;
+                    }
+                    Some(init.to_string())
+                }
+            };
+
+            let encrypted = match key.as_ref() {
+                None => false,
+                Some(key) if key.method == EncryptionMethod::None => false,
+                Some(key) if key.method == EncryptionMethod::Aes128 => {
+                    if format != crate::media_types::ManifestContainer::Ts
+                        || key
+                            .keyformatversions
+                            .as_deref()
+                            .is_some_and(|versions| !hls_keyformatversions_include_1(versions))
+                    {
+                        return None;
+                    }
+                    let uri = key.uri.as_deref()?;
+                    if uri.len() > MAX_KEY_URI_BYTES
+                        || !is_safe_staged_resource_name(uri)
+                        || !self.seen_key_resources.contains(uri)
+                    {
+                        return None;
+                    }
+                    expected_keys.insert(uri.to_string());
+                    expected_resources.insert(uri.to_string());
+                    true
+                }
+                Some(_) => return None,
+            };
+
+            if let Some(init) = init_filename.as_deref() {
+                expected_resources.insert(init.to_string());
+            }
+
+            let starts_new_group = groups
+                .last()
+                .is_none_or(|group| group.epoch != *epoch || group.init_filename != init_filename);
+            if starts_new_group {
+                let mut resources = Vec::with_capacity(2);
+                if let Some(init) = init_filename.as_ref() {
+                    resources.push(init.clone());
+                }
+                resources.push(segment.uri.clone());
+                groups.push(HlsLiveDestinationPartResources {
+                    epoch: *epoch,
+                    init_filename,
+                    start_segment_filename: segment.uri.clone(),
+                    resources,
+                    encrypted,
+                });
+            } else if let Some(group) = groups.last_mut() {
+                group.resources.push(segment.uri.clone());
+                group.encrypted |= encrypted;
+            }
+        }
+
+        if expected_resources != self.seen_resources || expected_keys != self.seen_key_resources {
+            return None;
+        }
+        Some(groups)
     }
 
     /// Resource basenames referenced by the committed local playlist.
@@ -2250,6 +2662,17 @@ impl HlsLiveAccumulator {
     #[must_use]
     pub(crate) fn is_ll_capture(&self) -> bool {
         self.low_latency.is_some()
+    }
+
+    /// Whether this recording contains actual EXT-X-PART media units.
+    #[must_use]
+    pub(crate) fn is_ll_part_capture(&self) -> bool {
+        self.low_latency.as_ref().is_some_and(|state| {
+            state
+                .unit_ids
+                .iter()
+                .any(|unit| matches!(unit, hls_ll::HlsLiveUnitId::Part { .. }))
+        })
     }
 }
 
@@ -7759,6 +8182,60 @@ segment.ts
             .commit_update_with_budget(repeated, 0, 0)
             .expect("commit no-op playlist reload");
         assert_eq!(restored.segment_count(), 3);
+    }
+
+    #[test]
+    fn segment_only_ll_prefix_truncation_keeps_unit_index_aligned() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let first = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n",
+        )
+        .expect("segment-only LL metadata is accepted");
+
+        let mut update = accumulator
+            .prepare_update(&first)
+            .expect("prepare segment-only LL snapshot");
+        assert!(
+            matches!(
+                &update.kind,
+                HlsLiveUpdateKind::LowLatency {
+                    standard_segments: true,
+                    ..
+                }
+            ),
+            "complete-segment LL metadata must use standard segment reconciliation"
+        );
+        assert!(update.retain_new_segment_prefix(1));
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the complete first-segment prefix");
+
+        assert_eq!(accumulator.segment_count(), 1);
+        assert_eq!(
+            accumulator.last_ll_unit(),
+            Some(&hls_ll::HlsLiveUnitId::Segment(100)),
+            "the LL unit index must be truncated with the committed segment prefix"
+        );
+
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:101\n#EXTINF:2,\n101.ts\n",
+        )
+        .expect("next segment-only LL snapshot with no overlap");
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("an exact next MSN must be accepted after the staged prefix");
+        assert_eq!(update.resources.len(), 1);
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the next complete segment");
+
+        assert_eq!(accumulator.segment_count(), 2);
+        assert_eq!(
+            accumulator.last_ll_unit(),
+            Some(&hls_ll::HlsLiveUnitId::Segment(101))
+        );
     }
 
     #[test]

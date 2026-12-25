@@ -1401,12 +1401,14 @@ async fn append_standard_live_hls_destination_parts(
             crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
                 group.resources.clone(),
                 &track.directory,
-                &destination.staging,
                 &checkpoint_filename,
-                &destination.destination,
-                destination.item_id,
-                destination.track,
-                part_index,
+                crate::manifest_writer::DestinationPart {
+                    staging: destination.staging.clone(),
+                    destination: destination.destination.clone(),
+                    item_id: destination.item_id,
+                    track: destination.track,
+                    part_index,
+                },
             )
             .await
             .map_err(ManifestRunError::Failed)?;

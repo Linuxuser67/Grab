@@ -226,8 +226,13 @@ impl EmulatedClient {
                 return None;
             }
         };
+        // Fetch Metadata is computed per request from its initiator and
+        // target. Do not retain the impersonation profile's generic value.
+        client
+            .headers_mut()
+            .remove(primp::header::HeaderName::from_static("sec-fetch-site"));
         // Media clients model fetch() subresources. Navigation clients
-        // retain the impersonation profile's top-level request metadata.
+        // retain the impersonation profile's other top-level request metadata.
         if request_kind == EmulatedRequestKind::Subresource {
             for name in ["upgrade-insecure-requests", "sec-fetch-user", "priority"] {
                 client
@@ -1321,6 +1326,10 @@ mod navigation_tests {
                     "missing {expected}: {request}"
                 );
             }
+            assert!(
+                !request.lines().any(|line| line.trim() == "sec-fetch-site: none"),
+                "stale profile Sec-Fetch-Site value was retained: {request}"
+            );
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await

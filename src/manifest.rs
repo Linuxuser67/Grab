@@ -8177,6 +8177,60 @@ segment.ts
     }
 
     #[test]
+    fn segment_only_ll_prefix_truncation_keeps_unit_index_aligned() {
+        let mut accumulator = HlsLiveAccumulator::new();
+        let first = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\\n#EXT-X-MEDIA-SEQUENCE:100\\n#EXTINF:2,\\n100.ts\\n#EXTINF:2,\\n101.ts\\n",
+        )
+        .expect("segment-only LL metadata is accepted");
+
+        let mut update = accumulator
+            .prepare_update(&first)
+            .expect("prepare segment-only LL snapshot");
+        assert!(
+            matches!(
+                &update.kind,
+                HlsLiveUpdateKind::LowLatency {
+                    standard_segments: true,
+                    ..
+                }
+            ),
+            "complete-segment LL metadata must use standard segment reconciliation"
+        );
+        assert!(update.retain_new_segment_prefix(1));
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the complete first-segment prefix");
+
+        assert_eq!(accumulator.segment_count(), 1);
+        assert_eq!(
+            accumulator.last_ll_unit(),
+            Some(&hls_ll::HlsLiveUnitId::Segment(100)),
+            "the LL unit index must be truncated with the committed segment prefix"
+        );
+
+        let next = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\\n#EXT-X-MEDIA-SEQUENCE:100\\n#EXTINF:2,\\n100.ts\\n#EXTINF:2,\\n101.ts\\n#EXTINF:2,\\n102.ts\\n",
+        )
+        .expect("next segment-only LL snapshot");
+        let update = accumulator
+            .prepare_update(&next)
+            .expect("overlap must match the committed prefix");
+        assert_eq!(update.resources.len(), 1);
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the next complete segment");
+
+        assert_eq!(accumulator.segment_count(), 2);
+        assert_eq!(
+            accumulator.last_ll_unit(),
+            Some(&hls_ll::HlsLiveUnitId::Segment(101))
+        );
+    }
+
+    #[test]
     fn live_accumulator_restores_inert_ad_markers_after_restart() {
         let mut accumulator = HlsLiveAccumulator::new();
         let snapshot = plan_hls_media_playlist(

@@ -1993,6 +1993,7 @@ pub(super) fn prepare_live_update(
         resume_epoch_mapping: accumulator.resume_epoch_mapping,
         kind: HlsLiveUpdateKind::LowLatency {
             new_unit_ids: delta.new_ids,
+            standard_segments: false,
         },
     })
 }
@@ -3393,7 +3394,7 @@ segment.ts
                 .iter()
                 .any(|resource| resource.kind == HlsResourceKind::InitMap)
         );
-        let HlsLiveUpdateKind::LowLatency { new_unit_ids } = &next_update.kind else {
+        let HlsLiveUpdateKind::LowLatency { new_unit_ids, .. } = &next_update.kind else {
             panic!("the delta snapshot must remain an LL-HLS update");
         };
         assert_eq!(
@@ -3590,7 +3591,7 @@ segment.ts
             .prepare_update(&delta_plan)
             .expect("restore the omitted prefix from the committed capture");
         assert_eq!(update.new_segments.len(), 2);
-        let HlsLiveUpdateKind::LowLatency { new_unit_ids } = &update.kind else {
+        let HlsLiveUpdateKind::LowLatency { new_unit_ids, .. } = &update.kind else {
             panic!("the delta snapshot must remain an LL-HLS update");
         };
         assert_eq!(

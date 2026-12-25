@@ -910,7 +910,10 @@ impl HlsPlan {
                 .as_ref()
                 .is_some_and(HlsLowLatencyPlan::has_partial_units)
             || self.local_playlist.segments.is_empty()
-            || self.resources.iter().any(|resource| resource.range.is_some())
+            || self
+                .resources
+                .iter()
+                .any(|resource| resource.range.is_some())
         {
             return None;
         }
@@ -988,8 +991,7 @@ impl HlsPlan {
         };
         if !matches!(
             format,
-            crate::media_types::ManifestContainer::Ts
-                | crate::media_types::ManifestContainer::Mp4
+            crate::media_types::ManifestContainer::Ts | crate::media_types::ManifestContainer::Mp4
         ) {
             return None;
         }
@@ -1000,14 +1002,18 @@ impl HlsPlan {
             .map(|resource| resource.filename.as_str())
             .collect::<HashSet<_>>();
         let expected_kinds_valid = self.resources.iter().all(|resource| match format {
-            crate::media_types::ManifestContainer::Ts => matches!(
-                resource.kind,
-                HlsResourceKind::Segment | HlsResourceKind::Key
-            ) && expected.contains(resource.filename.as_str()),
-            crate::media_types::ManifestContainer::Mp4 => matches!(
-                resource.kind,
-                HlsResourceKind::Segment | HlsResourceKind::InitMap
-            ) && expected.contains(resource.filename.as_str()),
+            crate::media_types::ManifestContainer::Ts => {
+                matches!(
+                    resource.kind,
+                    HlsResourceKind::Segment | HlsResourceKind::Key
+                ) && expected.contains(resource.filename.as_str())
+            }
+            crate::media_types::ManifestContainer::Mp4 => {
+                matches!(
+                    resource.kind,
+                    HlsResourceKind::Segment | HlsResourceKind::InitMap
+                ) && expected.contains(resource.filename.as_str())
+            }
             crate::media_types::ManifestContainer::Mkv => false,
         });
         if !expected_kinds_valid
@@ -2259,9 +2265,10 @@ impl HlsLiveAccumulator {
             || self.segment_epochs.len() != playlist.segments.len()
             || self.low_latency.as_ref().is_some_and(|state| {
                 state.unit_ids.len() != playlist.segments.len()
-                    || state.unit_ids.iter().any(|unit| {
-                        matches!(unit, hls_ll::HlsLiveUnitId::Part { .. })
-                    })
+                    || state
+                        .unit_ids
+                        .iter()
+                        .any(|unit| matches!(unit, hls_ll::HlsLiveUnitId::Part { .. }))
             })
         {
             return None;
@@ -2271,7 +2278,10 @@ impl HlsLiveAccumulator {
             return None;
         }
 
-        let has_map = playlist.segments.iter().any(|segment| segment.map.is_some());
+        let has_map = playlist
+            .segments
+            .iter()
+            .any(|segment| segment.map.is_some());
         let mut groups: Vec<HlsLiveDestinationPartResources> = Vec::new();
         let mut expected_resources = HashSet::new();
         let mut expected_keys = HashSet::new();
@@ -2302,9 +2312,7 @@ impl HlsLiveAccumulator {
                 }
                 crate::media_types::ManifestContainer::Mp4 => {
                     if let Some(map) = segment.map.as_ref() {
-                        if map.byte_range.is_some()
-                            || !is_safe_staged_resource_name(&map.uri)
-                        {
+                        if map.byte_range.is_some() || !is_safe_staged_resource_name(&map.uri) {
                             return None;
                         }
                         active_map = Some(map.uri.clone());
@@ -2350,9 +2358,9 @@ impl HlsLiveAccumulator {
                 expected_resources.insert(init.to_string());
             }
 
-            let starts_new_group = groups.last().is_none_or(|group| {
-                group.epoch != *epoch || group.init_filename != init_filename
-            });
+            let starts_new_group = groups
+                .last()
+                .is_none_or(|group| group.epoch != *epoch || group.init_filename != init_filename);
             if starts_new_group {
                 let mut resources = Vec::with_capacity(2);
                 if let Some(init) = init_filename.as_ref() {
@@ -2372,9 +2380,7 @@ impl HlsLiveAccumulator {
             }
         }
 
-        if expected_resources != self.seen_resources
-            || expected_keys != self.seen_key_resources
-        {
+        if expected_resources != self.seen_resources || expected_keys != self.seen_key_resources {
             return None;
         }
         Some(groups)

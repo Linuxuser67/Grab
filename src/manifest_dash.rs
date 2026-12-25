@@ -232,7 +232,13 @@ async fn send_dash_auxiliary_request(
             drop(response);
             // Auxiliary DASH metadata requests omit Referer. Origin remains
             // per-request and is recalculated for the final rejected URL.
-            let retry = emulated.request_with_origin(&plan.url, false, plan.include_origin);
+            let retry = emulated.request_with_origin(
+                &plan.url,
+                crate::download_emulation::SourceHeaders {
+                    referer: false,
+                    origin: plan.include_origin,
+                },
+            );
             let response = tokio::time::timeout_at(
                 plan.deadline,
                 emulated.send(retry, &plan.url, plan.remaining),
@@ -829,8 +835,13 @@ async fn fetch_sidx_resource(
         && emulated.try_claim_retry()
     {
         drop(response);
-        let mut retry =
-            emulated.request_with_origin(&plan.url, plan.include_referer, plan.include_origin);
+        let mut retry = emulated.request_with_origin(
+            &plan.url,
+            crate::download_emulation::SourceHeaders {
+                referer: plan.include_referer,
+                origin: plan.include_origin,
+            },
+        );
         if let Some(header) = range_header.as_deref() {
             retry = retry.header(primp::header::RANGE, header);
         }

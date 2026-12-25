@@ -101,6 +101,17 @@ enum EmulatedRequestKind {
     Navigation,
 }
 
+/// Which source-page headers a single emulated request carries.
+///
+/// Referer and Origin follow independent policies (a cross-origin hop drops
+/// Referer but still sends Origin), and two adjacent `bool` parameters of the
+/// same type are easy to swap, so the pair is named.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SourceHeaders {
+    pub(crate) referer: bool,
+    pub(crate) origin: bool,
+}
+
 /// Failure while sending a browser-emulated retry.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum EmulatedSendError {
@@ -309,14 +320,13 @@ impl EmulatedClient {
     pub(crate) fn request_with_origin(
         &self,
         url: &Url,
-        include_referer: bool,
-        include_origin: bool,
+        headers: SourceHeaders,
     ) -> primp::RequestBuilder {
         self.request_with(
             self.client.get(url.as_str()),
             url,
-            include_referer,
-            include_origin,
+            headers.referer,
+            headers.origin,
         )
     }
 
@@ -329,14 +339,13 @@ impl EmulatedClient {
     pub(crate) fn head_request_with_origin(
         &self,
         url: &Url,
-        include_referer: bool,
-        include_origin: bool,
+        headers: SourceHeaders,
     ) -> primp::RequestBuilder {
         self.request_with(
             self.client.head(url.as_str()),
             url,
-            include_referer,
-            include_origin,
+            headers.referer,
+            headers.origin,
         )
     }
 
@@ -452,14 +461,11 @@ impl EmulatedClient {
         url: &Url,
         max_bytes: usize,
         timeout: Duration,
-        include_referer: bool,
-        include_origin: bool,
+        headers: SourceHeaders,
     ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
         // A buffered body is small, so keep a real total deadline here.
         let deadline = tokio::time::Instant::now() + timeout;
-        let request = self
-            .request_with_origin(url, include_referer, include_origin)
-            .timeout(timeout);
+        let request = self.request_with_origin(url, headers).timeout(timeout);
         let response = self
             .send(request, url, timeout)
             .await
@@ -1106,7 +1112,13 @@ mod tests {
         let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
         client
             .send(
-                client.request_with_origin(&url, false, true),
+                client.request_with_origin(
+                    &url,
+                    SourceHeaders {
+                        referer: false,
+                        origin: true,
+                    },
+                ),
                 &url,
                 Duration::from_secs(5),
             )
@@ -1163,7 +1175,13 @@ mod tests {
         let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
         client
             .send(
-                client.request_with_origin(&url, false, false),
+                client.request_with_origin(
+                    &url,
+                    SourceHeaders {
+                        referer: false,
+                        origin: false,
+                    },
+                ),
                 &url,
                 Duration::from_secs(5),
             )
@@ -1240,7 +1258,13 @@ mod tests {
         let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
         client
             .send(
-                client.request_with_origin(&url, true, true),
+                client.request_with_origin(
+                    &url,
+                    SourceHeaders {
+                        referer: true,
+                        origin: true,
+                    },
+                ),
                 &url,
                 Duration::from_secs(5),
             )

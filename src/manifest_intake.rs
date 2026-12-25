@@ -2535,8 +2535,10 @@ async fn fetch_manifest_once_with_options(
                     &plan.url,
                     options.max_bytes,
                     plan.remaining,
-                    plan.include_referer,
-                    plan.include_origin,
+                    crate::download_emulation::SourceHeaders {
+                        referer: plan.include_referer,
+                        origin: plan.include_origin,
+                    },
                 ),
             )
             .await

@@ -3596,7 +3596,9 @@ mod video_spawn_preparation_tests {
             "a proxy refusal keeps its own message"
         );
         assert!(
-            error.into_message().contains("Proxy host contains invalid characters"),
+            error
+                .into_message()
+                .contains("Proxy host contains invalid characters"),
             "the user sees the proxy reason verbatim"
         );
     }
@@ -3611,7 +3613,10 @@ mod video_spawn_preparation_tests {
         );
         let prepared = prepare_video_spawn(&item, &manual_options("proxy.example.test"))
             .unwrap_or_else(|_| panic!("a valid manual proxy must be accepted"));
-        assert!(prepared.proxy.is_some(), "the proxy is resolved for the spawn");
+        assert!(
+            prepared.proxy.is_some(),
+            "the proxy is resolved for the spawn"
+        );
         assert!(
             prepared.login_config_guard.is_none(),
             "an item without sign-in credentials stages no config file"

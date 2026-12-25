@@ -70,8 +70,8 @@ mod tests {
             12,
             tokio::time::Instant::now() + std::time::Duration::from_secs(1),
         )
-            .await
-            .expect("body is within the byte and time limits");
+        .await
+        .expect("body is within the byte and time limits");
 
         assert_eq!(body, b"first second");
     }
@@ -95,8 +95,8 @@ mod tests {
             5,
             tokio::time::Instant::now() + std::time::Duration::from_secs(1),
         )
-            .await
-            .expect_err("received bytes must remain within the cap");
+        .await
+        .expect_err("received bytes must remain within the cap");
 
         assert!(matches!(error, BoundedBodyError::TooLarge));
     }
@@ -120,8 +120,8 @@ mod tests {
             12,
             tokio::time::Instant::now() + std::time::Duration::from_secs(1),
         )
-            .await
-            .expect_err("stream errors must be surfaced");
+        .await
+        .expect_err("stream errors must be surfaced");
 
         assert!(matches!(error, BoundedBodyError::Stream("broken stream")));
     }

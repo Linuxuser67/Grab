@@ -1,6 +1,6 @@
 [package]
 name = "grab"
-version = "6.7.2-beta.2"
+version = "6.7.2-beta.3"
 edition = "2024"
 # Keep in sync with the Flatpak SDK's rust-stable extension: release builds
 # must use an extension that ships at least this Rust. The release SDK now

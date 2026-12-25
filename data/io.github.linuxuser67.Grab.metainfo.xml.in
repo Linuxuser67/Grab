@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.2~beta.3" type="development" date="2026-12-25">
+      <description>
+        <ul>
+          <li>Network and retry hardening: browser-fingerprint retries are one-shot per attempt, retry and transport causes survive manifest, DASH and torrent paths as typed errors instead of message text, one bounded body reader is shared everywhere, and the source-origin and DNS-policy guards are tightened.</li>
+          <li>Extraction keeps the source Origin for the yt-dlp probe and gallery-dl, and yt-dlp release assets are selected for the host architecture.</li>
+          <li>Release and CI: the release gate checks the Flatpak manifest tag, the Flathub manifest tracks the stable tag, cargo-deny is pinned, and write-scoped attestations stay out of build jobs.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.2~beta.2" type="development" date="2026-12-25">
       <description>
         <ul>

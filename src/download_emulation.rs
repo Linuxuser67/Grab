@@ -1327,7 +1327,9 @@ mod navigation_tests {
                 );
             }
             assert!(
-                !request.lines().any(|line| line.trim() == "sec-fetch-site: none"),
+                !request
+                    .lines()
+                    .any(|line| line.trim() == "sec-fetch-site: none"),
                 "stale profile Sec-Fetch-Site value was retained: {request}"
             );
             socket

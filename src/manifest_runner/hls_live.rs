@@ -5700,13 +5700,13 @@ mod destination_part_tests {
             .expect("open first writer");
         let mut writer = writer.expect("new rotated writer");
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-        assert_eq!(
+        assert!(matches!(
             writer
                 .append_next_outcome(&mut abort)
                 .await
                 .expect("append rotated resource"),
             crate::manifest_writer::AppendNextOutcome::Committed
-        );
+        ));
         writer.finish().await.expect("finish rotated writer");
 
         // Leave an unrelated, unowned index-zero file in place. Resuming
@@ -5767,7 +5767,7 @@ mod destination_part_tests {
             "resuming index one must leave other part indexes untouched"
         );
     }
-    }
+}
 
 #[cfg(test)]
 mod live_hls_outcome_tests {

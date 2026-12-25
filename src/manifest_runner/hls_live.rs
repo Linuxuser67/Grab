@@ -5632,6 +5632,143 @@ mod destination_part_tests {
             "multi-init fMP4 must finish through staged playlist muxing"
         );
     }
+
+    #[tokio::test]
+    async fn resuming_indexed_destination_part_checks_its_own_owner_record() {
+        let staging = tempfile::tempdir().expect("staging");
+        let track_dir = staging.path().join("video");
+        tokio::fs::create_dir(&track_dir)
+            .await
+            .expect("track directory");
+        let destination_dir = tempfile::tempdir().expect("destination");
+        let destination = destination_dir.path().join("recording.ts");
+        let item_id = 93;
+        crate::manifest_destination::ensure_plan(
+            staging.path(),
+            &destination,
+            item_id,
+            false,
+            false,
+        )
+        .expect("destination plan");
+        assert_eq!(
+            crate::manifest_destination::ensure_live_part(
+                staging.path(),
+                &destination,
+                item_id,
+                TrackKind::Video,
+                0,
+                None,
+                "segment-100.bin",
+            )
+            .expect("initial part"),
+            0
+        );
+        assert_eq!(
+            crate::manifest_destination::ensure_live_part(
+                staging.path(),
+                &destination,
+                item_id,
+                TrackKind::Video,
+                1,
+                None,
+                "segment-101.bin",
+            )
+            .expect("rotated part"),
+            1
+        );
+
+        let resource_name = "segment-101.bin";
+        tokio::fs::write(track_dir.join(resource_name), b"committed media")
+            .await
+            .expect("staged resource");
+        let checkpoint_name =
+            TrackKind::Video.part_filename_for_index(TrackFileFormat::Ts, 1);
+        let (writer, _) =
+            crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
+                vec![resource_name.to_string()],
+                &track_dir,
+                &checkpoint_name,
+                crate::manifest_writer::DestinationPart {
+                    staging: staging.path().to_path_buf(),
+                    destination: destination.clone(),
+                    item_id,
+                    track: TrackKind::Video,
+                    part_index: 1,
+                },
+            )
+            .await
+            .expect("open first writer");
+        let mut writer = writer.expect("new rotated writer");
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        assert_eq!(
+            writer
+                .append_next_outcome(&mut abort)
+                .await
+                .expect("append rotated resource"),
+            crate::manifest_writer::AppendNextOutcome::Committed
+        );
+        writer.finish().await.expect("finish rotated writer");
+
+        // Leave an unrelated, unowned index-zero file in place. Resuming
+        // index one must validate only index one's owner record, not try to
+        // claim or recreate the historical index-zero part.
+        let index_zero = crate::manifest_destination::part_path_for_index(
+            staging.path(),
+            &destination,
+            item_id,
+            TrackKind::Video,
+            0,
+        )
+        .expect("index-zero destination path");
+        tokio::fs::write(&index_zero, b"unowned unrelated file")
+            .await
+            .expect("unowned index-zero file");
+
+        let (writer, _) =
+            crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
+                vec![resource_name.to_string()],
+                &track_dir,
+                &checkpoint_name,
+                crate::manifest_writer::DestinationPart {
+                    staging: staging.path().to_path_buf(),
+                    destination: destination.clone(),
+                    item_id,
+                    track: TrackKind::Video,
+                    part_index: 1,
+                },
+            )
+            .await
+            .expect("resume the independently owned rotated part");
+        let mut writer = writer.expect("resumed rotated writer");
+        assert_eq!(
+            writer.next_resource_index(),
+            1,
+            "resume must restore the committed prefix for index one"
+        );
+        writer.finish().await.expect("finish resumed writer");
+
+        let index_one = crate::manifest_destination::part_path_for_index(
+            staging.path(),
+            &destination,
+            item_id,
+            TrackKind::Video,
+            1,
+        )
+        .expect("index-one destination path");
+        assert_eq!(
+            tokio::fs::read(index_one).await.expect("read rotated part"),
+            b"committed media".to_vec()
+        );
+        assert_eq!(
+            tokio::fs::read(index_zero)
+                .await
+                .expect("read unrelated index-zero file"),
+            b"unowned unrelated file".to_vec(),
+            "resuming index one must leave other part indexes untouched"
+        );
+    }
+
 }
 
 #[cfg(test)]

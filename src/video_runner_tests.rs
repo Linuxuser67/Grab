@@ -1865,7 +1865,10 @@ fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
         ));
         drop(stop_sender);
         assert!(
-            matches!(&result, Ok((Some(()), None, None))),
+            matches!(
+                &result,
+                Ok(super::YtdlpAttemptOutcome::Completed { after_move: None })
+            ),
             "fake yt-dlp attempt should succeed, got {result:?}"
         );
         return;
@@ -1903,4 +1906,73 @@ fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
         "run_ytdlp_attempt must echo backend stderr when GRAB_DEBUG_BACKEND=1; stderr was: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn run_ytdlp_attempt_preserves_stop_intent_when_aborted() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("create fake yt-dlp directory");
+    let binary = directory.path().join("fake-ytdlp");
+    let marker = directory.path().join("started");
+    let marker_literal = format!("'{}'", marker.to_string_lossy().replace('\'', "'\\''"));
+    std::fs::write(
+        &binary,
+        format!("#!/bin/sh\n: > {marker_literal}\nexec sleep 30\n"),
+    )
+    .expect("write fake yt-dlp executable");
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
+        .expect("make fake yt-dlp executable");
+
+    crate::runtime::tokio_rt().block_on(async {
+        let argv = vec!["--".to_string(), "file:///tmp/video".to_string()];
+        let (abort_sender, mut abort_receiver) = tokio::sync::oneshot::channel();
+        let worker = tokio::spawn(async move {
+            super::run_ytdlp_attempt(
+                &binary,
+                &argv,
+                std::sync::Arc::new(|_, _| {}),
+                None,
+                None,
+                &mut abort_receiver,
+                std::time::Duration::from_secs(30),
+            )
+            .await
+        });
+        let worker_abort = worker.abort_handle();
+
+        if tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_err()
+        {
+            worker_abort.abort();
+            panic!("fake yt-dlp must start before sending the stop intent");
+        }
+
+        abort_sender
+            .send(super::StopIntent::Pause)
+            .expect("attempt must still be observing the stop channel");
+        let attempt_abort = worker.abort_handle();
+        let result = match tokio::time::timeout(std::time::Duration::from_secs(8), worker).await {
+            Ok(result) => result.expect("attempt task must not panic"),
+            Err(_) => {
+                attempt_abort.abort();
+                panic!("aborting yt-dlp must finish within the process-group bound");
+            }
+        };
+        assert!(
+            matches!(
+                &result,
+                Ok(super::YtdlpAttemptOutcome::Aborted(Some(
+                    super::StopIntent::Pause
+                )))
+            ),
+            "the abort result must retain the exact stop intent; got {result:?}"
+        );
+    });
 }

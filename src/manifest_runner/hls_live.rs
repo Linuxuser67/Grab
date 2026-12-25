@@ -5054,6 +5054,221 @@ mod destination_part_tests {
             "a resumed writer must not duplicate its committed prefix"
         );
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dest_track(
+        staging_root: &Path,
+        video_dir: &Path,
+        destination: &Path,
+        item_id: u64,
+        plan: &HlsPlan,
+        format: TrackFileFormat,
+        filename: &'static str,
+        accumulator: HlsLiveAccumulator,
+    ) -> LiveHlsTrack {
+        let _ = staging_root;
+        LiveHlsTrack {
+            playlist_url: plan.playlist_url.clone(),
+            inherited_variables: plan.inherited_variables.clone(),
+            independent_segments: plan.independent_segments,
+            directory: video_dir.to_path_buf(),
+            accumulator,
+            snapshot_at: Instant::now(),
+            last_successful_playlist_at: Instant::now(),
+            last_full_resource_verification: Instant::now(),
+            ended: false,
+            next_poll_at: None,
+            target_duration: plan.source_target_duration,
+            low_latency: plan.low_latency.clone(),
+            destination_part: Some(LiveHlsDestination {
+                staging: staging_root.to_path_buf(),
+                destination: destination.to_path_buf(),
+                item_id,
+                track: TrackKind::Video,
+                format,
+                filename,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn epoch_advance_same_init_keeps_growing_single_part() {
+        let staging = tempfile::tempdir().expect("staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir).await.expect("video dir");
+        let dest_dir = tempfile::tempdir().expect("dest dir");
+        let destination = dest_dir.path().join("recording.mp4");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 81, false, false)
+            .expect("plan");
+        let plan1 = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXTINF:2,\n101.m4s\n",
+        )
+        .expect("plan1");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator.prepare_update(&plan1).expect("prep1");
+        let mut staged = std::collections::HashMap::new();
+        let bytes = stage_unstaged_resources(&update.resources, &video_dir, 30, &mut staged).await;
+        accumulator.commit_update_with_budget(update, bytes, 0).expect("commit1");
+        write_live_playlist(&video_dir, &accumulator).await.expect("playlist1");
+        let mut track = dest_track(staging.path(), &video_dir, &destination, 81, &plan1, TrackFileFormat::Mp4, "video-track.mp4", accumulator).await;
+        let (_tx, mut abort) = tokio::sync::oneshot::channel();
+        append_live_hls_destination_part(&mut track, &mut abort).await.expect("append1");
+        let part = crate::manifest_destination::part_path(staging.path(), &destination, 81, TrackKind::Video).expect("part");
+        let mut expected = Vec::new();
+        for sfx in ["init-a.mp4", "100.m4s", "101.m4s"] {
+            expected.extend_from_slice(staged_body(&staged, &plan1.resources, sfx));
+        }
+        assert_eq!(tokio::fs::read(&part).await.expect("read1"), expected);
+
+        let plan2 = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXTINF:2,\n101.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n102.m4s\n",
+        )
+        .expect("plan2");
+        assert!(live_destination_plan_eligible(&track, &plan2), "same-init epoch advance must not retire the part");
+        let update = track.accumulator.prepare_update(&plan2).expect("prep2");
+        let bytes = stage_unstaged_resources(&update.resources, &video_dir, 40, &mut staged).await;
+        track.accumulator.commit_update_with_budget(update, bytes, 0).expect("commit2");
+        write_live_playlist(&video_dir, &track.accumulator).await.expect("playlist2");
+        append_live_hls_destination_part(&mut track, &mut abort).await.expect("append2");
+        expected.extend_from_slice(staged_body(&staged, &plan2.resources, "102.m4s"));
+        assert_eq!(tokio::fs::read(&part).await.expect("read2"), expected, "part must keep growing across the epoch boundary");
+        let entries: Vec<_> = std::fs::read_dir(dest_dir.path()).expect("dest listing").filter_map(Result::ok).collect();
+        assert_eq!(entries.len(), 1, "same-init epoch advance must not rotate: {entries:?}");
+    }
+
+    #[tokio::test]
+    async fn ts_epoch_advance_keeps_growing_single_part() {
+        let staging = tempfile::tempdir().expect("staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir).await.expect("video dir");
+        let dest_dir = tempfile::tempdir().expect("dest dir");
+        let destination = dest_dir.path().join("recording.ts");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 83, false, false)
+            .expect("plan");
+        let plan1 = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n",
+        )
+        .expect("plan1");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator.prepare_update(&plan1).expect("prep1");
+        let mut staged = std::collections::HashMap::new();
+        let bytes = stage_unstaged_resources(&update.resources, &video_dir, 30, &mut staged).await;
+        accumulator.commit_update_with_budget(update, bytes, 0).expect("commit1");
+        let mut track = dest_track(staging.path(), &video_dir, &destination, 83, &plan1, TrackFileFormat::Ts, "video-track.ts", accumulator).await;
+        let (_tx, mut abort) = tokio::sync::oneshot::channel();
+        append_live_hls_destination_part(&mut track, &mut abort).await.expect("append1");
+        let part = crate::manifest_destination::part_path(staging.path(), &destination, 83, TrackKind::Video).expect("part");
+
+        let plan2 = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n102.ts\n",
+        )
+        .expect("plan2");
+        assert!(live_destination_plan_eligible(&track, &plan2), "TS epoch advance must not retire the part");
+        let update = track.accumulator.prepare_update(&plan2).expect("prep2");
+        let bytes = stage_unstaged_resources(&update.resources, &video_dir, 40, &mut staged).await;
+        track.accumulator.commit_update_with_budget(update, bytes, 0).expect("commit2");
+        append_live_hls_destination_part(&mut track, &mut abort).await.expect("append2");
+        let mut expected = Vec::new();
+        for sfx in ["100.ts", "101.ts", "102.ts"] {
+            expected.extend_from_slice(staged_body(&staged, &plan2.resources, sfx));
+        }
+        assert_eq!(tokio::fs::read(&part).await.expect("read"), expected);
+    }
+
+    #[tokio::test]
+    async fn init_change_rotates_part_and_next_part_grows() {
+        let staging = tempfile::tempdir().expect("staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir).await.expect("video dir");
+        let dest_dir = tempfile::tempdir().expect("dest dir");
+        let destination = dest_dir.path().join("recording.mp4");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 82, false, false)
+            .expect("plan");
+        let plan1 = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n",
+        )
+        .expect("plan1");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator.prepare_update(&plan1).expect("prep1");
+        let mut staged = std::collections::HashMap::new();
+        let bytes = stage_unstaged_resources(&update.resources, &video_dir, 30, &mut staged).await;
+        accumulator.commit_update_with_budget(update, bytes, 0).expect("commit1");
+        write_live_playlist(&video_dir, &accumulator).await.expect("playlist1");
+        let dest_state = LiveHlsDestination {
+            staging: staging.path().to_path_buf(),
+            destination: destination.clone(),
+            item_id: 82,
+            track: TrackKind::Video,
+            format: TrackFileFormat::Mp4,
+            filename: "video-track.mp4",
+        };
+        let mut track = dest_track(staging.path(), &video_dir, &destination, 82, &plan1, TrackFileFormat::Mp4, "video-track.mp4", accumulator).await;
+        let (_tx, mut abort) = tokio::sync::oneshot::channel();
+        append_live_hls_destination_part(&mut track, &mut abort).await.expect("append1");
+        let part1 = crate::manifest_destination::part_path(staging.path(), &destination, 82, TrackKind::Video).expect("part1");
+        let mut expected1 = Vec::new();
+        for sfx in ["init-a.mp4", "100.m4s"] {
+            expected1.extend_from_slice(staged_body(&staged, &plan1.resources, sfx));
+        }
+        assert_eq!(tokio::fs::read(&part1).await.expect("read1"), expected1);
+
+        let plan2 = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init-b.mp4\"\n#EXTINF:2,\n101.m4s\n",
+        )
+        .expect("plan2");
+        assert!(live_destination_plan_eligible(&track, &plan2), "init change must rotate, not retire");
+        let update = track.accumulator.prepare_update(&plan2).expect("prep2");
+        let bytes = stage_unstaged_resources(&update.resources, &video_dir, 40, &mut staged).await;
+        track.accumulator.commit_update_with_budget(update, bytes, 0).expect("commit2");
+        write_live_playlist(&video_dir, &track.accumulator).await.expect("playlist2");
+        append_live_hls_destination_part(&mut track, &mut abort).await.expect("append2");
+        assert_eq!(tokio::fs::read(&part1).await.expect("read1-after"), expected1, "closed part must stay unchanged");
+        let part2 = dest_dir.path().join("recording.82.video-1.part");
+        let mut expected2 = Vec::new();
+        for sfx in ["init-b.mp4", "101.m4s"] {
+            expected2.extend_from_slice(staged_body(&staged, &plan2.resources, sfx));
+        }
+        assert_eq!(tokio::fs::read(&part2).await.expect("rotated part must exist and grow"), expected2);
+        assert_eq!(live_capture_output(&track, None), LiveHlsOutput::LocalPlaylist, "multi-init finish must publish via the staged playlist");
+        // Resume continues the current (rotated) part without duplicating either part.
+        let mut resumed = load_live_hls_track(&plan2, &video_dir).await.expect("restore");
+        resumed.destination_part = Some(dest_state);
+        append_live_hls_destination_part(&mut resumed, &mut abort).await.expect("append resumed");
+        assert_eq!(tokio::fs::read(&part1).await.expect("read1-resumed"), expected1);
+        assert_eq!(tokio::fs::read(&part2).await.expect("read2-resumed"), expected2);
+    }
+
+    #[tokio::test]
+    async fn gap_segment_retires_destination_part_to_staged_playlist() {
+        let staging = tempfile::tempdir().expect("staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir).await.expect("video dir");
+        let dest_dir = tempfile::tempdir().expect("dest dir");
+        let destination = dest_dir.path().join("recording.ts");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 84, false, false)
+            .expect("plan");
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n#EXT-X-GAP\n100.ts\n#EXTINF:2,\n101.ts\n",
+        )
+        .expect("gap plan");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator.prepare_update(&plan).expect("prep");
+        let mut staged = std::collections::HashMap::new();
+        let bytes = stage_unstaged_resources(&update.resources, &video_dir, 30, &mut staged).await;
+        accumulator.commit_update_with_budget(update, bytes, 0).expect("commit");
+        assert!(accumulator.has_retained_gap_segment());
+        let mut track = dest_track(staging.path(), &video_dir, &destination, 84, &plan, TrackFileFormat::Ts, "video-track.ts", accumulator).await;
+        let (_tx, mut abort) = tokio::sync::oneshot::channel();
+        assert_eq!(append_live_hls_destination_part(&mut track, &mut abort).await.expect("gap must retire, not fail"), None);
+        assert!(track.destination_part.is_none(), "gap capture must fall back to the staged playlist");
+    }
 }
 
 #[cfg(test)]

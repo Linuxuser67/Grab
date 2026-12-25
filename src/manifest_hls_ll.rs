@@ -1980,6 +1980,7 @@ pub(super) fn prepare_live_update(
             .then(|| snapshot.local_playlist.clone()),
         new_segments: delta.new_segments,
         new_segment_epochs: delta.new_discontinuity_epochs,
+        new_segment_resource_names: None,
         referenced_resources: delta.referenced_resources,
         new_resource_names,
         missed_source_segments: None,

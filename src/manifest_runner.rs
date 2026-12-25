@@ -2849,7 +2849,13 @@ async fn prepare_live_hls_finalization(
         | LiveHlsCaptureOutcome::FinishVideoOnly
         | LiveHlsCaptureOutcome::Unrecoverable => {
             if !staged_regular_file_exists(&video_dir.join("local.m3u8")).await {
-                return Ok(LiveCapturePreparation::Stopped(ManifestOutcome::Aborted));
+                // A finish with nothing committed (e.g. Save arrived during
+                // the first snapshot fetch, before any commit wrote the
+                // journal) must fail with the saved-recording message, not
+                // silently abort into the pump's generic interrupted outcome.
+                return Err(ManifestRunError::Failed(
+                    "The saved live HLS recording is no longer available".to_string(),
+                ));
             }
             if matches!(
                 capture.outcome,
@@ -2911,7 +2917,9 @@ async fn prepare_live_hls_finalization(
     }
 
     if !staged_regular_file_exists(&video_dir.join("local.m3u8")).await {
-        return Ok(LiveCapturePreparation::Stopped(ManifestOutcome::Aborted));
+        return Err(ManifestRunError::Failed(
+            "The saved live HLS recording is no longer available".to_string(),
+        ));
     }
     if has_audio {
         validate_live_hls_finalization_timeline(LiveHlsFinalizationTimelineContext {
@@ -3066,7 +3074,11 @@ async fn prepare_live_dash_finalization(
         .iter()
         .any(|name| name.starts_with("dash-live-segment-"))
     {
-        return Ok(LiveCapturePreparation::Stopped(ManifestOutcome::Aborted));
+        // DASH equivalent of the missing-playlist finish above: fail loudly
+        // instead of silently aborting into the generic interrupted outcome.
+        return Err(ManifestRunError::Failed(
+            "The finished live recording has no committed staging data".to_string(),
+        ));
     }
     let has_audio = if matches!(
         capture.outcome,

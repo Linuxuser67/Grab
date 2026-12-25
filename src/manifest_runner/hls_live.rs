@@ -576,6 +576,108 @@ fn preserve_captured_or_fail_apply(
         .map(LiveHlsApplyOutcome::Snapshot)
 }
 
+async fn recover_staged_live_hls_prefix(
+    track: &mut LiveHlsTrack,
+    mut update: crate::manifest::HlsLiveUpdate,
+    other_rendition_bytes: u64,
+    playlist_url: &Url,
+) -> Result<(), ManifestRunError> {
+    let Some(segment_resources) = update.new_segment_resource_names() else {
+        // LL-HLS has finer-grained unit identity and reconciliation rules;
+        // this recovery path is deliberately limited to standard HLS.
+        return Ok(());
+    };
+
+    // Never extend a journal whose earlier committed resources are already
+    // missing. The existing capture remains authoritative for finalization.
+    if track.accumulator.segment_count() > 0
+        && let Err(error) = verify_live_hls_resource_files(
+            &track.directory,
+            track.accumulator.resource_names(),
+            true,
+        )
+        .await
+    {
+        tracing::warn!(
+            playlist = %diagnostic_url(playlist_url),
+            error = %error,
+            "could not recover a staged live HLS prefix because an earlier committed resource is unavailable"
+        );
+        return Ok(());
+    }
+
+    let mut prefix_len = 0;
+    for names in segment_resources {
+        // A gap segment has no media resource. It is a hard boundary for
+        // this recovery because the fetched suffix cannot be committed as a
+        // contiguous prefix before it.
+        if names.is_empty() {
+            break;
+        }
+
+        let mut complete = true;
+        for filename in names {
+            let path = track.directory.join(filename);
+            match tokio::fs::symlink_metadata(&path).await {
+                Ok(metadata) if metadata.file_type().is_file() => {}
+                Ok(_) => {
+                    return Err(ManifestRunError::Unsupported(
+                        "A staged live HLS resource is not a regular file".to_string(),
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    complete = false;
+                    break;
+                }
+                Err(error) => {
+                    return Err(manifest_storage_error(
+                        "Could not inspect a staged live HLS resource during Finish recovery",
+                        error,
+                    ));
+                }
+            }
+        }
+        if !complete {
+            break;
+        }
+        prefix_len += 1;
+    }
+
+    if prefix_len == 0 || !update.retain_new_segment_prefix(prefix_len) {
+        return Ok(());
+    }
+
+    for resource in &update.resources {
+        if resource.kind != HlsResourceKind::Key
+            && fetched_resource_is_obvious_text_error(&track.directory.join(&resource.filename))
+                .await?
+        {
+            return Err(ManifestRunError::Unsupported(
+                "A staged live HLS segment response contains a text error body".to_string(),
+            ));
+        }
+    }
+    let added_resource_bytes =
+        fetched_hls_resource_bytes(&track.directory, &update.resources).await?;
+    track
+        .accumulator
+        .commit_update_with_budget(update, added_resource_bytes, other_rendition_bytes)
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not commit the completed live HLS prefix: {error}"
+            ))
+        })?;
+    write_live_playlist(&track.directory, &track.accumulator)
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    tracing::info!(
+        playlist = %diagnostic_url(playlist_url),
+        committed_segments = prefix_len,
+        "committed the fully staged live HLS prefix before Finish"
+    );
+    Ok(())
+}
+
 async fn apply_live_hls_snapshot_step(
     transfer: &LiveManifestTransfer<'_>,
     plan: &HlsPlan,
@@ -746,6 +848,10 @@ async fn apply_live_hls_snapshot_step(
     match fetch_outcome {
         ResourceFetchOutcome::Complete => {}
         ResourceFetchOutcome::Stopped(intent) => {
+            if intent == crate::video::StopIntent::Finish {
+                recover_staged_live_hls_prefix(track, update, other_rendition_bytes, &playlist_url)
+                    .await?;
+            }
             return Ok(LiveHlsApplyOutcome::Snapshot(
                 LiveHlsSnapshotOutcome::Stopped(intent),
             ));
@@ -2973,6 +3079,265 @@ mod destination_part_tests {
 
         assert_eq!(outcome, LiveHlsApplyOutcome::NeedsFullPlaylist);
         assert_eq!(track.accumulator.segment_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn ll_part_only_poll_writes_the_local_playlist_on_commit() {
+        let initial_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"10.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=0.5,URI=\"10.1.m4s\"\n#EXTINF:1.0,\n10.m4s\n";
+        // The next poll advertises only a trailing part of MSN 11: no new
+        // complete segment joins the recording.
+        let next_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"10.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=0.5,URI=\"10.1.m4s\"\n#EXTINF:1.0,\n10.m4s\n#EXT-X-PART:DURATION=0.5,URI=\"11.0.m4s\",INDEPENDENT=YES\n";
+        let initial = crate::manifest::plan_hls_media_playlist(BASE_URL, initial_body)
+            .expect("initial LL-HLS snapshot");
+        let next = crate::manifest::plan_hls_media_playlist(BASE_URL, next_body)
+            .expect("part-only LL-HLS snapshot");
+        let directory = tempfile::tempdir().expect("create LL-HLS staging directory");
+        let mut track = live_track_from_plan(&initial, committed_part_accumulator(&initial));
+        track.directory = directory.path().to_path_buf();
+        let committed_before = track.accumulator.segment_count();
+        stage_update_resources(&next.resources, directory.path(), 40).await;
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &next,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("a part-only LL-HLS poll commits");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Committed)
+        );
+        assert_eq!(
+            track.accumulator.segment_count(),
+            committed_before + 1,
+            "the trailing part is a newly committed unit"
+        );
+        let journal = tokio::fs::read(directory.path().join("local.m3u8"))
+            .await
+            .expect("a committed part-only poll must write the local playlist");
+        assert!(
+            directory.path().join("local.m3u8.grab-journal-v2").exists(),
+            "the journal stamp is written beside the local playlist"
+        );
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &journal,
+            crate::manifest::JournalProvenance::StampedClearMap,
+        )
+        .expect("the written local playlist restores through the accumulator");
+        assert_eq!(restored.segment_count(), track.accumulator.segment_count());
+    }
+
+    #[tokio::test]
+    async fn finish_mid_fetch_commits_staged_prefix_and_writes_playlist() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXTINF:4,\n101.ts\n#EXTINF:4,\n102.ts\n",
+        )
+        .expect("plan live snapshot with three segments");
+        assert_eq!(plan.resources.len(), 3);
+        let directory = tempfile::tempdir().expect("create live staging directory");
+        // Segments 100 and 101 are fully staged (published final names);
+        // 102's fetch is what Save interrupts.
+        stage_update_resources(&plan.resources[..2], directory.path(), 40).await;
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = directory.path().to_path_buf();
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        stop_tx
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue the Finish intent before the fetch");
+
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &plan,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("a mid-fetch Finish recovers the staged prefix instead of failing");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
+                crate::video::StopIntent::Finish
+            )),
+            "the capture still ends as a Finish after prefix recovery"
+        );
+        assert_eq!(
+            track.accumulator.segment_count(),
+            2,
+            "exactly the fully staged prefix (100, 101) is committed"
+        );
+        let journal = tokio::fs::read(directory.path().join("local.m3u8"))
+            .await
+            .expect("prefix recovery writes the local playlist");
+        assert!(
+            directory.path().join("local.m3u8.grab-journal-v2").exists(),
+            "prefix recovery writes the journal stamp"
+        );
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &journal,
+            crate::manifest::JournalProvenance::StampedClearMap,
+        )
+        .expect("the recovered local playlist restores through the accumulator");
+        assert_eq!(restored.segment_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn finish_mid_fetch_with_middle_gap_commits_only_the_prefix_before_the_gap() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXTINF:4,\n101.ts\n#EXTINF:4,\n102.ts\n",
+        )
+        .expect("plan live snapshot with three segments");
+        let directory = tempfile::tempdir().expect("create live staging directory");
+        // 100 and 102 are fully staged; 101 exists only as a partial .part
+        // file from the interrupted fetch, which must never be committed.
+        let staged = [plan.resources[0].clone(), plan.resources[2].clone()];
+        stage_update_resources(&staged, directory.path(), 40).await;
+        tokio::fs::write(
+            directory
+                .path()
+                .join(format!("{}.part", plan.resources[1].filename)),
+            b"partial-body",
+        )
+        .await
+        .expect("leave the interrupted fetch's partial file behind");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = directory.path().to_path_buf();
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        stop_tx
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue the Finish intent before the fetch");
+
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &plan,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("a gapped mid-fetch Finish recovers the pre-gap prefix");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
+                crate::video::StopIntent::Finish
+            ))
+        );
+        assert_eq!(
+            track.accumulator.segment_count(),
+            1,
+            "only segment 100 precedes the gap; the partial .part and the \
+             post-gap segment are never committed"
+        );
+        let journal = tokio::fs::read(directory.path().join("local.m3u8"))
+            .await
+            .expect("prefix recovery writes the local playlist");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &journal,
+            crate::manifest::JournalProvenance::StampedClearMap,
+        )
+        .expect("the recovered local playlist restores through the accumulator");
+        assert_eq!(restored.segment_count(), 1);
+        assert!(
+            !restored
+                .resource_names()
+                .any(|name| name == plan.resources[2].filename),
+            "the post-gap staged segment is not referenced by the recovered playlist"
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_before_any_resource_staged_commits_nothing_and_writes_no_playlist() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXTINF:4,\n101.ts\n",
+        )
+        .expect("plan live snapshot with two segments");
+        let directory = tempfile::tempdir().expect("create live staging directory");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = directory.path().to_path_buf();
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        stop_tx
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue the Finish intent before the fetch");
+
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &plan,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("an early Finish with nothing staged still stops cleanly");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
+                crate::video::StopIntent::Finish
+            )),
+            "with no committed prefix the capture ends as the existing loud-failure Finish path"
+        );
+        assert_eq!(track.accumulator.segment_count(), 0);
+        assert!(
+            !directory.path().join("local.m3u8").exists(),
+            "nothing staged means no playlist is fabricated"
+        );
     }
 
     #[tokio::test]

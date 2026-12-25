@@ -1651,11 +1651,7 @@ async fn resolve_mpd_xlinks(
             )
             .await?;
             Box::pin(resolve_mpd_xlinks(
-                client,
-                emulated,
-                transport_policy,
-                origin_context,
-                manifest_url,
+                resolver,
                 &mut linked,
                 depth + 1,
                 budget,

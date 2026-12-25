@@ -1913,10 +1913,7 @@ fn run_ytdlp_attempt_preserves_stop_intent_when_aborted() {
     let directory = tempfile::tempdir().expect("create fake yt-dlp directory");
     let binary = directory.path().join("fake-ytdlp");
     let marker = directory.path().join("started");
-    let marker_literal = format!(
-        "'{}'",
-        marker.to_string_lossy().replace('\'', "'\\''")
-    );
+    let marker_literal = format!("'{}'", marker.to_string_lossy().replace('\'', "'\\''"));
     std::fs::write(
         &binary,
         format!("#!/bin/sh\n: > {marker_literal}\nexec sleep 30\n"),

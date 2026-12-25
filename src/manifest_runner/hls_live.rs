@@ -2976,6 +2976,71 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn ll_part_only_poll_writes_the_local_playlist_on_commit() {
+        let initial_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"10.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=0.5,URI=\"10.1.m4s\"\n#EXTINF:1.0,\n10.m4s\n";
+        // The next poll advertises only a trailing part of MSN 11: no new
+        // complete segment joins the recording.
+        let next_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"10.0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=0.5,URI=\"10.1.m4s\"\n#EXTINF:1.0,\n10.m4s\n#EXT-X-PART:DURATION=0.5,URI=\"11.0.m4s\",INDEPENDENT=YES\n";
+        let initial = crate::manifest::plan_hls_media_playlist(BASE_URL, initial_body)
+            .expect("initial LL-HLS snapshot");
+        let next = crate::manifest::plan_hls_media_playlist(BASE_URL, next_body)
+            .expect("part-only LL-HLS snapshot");
+        let directory = tempfile::tempdir().expect("create LL-HLS staging directory");
+        let mut track = live_track_from_plan(&initial, committed_part_accumulator(&initial));
+        track.directory = directory.path().to_path_buf();
+        let committed_before = track.accumulator.segment_count();
+        stage_update_resources(&next.resources, directory.path(), 40).await;
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &next,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("a part-only LL-HLS poll commits");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Committed)
+        );
+        assert_eq!(
+            track.accumulator.segment_count(),
+            committed_before + 1,
+            "the trailing part is a newly committed unit"
+        );
+        let journal = tokio::fs::read(directory.path().join("local.m3u8"))
+            .await
+            .expect("a committed part-only poll must write the local playlist");
+        assert!(
+            directory
+                .path()
+                .join("local.m3u8.grab-journal-v2")
+                .exists(),
+            "the journal stamp is written beside the local playlist"
+        );
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &journal,
+            crate::manifest::JournalProvenance::StampedClearMap,
+        )
+        .expect("the written local playlist restores through the accumulator");
+        assert_eq!(restored.segment_count(), track.accumulator.segment_count());
+    }
+
+    #[tokio::test]
     async fn uncommitted_delta_does_not_refresh_the_ll_hls_skip_freshness_window() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

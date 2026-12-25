@@ -2017,6 +2017,83 @@ async fn finish_keeps_video_when_live_audio_has_no_committed_segments() {
 }
 
 #[tokio::test]
+async fn finish_with_staged_segments_but_no_local_playlist_fails_loudly() {
+    let root = TempRoot::new("live-finish-no-playlist");
+    let video_dir = root.path().join("video");
+    let audio_dir = root.path().join("audio");
+    let destination = root.path().join("recording.mp4");
+    crate::manifest_destination::ensure_plan(root.path(), &destination, 0, false, false)
+        .expect("persist saved live HLS destination plan");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create live video staging");
+    tokio::fs::create_dir_all(&audio_dir)
+        .await
+        .expect("create empty audio staging");
+
+    // Segments fetched by an interrupted first snapshot sit in staging, but
+    // no snapshot ever committed, so no local.m3u8 journal was written.
+    let remote = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:950\n#EXTINF:4,\n950.ts\n",
+    )
+    .expect("plan remote live playlist");
+    let resource = remote.resources.first().expect("one initial segment");
+    tokio::fs::write(
+        video_dir.join(&resource.filename),
+        b"staged-but-uncommitted-live-segment",
+    )
+    .await
+    .expect("stage fetched segment without a committed playlist");
+    assert!(
+        !video_dir.join("local.m3u8").exists(),
+        "fixture reproduces the missing staged playlist"
+    );
+
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let mut guarded_child_hosts = crate::download_net::PublicResolutionSet::default();
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let prepared = prepare_live_hls_finalization(ManifestLiveHlsFinalization {
+        transfer: LiveManifestTransfer {
+            client: &client,
+            resource_retry_client: None,
+            origin_context: None,
+            emulated: None,
+            concurrency: 1,
+            tx: &tx,
+            downloaded: &downloaded,
+        },
+        source_url: "https://origin.example.test/master.m3u8",
+        dest_dir: root.path(),
+        destination: &destination,
+        item_id: 0,
+        staging: root.path(),
+        finish_only: true,
+        video: &remote,
+        audio: None,
+        subtitle: None,
+        video_dir: &video_dir,
+        audio_dir: &audio_dir,
+        has_audio: false,
+        guarded_child_hosts: &mut guarded_child_hosts,
+        abort: &mut abort,
+    })
+    .await;
+
+    let error = prepared.expect_err(
+        "a finish with staged segments but no local playlist must fail loudly, \
+         not silently abort into the generic interrupted outcome",
+    );
+    assert!(
+        matches!(error, ManifestRunError::Failed(ref message)
+            if message == "The saved live HLS recording is no longer available"),
+        "the specific saved-recording message must surface: {error:?}"
+    );
+}
+
+#[tokio::test]
 async fn live_hls_snapshots_append_only_new_media_sequences_and_resume() {
     let root = TempRoot::new("live-hls");
     let video_dir = root.path().join("video");

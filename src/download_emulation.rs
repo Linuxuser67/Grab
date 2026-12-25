@@ -877,6 +877,31 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn emulated_retry_refuses_a_media_host_that_resolves_to_loopback() {
+        let (resolver, _hits) = EmulatedResolver::with_dns_override(
+            "media.example.test",
+            vec![std::net::SocketAddr::from(([127, 0, 0, 1], 8080))],
+        );
+        let client = EmulatedClient::new_with_test_resolver(None, resolver)
+            .expect("build emulated client without a proxy");
+
+        let target = Url::parse("http://media.example.test/media.bin").expect("target URL");
+        let error = client
+            .send(
+                client.request(&target, false),
+                &target,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("a public media host resolving to loopback must be refused");
+
+        assert!(
+            error.to_string().contains("not permitted"),
+            "the guarded lookup must refuse the private answer: {error}"
+        );
+    }
+
     fn test_proxy(proxy_url: &str, no_proxy: &str) -> crate::net_types::ResolvedProxy {
         crate::net_types::ResolvedProxy {
             proxies: vec![reqwest::Proxy::all(proxy_url).expect("valid test proxy")],

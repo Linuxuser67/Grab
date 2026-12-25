@@ -808,6 +808,72 @@ mod browser_referer_tests {
     }
 
     #[tokio::test]
+    async fn source_origin_request_without_fallback_recomputes_origin_and_omits_referer() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind auxiliary origin listener");
+        let addr = listener.local_addr().expect("auxiliary origin address");
+        let target_url = format!("http://{addr}/patch.mpd");
+        // Cross-origin from the target, so the Origin header is emitted.
+        let source_page = "http://source.example.test/watch".to_string();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.expect("accept auxiliary request");
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let count = socket
+                    .read_line(&mut line)
+                    .await
+                    .expect("read auxiliary request");
+                assert_ne!(count, 0, "auxiliary request ended before headers");
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write auxiliary response");
+            request
+        });
+
+        let (primary, fallback) =
+            guarded_manifest_clients_with_shared_dns_policy(None, None, None, None, &target_url)
+                .expect("build guarded manifest clients");
+        assert!(
+            fallback.is_none(),
+            "a request without source headers has no header-free fallback client"
+        );
+        let request = primary
+            .get(&target_url)
+            .build()
+            .expect("build auxiliary request");
+        let response = primary
+            .execute_with_source_origin(request, Some(&source_page))
+            .await
+            .expect("send auxiliary request");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+        let sent = server.await.expect("auxiliary fixture task");
+        assert!(
+            sent.lines()
+                .any(|line| line.eq_ignore_ascii_case("origin: http://source.example.test")),
+            "the auxiliary request must recompute Origin from the source page: {sent}"
+        );
+        assert!(
+            !sent
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("referer:")),
+            "the auxiliary request must not carry Referer: {sent}"
+        );
+    }
+
+    #[tokio::test]
     async fn guarded_manifest_redirect_uses_header_free_client_and_recomputes_origin() {
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 

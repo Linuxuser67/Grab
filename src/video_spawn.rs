@@ -152,7 +152,9 @@ fn raw_dump_argv(url: &str, options: &RawDumpOptions<'_>) -> Vec<String> {
         args.push("--referer".to_string());
         args.push(referer);
     }
-    if let Some(origin) = crate::referrer::http_origin_for_target(source_context) {
+    // yt-dlp keeps the source Origin even for a same-origin handoff; the
+    // browser Fetch same-origin suppression does not apply to this argv.
+    if let Some(origin) = crate::referrer::ytdlp_origin_for_target(source_context) {
         args.push("--add-headers".to_string());
         args.push(format!("Origin:{origin}"));
     }
@@ -1635,6 +1637,25 @@ mod raw_dump_tests {
         let args = raw_dump_argv("http://media.example.test/playlist", &opts);
         assert!(!args.iter().any(|argument| argument == "--referer"));
         assert!(!args.iter().any(|argument| argument == "--add-headers"));
+    }
+
+    #[test]
+    fn raw_dump_argv_keeps_the_source_origin_for_a_same_origin_handoff() {
+        let identity = vec![
+            "--".to_string(),
+            "https://media.example.test/watch".to_string(),
+        ];
+        let mut opts = options(true, true, &identity);
+        opts.referer = Some("https://media.example.test/player?token=secret");
+        let args = raw_dump_argv("https://media.example.test/watch", &opts);
+
+        assert_eq!(
+            args.windows(2)
+                .find(|pair| pair[0] == "--add-headers")
+                .map(|pair| pair[1].as_str()),
+            Some("Origin:https://media.example.test"),
+            "the yt-dlp probe keeps the same-origin Origin the download argv sends"
+        );
     }
 
     #[test]

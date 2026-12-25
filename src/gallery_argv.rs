@@ -154,7 +154,9 @@ pub(crate) fn source_context_cli_args(
     // then the concrete category/subcategory. The literal "*" node is never
     // visited, so use the root extractor defaults here.
     let mut args = vec!["-o".to_string(), format!("extractor.referer={referer}")];
-    if let Some(origin) = crate::referrer::http_origin_for_target(referer_context) {
+    // gallery-dl delegates to yt-dlp and needs the same Origin rule as the
+    // standalone yt-dlp argv, which keeps the Origin on a same-origin handoff.
+    if let Some(origin) = crate::referrer::ytdlp_origin_for_target(referer_context) {
         args.extend([
             "-o".to_string(),
             format!("extractor.headers.Origin={origin}"),

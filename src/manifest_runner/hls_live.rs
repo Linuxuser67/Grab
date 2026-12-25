@@ -578,7 +578,7 @@ fn preserve_captured_or_fail_apply(
 
 async fn recover_staged_live_hls_prefix(
     track: &mut LiveHlsTrack,
-    update: &mut crate::manifest::HlsLiveUpdate,
+    mut update: crate::manifest::HlsLiveUpdate,
     other_rendition_bytes: u64,
     playlist_url: &Url,
 ) -> Result<bool, ManifestRunError> {
@@ -663,7 +663,7 @@ async fn recover_staged_live_hls_prefix(
         fetched_hls_resource_bytes(&track.directory, &update.resources).await?;
     track
         .accumulator
-        .commit_update_with_budget(update.clone(), added_resource_bytes, other_rendition_bytes)
+        .commit_update_with_budget(update, added_resource_bytes, other_rendition_bytes)
         .map_err(|error| {
             ManifestRunError::Failed(format!(
                 "Could not commit the completed live HLS prefix: {error}"
@@ -853,7 +853,7 @@ async fn apply_live_hls_snapshot_step(
             if intent == crate::video::StopIntent::Finish {
                 recover_staged_live_hls_prefix(
                     track,
-                    &mut update,
+                    update,
                     other_rendition_bytes,
                     &playlist_url,
                 )

@@ -22,11 +22,10 @@ on:
 
 jobs:
   bundle:
+    # The build job only reads: the write-scoped attestation lives in the
+    # separate `attest` job below so checked-out build steps never hold it.
     permissions:
       contents: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -122,15 +121,31 @@ jobs:
       - name: Bundle
         run: flatpak build-bundle flatpak-repo Grab.flatpak io.github.linuxuser67.Grab
 
-      - name: Attest release Flatpak bundle
-        if: inputs.release-tag != ''
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: Grab.flatpak
-
       - name: Upload build artifact for the caller
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Grab.flatpak
           path: Grab.flatpak
           retention-days: 14
+
+  attest:
+    # Attestation needs OIDC and write scope; keeping it out of the build job
+    # means the steps that run checked-out code stay read-only.
+    needs: bundle
+    if: inputs.release-tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Download bundle artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Grab.flatpak
+
+      - name: Attest release Flatpak bundle
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: Grab.flatpak

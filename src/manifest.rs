@@ -8212,12 +8212,12 @@ segment.ts
 
         let next = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:101\n#EXTINF:2,\n101.ts\n",
         )
-        .expect("next segment-only LL snapshot");
+        .expect("next segment-only LL snapshot with no overlap");
         let update = accumulator
             .prepare_update(&next)
-            .expect("overlap must match the committed prefix");
+            .expect("an exact next MSN must be accepted after the staged prefix");
         assert_eq!(update.resources.len(), 1);
         accumulator
             .commit_update_with_budget(update, 0, 0)

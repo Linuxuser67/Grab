@@ -762,36 +762,24 @@ async fn read_emulated_sidx_response(
     context: &str,
     deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, SegmentIndexError> {
-    use futures_util::StreamExt as _;
+    use crate::response_body::BoundedBodyError;
 
-    if response
-        .content_length()
-        .is_some_and(|length| usize::try_from(length).map_or(true, |length| length > max_bytes))
-    {
-        return Err(SegmentIndexError::Unsupported(format!(
-            "The {context} exceeds its byte limit"
-        )));
-    }
-    let mut body = Vec::new();
-    let mut stream = response.bytes_stream();
-    loop {
-        let next = tokio::time::timeout_at(deadline, stream.next())
-            .await
-            .map_err(|_| SegmentIndexError::Fetch(format!("Timed out reading the {context}")))?;
-        let Some(chunk) = next else {
-            break;
-        };
-        let chunk = chunk.map_err(|error| {
-            SegmentIndexError::Fetch(format!("Could not read the {context}: {error}"))
-        })?;
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(SegmentIndexError::Unsupported(format!(
-                "The {context} exceeds its byte limit"
-            )));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+    let max_bytes = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    let content_length = response.content_length();
+    let stream = response.bytes_stream();
+    crate::response_body::read_bounded_stream(stream, content_length, max_bytes, deadline)
+        .await
+        .map_err(|error| match error {
+            BoundedBodyError::TooLarge => {
+                SegmentIndexError::Unsupported(format!("The {context} exceeds its byte limit"))
+            }
+            BoundedBodyError::DeadlineExceeded => {
+                SegmentIndexError::Fetch(format!("Timed out reading the {context}"))
+            }
+            BoundedBodyError::Stream(error) => {
+                SegmentIndexError::Fetch(format!("Could not read the {context}: {error}"))
+            }
+        })
 }
 
 /// Byte and request budget shared by every nested index of one representation.

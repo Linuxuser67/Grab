@@ -1,0 +1,128 @@
+//! Streaming response-body limits shared by network callers.
+
+/// Why a bounded streaming response read failed.
+#[derive(Debug)]
+pub(crate) enum BoundedBodyError<E> {
+    /// The advertised or received body exceeded the caller's byte limit.
+    TooLarge,
+    /// The next chunk did not arrive before the request's shared deadline.
+    DeadlineExceeded,
+    /// The underlying response stream failed.
+    Stream(E),
+}
+
+/// Read a response stream without buffering beyond its byte cap or deadline.
+///
+/// The optional Content-Length is checked before polling the stream. The
+/// deadline is applied to every poll so a stalled body cannot outlive its
+/// caller's operation budget.
+pub(crate) async fn read_bounded_stream<S, B, E>(
+    mut stream: S,
+    content_length: Option<u64>,
+    max_bytes: u64,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, BoundedBodyError<E>>
+where
+    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    use futures_util::StreamExt as _;
+
+    if content_length.is_some_and(|length| length > max_bytes) {
+        return Err(BoundedBodyError::TooLarge);
+    }
+
+    let mut body = Vec::new();
+    let mut body_len = 0_u64;
+    loop {
+        let next = tokio::time::timeout_at(deadline, stream.next())
+            .await
+            .map_err(|_| BoundedBodyError::DeadlineExceeded)?;
+        let Some(chunk) = next else {
+            break;
+        };
+        let chunk = chunk.map_err(BoundedBodyError::Stream)?;
+        let chunk = chunk.as_ref();
+        let chunk_len = u64::try_from(chunk.len()).map_err(|_| BoundedBodyError::TooLarge)?;
+        body_len = body_len
+            .checked_add(chunk_len)
+            .filter(|length| *length <= max_bytes)
+            .ok_or(BoundedBodyError::TooLarge)?;
+        body.extend_from_slice(chunk);
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::stream;
+
+    #[tokio::test]
+    async fn reads_multiple_chunks_within_the_limit() {
+        let chunks = stream::iter([
+            Ok::<_, &'static str>(b"first".to_vec()),
+            Ok(b" second".to_vec()),
+        ]);
+        let body = read_bounded_stream(
+            chunks,
+            Some(12),
+            12,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
+        .await
+        .expect("body is within the byte and time limits");
+
+        assert_eq!(body, b"first second");
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_content_length_without_reading() {
+        let chunks = stream::pending::<Result<Vec<u8>, &'static str>>();
+        let error = read_bounded_stream(chunks, Some(13), 12, tokio::time::Instant::now())
+            .await
+            .expect_err("oversized declared body must be rejected before polling");
+
+        assert!(matches!(error, BoundedBodyError::TooLarge));
+    }
+
+    #[tokio::test]
+    async fn rejects_a_stream_that_exceeds_the_limit() {
+        let chunks = stream::iter([Ok::<_, &'static str>(b"123456".to_vec())]);
+        let error = read_bounded_stream(
+            chunks,
+            None,
+            5,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
+        .await
+        .expect_err("received bytes must remain within the cap");
+
+        assert!(matches!(error, BoundedBodyError::TooLarge));
+    }
+
+    #[tokio::test]
+    async fn reports_the_shared_deadline_for_a_stalled_stream() {
+        let chunks = stream::pending::<Result<Vec<u8>, &'static str>>();
+        let error = read_bounded_stream(chunks, None, 12, tokio::time::Instant::now())
+            .await
+            .expect_err("a stalled response must not outlive its deadline");
+
+        assert!(matches!(error, BoundedBodyError::DeadlineExceeded));
+    }
+
+    #[tokio::test]
+    async fn preserves_stream_errors_for_the_caller() {
+        let chunks = stream::iter([Err::<Vec<u8>, _>("broken stream")]);
+        let error = read_bounded_stream(
+            chunks,
+            None,
+            12,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
+        .await
+        .expect_err("stream errors must be surfaced");
+
+        assert!(matches!(error, BoundedBodyError::Stream("broken stream")));
+    }
+}

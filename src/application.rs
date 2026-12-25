@@ -72,7 +72,7 @@ const MAX_TORRENT_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Read a response body under the original torrent-fetch deadline and size cap.
 async fn read_torrent_response_body<S, B, E>(
-    mut stream: S,
+    stream: S,
     content_length: Option<u64>,
     deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, TorrentFetchError>
@@ -80,29 +80,17 @@ where
     S: futures_util::Stream<Item = Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
 {
-    use futures_util::StreamExt as _;
+    use crate::response_body::BoundedBodyError;
 
-    if content_length.is_some_and(|length| length > MAX_TORRENT_BYTES) {
-        return Err(TorrentFetchError::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    loop {
-        let next = tokio::time::timeout_at(deadline, stream.next())
-            .await
-            .map_err(|_| TorrentFetchError::TimedOut)?;
-        let Some(chunk) = next else {
-            break;
-        };
-        let chunk = chunk.map_err(|_| {
-            TorrentFetchError::Failed("Could not read the .torrent response body".to_string())
-        })?;
-        let chunk = chunk.as_ref();
-        if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_TORRENT_BYTES {
-            return Err(TorrentFetchError::TooLarge);
-        }
-        bytes.extend_from_slice(chunk);
-    }
-    Ok(bytes)
+    crate::response_body::read_bounded_stream(stream, content_length, MAX_TORRENT_BYTES, deadline)
+        .await
+        .map_err(|error| match error {
+            BoundedBodyError::TooLarge => TorrentFetchError::TooLarge,
+            BoundedBodyError::DeadlineExceeded => TorrentFetchError::TimedOut,
+            BoundedBodyError::Stream(_) => {
+                TorrentFetchError::Failed("Could not read the .torrent response body".to_string())
+            }
+        })
 }
 
 /// Fetch a remote .torrent with one optional browser-emulated retry for 403/429.

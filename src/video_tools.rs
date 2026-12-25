@@ -3819,6 +3819,10 @@ mod release_metadata_tests {
         );
         assert!(parse_ytdlp_release_metadata(&arm_body, "riscv64").is_none());
         assert!(ytdlp_download_url(tag, "riscv64").is_none());
+        assert!(
+            parse_ytdlp_release_metadata(&arm_body, "x86_64").is_none(),
+            "an ARM64 asset must never satisfy an x86_64 host"
+        );
     }
 
     #[test]

@@ -576,6 +576,110 @@ fn preserve_captured_or_fail_apply(
         .map(LiveHlsApplyOutcome::Snapshot)
 }
 
+async fn recover_staged_live_hls_prefix(
+    track: &mut LiveHlsTrack,
+    update: &mut crate::manifest::HlsLiveUpdate,
+    other_rendition_bytes: u64,
+    playlist_url: &Url,
+) -> Result<bool, ManifestRunError> {
+    let Some(segment_resources) = update.new_segment_resource_names() else {
+        // LL-HLS has finer-grained unit identity and reconciliation rules;
+        // this recovery path is deliberately limited to standard HLS.
+        return Ok(false);
+    };
+
+    // Never extend a journal whose earlier committed resources are already
+    // missing. The existing capture remains authoritative for finalization.
+    if track.accumulator.segment_count() > 0
+        && let Err(error) = verify_live_hls_resource_files(
+            &track.directory,
+            track.accumulator.resource_names(),
+            true,
+        )
+        .await
+    {
+        tracing::warn!(
+            playlist = %diagnostic_url(playlist_url),
+            error = %error,
+            "could not recover a staged live HLS prefix because an earlier committed resource is unavailable"
+        );
+        return Ok(false);
+    }
+
+    let mut prefix_len = 0;
+    for names in segment_resources {
+        // A gap segment has no media resource. It is a hard boundary for
+        // this recovery because the fetched suffix cannot be committed as a
+        // contiguous prefix before it.
+        if names.is_empty() {
+            break;
+        }
+
+        let mut complete = true;
+        for filename in names {
+            let path = track.directory.join(filename);
+            match tokio::fs::symlink_metadata(&path).await {
+                Ok(metadata) if metadata.file_type().is_file() => {}
+                Ok(_) => {
+                    return Err(ManifestRunError::Unsupported(
+                        "A staged live HLS resource is not a regular file".to_string(),
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    complete = false;
+                    break;
+                }
+                Err(error) => {
+                    return Err(manifest_storage_error(
+                        "Could not inspect a staged live HLS resource during Finish recovery",
+                        error,
+                    ));
+                }
+            }
+        }
+        if !complete {
+            break;
+        }
+        prefix_len += 1;
+    }
+
+    if prefix_len == 0 || !update.retain_new_segment_prefix(prefix_len) {
+        return Ok(false);
+    }
+
+    for resource in &update.resources {
+        if resource.kind != HlsResourceKind::Key
+            && fetched_resource_is_obvious_text_error(
+                &track.directory.join(&resource.filename),
+            )
+            .await?
+        {
+            return Err(ManifestRunError::Unsupported(
+                "A staged live HLS segment response contains a text error body".to_string(),
+            ));
+        }
+    }
+    let added_resource_bytes =
+        fetched_hls_resource_bytes(&track.directory, &update.resources).await?;
+    track
+        .accumulator
+        .commit_update_with_budget(update.clone(), added_resource_bytes, other_rendition_bytes)
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not commit the completed live HLS prefix: {error}"
+            ))
+        })?;
+    write_live_playlist(&track.directory, &track.accumulator)
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    tracing::info!(
+        playlist = %diagnostic_url(playlist_url),
+        committed_segments = prefix_len,
+        "committed the fully staged live HLS prefix before Finish"
+    );
+    Ok(true)
+}
+
 async fn apply_live_hls_snapshot_step(
     transfer: &LiveManifestTransfer<'_>,
     plan: &HlsPlan,
@@ -746,6 +850,15 @@ async fn apply_live_hls_snapshot_step(
     match fetch_outcome {
         ResourceFetchOutcome::Complete => {}
         ResourceFetchOutcome::Stopped(intent) => {
+            if intent == crate::video::StopIntent::Finish {
+                recover_staged_live_hls_prefix(
+                    track,
+                    &mut update,
+                    other_rendition_bytes,
+                    &playlist_url,
+                )
+                .await?;
+            }
             return Ok(LiveHlsApplyOutcome::Snapshot(
                 LiveHlsSnapshotOutcome::Stopped(intent),
             ));

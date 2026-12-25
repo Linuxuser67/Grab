@@ -1166,6 +1166,28 @@ struct PatchBudget {
 /// operation cap bound the whole patch, and the patched document must still
 /// fit the manifest size limit; any failure keeps the presentation on
 /// fallback instead of guessing.
+/// Resolve a DASH MPD PatchLocation with the manifest attempt's optional
+/// emulated client. This overload is exercised by the rejected-patch regression
+/// tests; the transport retry is intentionally not implemented in this RED commit.
+pub(crate) async fn resolve_patch_locations_with_emulated(
+    client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    let _ = emulated;
+    resolve_patch_locations_with_context(
+        client,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        body,
+    )
+    .await
+}
+
 pub(crate) async fn resolve_patch_locations_with_context(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
@@ -1335,6 +1357,28 @@ enum XlinkElementKind {
 /// original bytes) and the merged XML otherwise. Depth, link count, bytes and
 /// one deadline bound the whole merge; any failure keeps the presentation on
 /// fallback instead of guessing.
+/// Resolve DASH XLinks with the manifest attempt's optional emulated client.
+/// This overload is exercised by the rejected-XLink regression tests; the
+/// transport retry is intentionally not implemented in this RED commit.
+pub(crate) async fn resolve_xlinks_with_emulated(
+    client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    let _ = emulated;
+    resolve_xlinks_with_context(
+        client,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        body,
+    )
+    .await
+}
+
 pub(crate) async fn resolve_xlinks_with_context(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
@@ -4970,6 +5014,24 @@ mod tests {
     use super::*;
 
     const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
+    async fn read_loopback_request(socket: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt as _;
+
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 1024];
+            let read = socket
+                .read(&mut chunk)
+                .await
+                .expect("read loopback request");
+            assert_ne!(read, 0, "request ended before HTTP headers");
+            request.extend_from_slice(&chunk[..read]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+    }
+
     #[derive(Clone)]
     struct SharedLogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -6914,6 +6976,132 @@ mod tests {
             ],
             "the nested read stops at the child index, not the end of its reference"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xlinked_period_retries_after_forbidden_with_browser_fingerprint() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind xlink retry fixture");
+        let address = listener.local_addr().expect("xlink retry fixture address");
+        let linked = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener
+                .accept()
+                .await
+                .expect("accept original XLink fetch");
+            read_loopback_request(&mut first).await;
+            first
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("reject original XLink fetch");
+
+            let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await;
+            let Ok(Ok((mut retry, _))) = accepted else {
+                return false;
+            };
+            read_loopback_request(&mut retry).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{linked}",
+                linked.len()
+            );
+            retry
+                .write_all(response.as_bytes())
+                .await
+                .expect("write retried XLink document");
+            true
+        });
+
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="http://{address}/period.mpd" xlink:actuate="onLoad"/></MPD>"#
+        );
+        let client = loopback_patch_client();
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build emulated XLink client");
+        let merged = resolve_xlinks_with_emulated(
+            &client,
+            Some(&emulated),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("a rejected XLink fetch is retried")
+        .expect("the retried XLink document is merged");
+        assert!(
+            server.await.expect("XLink retry fixture task"),
+            "expected a second request"
+        );
+        let plan = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
+            .expect("the retried XLink document plans");
+        assert_eq!(plan.video_representations.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_retries_after_forbidden_with_browser_fingerprint() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind patch retry fixture");
+        let address = listener.local_addr().expect("patch retry fixture address");
+        let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011" originalMpdId="manifest-1"><replace sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']/Representation[@id='v1']/@bandwidth">1500</replace></Patch>"#;
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener
+                .accept()
+                .await
+                .expect("accept original patch fetch");
+            read_loopback_request(&mut first).await;
+            first
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("reject original patch fetch");
+
+            let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await;
+            let Ok(Ok((mut retry, _))) = accepted else {
+                return false;
+            };
+            read_loopback_request(&mut retry).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{patch}",
+                patch.len()
+            );
+            retry
+                .write_all(response.as_bytes())
+                .await
+                .expect("write retried patch document");
+            true
+        });
+
+        let body = patched_source_mpd(&address.to_string());
+        let client = loopback_patch_client();
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build emulated patch client");
+        let patched = resolve_patch_locations_with_emulated(
+            &client,
+            Some(&emulated),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("a rejected MPD patch fetch is retried")
+        .expect("the retried patch is applied");
+        assert!(
+            server.await.expect("patch retry fixture task"),
+            "expected a second request"
+        );
+        let plan = parse_dash_manifest_at(BASE_URL, &patched, SystemTime::now())
+            .expect("patched MPD remains plannable");
+        assert_eq!(plan.video_representations[0].bandwidth, Some(1500));
     }
 
     #[tokio::test(flavor = "current_thread")]

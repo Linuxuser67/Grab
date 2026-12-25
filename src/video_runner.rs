@@ -1989,6 +1989,7 @@ impl YtdlpSupervision<'_> {
 }
 
 /// Terminal outcome of a yt-dlp attempt.
+#[derive(Debug)]
 enum YtdlpAttemptOutcome {
     Completed { after_move: Option<String> },
     Aborted(Option<StopIntent>),

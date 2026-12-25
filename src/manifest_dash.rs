@@ -167,22 +167,14 @@ async fn send_dash_request(
     origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     include_referer: bool,
     request: reqwest::Request,
-) -> Result<reqwest::Response, String> {
+) -> Result<reqwest::Response, crate::download_net::GuardedRequestError> {
     if let Some(context) = origin_context {
-        context
-            .execute_request(request, include_referer)
-            .await
-            .map_err(|error| match error {
-                crate::download_net::GuardedRequestError::Transport(error) => {
-                    error.without_url().to_string()
-                }
-                crate::download_net::GuardedRequestError::Policy(message) => message,
-            })
+        context.execute_request(request, include_referer).await
     } else {
         client
             .execute(request)
             .await
-            .map_err(|error| error.without_url().to_string())
+            .map_err(crate::download_net::GuardedRequestError::Transport)
     }
 }
 
@@ -209,7 +201,6 @@ async fn send_dash_auxiliary_request(
     requested_url: &Url,
     request: reqwest::Request,
     max_bytes: usize,
-    body_context: &'static str,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), DashAuxiliaryFetchError> {
     let response = tokio::time::timeout_at(
         request_context.deadline,
@@ -278,17 +269,23 @@ async fn send_dash_auxiliary_request(
     if !status.is_success() {
         return Ok((status, Vec::new()));
     }
+    let content_length = response.content_length();
+    let stream = response.bytes_stream();
     let body = tokio::time::timeout_at(
         request_context.deadline,
-        crate::manifest_intake::read_bounded_response_with_limit(response, max_bytes, body_context),
+        crate::response_body::read_bounded_stream(
+            stream,
+            content_length,
+            u64::try_from(max_bytes).unwrap_or(u64::MAX),
+            request_context.deadline,
+        ),
     )
     .await
     .map_err(|_| DashAuxiliaryFetchError::Fetch)?
     .map_err(|error| match error {
-        crate::manifest_intake::ManifestIntakeError::Unsupported(_) => {
-            DashAuxiliaryFetchError::TooLarge
-        }
-        _ => DashAuxiliaryFetchError::Fetch,
+        crate::response_body::BoundedBodyError::TooLarge => DashAuxiliaryFetchError::TooLarge,
+        crate::response_body::BoundedBodyError::DeadlineExceeded
+        | crate::response_body::BoundedBodyError::Stream(_) => DashAuxiliaryFetchError::Fetch,
     })?;
     Ok((status, body))
 }
@@ -808,7 +805,14 @@ async fn fetch_sidx_resource(
     )
     .await
     .map_err(|_| SegmentIndexError::Fetch(format!("Timed out fetching the {context}")))?
-    .map_err(|error| SegmentIndexError::Fetch(format!("Could not fetch the {context}: {error}")))?;
+    .map_err(|error| match error {
+        crate::download_net::GuardedRequestError::Policy(message) => {
+            SegmentIndexError::Unsupported(format!("The {context} was refused: {message}"))
+        }
+        crate::download_net::GuardedRequestError::Transport(error) => SegmentIndexError::Fetch(
+            format!("Could not fetch the {context}: {}", error.without_url()),
+        ),
+    })?;
     let status = response.status();
     if let Some(emulated) = request_context.emulated
         && let Some(plan) = crate::download_emulation::plan_emulated_retry(
@@ -1426,7 +1430,6 @@ async fn fetch_patch_document(
         &url,
         request,
         MAX_MANIFEST_BYTES,
-        "DASH patch",
     )
     .await
     .map_err(|error| match error {
@@ -1697,7 +1700,6 @@ async fn fetch_xlink_document(
         &url,
         http_request,
         MAX_MANIFEST_BYTES,
-        "linked DASH element",
     )
     .await
     .map_err(|error| match error {

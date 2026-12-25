@@ -186,6 +186,15 @@ async fn send_dash_request(
     }
 }
 
+/// Network state and deadline shared by one DASH auxiliary request.
+#[derive(Clone, Copy)]
+struct DashAuxiliaryRequestContext<'a> {
+    client: &'a reqwest::Client,
+    origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
+    deadline: tokio::time::Instant,
+}
+
 /// Why a bounded DASH auxiliary response fetch failed.
 #[derive(Debug)]
 enum DashAuxiliaryFetchError {
@@ -196,30 +205,32 @@ enum DashAuxiliaryFetchError {
 /// Fetch one DASH auxiliary resource with the guarded client and, when
 /// rejected with 403/429, one browser-emulated retry at the final URL.
 async fn send_dash_auxiliary_request(
-    client: &reqwest::Client,
-    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
-    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    request_context: DashAuxiliaryRequestContext<'_>,
     requested_url: &Url,
     request: reqwest::Request,
-    deadline: tokio::time::Instant,
     max_bytes: usize,
     body_context: &'static str,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), DashAuxiliaryFetchError> {
     let response = tokio::time::timeout_at(
-        deadline,
-        send_dash_request(client, origin_context, false, request),
+        request_context.deadline,
+        send_dash_request(
+            request_context.client,
+            request_context.origin_context,
+            false,
+            request,
+        ),
     )
     .await
     .map_err(|_| DashAuxiliaryFetchError::Fetch)?
     .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
     let status = response.status();
 
-    if let Some(emulated) = emulated {
+    if let Some(emulated) = request_context.emulated {
         let plan = crate::download_emulation::plan_emulated_retry(
             status,
             requested_url,
             response.url(),
-            deadline,
+            request_context.deadline,
             false,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
@@ -268,7 +279,7 @@ async fn send_dash_auxiliary_request(
         return Ok((status, Vec::new()));
     }
     let body = tokio::time::timeout_at(
-        deadline,
+        request_context.deadline,
         crate::manifest_intake::read_bounded_response_with_limit(
             response,
             max_bytes,
@@ -285,7 +296,6 @@ async fn send_dash_auxiliary_request(
     })?;
     Ok((status, body))
 }
-
 
 impl DashManifestPlan {
     /// Whether any selectable DASH representation references a query-bearing resource URL.
@@ -1410,12 +1420,14 @@ async fn fetch_patch_document(
         .build()
         .map_err(|_| DashError::PatchFetchFailed)?;
     let (status, bytes) = send_dash_auxiliary_request(
-        client,
-        origin_context,
-        emulated,
+        DashAuxiliaryRequestContext {
+            client,
+            origin_context,
+            emulated,
+            deadline: budget.deadline,
+        },
         &url,
         request,
-        budget.deadline,
         MAX_MANIFEST_BYTES,
         "DASH patch",
     )
@@ -1696,12 +1708,14 @@ async fn fetch_xlink_document(
         .build()
         .map_err(|_| DashError::UnsupportedAddressing)?;
     let (status, bytes) = send_dash_auxiliary_request(
-        request.client,
-        request.origin_context,
-        request.emulated,
+        DashAuxiliaryRequestContext {
+            client: request.client,
+            origin_context: request.origin_context,
+            emulated: request.emulated,
+            deadline: budget.deadline,
+        },
         &url,
         http_request,
-        budget.deadline,
         MAX_MANIFEST_BYTES,
         "linked DASH element",
     )

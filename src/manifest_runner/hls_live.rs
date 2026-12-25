@@ -1162,14 +1162,35 @@ fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool 
         .as_ref()
         .is_some_and(crate::manifest::HlsLowLatencyPlan::has_partial_units);
     if !plan_has_parts && !track.accumulator.is_ll_part_capture() {
+        // A restored capture is already a complete, staged playlist rather
+        // than a live input plan. Reuse the validated accumulator journal to
+        // prove its byte-append layout; an empty accumulator must not make a
+        // fresh VOD plan eligible for this live-only optimization.
+        let restored_format = if plan.end_list && track.accumulator.segment_count() > 0 {
+            [
+                crate::media_types::ManifestContainer::Ts,
+                crate::media_types::ManifestContainer::Mp4,
+            ]
+            .into_iter()
+            .find(|format| {
+                track
+                    .accumulator
+                    .destination_part_resources(*format)
+                    .is_some()
+            })
+        } else {
+            None
+        };
         return match destination.format {
             TrackFileFormat::Ts => {
                 plan.live_destination_part_format()
                     == Some(crate::media_types::ManifestContainer::Ts)
+                    || restored_format == Some(crate::media_types::ManifestContainer::Ts)
             }
             TrackFileFormat::Mp4 => {
                 plan.live_destination_part_format()
                     == Some(crate::media_types::ManifestContainer::Mp4)
+                    || restored_format == Some(crate::media_types::ManifestContainer::Mp4)
                     || (track.accumulator.staged_init_filename().is_some()
                         && plan.is_clear_fmp4_delta_snapshot())
             }

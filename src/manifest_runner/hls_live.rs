@@ -2104,13 +2104,11 @@ pub(super) async fn run_live_hls_tracks(
     } else {
         None
     };
-    let video_format = video_plan
-        .live_destination_part_format()
-        .or_else(|| {
-            (video.accumulator.staged_init_filename().is_some()
-                && video_plan.is_clear_fmp4_delta_snapshot())
-            .then_some(crate::media_types::ManifestContainer::Mp4)
-        });
+    let video_format = video_plan.live_destination_part_format().or_else(|| {
+        (video.accumulator.staged_init_filename().is_some()
+            && video_plan.is_clear_fmp4_delta_snapshot())
+        .then_some(crate::media_types::ManifestContainer::Mp4)
+    });
     let audio_format = audio_plan.zip(audio.as_ref()).and_then(|(plan, track)| {
         plan.live_destination_part_format().or_else(|| {
             (track.accumulator.staged_init_filename().is_some()
@@ -2118,11 +2116,8 @@ pub(super) async fn run_live_hls_tracks(
             .then_some(crate::media_types::ManifestContainer::Mp4)
         })
     });
-    let standard_destination_format = video_format.filter(|format| {
-        audio
-            .as_ref()
-            .is_none_or(|_| audio_format == Some(*format))
-    });
+    let standard_destination_format =
+        video_format.filter(|format| audio.as_ref().is_none_or(|_| audio_format == Some(*format)));
 
     // Actual LL-HLS partial Part units retain the established writer. Complete
     // segments with LL reload metadata use the epoch/init-aware standard path.

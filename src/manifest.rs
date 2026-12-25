@@ -1348,8 +1348,9 @@ enum HlsLiveUpdateKind {
     Standard,
     LowLatency {
         new_unit_ids: Vec<hls_ll::HlsLiveUnitId>,
-        /// True when LL metadata carries only complete segments, so standard
-        /// segment overlap identities and limits remain authoritative.
+        /// True when LL metadata carries only complete segments, allowing
+        /// segment-prefix commits and the standard media-segment size limit.
+        /// LL unit identities are still reconciled and retained separately.
         standard_segments: bool,
     },
 }
@@ -1413,10 +1414,21 @@ impl HlsLiveUpdate {
         {
             return false;
         }
+        match &self.kind {
+            HlsLiveUpdateKind::LowLatency {
+                new_unit_ids,
+                standard_segments: true,
+            } if new_unit_ids.len() == self.new_segments.len() => {}
+            HlsLiveUpdateKind::LowLatency { .. } => return false,
+            HlsLiveUpdateKind::Standard => {}
+        }
 
         self.new_segments.truncate(segment_count);
         self.new_segment_epochs.truncate(segment_count);
         segment_resource_names.truncate(segment_count);
+        if let HlsLiveUpdateKind::LowLatency { new_unit_ids, .. } = &mut self.kind {
+            new_unit_ids.truncate(segment_count);
+        }
 
         let mut referenced_resources = Vec::new();
         let mut referenced_set = HashSet::new();
@@ -1499,13 +1511,6 @@ impl HlsLiveAccumulator {
             .segments
             .iter()
             .any(|segment| segment.uri.starts_with("segment-ll-"));
-        let contains_ll_part_units = contains_ll_units
-            && playlist.segments.iter().any(|segment| {
-                matches!(
-                    hls_ll::HlsLiveUnitId::from_staged_name(&segment.uri),
-                    Some(hls_ll::HlsLiveUnitId::Part { .. })
-                )
-            });
         // Unstamped journals cannot prove whether MAP preceded KEY in the
         // source (METHOD=NONE can also be the only retained trace of a key
         // that protected an earlier MAP), so they keep the strict shape
@@ -1595,7 +1600,7 @@ impl HlsLiveAccumulator {
                 }
                 seen_resources.insert(filename.to_string());
             }
-            segment_identities.push(if contains_ll_part_units {
+            segment_identities.push(if contains_ll_units {
                 hls_segment_identity(segment, key.as_ref(), *epoch)
             } else {
                 hls_standard_live_segment_identity(segment, key.as_ref())
@@ -1692,7 +1697,9 @@ impl HlsLiveAccumulator {
             .low_latency
             .as_ref()
             .is_some_and(HlsLowLatencyPlan::has_partial_units);
-        if snapshot_has_partial_units {
+        if snapshot_has_partial_units
+            || (snapshot.low_latency.is_some() && self.low_latency.is_some())
+        {
             return hls_ll::prepare_live_update(self, snapshot);
         }
         if self.low_latency.is_some() && !retained_segment_only {
@@ -2071,6 +2078,7 @@ impl HlsLiveAccumulator {
         };
 
         let previous_segment_count = playlist.segments.len();
+        let standard_hls_update = matches!(&update.kind, HlsLiveUpdateKind::Standard);
         let standard_segment_update = match &update.kind {
             HlsLiveUpdateKind::Standard => true,
             HlsLiveUpdateKind::LowLatency {
@@ -2164,7 +2172,7 @@ impl HlsLiveAccumulator {
             self.rebased_boundary_index = new_rebased_boundary_index;
         }
         self.resume_epoch_mapping = resume_epoch_mapping;
-        if standard_segment_update {
+        if standard_hls_update {
             self.segment_identities.extend(
                 new_segments
                     .iter()

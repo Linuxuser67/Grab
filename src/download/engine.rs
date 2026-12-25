@@ -2459,6 +2459,55 @@ enum PreparedSpawn {
     },
 }
 
+/// Shared proxy and sign-in preparation for single-video and playlist attempts.
+struct PreparedVideoSpawn {
+    proxy: Option<crate::net_types::ResolvedProxy>,
+    login: Option<crate::download_auth::LoginCredentials>,
+    login_config_guard: Option<crate::download_auth::StagedLoginConfig>,
+}
+
+/// Preserve the distinct user-facing failure paths for proxy validation and
+/// credential staging.
+enum VideoSpawnPreparationError {
+    Proxy(String),
+    Login(String),
+}
+
+impl VideoSpawnPreparationError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Proxy(error) => error,
+            Self::Login(error) => format_gettext_template(
+                &gettext("Could not stage sign-in credentials: {error}"),
+                &[("error", error.as_str())],
+            ),
+        }
+    }
+}
+
+/// Validate the attempt's proxy before staging credentials, matching the
+/// ordering used by both video spawn paths.
+fn prepare_video_spawn(
+    item: &DownloadItem,
+    options: &DownloadOptions,
+) -> Result<PreparedVideoSpawn, VideoSpawnPreparationError> {
+    let proxy = options
+        .proxy_config()
+        .map_err(VideoSpawnPreparationError::Proxy)?;
+    let login = item.login_credentials();
+    let login_config_guard = login
+        .as_ref()
+        .map(crate::download_auth::StagedLoginConfig::for_ytdlp)
+        .transpose()
+        .map_err(VideoSpawnPreparationError::Login)?;
+
+    Ok(PreparedVideoSpawn {
+        proxy,
+        login,
+        login_config_guard,
+    })
+}
+
 /// Video-page spawn inputs, bundled so the field list doesn't trip clippy's too-many-arguments lint.
 pub(super) struct SpawnVideoParams {
     pub(super) item: DownloadItem,
@@ -2486,30 +2535,16 @@ impl DownloadManager {
         let opts = DownloadOptions::from_settings(&self.settings);
         // Validate before registering the attempt so a failed configuration
         // cannot leave a stale live-row marker, gate, or abort sender behind.
-        let proxy = match opts.proxy_config() {
-            Ok(proxy) => proxy,
+        let PreparedVideoSpawn {
+            proxy,
+            login,
+            login_config_guard,
+        } = match prepare_video_spawn(&item, &opts) {
+            Ok(prepared) => prepared,
             Err(error) => {
-                self.fail_spawn(&item, error);
+                self.fail_spawn(&item, error.into_message());
                 return;
             }
-        };
-
-        let login = item.login_credentials();
-        let login_config_guard = match &login {
-            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
-                Ok(g) => Some(g),
-                Err(e) => {
-                    self.fail_spawn(
-                        &item,
-                        format_gettext_template(
-                            &gettext("Could not stage sign-in credentials: {error}"),
-                            &[("error", e.as_str())],
-                        ),
-                    );
-                    return;
-                }
-            },
-            None => None,
         };
         let scrub_login = login.clone();
         let generation = self.epoch.borrow().get(&id).cloned().unwrap_or(0) + 1;
@@ -2682,30 +2717,16 @@ impl DownloadManager {
             }
         };
         let opts = DownloadOptions::from_settings(&self.settings);
-        let proxy = match opts.proxy_config() {
-            Ok(proxy) => proxy,
+        let PreparedVideoSpawn {
+            proxy,
+            login,
+            login_config_guard,
+        } = match prepare_video_spawn(&item, &opts) {
+            Ok(prepared) => prepared,
             Err(error) => {
-                self.fail_spawn(&item, error);
+                self.fail_spawn(&item, error.into_message());
                 return;
             }
-        };
-
-        let login = item.login_credentials();
-        let login_config_guard = match &login {
-            Some(l) => match crate::download_auth::StagedLoginConfig::for_ytdlp(l) {
-                Ok(g) => Some(g),
-                Err(e) => {
-                    self.fail_spawn(
-                        &item,
-                        format_gettext_template(
-                            &gettext("Could not stage sign-in credentials: {error}"),
-                            &[("error", e.as_str())],
-                        ),
-                    );
-                    return;
-                }
-            },
-            None => None,
         };
         let scrub_login = login.clone();
         self.prepare_video_playlist_file_rows_for_attempt(&item);

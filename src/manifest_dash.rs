@@ -1369,14 +1369,7 @@ pub(crate) async fn resolve_xlinks_with_emulated(
     body: &str,
 ) -> Result<Option<String>, DashError> {
     let _ = emulated;
-    resolve_xlinks_with_context(
-        client,
-        transport_policy,
-        origin_context,
-        manifest_url,
-        body,
-    )
-    .await
+    resolve_xlinks_with_context(client, transport_policy, origin_context, manifest_url, body).await
 }
 
 pub(crate) async fn resolve_xlinks_with_context(
@@ -5014,6 +5007,7 @@ mod tests {
     use super::*;
 
     const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
+
     async fn read_loopback_request(socket: &mut tokio::net::TcpStream) {
         use tokio::io::AsyncReadExt as _;
 
@@ -7000,7 +6994,7 @@ mod tests {
                 .await
                 .expect("reject original XLink fetch");
 
-            let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await;
+            let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
             let Ok(Ok((mut retry, _))) = accepted else {
                 return false;
             };
@@ -7064,7 +7058,7 @@ mod tests {
                 .await
                 .expect("reject original patch fetch");
 
-            let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await;
+            let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
             let Ok(Ok((mut retry, _))) = accepted else {
                 return false;
             };

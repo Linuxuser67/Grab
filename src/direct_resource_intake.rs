@@ -137,11 +137,15 @@ async fn send_emulated_probe(
     include_origin: bool,
     timeout: Duration,
 ) -> Option<ProbeHeaders> {
+    let headers = crate::download_emulation::SourceHeaders {
+        referer: include_referer,
+        origin: include_origin,
+    };
     let request = if head_only {
-        emulated.head_request_with_origin(url, include_referer, include_origin)
+        emulated.head_request_with_origin(url, headers)
     } else {
         emulated
-            .request_with_origin(url, include_referer, include_origin)
+            .request_with_origin(url, headers)
             .header(primp::header::RANGE, "bytes=0-0")
     };
     let response = emulated.send(request, url, timeout).await.ok()?;

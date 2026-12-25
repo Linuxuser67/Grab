@@ -5161,7 +5161,7 @@ mod tests {
 
     const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
 
-    async fn read_loopback_request(socket: &mut tokio::net::TcpStream) {
+    async fn read_loopback_request(socket: &mut tokio::net::TcpStream) -> String {
         use tokio::io::AsyncReadExt as _;
 
         let mut request = Vec::new();
@@ -5177,6 +5177,7 @@ mod tests {
                 break;
             }
         }
+        String::from_utf8_lossy(&request).into_owned()
     }
 
     #[derive(Clone)]
@@ -7151,7 +7152,13 @@ mod tests {
             let Ok(Ok((mut retry, _))) = accepted else {
                 return false;
             };
-            read_loopback_request(&mut retry).await;
+            let retry_request = read_loopback_request(&mut retry).await;
+            assert!(
+                retry_request
+                    .to_ascii_lowercase()
+                    .contains("sec-fetch-mode: cors"),
+                "the retried XLink fetch must be browser-emulated: {retry_request}"
+            );
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{linked}",
                 linked.len()
@@ -7215,7 +7222,13 @@ mod tests {
             let Ok(Ok((mut retry, _))) = accepted else {
                 return false;
             };
-            read_loopback_request(&mut retry).await;
+            let retry_request = read_loopback_request(&mut retry).await;
+            assert!(
+                retry_request
+                    .to_ascii_lowercase()
+                    .contains("sec-fetch-mode: cors"),
+                "the retried patch fetch must be browser-emulated: {retry_request}"
+            );
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{patch}",
                 patch.len()

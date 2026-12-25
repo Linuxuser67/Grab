@@ -842,14 +842,9 @@ mod browser_referer_tests {
             request
         });
 
-        let (primary, fallback) = guarded_manifest_clients_with_shared_dns_policy(
-            None,
-            None,
-            None,
-            None,
-            &target_url,
-        )
-        .expect("build guarded manifest clients");
+        let (primary, fallback) =
+            guarded_manifest_clients_with_shared_dns_policy(None, None, None, None, &target_url)
+                .expect("build guarded manifest clients");
         assert!(
             fallback.is_none(),
             "a request without source headers has no header-free fallback client"
